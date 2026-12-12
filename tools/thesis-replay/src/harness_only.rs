@@ -39,16 +39,17 @@ const CRANK_PAIR: usize = 2;
 
 /// R10's payout for what a position holds at the moment of the claim: a unit
 /// per winning share, its fills' value (refund) or 50¢ a share (half) on a
-/// void, and its credit on every ending. Never the rake.
-pub fn r10(ending: &str, rule: &str, yes: u64, no: u64, paid_value: u64, credit: u64) -> u64 {
+/// void, and its credit on every ending. Never the rake. None for an ending
+/// and rule R10 does not name: the caller reports it, never a panic.
+pub fn r10(ending: &str, rule: &str, yes: u64, no: u64, paid_value: u64, credit: u64) -> Option<u64> {
     let base = match (ending, rule) {
         ("YES", _) => yes,
         ("NO", _) => no,
         ("VOID", "refund") => paid_value,
-        ("VOID", "half") => (yes + no) / 2,
-        other => panic!("ending {other:?}"),
+        ("VOID", "half") => yes.saturating_add(no) / 2,
+        _ => return None,
     };
-    base + credit
+    Some(base.saturating_add(credit))
 }
 
 /// A scenario carries the harness-only settlements when something rests at its
@@ -78,6 +79,13 @@ impl<'e, 'a> Scen<'e, 'a> {
         let ending = s(&se["ending"]);
         let rule = s(&se["rule"]);
         let tag = format!("harness_only.{ending}");
+        // An ending R10 does not name is reported, and nothing is run; below,
+        // every r10 is then Some.
+        if r10(&ending, &rule, 0, 0, 0, 0).is_none() {
+            c.fail(&format!("{tag}.ending"), "YES, NO, or VOID by refund or half", format!("{ending} {rule}"), "the file's settlement");
+            return format!("{ending} {rule}");
+        }
+        let r10 = |yes, no, paid_value, credit| r10(&ending, &rule, yes, no, paid_value, credit).unwrap_or(0);
         let pre = &steps[ci - 1]["state"];
         let ended = arr(&steps[ci]["ended"]);
         // What each key holds free before the close: yes, no, paid_value, rake_paid, credit.
@@ -90,7 +98,10 @@ impl<'e, 'a> Scen<'e, 'a> {
             .collect();
         // What the crank gives back to each owner: yes, no, credit.
         let mut back: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
-        for e in ended {
+        for (j, e) in ended.iter().enumerate() {
+            if !self.pos.contains_key(&s(&e["key"])) {
+                c.fail(&format!("{tag}.ended[{j}].key"), "a key of the scenario", s(&e["key"]), "file");
+            }
             let b = back.entry(s(&e["key"])).or_default();
             match s(&e["kind"]).as_str() {
                 "BUY_YES" | "BUY_NO" => b.2 += u(&e["lock"]),
@@ -141,12 +152,13 @@ impl<'e, 'a> Scen<'e, 'a> {
         // closes now, with no claim, unless its owner still rests an order.
         let mut closed_unclaimed: BTreeSet<String> = BTreeSet::new();
         for k in &self.keys {
-            if !ch.has_pos.contains(k) || rows[k].iter().all(|x| *x == 0) {
+            let row = rows.get(k).copied().unwrap_or_default();
+            if !ch.has_pos.contains(k) || row.iter().all(|x| *x == 0) {
                 continue;
             }
-            let [yes, no, paid_value, _rake, credit] = rows[k];
+            let [yes, no, paid_value, _rake, credit] = row;
             let field = format!("{tag}.close_position[{k}].before_claim");
-            if r10(&ending, &rule, yes, no, paid_value, credit) > 0 {
+            if r10(yes, no, paid_value, credit) > 0 {
                 self.refused(ch, &mut rep.stats, c, &field, "close_thesis_position(refused)", vec![self.ix_close_position(k)], &[], "PositionNotEmpty");
             } else if back.contains_key(k) {
                 self.refused(ch, &mut rep.stats, c, &field, "close_thesis_position(refused)", vec![self.ix_close_position(k)], &[], "BookNotEmpty");
@@ -164,8 +176,11 @@ impl<'e, 'a> Scen<'e, 'a> {
         let pay_kind = if ending == "VOID" { "2" } else { "1" };
         let mut claimed: BTreeMap<String, u64> = BTreeMap::new();
         for k in &self.keys {
-            let [yes, no, paid_value, _rake, credit] = rows[k];
-            let want = r10(&ending, &rule, yes, no, paid_value, credit);
+            let Some(&[yes, no, paid_value, _rake, credit]) = rows.get(k) else {
+                c.fail(&format!("{tag}.claim_before_crank[{k}]"), "a position before the close", "none in the file", "file");
+                continue;
+            };
+            let want = r10(yes, no, paid_value, credit);
             if closed_unclaimed.contains(k) {
                 // Closed at 4, owed nothing: no claim can reach it now.
                 let field = format!("{tag}.claim_before_crank[{k}].closed");
@@ -207,7 +222,10 @@ impl<'e, 'a> Scen<'e, 'a> {
             let Some(sn) = self.accepted(ch, &mut rep.stats, c, &field, "close_orders(2)", ixs, &[]) else {
                 return kind;
             };
-            let want: Vec<Ev> = batch.iter().enumerate().map(|(j, e)| self.ended_event(format!("{field}.ended[{j}]"), e)).collect();
+            let mut want: Vec<Ev> = Vec::new();
+            for (j, e) in batch.iter().enumerate() {
+                want.push(self.ended_event(c, format!("{field}.ended[{j}]"), e));
+            }
             self.cmp_events(c, &self.sent_events(&[&sn]), &want);
             c.eq(&format!("{field}.transfers"), 0, self.transfers(&sn).len());
         }
@@ -224,15 +242,16 @@ impl<'e, 'a> Scen<'e, 'a> {
         // 8. The second claim pays what the crank gave back; a third pays nothing.
         for k in &resting {
             let (yes, no, credit) = back[k];
-            let want = r10(&ending, &rule, yes, no, 0, credit);
+            let want = r10(yes, no, 0, credit);
             let got = self.claim(ch, rep, c, &format!("{tag}.claim_after_crank[{k}]"), k, pay_kind, want);
             rep.harness_only.claims_after_crank += 1;
             rep.harness_only.paid_after_crank += got as u128;
-            *claimed.get_mut(k).unwrap() += got;
+            let x = claimed.entry(k.clone()).or_default();
+            *x = x.saturating_add(got);
             self.claim(ch, rep, c, &format!("{tag}.claim_again[{k}]"), k, pay_kind, 0);
         }
         for k in &self.keys {
-            c.eq(&format!("{tag}.claims_are_the_payout[{k}]"), payouts.get(k).copied().unwrap_or(u64::MAX), claimed[k]);
+            c.eq(&format!("{tag}.claims_are_the_payout[{k}]"), payouts.get(k).copied().unwrap_or(u64::MAX), claimed.get(k).copied().unwrap_or(0));
         }
 
         // 9. The closes, then the legs, then the market sweeps only the stray.

@@ -207,6 +207,14 @@ impl<'e, 'a> Scen<'e, 'a> {
 
     /// The config, then the feed allowlisted through the registry, before any create.
     pub fn setup(&self, ch: &mut Chain, stats: &mut Stats, c: &mut Cmp) -> bool {
+        // The author and the creator are among the keys, so every lookup of
+        // their accounts below finds one.
+        for (who, k) in [("author", &self.author), ("creator", &self.creator)] {
+            if !self.pos.contains_key(k) {
+                c.fail(&format!("setup.{who}"), "a key of the scenario", k, "the file's terms");
+                return false;
+            }
+        }
         if self.window_secs == 0 {
             c.fail("setup.closes_at", "a closes_at the program's window can give", s(&self.sc["closes_at"]), "");
             return false;
@@ -353,7 +361,8 @@ impl<'e, 'a> Scen<'e, 'a> {
                     c.eq(&format!("state.positions[{k}].rent_payer"), "backend", self.show(&v["rent_payer"]));
                     let wc = u(&v["window_count"]);
                     // R12's window in the file's seconds; a key with no counted action is 0/0.
-                    let ws = if wc == 0 { i(&v["window_start"]) } else { i(&v["window_start"]) - T0 };
+                    // In i128: whatever a program stores, the shift cannot overflow.
+                    let ws = i(&v["window_start"]) as i128 - if wc == 0 { 0 } else { T0 as i128 };
                     [
                         s(&v["yes"]),
                         s(&v["no"]),
@@ -421,6 +430,14 @@ impl<'e, 'a> Scen<'e, 'a> {
         let op = s(&st["op"]);
         let key = s(&st["key"]);
         let exp_ok = s(&st["result"]) == "ok";
+        // A step a key takes names one of the scenario's keys, so every lookup
+        // of its accounts below finds one; otherwise nothing is sent.
+        if matches!(op.as_str(), "create" | "place" | "cancel" | "cancel_market" | "withdraw") && !self.pos.contains_key(&key) {
+            c.fail("key", "a key of the scenario", &key, "the file's key; nothing sent");
+            rep.steps_skipped += 1;
+            rep.skipped.push(format!("{}: {op} by an unknown key {key:?}", self.name));
+            return;
+        }
         let pre = self.read_book(ch);
         let snap = self.snapshot(ch);
         let backend = &self.env.backend;
@@ -433,13 +450,28 @@ impl<'e, 'a> Scen<'e, 'a> {
                 vec![self.send(ch, stats, "create_thesis_market", vec![ix], backend, &[&self.kp[&key]])]
             }
             "place" => {
-                let mut rem: Vec<AccountMeta> = arr(&st["fills"]).iter().map(|f| AccountMeta::new(self.pos[&s(&f["maker"])], false)).collect();
-                for e in arr(&st["ended"]) {
+                // The makers' and any victim's positions; a key the scenario
+                // does not have is a mismatch, and names no account.
+                let mut parties: Vec<(String, String)> = arr(&st["fills"]).iter().enumerate().map(|(j, f)| (format!("fills[{j}].maker"), s(&f["maker"]))).collect();
+                for (j, e) in arr(&st["ended"]).iter().enumerate() {
                     if s(&e["reason"]) == "evicted" {
-                        rem.push(AccountMeta::new(self.pos[&s(&e["key"])], false));
+                        parties.push((format!("ended[{j}].key"), s(&e["key"])));
                     }
                 }
-                let ix = self.ix_place(&key, &s(&st["kind"]), u(&st["price"]), u(&st["qty"]), s(&st["tif"]) == "IOC", rem);
+                let mut rem: Vec<AccountMeta> = Vec::new();
+                for (field, k) in parties {
+                    match self.pos.get(&k) {
+                        Some(p) => rem.push(AccountMeta::new(*p, false)),
+                        None => c.fail(&field, "a key of the scenario", &k, "the file's key"),
+                    }
+                }
+                let kind = s(&st["kind"]);
+                let Some(ix) = self.ix_place(&key, &kind, u(&st["price"]), u(&st["qty"]), s(&st["tif"]) == "IOC", rem) else {
+                    c.fail("place.kind", "BUY_YES | BUY_NO | SELL_YES | SELL_NO", format!("{kind:?}"), "the file's kind; nothing sent");
+                    rep.steps_skipped += 1;
+                    rep.skipped.push(format!("{}: a place of kind {kind:?}", self.name));
+                    return;
+                };
                 vec![self.send(ch, stats, "place_order", vec![self.cu_ix(), ix], backend, &[&self.kp[&key]])]
             }
             "cancel" => {
@@ -468,6 +500,11 @@ impl<'e, 'a> Scen<'e, 'a> {
                 // R9's crank, in batches, at the step's own time: closes_at on an
                 // open market, at once on a cancelled one.
                 let ended = arr(&st["ended"]);
+                for (j, e) in ended.iter().enumerate() {
+                    if !self.pos.contains_key(&s(&e["key"])) {
+                        c.fail(&format!("ended[{j}].key"), "a key of the scenario", s(&e["key"]), "the file's key");
+                    }
+                }
                 let mut out = Vec::new();
                 let batches: Vec<&[Value]> = if ended.is_empty() { vec![&[]] } else { ended.chunks(CRANK_BATCH).collect() };
                 for batch in batches {
@@ -640,6 +677,13 @@ impl<'e, 'a> Scen<'e, 'a> {
                 // order's OrderEnded.
                 let id = s(&st["id"]);
                 let ioc = s(&st["tif"]) == "IOC";
+                // The file's names as the event's codes. A name with no code is
+                // a mismatch, not a panic: a refused step carries outcome "",
+                // and a program that accepts it must still reach the verdict.
+                let kind = s(&st["kind"]);
+                let kind = c.code("placed.kind_name", "order kind", &kind, kind_code(&kind).map(|k| k - 1));
+                let outcome = s(&st["outcome"]);
+                let outcome = c.code("placed.outcome_name", "outcome", &outcome, outcome_code(&outcome));
                 let mut want = vec![Ev::Want(
                     "OrderPlaced",
                     "placed".into(),
@@ -647,7 +691,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                         ("market", "market".into()),
                         ("id", id.clone()),
                         ("owner", key.clone()),
-                        ("kind", (kind_code(&s(&st["kind"])) - 1).to_string()),
+                        ("kind", kind),
                         ("price", s(&st["price"])),
                         ("qty", s(&st["qty"])),
                         ("ioc", ioc.to_string()),
@@ -655,12 +699,14 @@ impl<'e, 'a> Scen<'e, 'a> {
                         ("proceeds", s(&st["paid"])),
                         ("rested", s(&st["rested"])),
                         ("lock", s(&st["lock"])),
-                        ("outcome", outcome_code(&s(&st["outcome"])).into()),
+                        ("outcome", outcome),
                         ("fills", arr(&st["fills"]).len().to_string()),
                     ],
                 )];
                 for (j, f) in arr(&st["fills"]).iter().enumerate() {
                     *rep.fills.entry(s(&f["type"])).or_default() += 1;
+                    let fill_type = s(&f["type"]);
+                    let fill_type = c.code(&format!("fills[{j}].type_name"), "fill type", &fill_type, fill_type_code(&fill_type));
                     want.push(Ev::Want(
                         "Filled",
                         format!("fills[{j}]"),
@@ -668,7 +714,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                             ("market", "market".into()),
                             ("maker_id", s(&f["maker_id"])),
                             ("maker", s(&f["maker"])),
-                            ("fill_type", fill_type_code(&s(&f["type"])).into()),
+                            ("fill_type", fill_type),
                             ("x", s(&f["x"])),
                             ("qty", s(&f["qty"])),
                             ("maker_left", s(&f["maker_left"])),
@@ -690,7 +736,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                 }
                 for (j, e) in arr(&st["ended"]).iter().enumerate() {
                     c.eq(&format!("ended[{j}].reason"), "evicted", s(&e["reason"]));
-                    want.push(self.ended_event(format!("ended[{j}]"), e));
+                    want.push(self.ended_event(c, format!("ended[{j}]"), e));
                     ended_kind_price(c, &format!("ended[{j}]"), e);
                 }
                 self.cmp_events(c, &evs, &want);
@@ -712,7 +758,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                 let mut want = Vec::new();
                 for (j, e) in ended.iter().enumerate() {
                     c.eq(&format!("ended[{j}].id_is_target"), s(&st["target"]), s(&e["id"]));
-                    want.push(self.ended_event(format!("ended[{j}]"), e));
+                    want.push(self.ended_event(c, format!("ended[{j}]"), e));
                     ended_kind_price(c, &format!("ended[{j}]"), e);
                 }
                 self.cmp_events(c, &evs, &want);
@@ -736,7 +782,7 @@ impl<'e, 'a> Scen<'e, 'a> {
             "close" => {
                 let mut want = Vec::new();
                 for (j, e) in arr(&st["ended"]).iter().enumerate() {
-                    want.push(self.ended_event(format!("ended[{j}]"), e));
+                    want.push(self.ended_event(c, format!("ended[{j}]"), e));
                     ended_kind_price(c, &format!("ended[{j}]"), e);
                 }
                 self.cmp_events(c, &evs, &want);

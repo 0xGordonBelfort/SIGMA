@@ -138,13 +138,20 @@ fn b64(sx: &str) -> Vec<u8> {
     out
 }
 
-pub fn kind_code(name: &str) -> u8 {
+/* ── the file's names and the program's codes ─────────────────────────────
+   Every lookup is total: a name with no code, "" included, is None, and the
+   caller records it as a mismatch (Cmp::code), never a panic. A refused step
+   carries outcome "" and no fills, so a program that accepts what the file
+   refuses must still reach the replay's verdict (the mutation check sets such
+   steps to ok on purpose). */
+
+pub fn kind_code(name: &str) -> Option<u8> {
     match name {
-        "BUY_YES" => 1,
-        "BUY_NO" => 2,
-        "SELL_YES" => 3,
-        "SELL_NO" => 4,
-        _ => panic!("kind {name}"),
+        "BUY_YES" => Some(1),
+        "BUY_NO" => Some(2),
+        "SELL_YES" => Some(3),
+        "SELL_NO" => Some(4),
+        _ => None,
     }
 }
 
@@ -159,13 +166,13 @@ pub fn kind_name(code: u8) -> String {
     .to_string()
 }
 
-pub fn kind_variant(name: &str) -> &'static str {
+pub fn kind_variant(name: &str) -> Option<&'static str> {
     match name {
-        "BUY_YES" => "BuyYes",
-        "BUY_NO" => "BuyNo",
-        "SELL_YES" => "SellYes",
-        "SELL_NO" => "SellNo",
-        _ => panic!("kind {name}"),
+        "BUY_YES" => Some("BuyYes"),
+        "BUY_NO" => Some("BuyNo"),
+        "SELL_YES" => Some("SellYes"),
+        "SELL_NO" => Some("SellNo"),
+        _ => None,
     }
 }
 
@@ -182,34 +189,34 @@ pub fn side_of(code: u8) -> usize {
     if code == 1 || code == 4 { 0 } else { 1 }
 }
 
-pub fn fill_type_code(name: &str) -> &'static str {
+pub fn fill_type_code(name: &str) -> Option<&'static str> {
     match name {
-        "MINT" => "0",
-        "NORMAL_YES" => "1",
-        "NORMAL_NO" => "2",
-        "MERGE" => "3",
-        _ => panic!("fill type {name}"),
+        "MINT" => Some("0"),
+        "NORMAL_YES" => Some("1"),
+        "NORMAL_NO" => Some("2"),
+        "MERGE" => Some("3"),
+        _ => None,
     }
 }
 
-pub fn outcome_code(name: &str) -> &'static str {
+pub fn outcome_code(name: &str) -> Option<&'static str> {
     match name {
-        "filled" => "0",
-        "fill_cap" => "1",
-        "ioc" => "2",
-        "rest" => "3",
-        "book_full" => "4",
-        _ => panic!("outcome {name}"),
+        "filled" => Some("0"),
+        "fill_cap" => Some("1"),
+        "ioc" => Some("2"),
+        "rest" => Some("3"),
+        "book_full" => Some("4"),
+        _ => None,
     }
 }
 
-pub fn reason_code(name: &str) -> &'static str {
+pub fn reason_code(name: &str) -> Option<&'static str> {
     match name {
-        "filled" => "0",
-        "cancelled" => "1",
-        "closed" => "2",
-        "evicted" => "3",
-        _ => panic!("reason {name}"),
+        "filled" => Some("0"),
+        "cancelled" => Some("1"),
+        "closed" => Some("2"),
+        "evicted" => Some("3"),
+        _ => None,
     }
 }
 
@@ -368,6 +375,21 @@ impl<'r> Cmp<'r> {
         *self.checks += 1;
         self.fields.insert(norm(field));
         self.mm.push(Mm { field: field.to_string(), expected: expected.to_string(), got: got.to_string(), note: note.to_string() });
+    }
+
+    /// The program's code for a name the file gives (`what`: an outcome, a
+    /// fill type, an end reason, an order kind), from one of the lookups above.
+    /// A name with no code, "" included, is recorded as a mismatch at `field`
+    /// and stands in as "?name", which no account or event carries, so the
+    /// comparison it feeds fails as well. A known name adds no check.
+    pub fn code(&mut self, field: &str, what: &str, name: &str, code: Option<impl ToString>) -> String {
+        match code {
+            Some(c) => c.to_string(),
+            None => {
+                self.fail(field, format!("a known {what}"), format!("{name:?}"), "the file's name has no code in the program");
+                format!("?{name}")
+            }
+        }
     }
 }
 
@@ -649,8 +671,11 @@ impl<'e, 'a> Scen<'e, 'a> {
         ch.svm.set_sysvar(&c);
     }
 
+    /// A token account's amount; None when there is no account, or its data is
+    /// too short to hold one (a closed account), never a panic.
     pub fn token_amount(&self, ch: &Chain, a: &Address) -> Option<u64> {
-        ch.svm.get_account(a).map(|acc| u64::from_le_bytes(acc.data[64..72].try_into().unwrap()))
+        let acc = ch.svm.get_account(a)?;
+        acc.data.get(64..72).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes)
     }
 
     pub fn lamports_of(ch: &Chain, a: &Address) -> u64 {
@@ -993,21 +1018,30 @@ impl<'e, 'a> Scen<'e, 'a> {
     }
 
     /// Every SPL Token Transfer the transaction made: (source, destination, authority, amount).
+    /// One whose accounts or amount cannot be read (the token program would
+    /// not have run it) is listed from and to the null address for u64::MAX,
+    /// so the money checks report it rather than the harness panicking.
     pub fn transfers(&self, sent: &Sent) -> Vec<(Address, Address, Address, u64)> {
         let mut out = Vec::new();
         let Ok(meta) = &sent.res else { return out };
+        let null = Address::new_from_array([0; 32]);
         for inner in &meta.inner_instructions {
             for ii in inner {
                 let ci = &ii.instruction;
-                if sent.keys[ci.program_id_index as usize] != self.env.token_program {
+                if sent.keys.get(ci.program_id_index as usize) != Some(&self.env.token_program) {
                     continue;
                 }
-                let acct = |j: usize| sent.keys[ci.accounts[j] as usize];
-                match ci.data.first() {
-                    Some(3) => out.push((acct(0), acct(1), acct(2), u64::from_le_bytes(ci.data[1..9].try_into().unwrap()))),
-                    Some(12) => out.push((acct(0), acct(2), acct(3), u64::from_le_bytes(ci.data[1..9].try_into().unwrap()))),
-                    _ => {}
-                }
+                let acct = |j: usize| ci.accounts.get(j).and_then(|k| sent.keys.get(*k as usize)).copied();
+                let amount = || ci.data.get(1..9).and_then(|b| b.try_into().ok()).map(u64::from_le_bytes);
+                let t = match ci.data.first() {
+                    Some(3) => (acct(0), acct(1), acct(2), amount()),
+                    Some(12) => (acct(0), acct(2), acct(3), amount()),
+                    _ => continue,
+                };
+                out.push(match t {
+                    (Some(src), Some(dst), Some(auth), Some(amt)) => (src, dst, auth, amt),
+                    _ => (null, null, null, u64::MAX),
+                });
             }
         }
         out
@@ -1021,20 +1055,23 @@ impl<'e, 'a> Scen<'e, 'a> {
     /// vault to the key, and nothing else. Also books it into in and out.
     pub fn check_money(&self, ch: &mut Chain, c: &mut Cmp, sent: &[Sent], key: &str, pulled: u64, paid: u64) {
         let (mut got_in, mut got_out, mut other) = (0u64, 0u64, Vec::new());
+        // "" (the close, the halt) names no key: every transfer is "other".
+        let (tok, wallet) = (self.token.get(key), self.pubk.get(key));
         for sn in sent {
             for (src, dst, auth, amt) in self.transfers(sn) {
-                if !key.is_empty() && src == self.token[key] && dst == self.vault && auth == self.pubk[key] {
-                    got_in += amt;
-                } else if !key.is_empty() && src == self.vault && dst == self.token[key] && auth == self.market {
-                    got_out += amt;
+                if tok == Some(&src) && dst == self.vault && wallet == Some(&auth) {
+                    got_in = got_in.saturating_add(amt);
+                } else if src == self.vault && tok == Some(&dst) && auth == self.market {
+                    got_out = got_out.saturating_add(amt);
                 } else {
                     other.push(format!("{} -> {} by {}: {amt}", self.label(&src), self.label(&dst), self.label(&auth)));
                 }
-                if let Some(k) = self.key_of_token(&src) {
-                    *ch.cin.get_mut(&k).unwrap() += amt;
+                // Whatever a program moves, the harness's sums never overflow.
+                if let Some(x) = self.key_of_token(&src).and_then(|k| ch.cin.get_mut(&k)) {
+                    *x = x.saturating_add(amt);
                 }
-                if let Some(k) = self.key_of_token(&dst) {
-                    *ch.cout.get_mut(&k).unwrap() += amt;
+                if let Some(x) = self.key_of_token(&dst).and_then(|k| ch.cout.get_mut(&k)) {
+                    *x = x.saturating_add(amt);
                 }
             }
         }
@@ -1047,7 +1084,7 @@ impl<'e, 'a> Scen<'e, 'a> {
     /// whether it moved anything else.
     pub fn paid_to(&self, sent: &Sent, to: &Address) -> (u64, usize) {
         let ts = self.transfers(sent);
-        let moved = ts.iter().filter(|t| t.0 == self.vault && t.1 == *to && t.2 == self.market).map(|t| t.3).sum();
+        let moved = ts.iter().filter(|t| t.0 == self.vault && t.1 == *to && t.2 == self.market).fold(0u64, |a, t| a.saturating_add(t.3));
         let others = ts.iter().filter(|t| !(t.0 == self.vault && t.1 == *to && t.2 == self.market)).count();
         (moved, others)
     }
@@ -1093,26 +1130,28 @@ impl<'e, 'a> Scen<'e, 'a> {
 
     /// place_order by `k`: kind by name (BUY_YES …), price in cents, qty in
     /// share units, IOC or GTC; `rem` the makers' and any victim's positions.
-    pub fn ix_place(&self, k: &str, kind: &str, price: u64, qty: u64, ioc: bool, rem: Vec<AccountMeta>) -> Instruction {
-        let args = [json!(kind_variant(kind)), json!(price), json!(qty.to_string()), json!(if ioc { "Ioc" } else { "Gtc" })];
-        self.env.idl.ix(
+    /// None for a kind with no variant or a key not in the scenario: the
+    /// caller records it, and nothing is sent.
+    pub fn ix_place(&self, k: &str, kind: &str, price: u64, qty: u64, ioc: bool, rem: Vec<AccountMeta>) -> Option<Instruction> {
+        let args = [json!(kind_variant(kind)?), json!(price), json!(qty.to_string()), json!(if ioc { "Ioc" } else { "Gtc" })];
+        Some(self.env.idl.ix(
             "place_order",
             &[
                 ("config", self.config),
                 ("market", self.market),
                 ("book", self.book),
                 ("vault", self.vault),
-                ("position", self.pos[k]),
-                ("owner", self.pubk[k]),
+                ("position", *self.pos.get(k)?),
+                ("owner", *self.pubk.get(k)?),
                 ("payer", self.env.backend.pubkey()),
-                ("owner_token", self.token[k]),
+                ("owner_token", *self.token.get(k)?),
                 ("token_program", self.env.token_program),
                 ("system_program", addr(SYSTEM_PROGRAM)),
                 ("feed", self.env.feed()),
             ],
             &args,
             rem,
-        )
+        ))
     }
 
     /// The owner closes its own USDC account, as any holder may: SPL Token
@@ -1154,8 +1193,10 @@ impl<'e, 'a> Scen<'e, 'a> {
     }
 
     /// The crank: up to `max` orders, the owners' positions in the crank's order.
+    /// An owner not in the scenario names no account (the callers report it;
+    /// the program then finds the order's position missing).
     pub fn ix_close_orders(&self, owners: &[String], max: usize) -> Instruction {
-        let rem: Vec<AccountMeta> = owners.iter().map(|k| AccountMeta::new(self.pos[k], false)).collect();
+        let rem: Vec<AccountMeta> = owners.iter().filter_map(|k| self.pos.get(k)).map(|p| AccountMeta::new(*p, false)).collect();
         self.env.idl.ix("close_orders", &[("market", self.market), ("book", self.book)], &[json!(max as u64)], rem)
     }
 
@@ -1207,8 +1248,11 @@ impl<'e, 'a> Scen<'e, 'a> {
         ]
     }
 
-    /// An OrderEnded event as the file records the order.
-    pub fn ended_event(&self, label: String, e: &Value) -> Ev {
+    /// An OrderEnded event as the file records the order. An end reason with
+    /// no code is a mismatch at `{label}.reason_name`.
+    pub fn ended_event(&self, c: &mut Cmp, label: String, e: &Value) -> Ev {
+        let reason = s(&e["reason"]);
+        let reason = c.code(&format!("{label}.reason_name"), "end reason", &reason, reason_code(&reason));
         Ev::Want(
             "OrderEnded",
             label,
@@ -1216,7 +1260,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                 ("market", "market".into()),
                 ("id", s(&e["id"])),
                 ("owner", s(&e["key"])),
-                ("reason", reason_code(&s(&e["reason"])).into()),
+                ("reason", reason),
                 ("left", s(&e["left"])),
                 ("lock", s(&e["lock"])),
             ],

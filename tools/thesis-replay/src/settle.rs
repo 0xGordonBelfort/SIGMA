@@ -23,7 +23,7 @@ impl<'e, 'a> Scen<'e, 'a> {
         d.extend_from_slice(&conf.to_le_bytes());
         d.extend_from_slice(&(-8i32).to_le_bytes());
         d.extend_from_slice(&publish.to_le_bytes());
-        d.extend_from_slice(&(publish - 1).to_le_bytes()); // prev_publish_time: the crossing print
+        d.extend_from_slice(&publish.saturating_sub(1).to_le_bytes()); // prev_publish_time: the crossing print
         d.extend_from_slice(&price.to_le_bytes()); // ema_price
         d.extend_from_slice(&conf.to_le_bytes()); // ema_conf
         d.extend_from_slice(&1u64.to_le_bytes()); // posted_slot
@@ -49,7 +49,10 @@ impl<'e, 'a> Scen<'e, 'a> {
             c.fail(&format!("{tag}.market"), "exists", "missing", "");
             return false;
         };
+        // Saturating: whatever deadline a program stores, the harness's clock
+        // arithmetic never overflows.
         let resolves_at = i(&mk["resolves_at"]);
+        let void_at = resolves_at.saturating_add(86_400);
         match ending {
             "YES" | "NO" => {
                 Self::set_time(ch, resolves_at);
@@ -89,7 +92,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                     // Cancelled before any fill: refunds run at once.
                     c.eq(&format!("{tag}.void_reason"), "3", s(&mk["void_reason"]));
                 } else {
-                    Self::set_time(ch, resolves_at + 86_400);
+                    Self::set_time(ch, void_at);
                     let ov = &self.env.override_kp;
                     let ix = idl.ix("admin_void_thesis", &[("config", self.config), ("market", self.market), ("override_authority", ov.pubkey())], &[], vec![]);
                     let sn = self.send(ch, stats, "admin_void_thesis", vec![ix], backend, &[ov]);
@@ -102,7 +105,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                             let want = vec![Ev::Want(
                                 "ThesisVoided",
                                 format!("{tag}.voided"),
-                                vec![("market", "market".into()), ("reason", "2".into()), ("voided_at", (resolves_at + 86_400).to_string())],
+                                vec![("market", "market".into()), ("reason", "2".into()), ("voided_at", void_at.to_string())],
                             )];
                             self.cmp_events(c, &self.events(&m.logs), &want);
                         }
@@ -198,7 +201,7 @@ impl<'e, 'a> Scen<'e, 'a> {
             let (moved, others) = self.paid_to(&sn, &to);
             c.eq(&field, want, moved);
             c.eq(&format!("{field}.other_transfers"), 0, others);
-            paid += moved;
+            paid = paid.saturating_add(moved);
             let w = vec![Ev::Want(
                 "ThesisFeePaid",
                 format!("{field}.event"),
@@ -261,7 +264,11 @@ impl<'e, 'a> Scen<'e, 'a> {
         let mut paid_total = 0u64;
         for p in arr(&se["payouts"]) {
             let k = s(&p["key"]);
-            paid_total += self.claim(ch, rep, c, &format!("{tag}.payout[{k}]"), &k, kind, u(&p["amount"]));
+            if !self.pos.contains_key(&k) {
+                // Already a mismatch in payouts.keys: no account to claim with.
+                continue;
+            }
+            paid_total = paid_total.saturating_add(self.claim(ch, rep, c, &format!("{tag}.payout[{k}]"), &k, kind, u(&p["amount"])));
         }
         // The closes (Solana item 9): the market waits for its book, then for
         // every position; each position closes once claimed.
@@ -285,7 +292,7 @@ impl<'e, 'a> Scen<'e, 'a> {
             None => c.fail(&format!("{tag}.market_after_positions"), "exists", "missing", ""),
         }
         // The legs: paid to their payees on every ending, a void's included.
-        paid_total += self.pay_legs(ch, stats, c, &tag, se);
+        paid_total = paid_total.saturating_add(self.pay_legs(ch, stats, c, &tag, se));
         c.eq(&format!("{tag}.paid_total"), s(&se["total"]), paid_total);
         c.eq(&format!("{tag}.vault_after"), 0, self.token_amount(ch, &self.vault).unwrap_or(u64::MAX));
         // A stray transfer, owed to nobody, then the market close sweeps exactly it.

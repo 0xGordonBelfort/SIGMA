@@ -57,8 +57,9 @@ struct P {
 }
 
 impl P {
+    /// Every ending here is one R10 names, so this is never the 0 fallback.
     fn owed(&self, ending: &str, rule: &str) -> u64 {
-        r10(ending, rule, self.yes, self.no, self.paid, self.credit)
+        r10(ending, rule, self.yes, self.no, self.paid, self.credit).unwrap_or(0)
     }
 }
 
@@ -134,9 +135,14 @@ impl<'e, 'a> Scen<'e, 'a> {
     /// order (OrderPlaced, a Filled per fill, the victim's OrderEnded) and its
     /// money. The new order's position is the key's from then on.
     fn place_as(&self, ch: &mut Chain, stats: &mut Stats, c: &mut Cmp, k: &str, (kind, price, qty, ioc): (&str, u64, u64, bool), makers: &[&str], want: &Pl) -> Option<Sent> {
-        let rem = makers.iter().map(|m| AccountMeta::new(self.pos[*m], false)).collect();
-        let ix = self.ix_place(k, kind, price, qty, ioc, rem);
+        let rem = makers.iter().filter_map(|m| self.pos.get(*m)).map(|p| AccountMeta::new(*p, false)).collect();
+        let Some(ix) = self.ix_place(k, kind, price, qty, ioc, rem) else {
+            c.fail("place", "a known kind by a key of the case", format!("{kind} by {k}"), "case design");
+            return None;
+        };
         let sn = self.accepted(ch, stats, c, "result", "place_order", vec![self.cu_ix(), ix], &[&self.kp[k]])?;
+        let kind_code = c.code("placed.kind_name", "order kind", kind, kind_code(kind).map(|x| x - 1));
+        let outcome = c.code("placed.outcome_name", "outcome", want.outcome, outcome_code(want.outcome));
         ch.has_pos.insert(k.to_string());
         let mut evs = vec![Ev::Want(
             "OrderPlaced",
@@ -145,7 +151,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                 ("market", "market".into()),
                 ("id", want.id.to_string()),
                 ("owner", k.to_string()),
-                ("kind", (kind_code(kind) - 1).to_string()),
+                ("kind", kind_code),
                 ("price", price.to_string()),
                 ("qty", qty.to_string()),
                 ("ioc", ioc.to_string()),
@@ -153,11 +159,12 @@ impl<'e, 'a> Scen<'e, 'a> {
                 ("proceeds", want.proceeds.to_string()),
                 ("rested", want.rested.to_string()),
                 ("lock", want.lock.to_string()),
-                ("outcome", outcome_code(want.outcome).into()),
+                ("outcome", outcome),
                 ("fills", want.fills.len().to_string()),
             ],
         )];
         for (j, f) in want.fills.iter().enumerate() {
+            let fill_type = c.code(&format!("fills[{j}].type_name"), "fill type", f.ty, fill_type_code(f.ty));
             evs.push(Ev::Want(
                 "Filled",
                 format!("fills[{j}]"),
@@ -165,7 +172,7 @@ impl<'e, 'a> Scen<'e, 'a> {
                     ("market", "market".into()),
                     ("maker_id", f.maker_id.to_string()),
                     ("maker", f.maker.to_string()),
-                    ("fill_type", fill_type_code(f.ty).into()),
+                    ("fill_type", fill_type),
                     ("x", f.x.to_string()),
                     ("qty", f.qty.to_string()),
                     ("maker_left", f.maker_left.to_string()),

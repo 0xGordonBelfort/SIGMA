@@ -53,6 +53,13 @@
 //! match the file's coverage block, no transaction reached the log limit, and
 //! both controls caught every plant.
 //!
+//! Whatever the program under test does, the run reaches that verdict and
+//! exits 1 on a failure, never 101: every lookup of a name the file gives (an
+//! outcome, a fill type, an end reason, an order kind, an ending), of a key and
+//! of an account the program may have closed is total, and the harness's sums
+//! saturate. A program that accepts what the file refuses (a refused step
+//! carries outcome "") is a mismatch like any other.
+//!
 //! Flags: --so PATH, --idl PATH, --vectors PATH (default: this repo's),
 //! --only NAME (scenarios and harness-only cases whose name contains NAME; no
 //! controls), --replay-only, --tamper-only, --mutations-only, --report PATH
