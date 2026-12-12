@@ -650,36 +650,256 @@ contract SigmaThesisMarketsTest is Test {
         _checkR11(id, who);
     }
 
-    /// "Free" excludes shares already resting in the owner's sells: only the
-    /// free part is a full exit, the whole balance is NotEnoughShares. And a
-    /// single lot (0.01 share) is accepted as a full exit at 99c and at 1c.
-    function test_fullExit_onlyTheFreePart_andOneLot() public {
+    /// "Free" excludes shares already resting in the owner's sells, and a
+    /// full exit is the whole balance of that side (tightened 2026-12-12):
+    /// the whole balance with its resting part is NotEnoughShares, and the
+    /// free part while a sell of that side rests is BelowMinimum. A single
+    /// lot (0.01 share) is accepted as a full exit at 99c and at 1c once
+    /// nothing else of that side rests.
+    function test_fullExit_wholeFreeBalance_andOneLot() public {
         uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
         // One lot of YES at 99c ($0.0099).
         _place(T4, id, BUY_NO, 45, 10e6); // rests: a YES ask at 55
         _place(T3, id, BUY_YES, 55, 2_010_000); // 2.01 YES from T4 ($1.1055)
-        _place(T3, id, SELL_YES, 60, 2e6); // rests: 0.01 YES stays free
+        _ioc(T3, id, SELL_YES, 50, 2e6); // 2 sold to the seed ($1.00): 0.01 free, none rests
         uint64 lotYes = _place(T3, id, SELL_YES, 99, 10_000);
         assertEq(book.orderOf(id, lotYes).rem, 10_000, "one lot rests at 99c");
-        // The free part of a NO balance.
+        // The free part of a NO balance while a NO sell of T1's rests.
         _place(T1, id, BUY_NO, 50, 4e6); // 4 NO from the seed
         _place(T1, id, SELL_NO, 60, 2_500_000); // 2.5 of them rest: 1.5 free
         _expectPlaceRevert(SigmaThesisBook.NotEnoughShares.selector, T1, id, SELL_NO, 40, 4e6);
         _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 1e6);
-        uint256 b1 = _bal(T1);
-        _place(T1, id, SELL_NO, 40, 1_500_000); // $0.60, the whole free part
-        assertEq(_bal(T1) - b1, 675_000, "1.5 NO filled at T4's 45c");
+        // $0.60, the whole free part: not a full exit while the 2.5 rest.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 1_500_000);
         (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
-        assertEq(p1.no, 0);
+        assertEq(p1.no, 1_500_000, "the refusal moved nothing");
         // One lot of NO at 1c ($0.0001): it fills T4's NO bid at 45c.
-        _place(T2, id, BUY_NO, 50, 2_010_000); // 2.01 NO from the seed
-        _place(T2, id, SELL_NO, 56, 2e6); // rests: 0.01 NO stays free
+        _place(T2, id, BUY_NO, 50, 3_010_000); // 3.01 NO from the seed
+        _ioc(T2, id, SELL_NO, 45, 3e6); // 3 sold to T4 ($1.35): 0.01 free, none rests
         uint256 b2 = _bal(T2);
         _place(T2, id, SELL_NO, 1, 10_000);
         assertEq(_bal(T2) - b2, 4_500, "one lot at T4's 45c");
         address[] memory who = new address[](5);
         (who[0], who[1], who[2], who[3], who[4]) = (A, T1, T2, T3, T4);
         _checkR11(id, who);
+    }
+
+    // ── R3.6 tightened (second round, 2026-12-12) ───────────────────────────
+    // A full exit is a sell of exactly the owner's free balance of a side
+    // while none of its sells of that side rests, so a key holds at most one
+    // sell under $1 per side. The book counts each key's resting SELL_YES
+    // and SELL_NO orders; _checkR11 compares the counts with a scan of the
+    // book after each of these tests.
+
+    /// The whole free YES under $1 while a YES sell of the same key rests is
+    /// BelowMinimum; the same sell once that resting sell has been filled
+    /// is a full exit; and once a resting sell is cancelled its shares come
+    /// back, so the whole free balance, now with them, is the full exit.
+    function test_fullExit_notWhileASellOfThatSideRests() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T4, id, BUY_NO, 45, 5_010_000); // a YES ask at 55, used up below
+        _place(T1, id, BUY_YES, 55, 3e6); // 3 YES from T4
+        _place(T2, id, BUY_YES, 55, 2_010_000); // 2.01 YES from T4: T4's bid is gone
+        _place(T1, id, SELL_YES, 60, 2e6); // $1.20 rests: 1 YES stays free
+        (uint16 sy, uint16 sn) = book.restingSellsOf(id, T1);
+        assertEq(sy, 1, "a resting SELL_YES counts");
+        assertEq(sn, 0);
+        // The whole free YES, $0.40, GTC or IOC: not while the 2 rest.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_YES, 40, 1e6);
+        vm.expectRevert(SigmaThesisBook.BelowMinimum.selector);
+        _ioc(T1, id, SELL_YES, 40, 1e6);
+        // T5 takes T1's resting sell whole (NORMAL_YES at 60): it ended.
+        _place(T5, id, BUY_YES, 60, 2e6);
+        (sy,) = book.restingSellsOf(id, T1);
+        assertEq(sy, 0, "a sell filled to zero leaves the count");
+        // The same sell is now a full exit: it fills the seed at 50.
+        uint256 b1 = _bal(T1);
+        _place(T1, id, SELL_YES, 40, 1e6);
+        assertEq(_bal(T1) - b1, 500_000, "1 YES to the seed at its 50c");
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(p1.yes, 0);
+        // T2 rests most of its 2.01 YES; the one lot left free cannot go.
+        uint64 t2Sell = _place(T2, id, SELL_YES, 70, 2e6);
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T2, id, SELL_YES, 99, 10_000);
+        // Cancelled: its 2 YES come back, so the one lot is a part now.
+        _cancel(T2, id, t2Sell);
+        (sy,) = book.restingSellsOf(id, T2);
+        assertEq(sy, 0, "a cancelled sell leaves the count");
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T2, id, SELL_YES, 99, 10_000);
+        // The whole 2.01 YES under $1 ($0.9849 at 49c) is the full exit; it
+        // fills the seed at 50.
+        uint256 b2 = _bal(T2);
+        _place(T2, id, SELL_YES, 49, 2_010_000);
+        assertEq(_bal(T2) - b2, 1_005_000, "2.01 YES to the seed at its 50c");
+        address[] memory who = new address[](5);
+        (who[0], who[1], who[2], who[3], who[4]) = (A, T1, T2, T4, T5);
+        _checkR11(id, who);
+    }
+
+    /// The dust cycle (Risk 15): rest most of a balance, then sell the one
+    /// lot left: BelowMinimum, so one key never holds two sells under $1 on
+    /// one side. And a full exit already resting, then more shares bought,
+    /// then another sell under $1 of that side: BelowMinimum. At $1 or more
+    /// the rule does not apply.
+    function test_fullExit_dustCycleRefused() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T4, id, BUY_NO, 45, 10e6); // a YES ask at 55
+        _place(T1, id, BUY_YES, 55, 2_010_000); // 2.01 YES from T4
+        _place(T1, id, SELL_YES, 60, 2e6); // most of it rests ($1.20): 0.01 free
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_YES, 99, 10_000);
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_YES, 1, 10_000);
+        // T2: 4 YES from T4, 2.5 of them sold to the seed, then its whole
+        // 1.5 YES rests as a full exit under $1 ($0.90 at 60c).
+        _place(T2, id, BUY_YES, 55, 4e6);
+        _ioc(T2, id, SELL_YES, 50, 2_500_000);
+        uint64 exit = _place(T2, id, SELL_YES, 60, 1_500_000);
+        assertEq(book.orderOf(id, exit).rem, 1_500_000, "the full exit rests");
+        // More YES bought: the whole new free balance under $1 is refused
+        // while the first exit rests ($0.90 at 45c).
+        _place(T2, id, BUY_YES, 55, 2e6);
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T2, id, SELL_YES, 45, 2e6);
+        (uint16 sy,) = book.restingSellsOf(id, T2);
+        assertEq(sy, 1, "one sell under $1 on the YES side");
+        // At $1 it is an ordinary sell: it fills the seed at 50.
+        uint256 b2 = _bal(T2);
+        _place(T2, id, SELL_YES, 50, 2e6);
+        assertEq(_bal(T2) - b2, 1e6);
+        address[] memory who = new address[](4);
+        (who[0], who[1], who[2], who[3]) = (A, T1, T2, T4);
+        _checkR11(id, who);
+    }
+
+    /// A resting sell of the other side does not matter: a key exits its
+    /// whole YES while a SELL_NO of its rests, and its whole NO while a
+    /// SELL_YES of its rests. Its NO side stays bound by its own sell.
+    function test_fullExit_otherSideSellDoesNotMatter() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T4, id, BUY_NO, 45, 10e6); // a YES ask at 55
+        _place(T3, id, BUY_NO, 50, 3e6); // 3 NO from the seed
+        _place(T3, id, BUY_YES, 55, 2e6); // 2 YES from T4
+        _cancel(A, id, 1); // the seed goes: nothing bids at 50
+        _place(T3, id, SELL_NO, 60, 2e6); // $1.20 rests, a YES bid at 40: 1 NO free
+        // The whole 2 YES under $1 ($0.90 at 45c) beside the NO sell: a full
+        // exit. It rests: T3's own bid at 40 does not cross it.
+        uint64 yesExit = _place(T3, id, SELL_YES, 45, 2e6);
+        assertEq(book.orderOf(id, yesExit).rem, 2e6);
+        (uint16 sy, uint16 sn) = book.restingSellsOf(id, T3);
+        assertEq(sy, 1);
+        assertEq(sn, 1);
+        // The whole free NO ($0.60) while T3's NO sell rests: refused.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T3, id, SELL_NO, 60, 1e6);
+        // T5 buys T3's resting NO whole (NORMAL_NO at NO 60): it ended.
+        _place(T5, id, BUY_NO, 60, 2e6);
+        (sy, sn) = book.restingSellsOf(id, T3);
+        assertEq(sy, 1, "the YES exit still rests");
+        assertEq(sn, 0);
+        // Now the whole 1 NO is a full exit beside the resting YES exit.
+        uint64 noExit = _place(T3, id, SELL_NO, 60, 1e6);
+        assertEq(book.orderOf(id, noExit).rem, 1e6, "it rests: T3's YES ask at 45 does not cross 40");
+        (sy, sn) = book.restingSellsOf(id, T3);
+        assertEq(sy, 1);
+        assertEq(sn, 1);
+        address[] memory who = new address[](4);
+        (who[0], who[1], who[2], who[3]) = (A, T3, T4, T5);
+        _checkR11(id, who);
+    }
+
+    /// OP's counts move wherever a sell leaves the book, not only on a fill
+    /// or a cancel: an evicted sell leaves its owner's count (and its shares
+    /// come back, so the whole free balance is a full exit again), and the
+    /// crank returns every resting sell, partial batches included, leaving
+    /// every count at 0.
+    function test_fullExit_countsFollowEvictionAndTheCrank() public {
+        (esc, book) = _deploy(2, 8, true);
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T4, id, BUY_NO, 45, 10e6); // a YES ask at 55
+        _place(T1, id, BUY_YES, 55, 3e6); // 3 YES from T4
+        uint64 t1Sell = _place(T1, id, SELL_YES, 70, 2e6); // the ask side is full (2)
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_YES, 40, 1e6);
+        // T5's NO bid at 35c is a YES ask at 65, better than the worst ask
+        // (T1's 70, the newest there): T1's sell is evicted.
+        _place(T5, id, BUY_NO, 35, 10e6);
+        assertEq(book.orderOf(id, t1Sell).rem, 0, "evicted");
+        (uint16 sy,) = book.restingSellsOf(id, T1);
+        assertEq(sy, 0, "an evicted sell leaves the count");
+        (SigmaThesisMarkets.Position memory p1,) = _pos(id, T1);
+        assertEq(p1.yes, 3e6, "its shares came back");
+        // The whole 3 YES under $1 ($0.99 at 33c) is a full exit again; it
+        // fills the seed at 50.
+        uint256 b1 = _bal(T1);
+        _place(T1, id, SELL_YES, 33, 3e6);
+        assertEq(_bal(T1) - b1, 1_500_000);
+        // T2 rests a NO sell beside the seed: the bid side is full (2).
+        _place(T2, id, BUY_NO, 50, 4e6); // 4 NO from the seed
+        uint64 t2Sell = _place(T2, id, SELL_NO, 70, 2e6); // a YES bid at 30
+        address[] memory who = new address[](5);
+        (who[0], who[1], who[2], who[3], who[4]) = (A, T1, T2, T4, T5);
+        _checkR11(id, who);
+        // The crank, one order a call: the seed (the best bid) first, then
+        // T2's sell.
+        _warpTo(CLOSE);
+        esc.closeOrders(id, 1);
+        (, uint16 sn) = book.restingSellsOf(id, T2);
+        assertEq(sn, 1, "still resting");
+        _checkSells(id, who);
+        esc.closeOrders(id, 1);
+        assertEq(book.orderOf(id, t2Sell).rem, 0, "returned by the crank");
+        (, sn) = book.restingSellsOf(id, T2);
+        assertEq(sn, 0, "a sell the crank returns leaves the count");
+        esc.closeOrders(id, 1_000);
+        _checkSells(id, who);
+        (SigmaThesisMarkets.Position memory p2,) = _pos(id, T2);
+        assertEq(p2.no, 4e6, "its shares came back");
+    }
+
+    /// A refused instruction changes no count: an order that empties
+    /// another key's resting sell and then reaches its own order fails as a
+    /// SelfTrade, and the sell, its count and the rule it imposes stand.
+    function test_fullExit_refusedOrderMovesNoCount() public {
+        uint256 id = _open(A, A, 105e6, 50); // the seed: a YES bid at 50
+        _place(T4, id, BUY_NO, 45, 3e6); // a YES ask at 55
+        _place(T1, id, BUY_YES, 55, 3e6); // 3 YES from T4
+        uint64 t1Sell = _place(T1, id, SELL_YES, 60, 2e6); // rests: 1 YES free
+        _place(T2, id, BUY_NO, 35, 10e6); // a YES ask at 65
+        // T2's YES bid at 70 takes T1's sell whole, then reaches its own
+        // ask at 65: SelfTrade, and the whole order is undone.
+        _expectPlaceRevert(SigmaThesisBook.SelfTrade.selector, T2, id, BUY_YES, 70, 4e6);
+        assertEq(book.orderOf(id, t1Sell).rem, 2e6, "T1's sell still rests");
+        (uint16 sy,) = book.restingSellsOf(id, T1);
+        assertEq(sy, 1, "and still counts");
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_YES, 40, 1e6);
+        address[] memory who = new address[](4);
+        (who[0], who[1], who[2], who[3]) = (A, T1, T2, T4);
+        _checkR11(id, who);
+    }
+
+    /// R3's order around the tightened full exit: SellsClosed (5) comes
+    /// before the exemption, so a whole balance under $1 and over $1 are
+    /// both SellsClosed on a sells-off market; FeedHalted (2) comes before
+    /// BelowMinimum (6) for a small buy; and the tightened refusal is check
+    /// 6, before NotEnoughShares (7) and RateLimited (8).
+    function test_r3_orderAroundTheTightenedFullExit() public {
+        (esc, book) = _deploy(64, 8, false);
+        uint256 off = _open(A, A, 105e6, 50);
+        _place(T1, off, BUY_NO, 50, 2e6); // 2 NO from the seed ($1.00)
+        _expectPlaceRevert(SigmaThesisBook.SellsClosed.selector, T1, off, SELL_NO, 40, 2e6);
+        _expectPlaceRevert(SigmaThesisBook.SellsClosed.selector, T1, off, SELL_NO, 60, 2e6);
+        _halt();
+        _expectPlaceRevert(SigmaThesisBook.FeedHalted.selector, T1, off, BUY_YES, 50, 1e6);
+        (esc, book) = _deployRate(2, 60);
+        uint256 id = _open(A, A, 105e6, 50);
+        _place(T1, id, BUY_NO, 50, 3e6); // 3 NO from the seed
+        _place(T1, id, SELL_NO, 60, 2e6); // 2 rest: 1 free; T1's two actions are used
+        // The whole free NO under $1 while a NO sell rests: 6, not 8.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 1e6);
+        // More than the free NO, under $1: 6 before 7.
+        _expectPlaceRevert(SigmaThesisBook.BelowMinimum.selector, T1, id, SELL_NO, 40, 2e6);
+        // $1.20 of NO, more than the free: 7 before 8.
+        _expectPlaceRevert(SigmaThesisBook.NotEnoughShares.selector, T1, id, SELL_NO, 40, 3e6);
+        // An order that passes 1–7 is RateLimited.
+        _expectPlaceRevert(SigmaThesisBook.RateLimited.selector, T1, id, BUY_YES, 45, 10e6);
+        (, uint32 c) = _rate(id, T1);
+        assertEq(c, 2, "no refusal was counted");
     }
 
     // ── The feed halt (third decision: "Per-feed trading halt") ──────────────
@@ -1214,6 +1434,11 @@ contract SigmaThesisMarketsTest is Test {
     uint256 private _seenFeedHalted;
     uint256 private _seenDustExits;
     uint256 private _seenHaltedSells;
+    // R3.6 tightened (second round): a whole free balance under $1 refused
+    // while a sell of that side rests, and a full exit under $1 accepted
+    // while a sell of the other side rests.
+    uint256 private _seenDustStackRefused;
+    uint256 private _seenExitBesideOther;
 
     function _r(uint256 n) private returns (uint256) {
         _rng ^= _rng << 13;
@@ -1311,11 +1536,7 @@ contract SigmaThesisMarketsTest is Test {
         (esc, book) = _deployL(l);
         _rateMax = l.rateMax;
         _rateWindow = l.rateWindow;
-        _halted = false;
-        _seenRateLimited = 0;
-        _seenFeedHalted = 0;
-        _seenDustExits = 0;
-        _seenHaltedSells = 0;
+        _resetSeen();
         address creator = _r(2) == 0 ? A : C;
         id = _open(creator, A, 100e6 + _r(900) * 1e6, uint8(1 + _r(99)));
         address[] memory who = new address[](6);
@@ -1371,6 +1592,7 @@ contract SigmaThesisMarketsTest is Test {
         // whatever the crank returns late is claimable then.
         _payAll(id, who, h == 2);
         esc.closeOrders(id, 1_000);
+        _checkSells(id, who);
         _payAll(id, who, h == 2);
         for (uint256 i; i < who.length; ++i) {
             try esc.withdrawCredit(id, who[i]) {} catch {}
@@ -1395,22 +1617,42 @@ contract SigmaThesisMarketsTest is Test {
         (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
         if (kind == SELL_YES && p.yes != 0 && _r(2) == 0) qty = p.yes;
         if (kind == SELL_NO && p.no != 0 && _r(2) == 0) qty = p.no;
-        bool fullExit = kind >= SELL_YES && qty == (kind == SELL_NO ? p.no : p.yes);
+        bool ioc = _r(5) == 0;
+        _tryOrder(id, u, kind, price, qty, ioc);
+    }
+
+    /// One placement by `u`, checked against R3's order, R12's ghost and
+    /// R3.6's oracle. The oracle reads "a sell of that side rests" from a
+    /// scan of the book, never from the book's own count: under $1 only a
+    /// full exit is accepted, and anything else that reaches check 6 is
+    /// BelowMinimum, before NotEnoughShares and RateLimited.
+    function _tryOrder(uint256 id, address u, uint8 kind, uint8 price, uint64 qty, bool ioc) private {
+        (SigmaThesisMarkets.Position memory p,) = esc.positionOf(id, u);
+        bool sell = kind >= SELL_YES;
+        bool whole = sell && qty == (kind == SELL_NO ? p.no : p.yes);
+        bool fullExit = whole && _scanSells(id, u, kind) == 0;
+        bool beside = sell && _scanSells(id, u, kind ^ 1) != 0;
+        bool dust = uint256(qty) * price / 100 < 1e6;
         bool open = esc.getMarket(id).status == SigmaThesisEscrow.Status.Open;
         (uint64 gs, uint32 gc) = _ghost(u);
-        bool ioc = _r(5) == 0;
         vm.prank(u);
         try esc.placeOrder(id, kind, price, qty, ioc) {
             assertFalse(_halted && kind <= BUY_NO, "no buy is accepted on a halted feed");
             assertLt(gc, _rateMax, "R12: an accepted placement had a count left");
+            assertTrue(!dust || fullExit, "R3.6: under the minimum, only a full exit is accepted");
             _gStart[u] = gs;
             _gCount[u] = gc + 1;
-            if (fullExit && uint256(qty) * price / 100 < 1e6) ++_seenDustExits;
+            if (dust) {
+                ++_seenDustExits;
+                if (beside) ++_seenExitBesideOther;
+            }
             if (_halted) ++_seenHaltedSells;
         } catch (bytes memory err) {
             bytes4 sel = bytes4(err);
             if (open && _halted && kind <= BUY_NO) {
                 assertEq(sel, SigmaThesisBook.FeedHalted.selector, "every buy on a halted feed is FeedHalted");
+            } else if (open && dust && !fullExit) {
+                assertEq(sel, SigmaThesisBook.BelowMinimum.selector, "R3.6: check 6 refuses it, before 7 and 8");
             }
             if (sel == SigmaThesisBook.RateLimited.selector) {
                 assertGe(gc, _rateMax, "R12: refused only once the count is used up");
@@ -1421,7 +1663,8 @@ contract SigmaThesisMarketsTest is Test {
             } else if (sel == SigmaThesisBook.SelfTrade.selector) {
                 assertLt(gc, _rateMax, "SelfTrade is matching's, after R12 passed");
             } else if (sel == SigmaThesisBook.BelowMinimum.selector) {
-                assertFalse(fullExit, "R3.6: a full exit has no minimum");
+                assertTrue(dust && !fullExit, "R3.6: BelowMinimum only under the minimum, never for a full exit");
+                if (whole) ++_seenDustStackRefused;
             } else {
                 assertTrue(
                     sel == SigmaThesisBook.NotEnoughShares.selector || sel == SigmaThesisEscrow.MarketNotOpen.selector,
@@ -1514,6 +1757,63 @@ contract SigmaThesisMarketsTest is Test {
             (, uint32 c) = book.rateOf(id, who[i]);
             assertLe(c, b.rateMax, "R11.7: no key's count in its window exceeds rate_max");
         }
+        _checkSells(id, who);
+    }
+
+    /// R3.6's counts (second round, 2026-12-12): every key's resting
+    /// SELL_YES and SELL_NO orders as the book counts them equal a scan of
+    /// the book, level by level on both sides.
+    function _checkSells(uint256 id, address[] memory who) private view {
+        uint256[] memory yes = new uint256[](who.length);
+        uint256[] memory no = new uint256[](who.length);
+        SigmaThesisBook.Book memory b = book.bookOf(id);
+        for (uint8 side; side < 2; ++side) {
+            uint256 map = side == 0 ? b.bidMap : b.askMap;
+            for (uint8 x = 1; x <= 99; ++x) {
+                if ((map >> x) & 1 == 0) continue;
+                uint64[] memory ids = book.levelOrders(id, side, x);
+                for (uint256 q; q < ids.length; ++q) {
+                    SigmaThesisBook.Order memory od = book.orderOf(id, ids[q]);
+                    if (od.kind < SELL_YES) continue;
+                    for (uint256 i; i < who.length; ++i) {
+                        if (who[i] != od.owner) continue;
+                        if (od.kind == SELL_YES) ++yes[i];
+                        else ++no[i];
+                    }
+                }
+            }
+        }
+        for (uint256 i; i < who.length; ++i) {
+            (uint16 y, uint16 n) = book.restingSellsOf(id, who[i]);
+            assertEq(y, yes[i], "R3.6: the book's count of resting SELL_YES = a scan of the book");
+            assertEq(n, no[i], "R3.6: the book's count of resting SELL_NO = a scan of the book");
+        }
+    }
+
+    /// `u`'s resting sells of `kind` in market `id`, by a scan of that
+    /// kind's side of the book (SELL_YES asks, SELL_NO bids).
+    function _scanSells(uint256 id, address u, uint8 kind) private view returns (uint256 n) {
+        uint8 side = kind == SELL_NO ? 0 : 1;
+        SigmaThesisBook.Book memory b = book.bookOf(id);
+        uint256 map = side == 0 ? b.bidMap : b.askMap;
+        for (uint8 x = 1; x <= 99; ++x) {
+            if ((map >> x) & 1 == 0) continue;
+            uint64[] memory ids = book.levelOrders(id, side, x);
+            for (uint256 q; q < ids.length; ++q) {
+                SigmaThesisBook.Order memory od = book.orderOf(id, ids[q]);
+                if (od.owner == u && od.kind == kind) ++n;
+            }
+        }
+    }
+
+    function _resetSeen() private {
+        _halted = false;
+        _seenRateLimited = 0;
+        _seenFeedHalted = 0;
+        _seenDustExits = 0;
+        _seenHaltedSells = 0;
+        _seenDustStackRefused = 0;
+        _seenExitBesideOther = 0;
     }
 
     function _rkT(uint256 v) private pure returns (uint256) {
