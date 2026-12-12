@@ -19,7 +19,8 @@
 //       on in the call itself (PENDING while no such script exists; the
 //       scan proves itself on planted scripts and lookalikes)
 //   §G  cargo test byte-compares the shared file with book.rs's output, and
-//       program-tests runs it
+//       program-tests runs it with nothing able to skip or soften it (the
+//       checks prove themselves on planted bypasses)
 //   §H  place_order's accounts: the program address, the PDAs and their
 //       seeds, and the remaining accounts, read from a placement's result,
 //       against a model of book_parties
@@ -1963,40 +1964,207 @@ function block(text: string, from: number): string {
   return "";
 }
 
+/** What §G reads: book_vectors.rs, lib.rs and the workflow as they are, and
+ *  any .cargo config that could set the test's environment. */
+interface ByteCompareFiles {
+  bookVectors: string;
+  lib: string;
+  workflow: string;
+  cargo: { rel: string; text: string }[];
+}
+
+/** The byte-compare test's body, as it must stand: generate first, write only
+ *  under THESIS_BOOK_VECTORS=write, read PATH, assert the two are equal. The
+ *  assert's message (MESSAGE) is free; everything else is pinned. */
+const BYTE_COMPARE_BODY = `{
+  let generated = generate();
+  if std::env::var("THESIS_BOOK_VECTORS").as_deref() == Ok("write") {
+    let path = std::path::Path::new(PATH);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, &generated).unwrap();
+  }
+  let on_disk = std::fs::read_to_string(PATH).unwrap_or_default();
+  assert!(on_disk == generated, MESSAGE);
+}`;
+
+/** Rust or YAML with its whitespace kept only between two words. */
+function squeeze(s: string): string {
+  return s
+    .replace(/\s+/g, " ")
+    .replace(/ ?([^\w ]) ?/g, "$1")
+    .trim();
+}
+
+/** The body with its assert!'s message, everything after its first argument,
+ *  replaced by MESSAGE. */
+function elideAssertMessage(body: string): string {
+  const c = blankStrings(body, "rs");
+  const at = c.search(/assert!\s*\(/);
+  if (at < 0) return body;
+  const open = c.indexOf("(", at);
+  const close = closingParen(c, open);
+  let depth = 0;
+  for (let i = open + 1; i < close; i++) {
+    const ch = c[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === "}") depth -= 1;
+    else if (ch === "," && depth === 0) return `${body.slice(0, i + 1)} MESSAGE${body.slice(close)}`;
+  }
+  return body;
+}
+
+/** The attributes (and anything else) between the item before `at` and `at`,
+ *  in comment-stripped Rust: the text after the last `}` or `;` before it. */
+function itemPrefix(rs: string, at: number): string {
+  const c = blankStrings(rs, "rs");
+  return squeeze(rs.slice(Math.max(c.lastIndexOf("}", at), c.lastIndexOf(";", at)) + 1, at));
+}
+
+/** §G's checks over its inputs (comment-stripped Rust, the raw workflow). */
+function byteCompareChecks(f: ByteCompareFiles): { label: string; ok: boolean; detail?: string }[] {
+  const out: { label: string; ok: boolean; detail?: string }[] = [];
+  const rs = f.bookVectors;
+  const rsCode = blankStrings(rs, "rs");
+  const path = /const PATH: &str = concat!\(env!\("CARGO_MANIFEST_DIR"\), "([^"]+)"\);/.exec(rs);
+  const crate = join(ROOT, "programs/prediction-escrow");
+  const target = path ? resolve(crate + path[1]) : "";
+  out.push({
+    label: `book_vectors.rs's PATH is the crate's ../../${FILE_REL}: the committed file §A replays`,
+    ok: path !== null && existsSync(join(crate, "Cargo.toml")) && target === resolve(join(ROOT, FILE_REL)) && target === resolve(DEFAULT_FILE),
+    detail: path ? `${path[1]} resolves to ${relPath(target)}` : "no PATH constant",
+  });
+  const fns = [...rsCode.matchAll(/\bfn\s+the_vectors_file_is_book_rs_output\s*\(\s*\)/g)];
+  const at = fns.length === 1 ? (fns[0].index ?? -1) : -1;
+  const attrs = at >= 0 ? itemPrefix(rs, at) : "";
+  out.push({
+    label: "fn the_vectors_file_is_book_rs_output is defined once, with exactly #[test] before it (no ignore, cfg or cfg_attr, however written)",
+    ok: at >= 0 && attrs === "#[test]",
+    detail: `${fns.length} definitions; before it: ${attrs || "(nothing)"}`,
+  });
+  const body = at >= 0 ? block(rs, at) : "";
+  const shape = squeeze(elideAssertMessage(body));
+  out.push({
+    label: "its body is exactly the generate-and-compare: generate() first, the write only under THESIS_BOOK_VECTORS=write, then read PATH and assert the two equal (no return, no step before it, no second binding; the message is free)",
+    ok: body !== "" && shape === squeeze(BYTE_COMPARE_BODY),
+    detail: shape,
+  });
+  const lib = f.lib;
+  const mods = [...blankStrings(lib, "rs").matchAll(/\bmod\s+book_vectors\s*;/g)];
+  const modPrefix = mods.length === 1 ? itemPrefix(lib, mods[0].index ?? 0) : "";
+  out.push({
+    label: "book_vectors.rs has no inner attribute, and lib.rs declares mod book_vectors once, under #[cfg(test)] alone",
+    ok: !/#!\s*\[/.test(rsCode) && mods.length === 1 && modPrefix === "#[cfg(test)]",
+    detail: `inner attribute: ${/#!\s*\[/.test(rsCode)}; ${mods.length} declarations; before it: ${modPrefix || "(nothing)"}`,
+  });
+  const wf = f.workflow;
+  const job = /\n {2}program-tests:\n([\s\S]*?)(?=\n {2}[A-Za-z][\w-]*:\n|$)/.exec(wf)?.[1] ?? "";
+  // YAML comments aside: a # at a line's start or after whitespace.
+  const lines = job.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "$1"));
+  const runs = lines.filter((l) => /^\s*(?:-\s+)?run\s*:.*\bcargo\s+test\b/.test(l)).map((l) => l.replace(/^\s*(?:-\s+)?run\s*:\s*/, "").trim());
+  out.push({
+    label: "the program-tests job's cargo test takes -p arguments only (no filter, --, ||, ; or &&), prediction-escrow among them",
+    ok: runs.length > 0 && runs.every((r) => /^cargo\s+test(?:\s+-p\s+[A-Za-z0-9_-]+)+$/.test(r)) && runs.some((r) => /\s-p\s+prediction-escrow(?:\s|$)/.test(r)),
+    detail: runs.join("\n") || "no cargo test step in program-tests",
+  });
+  const soft = lines.filter((l) => /^\s*(?:-\s+)?["']?(?:if|continue-on-error|needs|shell|defaults)["']?\s*:/.test(l));
+  const wfDefaults = /^["']?defaults["']?\s*:/m.test(wf);
+  out.push({
+    label: "nothing can skip or soften program-tests: no if:, continue-on-error, needs, shell or defaults in the job, and no workflow-wide defaults",
+    ok: job !== "" && soft.length === 0 && !wfDefaults,
+    detail: [...soft.map((l) => l.trim()), wfDefaults ? "workflow defaults:" : ""].filter(Boolean).join("\n"),
+  });
+  const named = [f.workflow, ...f.cargo.map((c) => c.text)].filter((t) => /THESIS_BOOK_VECTORS/.test(t)).length;
+  out.push({
+    label: "THESIS_BOOK_VECTORS appears nowhere in the workflow or a .cargo config, so CI never rewrites the file it compares",
+    ok: named === 0,
+    detail: [/THESIS_BOOK_VECTORS/.test(f.workflow) ? "the workflow" : "", ...f.cargo.filter((c) => /THESIS_BOOK_VECTORS/.test(c.text)).map((c) => c.rel)].filter(Boolean).join(", "),
+  });
+  return out;
+}
+
+/** Edits that switch the byte-compare off or make it pass on a stale file
+ *  (each must fail §G), and harmless ones (each must pass). An edit whose
+ *  anchor is gone returns null: the planted set is then out of date. */
+function gPlants(): { what: string; bypass: boolean; edit: (f: ByteCompareFiles) => ByteCompareFiles | null }[] {
+  const FN = /(\n)(#\[test\]\nfn the_vectors_file_is_book_rs_output\(\) \{\n)/;
+  const FIRST = /(fn the_vectors_file_is_book_rs_output\(\) \{\n)(\s*let generated = generate\(\);\n)/;
+  const ON_DISK = /(\n\s*let on_disk = std::fs::read_to_string\(PATH\)\.unwrap_or_default\(\);\n)/;
+  const RUN = /\n( +)(run: cargo test [^\n]*-p prediction-escrow[^\n]*)/;
+  const JOB = /(\n {2}program-tests:\n)/;
+  const JOB_ENV = /(\n {2}program-tests:\n(?: {4}[^\n]*\n)*? {4}env:\n)/;
+  const MOD = /(\n)(#\[cfg\(test\)\]\nmod book_vectors;)/;
+  // Each anchor must occur exactly once, so an edit lands where it is meant to.
+  const sub = (key: "bookVectors" | "lib" | "workflow", re: RegExp, to: string) => (f: ByteCompareFiles) =>
+    [...f[key].matchAll(new RegExp(re.source, `${re.flags}g`))].length === 1 ? { ...f, [key]: f[key].replace(re, to) } : null;
+  const bv = (re: RegExp, to: string) => sub("bookVectors", re, to);
+  const wf = (re: RegExp, to: string) => sub("workflow", re, to);
+  return [
+    // The review's five.
+    { what: "#[cfg_attr(all(), ignore)] on the test", bypass: true, edit: bv(FN, "$1#[cfg_attr(all(), ignore)]\n$2") },
+    { what: "#[cfg(any())] on the test", bypass: true, edit: bv(FN, "$1#[cfg(any())]\n$2") },
+    { what: "an early return before the generate", bypass: true, edit: bv(FIRST, "$1    if true { return; }\n$2") },
+    { what: "THESIS_BOOK_VECTORS: write in program-tests' env", bypass: true, edit: wf(JOB_ENV, "$1      THESIS_BOOK_VECTORS: write\n") },
+    { what: "if: ${{ false }} on the cargo test step", bypass: true, edit: wf(RUN, "\n$1if: ${{ false }}\n$1$2") },
+    // The checks they slipped past, and more ways to the same end.
+    { what: "#[ignore] on the test", bypass: true, edit: bv(FN, "$1#[ignore]\n$2") },
+    { what: "# [ignore] on the test", bypass: true, edit: bv(FN, "$1# [ignore]\n$2") },
+    { what: "#[ ignore ] on the test", bypass: true, edit: bv(FN, "$1#[ ignore ]\n$2") },
+    { what: '#[cfg_attr(not(feature = "vectors"), ignore)] on the test', bypass: true, edit: bv(FN, '$1#[cfg_attr(not(feature = "vectors"), ignore)]\n$2') },
+    { what: "#![cfg(any())] atop book_vectors.rs", bypass: true, edit: (f) => ({ ...f, bookVectors: `#![cfg(any())]\n${f.bookVectors}` }) },
+    { what: "#[cfg(any())] on lib.rs's mod book_vectors", bypass: true, edit: sub("lib", MOD, "$1#[cfg(any())]\n$2") },
+    { what: "on_disk bound a second time, to the generated text", bypass: true, edit: bv(ON_DISK, "$1    let on_disk = generated.clone();\n") },
+    { what: "the test's assert turned into a discarded comparison", bypass: true, edit: bv(/assert!\((\s*on_disk == generated,)/, "let _ = ($1") },
+    { what: "PATH pointed at another file", bypass: true, edit: bv(/"\/\.\.\/\.\.\/test\/vectors\/thesis-book\.json"/, '"/../../test/vectors/thesis-book.old.json"') },
+    { what: "if: false on the cargo test step", bypass: true, edit: wf(RUN, "\n$1if: false\n$1$2") },
+    { what: "if: 'false' on the cargo test step", bypass: true, edit: wf(RUN, "\n$1if: 'false'\n$1$2") },
+    { what: "if: ${{ false }} on the program-tests job", bypass: true, edit: wf(JOB, "$1    if: ${{ false }}\n") },
+    { what: "continue-on-error: true on the cargo test step", bypass: true, edit: wf(RUN, "\n$1continue-on-error: true\n$1$2") },
+    { what: "continue-on-error: ${{ true }} on the cargo test step", bypass: true, edit: wf(RUN, "\n$1continue-on-error: ${{ true }}\n$1$2") },
+    { what: "needs: on the program-tests job", bypass: true, edit: wf(JOB, "$1    needs: [never]\n") },
+    { what: "defaults: run: shell: on the program-tests job", bypass: true, edit: wf(JOB, "$1    defaults:\n      run:\n        shell: 'true {0}'\n") },
+    { what: "-- --skip book_vectors on the cargo test line", bypass: true, edit: wf(RUN, "\n$1$2 -- --skip book_vectors") },
+    { what: "-- --ignored on the cargo test line", bypass: true, edit: wf(RUN, "\n$1$2 -- --ignored") },
+    { what: "|| true after cargo test", bypass: true, edit: wf(RUN, "\n$1$2 || true") },
+    { what: "prediction-escrow dropped from the cargo test line", bypass: true, edit: wf(/ -p prediction-escrow(?= )/, "") },
+    { what: "THESIS_BOOK_VECTORS: write in the workflow's env", bypass: true, edit: wf(/(\njobs:\n)/, "\nenv:\n  THESIS_BOOK_VECTORS: write\n$1") },
+    { what: "THESIS_BOOK_VECTORS: write in the cargo test step's env", bypass: true, edit: wf(RUN, "\n$1$2\n$1env:\n$1  THESIS_BOOK_VECTORS: write") },
+    { what: "THESIS_BOOK_VECTORS=write written to $GITHUB_ENV by an earlier step", bypass: true, edit: wf(RUN, '\n$1run: echo "THESIS_BOOK_VECTORS=write" >> "$GITHUB_ENV"\n      - name: cargo test\n$1$2') },
+    { what: "a .cargo/config.toml [env] setting THESIS_BOOK_VECTORS", bypass: true, edit: (f) => ({ ...f, cargo: [...f.cargo, { rel: ".cargo/config.toml", text: '[env]\nTHESIS_BOOK_VECTORS = "write"\n' }] }) },
+    // Harmless: comments, and the assert's wording.
+    { what: "#[ignore] inside a comment above the test", bypass: false, edit: bv(FN, "$1/* #[ignore] */\n$2") },
+    { what: "if: false inside a YAML comment on the step", bypass: false, edit: wf(RUN, "\n$1# if: false\n$1$2") },
+    { what: "a comment line inside the test's body", bypass: false, edit: bv(FIRST, "$1    // the file is book.rs's output\n$2") },
+    { what: "the assert's message reworded", bypass: false, edit: (f) => (/does not match book\.rs/.test(f.bookVectors) ? { ...f, bookVectors: f.bookVectors.replace(/does not match book\.rs/, "differs from book.rs's output") } : null) },
+  ];
+}
+
 function sectionG(): void {
-  head("G", "the file's byte-compare lives in cargo test, run by program-tests");
+  head("G", "the file's byte-compare lives in cargo test, run by program-tests, and nothing can switch it off");
   guard("§G", () => {
-    const rel = "programs/prediction-escrow/src/book_vectors.rs";
-    const rs = code(rel);
-    const path = /const PATH: &str = concat!\(env!\("CARGO_MANIFEST_DIR"\), "([^"]+)"\);/.exec(rs);
-    const crate = join(ROOT, "programs/prediction-escrow");
-    const target = path ? resolve(crate + path[1]) : "";
+    const files: ByteCompareFiles = {
+      bookVectors: raw("programs/prediction-escrow/src/book_vectors.rs"),
+      lib: raw("programs/prediction-escrow/src/lib.rs"),
+      workflow: raw(".github/workflows/launchpad-gates.yml"),
+      cargo: [".cargo/config.toml", ".cargo/config", "programs/prediction-escrow/.cargo/config.toml", "programs/prediction-escrow/.cargo/config"].filter((r) => existsSync(join(ROOT, r))).map((r) => ({ rel: r, text: raw(r) })),
+    };
+    // The Rust is read comment-stripped; comments cannot satisfy or fail a check.
+    const strip = (f: ByteCompareFiles): ByteCompareFiles => ({ ...f, bookVectors: stripComments(f.bookVectors, "x.rs"), lib: stripComments(f.lib, "x.rs") });
+    for (const c of byteCompareChecks(strip(files))) check(c.ok, c.label, c.detail);
+    const plants = gPlants();
+    const wrong: string[] = [];
+    for (const p of plants) {
+      const edited = p.edit(files);
+      if (edited === null) {
+        wrong.push(`${p.what}: its anchor is gone from the files (update the plant)`);
+        continue;
+      }
+      const failed = byteCompareChecks(strip(edited)).filter((c) => !c.ok).length;
+      if (p.bypass !== failed > 0) wrong.push(`${p.what}: ${failed} checks fail`);
+    }
     check(
-      path !== null && existsSync(join(crate, "Cargo.toml")) && target === resolve(join(ROOT, FILE_REL)) && target === resolve(DEFAULT_FILE),
-      `book_vectors.rs's PATH is the crate's ../../${FILE_REL}: the committed file §A replays`,
-      path ? `${path[1]} resolves to ${relPath(target)}` : "no PATH constant",
-    );
-    const at = rs.search(/#\[test\]\s*fn the_vectors_file_is_book_rs_output\s*\(\s*\)/);
-    const attrs = at >= 0 ? rs.slice(Math.max(0, rs.lastIndexOf("}", at)), at) : "";
-    const body = at >= 0 ? block(rs, at) : "";
-    check(at >= 0 && !/#\[ignore/.test(attrs), `#[test] fn the_vectors_file_is_book_rs_output exists and is not ignored`);
-    check(
-      /let generated = generate\(\);/.test(body) &&
-        /let on_disk = std::fs::read_to_string\(PATH\)/.test(body) &&
-        /assert!\(\s*on_disk == generated\s*,/.test(body) &&
-        /if std::env::var\("THESIS_BOOK_VECTORS"\)\.as_deref\(\) == Ok\("write"\)/.test(body),
-      `it regenerates the file from book.rs, reads the committed PATH and asserts the two are byte-identical (writing only under THESIS_BOOK_VECTORS=write)`,
-    );
-    const lib = code("programs/prediction-escrow/src/lib.rs");
-    check(/#\[cfg\(test\)\]\s*mod book_vectors;/.test(lib), `lib.rs compiles book_vectors into the crate's tests`);
-    const wf = raw(".github/workflows/launchpad-gates.yml");
-    const job = /\n {2}program-tests:\n([\s\S]*?)(?=\n {2}[A-Za-z][\w-]*:\n|$)/.exec(wf)?.[1] ?? "";
-    const runs = job.split("\n").filter((l) => /^\s*run:.*\bcargo test\b/.test(l));
-    const ours = runs.filter((l) => /\s-p prediction-escrow(\s|$)/.test(l));
-    check(
-      ours.length > 0 && ours.every((l) => !/--skip|--exact|book_vectors|--no-run|--doc\b/.test(l)) && !/^\s*if:\s*false/m.test(job) && !/continue-on-error:\s*true/.test(job),
-      `the program-tests job runs cargo test -p prediction-escrow with no filter, and nothing lets it fail quietly`,
-      runs.join("\n") || "no cargo test step in program-tests",
+      wrong.length === 0,
+      `the checks above fail on each of ${plants.filter((p) => p.bypass).length} planted bypasses (the review's five among them) and pass ${plants.filter((p) => !p.bypass).length} harmless edits`,
+      wrong.join("\n"),
     );
   });
 }
