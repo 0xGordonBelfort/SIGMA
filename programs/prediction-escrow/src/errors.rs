@@ -120,4 +120,6 @@ pub enum EscrowError {
     // ── APPENDED: thesis creation guards. ──
     #[msg("A thesis market's author cannot be the null key")]
     NullAuthor,
+    #[msg("This price feed is not on the thesis allowlist")]
+    FeedNotAllowed,
 }

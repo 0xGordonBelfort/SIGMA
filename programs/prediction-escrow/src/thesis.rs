@@ -15,6 +15,9 @@
 //!   market PDA.
 //! - ThesisPosition ["thesis_position", market, owner]: free YES and NO,
 //!   paid_value, rake_paid and credit.
+//! - ThesisFeed ["thesis_feed", feed_id]: the allowlist of settlement sources
+//!   (THESIS-RESOLUTION-SPEC.md, program change 8), one per Pyth feed, set by
+//!   the authority. A market can be created only on an enabled feed.
 //!
 //! A fill credits its maker at once (R5). The app runs the same engine on the
 //! book it read and passes the makers' positions as remaining accounts in fill
@@ -45,6 +48,7 @@ pub const THESIS_MARKET_SEED: &[u8] = b"thesis_market";
 pub const THESIS_BOOK_SEED: &[u8] = b"thesis_book";
 pub const THESIS_VAULT_SEED: &[u8] = b"thesis_vault";
 pub const THESIS_POSITION_SEED: &[u8] = b"thesis_position";
+pub const THESIS_FEED_SEED: &[u8] = b"thesis_feed";
 
 /// Windows from 5 minutes to 30 days.
 pub const THESIS_MIN_WINDOW_SECS: i64 = 300;
@@ -157,6 +161,20 @@ pub struct ThesisPosition {
     pub paid_value: u64,
     pub rake_paid: u64,
     pub credit: u64,
+    pub bump: u8,
+}
+
+/// One settlement source on the allowlist: a Pyth feed thesis markets may be
+/// created on. Only the authority writes it (set_thesis_feed).
+#[account]
+#[derive(InitSpace)]
+pub struct ThesisFeed {
+    pub feed_id: [u8; 32],
+    /// New markets may use the feed. Markets already open are not affected.
+    pub enabled: bool,
+    /// false: the feed trades 24/7; true: session hours. For the app and the
+    /// keeper; the program does not read it.
+    pub session: bool,
     pub bump: u8,
 }
 
@@ -644,15 +662,40 @@ pub fn run_accept_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
     Ok(())
 }
 
+/// The authority puts a Pyth feed on the allowlist, changes its entry, or
+/// stops new markets on it. The payer pays the entry's rent the first time.
+pub fn run_set_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
+    require!(feed_id != [0u8; 32], EscrowError::InvalidPriceConfig);
+    let f = &mut ctx.accounts.feed;
+    f.feed_id = feed_id;
+    f.enabled = enabled;
+    f.session = session;
+    f.bump = ctx.bumps.feed;
+    emit!(ThesisFeedSet { feed_id, enabled, session });
+    Ok(())
+}
+
+/// Is the feed on the allowlist? Its entry, passed at its address, must be
+/// this program's ThesisFeed for that feed, enabled. No entry: never allowed.
+fn feed_allowed(ai: &AccountInfo, feed_id: &[u8; 32]) -> bool {
+    if ai.owner != &crate::ID {
+        return false;
+    }
+    let Ok(data) = ai.try_borrow_data() else { return false };
+    matches!(ThesisFeed::try_deserialize(&mut &data[..]), Ok(f) if f.enabled && f.feed_id == *feed_id)
+}
+
 /// Open a market and post the seed as order #1: an ordinary BUY_YES owned by
 /// the creator, who pays it. Its amount includes the fee: the most whole lots
 /// whose lock fits it are posted, and only that lock is pulled. The payer pays
-/// every account's rent.
+/// every account's rent. The feed must be on the allowlist.
 pub fn run_create(ctx: Context<CreateThesisMarket>, a: CreateThesisArgs) -> Result<()> {
     let cfg: ThesisConfig = (**ctx.accounts.config).clone();
     require!(!cfg.paused, EscrowError::Paused);
     // Nobody can sign for the null key, so its 1% leg could never be spent.
     require!(a.author != Pubkey::default(), EscrowError::NullAuthor);
+    // Real money settles only on allowlisted sources.
+    require!(feed_allowed(&ctx.accounts.feed, &a.feed_id), EscrowError::FeedNotAllowed);
     require!(
         (THESIS_MIN_WINDOW_SECS..=THESIS_MAX_WINDOW_SECS).contains(&a.window_secs),
         EscrowError::InvalidDuration
@@ -1062,6 +1105,27 @@ pub struct AcceptThesisRole<'info> {
 }
 
 #[derive(Accounts)]
+#[instruction(feed_id: [u8; 32])]
+pub struct SetThesisFeed<'info> {
+    #[account(seeds = [THESIS_CONFIG_SEED], bump = config.bump, has_one = authority @ EscrowError::Unauthorized)]
+    pub config: Box<Account<'info, ThesisConfig>>,
+    pub authority: Signer<'info>,
+    #[account(
+        init_if_needed,
+        payer = payer,
+        space = 8 + ThesisFeed::INIT_SPACE,
+        seeds = [THESIS_FEED_SEED, feed_id.as_ref()],
+        bump
+    )]
+    pub feed: Box<Account<'info, ThesisFeed>>,
+    /// Pays the entry's rent the first time.
+    #[account(mut)]
+    pub payer: Signer<'info>,
+    pub system_program: Program<'info, System>,
+}
+
+#[derive(Accounts)]
+#[instruction(args: CreateThesisArgs)]
 pub struct CreateThesisMarket<'info> {
     #[account(mut, seeds = [THESIS_CONFIG_SEED], bump = config.bump)]
     pub config: Box<Account<'info, ThesisConfig>>,
@@ -1107,6 +1171,10 @@ pub struct CreateThesisMarket<'info> {
     pub usdc_mint: Box<Account<'info, Mint>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// CHECK: the feed's allowlist entry, ["thesis_feed", feed_id]. The handler
+    /// reads it, so a missing or disabled entry is FeedNotAllowed.
+    #[account(seeds = [THESIS_FEED_SEED, args.feed_id.as_ref()], bump)]
+    pub feed: UncheckedAccount<'info>,
 }
 
 #[derive(Accounts)]
@@ -1388,5 +1456,28 @@ mod tests {
         assert_eq!(EscrowError::MakerAccountMismatch as u32, 42);
         assert_eq!(EscrowError::BookNotEmpty as u32, 51);
         assert_eq!(EscrowError::NullAuthor as u32, 52);
+        assert_eq!(EscrowError::FeedNotAllowed as u32, 53);
+    }
+
+    #[test]
+    fn the_feed_allowlist() {
+        let (key, feed) = (Pubkey::new_unique(), [7u8; 32]);
+        let entry = |f: &ThesisFeed| {
+            let mut data = Vec::new();
+            f.try_serialize(&mut data).unwrap();
+            data
+        };
+        let allowed = |owner: &Pubkey, mut data: Vec<u8>| {
+            let mut lamports = 1u64;
+            feed_allowed(&AccountInfo::new(&key, false, false, &mut lamports, &mut data, owner, false, 0), &feed)
+        };
+        let on = ThesisFeed { feed_id: feed, enabled: true, session: false, bump: 254 };
+        assert!(allowed(&crate::ID, entry(&on)));
+        assert!(allowed(&crate::ID, entry(&ThesisFeed { session: true, ..on })), "session hours are allowed too");
+        assert!(!allowed(&crate::ID, entry(&ThesisFeed { enabled: false, ..on })), "disabled");
+        assert!(!allowed(&crate::ID, entry(&ThesisFeed { feed_id: [8; 32], ..on })), "another feed's entry");
+        assert!(!allowed(&anchor_lang::system_program::ID, Vec::new()), "never set: no account");
+        assert!(!allowed(&Pubkey::new_unique(), entry(&on)), "not this program's");
+        assert!(!allowed(&crate::ID, vec![0; 8 + ThesisFeed::INIT_SPACE]), "not a ThesisFeed");
     }
 }

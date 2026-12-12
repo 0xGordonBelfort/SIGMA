@@ -842,6 +842,12 @@ pub mod prediction_escrow {
     pub fn close_thesis_book(ctx: Context<CloseThesisBook>) -> Result<()> {
         thesis::run_close_book(ctx)
     }
+
+    /// The authority's allowlist of settlement sources: create_thesis_market
+    /// takes only an enabled feed. `session`: false = 24/7, true = session hours.
+    pub fn set_thesis_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
+        thesis::run_set_feed(ctx, feed_id, enabled, session)
+    }
 }
 
 /// When may an Open market be voided without being resolved?
