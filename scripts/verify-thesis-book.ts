@@ -15,8 +15,9 @@
 //   §E  no retired refusal name in any source; neither old price cap (50¢
 //       on YES, 95¢ on NO) in the engine sources (the search proves itself
 //       on planted lines); the file's own accepted orders above both caps
-//   §F  any script that deploys or configures thesis markets turns sells on
-//       (PENDING while no such script exists)
+//   §F  any script that deploys or configures thesis markets writes sells
+//       on in the call itself (PENDING while no such script exists; the
+//       scan proves itself on planted scripts and lookalikes)
 //   §G  cargo test byte-compares the shared file with book.rs's output, and
 //       program-tests runs it
 //   §H  place_order's accounts: the program address, the PDAs and their
@@ -31,7 +32,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { PublicKey, type AccountMeta } from "@solana/web3.js";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { DEFAULT_FILE, formatMismatch, replayDocument } from "./thesis-book-replay";
@@ -1669,67 +1670,277 @@ function sectionE(): void {
 
 type DeployKind = "init" | "deploy" | "update";
 
+/** A script as §F reads it: `text` without comments (strings kept), and
+ *  `code`, the same with string and regex contents blanked (same length).
+ *  `strings` holds the string literals' contents. */
+export interface ScriptText {
+  lang: "ts" | "sol" | "rs" | "sh" | "other";
+  text: string;
+  code: string;
+  strings: string[];
+}
+
+export function readScript(raw: string, file: string): ScriptText {
+  const lang = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/.test(file) ? "ts" : /\.sol$/.test(file) ? "sol" : /\.rs$/.test(file) ? "rs" : /\.(?:sh|bash|zsh)$/.test(file) ? "sh" : "other";
+  if (lang === "sh") {
+    // A comment line, or a # after whitespace, to the end of the line.
+    const text = raw
+      .split("\n")
+      .map((l) => (/^\s*#/.test(l) ? "" : l.replace(/\s#.*$/, "")))
+      .join("\n");
+    return { lang, text, code: text, strings: [] };
+  }
+  if (lang === "other") return { lang, text: raw, code: raw, strings: [] };
+  const text = stripComments(raw, file);
+  const strings: string[] = [];
+  return { lang, text, code: blankStrings(text, lang, { regex: true, strings }), strings };
+}
+
+interface Discs {
+  init: number[];
+  update: number[];
+}
+
+/** The shape of a deployment, read from code with its strings and regex
+ *  literals blanked: viem's deployContract or encodeDeployData, an ethers
+ *  ContractFactory or its deploy(), a Solidity `new SigmaThesisMarkets(`;
+ *  forge create as a shell command, a command string or forge's argv; or the
+ *  repo's deploy-script convention, a file named deploy-*. A gate or a test
+ *  runner that names the contract in a string or a regex is none of these. */
+const DEPLOY_CALL = /(?<![\w$])(?:deployContract|encodeDeployData)\s*\(|(?<![\w$])(?:get)?ContractFactory(?![\w$])|\.\s*deploy\s*\(|(?<![\w$])new\s+SigmaThesisMarkets\s*\(/;
+
+function deployShape(s: ScriptText, file: string): boolean {
+  if (DEPLOY_CALL.test(s.code)) return true;
+  if (s.lang === "sh" && /\bforge\s+create\b/.test(s.code)) return true;
+  if (s.strings.some((x) => /\bforge\s+create\b/.test(x) && /\bSigmaThesisMarkets\b/.test(x))) return true;
+  if (/["'`]forge["'`]\s*,\s*\[\s*["'`]create["'`]/.test(s.text)) return true;
+  return /^deploy(?:[-_.]|$)/i.test(basename(file));
+}
+
 /** What a script does to thesis markets' limits, if anything: initialises the
- *  Solana thesis config (by instruction name or its pasted discriminator),
- *  deploys the OP escrow SigmaThesisMarkets, or updates the Solana config. */
-export function deployKind(text: string, discs: { init: number[]; update: number[] }): DeployKind | null {
-  const disc = (d: number[]) => new RegExp(`\\[\\s*${d.join(String.raw`\s*,\s*`)}\\s*\\]`).test(text);
-  if (/\b(?:init_thesis_config|initThesisConfig)\b|init-thesis-config/.test(text) || disc(discs.init)) return "init";
-  if (/\bSigmaThesisMarkets\b/.test(text) && /deploy|ContractFactory|forge\s+create|new\s+SigmaThesisMarkets\s*\(/i.test(text)) return "deploy";
-  if (/\b(?:update_thesis_config|updateThesisConfig)\b|update-thesis-config/.test(text) || disc(discs.update)) return "update";
+ *  Solana thesis config (by instruction name, read with strings kept because
+ *  scripts name instructions in strings, or by its pasted discriminator),
+ *  deploys the OP escrow SigmaThesisMarkets (the name anywhere, a deployment's
+ *  shape in code), or updates the Solana config. */
+export function deployKind(s: ScriptText, file: string, discs: Discs): DeployKind | null {
+  const disc = (d: number[]) => d.length > 0 && new RegExp(`\\[\\s*${d.join(String.raw`\s*,\s*`)}\\s*\\]`).test(s.text);
+  if (/\b(?:init_thesis_config|initThesisConfig)\b|init-thesis-config/.test(s.text) || disc(discs.init)) return "init";
+  if (/\bSigmaThesisMarkets\b/.test(s.text) && deployShape(s, file)) return "deploy";
+  if (/\b(?:update_thesis_config|updateThesisConfig)\b|update-thesis-config/.test(s.text) || disc(discs.update)) return "update";
   return null;
 }
 
-/** An init or a deploy must name sells and turn it on; an update may leave it
- *  alone. Neither may ever turn it off. */
-export function sellsOk(text: string, kind: DeployKind): boolean {
-  const on = /\bsells\b\s*[:=]\s*(?:Some\(\s*)?true\b/.test(text);
-  const off = /\bsells\b\s*[:=]\s*(?:Some\(\s*)?false\b/.test(text);
-  return !off && (kind === "update" || on);
+/** The index of the `)` closing the `(` at `open`, by the blanked code's
+ *  brackets, or -1. */
+function closingParen(code: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "(") depth += 1;
+    else if (code[i] === ")") {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** A parameter list with type annotations (`args: Record<...>`) at its top
+ *  level: a signature, never a call's arguments. */
+function typedParams(args: string): boolean {
+  let depth = 0;
+  for (let i = 0; i < args.length; i++) {
+    const c = args[i];
+    if (c === "(" || c === "[" || c === "{") depth += 1;
+    else if (c === ")" || c === "]" || c === "}") depth -= 1;
+    else if (c === ":" && depth === 0 && args[i + 1] !== ":" && args[i - 1] !== ":" && /[A-Za-z_$][\w$]*\??\s*$/.test(args.slice(0, i))) return true;
+  }
+  return false;
+}
+
+/** The values written for a `sells` key anywhere in a call's arguments, read
+ *  with strings blanked, so a string never supplies one. A quoted key
+ *  ("sells": ...) counts as the key. */
+export function sellsValues(args: string, lang: "ts" | "sol" | "rs"): string[] {
+  const keyed = args.replace(/(["'])sells\1(\s*:)/g, (_m, _q: string, colon: string) => ` sells ${colon}`);
+  const code = blankStrings(keyed, lang, { regex: true });
+  const out: string[] = [];
+  for (const m of code.matchAll(/(?<![\w$.])sells\s*:(?!:)/g)) {
+    const from = (m.index ?? 0) + m[0].length;
+    let depth = 0;
+    let j = from;
+    for (; j < code.length; j++) {
+      const c = code[j];
+      if (c === "(" || c === "[" || c === "{") depth += 1;
+      else if (c === ")" || c === "]" || c === "}") {
+        if (depth === 0) break;
+        depth -= 1;
+      } else if (c === "," && depth === 0) break;
+    }
+    out.push(code.slice(from, j).trim().replace(/\s+/g, " "));
+  }
+  return out;
+}
+
+/** A shell command's sells flags: --sells VALUE, --sells=VALUE, a bare
+ *  --sells (on) and --no-sells (off). */
+function cliSells(line: string): string[] {
+  const out: string[] = [...line.matchAll(/(?:^|\s)--no-sells(?=\s|$)/g)].map(() => "false");
+  for (const m of line.matchAll(/(?:^|\s)--sells(?:=(\S*)|\s+(?!-)(\S+)|(?=\s|$))/g)) out.push((m[1] ?? m[2] ?? "true").replace(/^(["'])(.*)\1$/, "$2"));
+  return out;
+}
+
+const literalTrue = (v: string) => /^(?:true|Some\(\s*true\s*\))$/.test(v);
+
+const CALLS: Record<DeployKind, RegExp> = {
+  init: /(?<![\w$])(?:initThesisConfig|init_thesis_config)\s*\(/g,
+  update: /(?<![\w$])(?:updateThesisConfig|update_thesis_config)\s*\(/g,
+  deploy: /(?<![\w$])(?:deployContract|encodeDeployData)\s*\(|\.\s*deploy\s*\(|(?<![\w$])new\s+SigmaThesisMarkets\s*\(/g,
+};
+const COMMANDS: Record<DeployKind, RegExp> = {
+  init: /\binit-thesis-config\b/,
+  update: /\bupdate-thesis-config\b/,
+  deploy: /\bforge\s+create\b/,
+};
+
+/** Each init, update or deploy call in the script (a signature or a function
+ *  declaration is not one), with the sells values its own arguments write; in
+ *  a shell script, each command line (continuations joined) that runs one. */
+function callSites(s: ScriptText, kind: DeployKind): { where: string; values: string[] }[] {
+  const out: { where: string; values: string[] }[] = [];
+  if (s.lang === "sh") {
+    s.text
+      .replace(/\\\n/g, " ")
+      .split("\n")
+      .forEach((line, j) => {
+        if (COMMANDS[kind].test(line)) out.push({ where: `the command on line ${j + 1}`, values: kind === "deploy" ? [] : cliSells(line) });
+      });
+    return out;
+  }
+  if (s.lang === "other") return out;
+  for (const m of s.code.matchAll(CALLS[kind])) {
+    const start = m.index ?? 0;
+    const open = start + m[0].length - 1;
+    const close = closingParen(s.code, open);
+    if (close < 0) continue;
+    const declared = /(?:\bfunction\s*\*?|\bfn|\bdef)\s*$/.test(s.code.slice(Math.max(0, start - 16), start)) || /^\s*(?:=>|\{|:)/.test(s.code.slice(close + 1, close + 40)) || typedParams(s.code.slice(open + 1, close));
+    if (!declared) out.push({ where: `the call on line ${lineOf(s.code, start)}`, values: sellsValues(s.text.slice(open + 1, close), s.lang) });
+  }
+  return out;
+}
+
+/**
+ * "" when the script writes the sells flag as §F requires, else why not. The
+ * flag is read only inside the init, deploy or update call's own arguments,
+ * with strings blanked, so a log line, a help text or an unused defaults
+ * object never supplies it. Every init call must set sells to a literal true;
+ * a deploy must set it literally true in its deploy call (other contracts'
+ * deploy calls may say nothing); an update may leave sells out or set a
+ * literal true. Any other value (an env read, a variable, a string, false)
+ * fails, and so does a script whose call §F cannot read.
+ */
+export function sellsProblem(s: ScriptText, kind: DeployKind): string {
+  const sites = callSites(s, kind);
+  const call = kind === "init" ? "initThesisConfig" : kind === "update" ? "updateThesisConfig" : "deploy";
+  if (sites.length === 0) return `no ${call} call whose own arguments §F can read: write the call with sells${kind === "update" ? " left out or" : ""} set to true in its argument object`;
+  const bad: string[] = [];
+  let written = 0;
+  for (const site of sites) {
+    if (kind === "init" && site.values.length === 0) bad.push(`${site.where} does not write sells`);
+    for (const v of site.values) {
+      written += 1;
+      if (!literalTrue(v)) bad.push(`${site.where} sets sells to ${v || "(nothing)"}, not a literal true`);
+    }
+  }
+  if (kind === "deploy" && written === 0) bad.push("no deploy call writes sells: true in its arguments");
+  return bad.join("; ");
+}
+
+export function sellsOk(s: ScriptText, kind: DeployKind): boolean {
+  return sellsProblem(s, kind) === "";
+}
+
+/** Planted scripts for §F's self-test: the kind each must be read as, and
+ *  whether its sells flag passes. */
+function fPlants(discs: Discs): { what: string; file: string; raw: string; kind: DeployKind | null; ok: boolean }[] {
+  const ts = "scripts/plant.ts";
+  return [
+    { what: "an init writing sells: true", file: ts, raw: "await program.methods.initThesisConfig({ sellsOff: 1, sells: true }).rpc();", kind: "init", ok: true },
+    { what: "an init built from its discriminator", file: ts, raw: `const ix = { data: Uint8Array.from([${discs.init.join(", ")}]), sells: false };`, kind: "init", ok: false },
+    { what: "an init that never names sells", file: ts, raw: "await program.methods.initThesisConfig({ minTrade, sideCap }).rpc();", kind: "init", ok: false },
+    { what: "an OP deploy that never names sells", file: ts, raw: "const c = await deployContract('SigmaThesisMarkets', [limits]);", kind: "deploy", ok: false },
+    { what: "an update leaving sells alone", file: ts, raw: "await program.methods.updateThesisConfig({ sigmaBps: 300 }).rpc();", kind: "update", ok: true },
+    { what: "an update turning sells off", file: ts, raw: "await program.methods.updateThesisConfig({ sells: false }).rpc();", kind: "update", ok: false },
+    { what: "the parimutuel config's init", file: ts, raw: "await program.methods.initializeConfig({ sells: false }).rpc();", kind: null, ok: true },
+    // The review's: a flag that only a string or another expression says is on.
+    { what: "(a) an init reading sells from the environment beside a log line saying sells: true", file: ts, raw: 'console.log("expected config: sells: true, side_cap 64");\nawait program.methods.initThesisConfig({ minTrade, sideCap, sells: process.env.SELLS === "1" }).rpc();', kind: "init", ok: false },
+    { what: "(b) an update through a constant that is false", file: ts, raw: "const SELLS = false;\nawait program.methods.updateThesisConfig({ sells: SELLS }).rpc();", kind: "update", ok: false },
+    { what: "an init passing a flag beside an unused defaults object with sells: true", file: ts, raw: 'const DEFAULTS = { sells: true, sideCap: 64 };\nconst sellsFlag = process.argv.includes("--sells");\nawait program.methods.initThesisConfig({ minTrade, sideCap, sells: sellsFlag }).rpc();', kind: "init", ok: false },
+    { what: "an update with a quoted key set false", file: ts, raw: 'await program.methods.updateThesisConfig({ "sells": false }).rpc();', kind: "update", ok: false },
+    { what: "an init whose usage line names the default", file: ts, raw: 'const USAGE = "usage: init-thesis-config [--no-sells]   (default sells: true)";\nawait program.methods.initThesisConfig({ minTrade, sideCap, sells: !argv.includes("--no-sells") }).rpc();', kind: "init", ok: false },
+    { what: "an init in the house style: positional arguments, the instruction named in a string", file: "scripts/plant.mjs", raw: 'const SELLS = process.env.THESIS_SELLS === "1";\nexport const THESIS = { ix: "init_thesis_config", args: () => [bool(SELLS)] };\nconsole.log("limits: sells: true");', kind: "init", ok: false },
+    { what: "a shell update turning sells off with a flag", file: "scripts/plant.sh", raw: "#!/usr/bin/env bash\nnpx tsx scripts/thesis-admin.ts update-thesis-config --sells false\n", kind: "update", ok: false },
+    { what: "an init with a quoted key set true", file: ts, raw: 'await program.methods.initThesisConfig({ minTrade, "sells": true }).rpc();', kind: "init", ok: true },
+    { what: "an init whose error text mentions sells: false, the call writing true", file: ts, raw: 'if (sideCap <= 0) throw new Error("note sells: false is never allowed");\nawait program.methods.initThesisConfig({ minTrade, sideCap, sells: true }).rpc();', kind: "init", ok: true },
+    { what: "an init typed through its method's signature", file: ts, raw: "type Program = { methods: { initThesisConfig(args: Record<string, unknown>): Rpc } };\nawait program.methods.initThesisConfig({ minTrade, sideCap, sells: true }).rpc();", kind: "init", ok: true },
+    { what: "a shell init turning sells on with a flag", file: "scripts/plant.sh", raw: "npx tsx scripts/thesis-admin.ts init-thesis-config \\\n  --min-trade 1000000 --sells true\n", kind: "init", ok: true },
+    // OP deploys, by their shape.
+    { what: "a viem deploy of SigmaThesisMarkets writing sells: true", file: "scripts/evm/plant.ts", raw: 'const a = await attestedArtifact("SigmaThesisMarkets");\nconst hash = await walletClient.deployContract({ abi: a.abi, bytecode: a.bytecode, args: [authority, overrideKey, treasury, usdc, uptime, { minTrade: 1_000_000n, sideCap: 64, fillCap: 8, sells: true, rateMax: 30, rateWindow: 60 }, feeds] });', kind: "deploy", ok: true },
+    { what: "the same deploy reading sells from the environment", file: "scripts/evm/plant.ts", raw: 'const a = await attestedArtifact("SigmaThesisMarkets");\nconst hash = await walletClient.deployContract({ abi: a.abi, bytecode: a.bytecode, args: [authority, { minTrade: 1_000_000n, sells: process.env.SELLS !== "0" }, feeds] });', kind: "deploy", ok: false },
+    { what: "an ethers ContractFactory deploy writing sells: true", file: "scripts/evm/plant.ts", raw: 'const f = await ethers.getContractFactory("SigmaThesisMarkets");\nconst c = await f.deploy(authority, overrideKey, treasury, usdc, uptime, { minTrade: 1000000, sideCap: 64, fillCap: 8, sells: true }, feeds);', kind: "deploy", ok: true },
+    { what: "a Solidity script's new SigmaThesisMarkets writing sells: true", file: "script/Plant.s.sol", raw: "SigmaThesisMarkets m = new SigmaThesisMarkets(a, o, t, u, s, SigmaThesisEscrow.Limits({ minWindow: 1 hours, sideCap: 64, fillCap: 8, sells: true, rateMax: 30, rateWindow: 60 }), feeds);", kind: "deploy", ok: true },
+    { what: "a forge create deploy, whose constructor arguments cannot show sells", file: "scripts/evm/plant.sh", raw: "forge create contracts/evm/SigmaThesisMarkets.sol:SigmaThesisMarkets --constructor-args $ARGS\n", kind: "deploy", ok: false },
+    { what: "a forge create command string naming SigmaThesisMarkets", file: "scripts/evm/plant.ts", raw: 'execSync(`forge create contracts/evm/SigmaThesisMarkets.sol:SigmaThesisMarkets --constructor-args ${args}`);', kind: "deploy", ok: false },
+    { what: "a deploy-*.ts that sends SigmaThesisMarkets through a CREATE2 proxy", file: "scripts/evm/deploy-thesis-markets.ts", raw: 'const a = await attestedArtifact("SigmaThesisMarkets");\nawait walletClient.sendTransaction({ to: proxy, data: concat([salt, a.bytecode]) });', kind: "deploy", ok: false },
+    // Gate scripts and test runners are not deploys.
+    { what: "a Foundry runner guarding its suite (scripts/evm/forge-test.mjs's shape)", file: "scripts/evm/forge-test.mjs", raw: 'const suite = files.some(({ src }) => /\\bnew\\s+SigmaThesisMarkets\\s*\\(/.test(src));\nif (!suite) console.error("SigmaThesisMarkets exists but no offline Foundry suite deploys it.");\nconst run = spawnSync(forge, ["test"], { cwd: ROOT, stdio: "inherit" });', kind: null, ok: true },
+    { what: "a bytecode-size gate (scripts/evm/verify-market-sizes.mjs's shape)", file: "scripts/evm/verify-market-sizes.mjs", raw: 'const TABLE = ["SigmaPool", "SigmaThesisMarkets", "SigmaThesisBook"];\nconst DEPLOYER_MARGIN = 512;\nfor (const name of TABLE) {\n  const deployedBytecode = artifact(name).deployedBytecode;\n  check(deployedBytecode.length / 2 + DEPLOYER_MARGIN <= 24_576, `${name} deploys under the limit`);\n}', kind: null, ok: true },
+  ];
 }
 
 function sectionF(idl: Idl): void {
-  head("F", "scripts that deploy or configure thesis markets turn sells on");
+  head("F", "scripts that deploy or configure thesis markets write sells on");
   guard("§F", () => {
     const disc = (n: string) => idl.instructions.find((ix) => ix.name === n)?.discriminator ?? [];
     const discs = { init: disc("init_thesis_config"), update: disc("update_thesis_config") };
     check(discs.init.length === 8 && discs.update.length === 8, `the IDL gives init_thesis_config's and update_thesis_config's discriminators`);
     // The scan proves itself on planted scripts first.
-    const plants: { text: string; kind: DeployKind; ok: boolean }[] = [
-      { text: "await program.methods.initThesisConfig({ sellsOff: 1, sells: true }).rpc();", kind: "init", ok: true },
-      { text: `const ix = { data: Uint8Array.from([${discs.init.join(", ")}]), sells: false };`, kind: "init", ok: false },
-      { text: "await program.methods.initThesisConfig({ minTrade, sideCap }).rpc();", kind: "init", ok: false },
-      { text: "const c = await deployContract('SigmaThesisMarkets', [limits]);", kind: "deploy", ok: false },
-      { text: "await program.methods.updateThesisConfig({ sigmaBps: 300 }).rpc();", kind: "update", ok: true },
-      { text: "await program.methods.updateThesisConfig({ sells: false }).rpc();", kind: "update", ok: false },
-    ];
-    const wrong = plants.filter((x) => deployKind(x.text, discs) !== x.kind || sellsOk(x.text, x.kind) !== x.ok);
+    const plants = fPlants(discs);
+    const wrong = plants.filter((p) => {
+      const s = readScript(p.raw, p.file);
+      const kind = deployKind(s, p.file, discs);
+      return kind !== p.kind || (kind !== null && sellsOk(s, kind) !== p.ok);
+    });
+    const counts = (k: DeployKind | null) => plants.filter((p) => p.kind === k).length;
     check(
-      wrong.length === 0 && deployKind("await program.methods.initializeConfig({ sells: false }).rpc();", discs) === null,
-      `the scan sorts ${plants.length} planted scripts (init by name and by discriminator, an OP deploy, updates) and judges their sells flag; the parimutuel config's init is not a thesis one`,
-      wrong.map((x) => x.text).join("\n"),
+      wrong.length === 0,
+      `the scan sorts ${plants.length} planted scripts (${counts("init")} inits, ${counts("update")} updates, ${counts("deploy")} OP deploys, ${counts(null)} that are none: the parimutuel init, a Foundry runner, a size gate) and judges each one's sells flag from its call's own arguments`,
+      wrong.map((p) => `${p.what}: read as ${deployKind(readScript(p.raw, p.file), p.file, discs)}, ${p.kind === null ? "" : sellsProblem(readScript(p.raw, p.file), p.kind) || "passes"}`).join("\n"),
     );
-    const found: { rel: string; kind: DeployKind; text: string }[] = [];
+    // Deploy and init scripts live in scripts/ here; Foundry's script/ and
+    // Anchor's migrations/ are read too, should one ever be added.
+    const found: { rel: string; kind: DeployKind; s: ScriptText }[] = [];
     let files = 0;
-    for (const p of walk("scripts")) {
-      const rel = relPath(p);
-      if (rel === "scripts/verify-thesis-book.ts") continue;
-      const s = readFileSync(p, "utf8");
-      const text = CODE_FILE.test(p) ? stripComments(s, p) : /\.sh$/.test(p) ? s.replace(/^\s*#.*$/gm, "") : s;
-      files += 1;
-      const kind = deployKind(text, discs);
-      if (kind !== null) found.push({ rel, kind, text });
+    for (const root of ["scripts", "script", "migrations"]) {
+      for (const p of walk(root)) {
+        const rel = relPath(p);
+        if (rel === "scripts/verify-thesis-book.ts") continue;
+        const s = readScript(readFileSync(p, "utf8"), rel);
+        files += 1;
+        const kind = deployKind(s, rel, discs);
+        if (kind !== null) found.push({ rel, kind, s });
+      }
     }
     for (const f of found) {
+      const problem = sellsProblem(f.s, f.kind);
       check(
-        sellsOk(f.text, f.kind),
-        f.kind === "update" ? `${f.rel} (an update of the thesis config) never turns sells off` : `${f.rel} (${f.kind === "init" ? "the thesis config's init" : "a SigmaThesisMarkets deploy"}) names sells and turns it on`,
-        "write the flag out in the limits (sells: true), and never sells: false",
+        problem === "",
+        f.kind === "update" ? `${f.rel} (an update of the thesis config) leaves sells alone or writes it true` : `${f.rel} (${f.kind === "init" ? "the thesis config's init" : "a SigmaThesisMarkets deploy"}) writes sells: true in its call`,
+        problem,
       );
     }
     if (found.length === 0) {
       pending += 1;
-      console.log(`  ◌ PENDING: no script under scripts/ (${fmt(files)} files) initialises or updates the thesis config or deploys SigmaThesisMarkets yet; when one lands, this section requires it to set sells on. Not a failure.`);
+      console.log(`  ◌ PENDING: no script under scripts/, script/ or migrations/ (${fmt(files)} files) initialises or updates the thesis config or deploys SigmaThesisMarkets yet; when one lands, this section requires its call to write sells on. Not a failure.`);
     }
   });
 }
