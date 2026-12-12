@@ -70,6 +70,8 @@ import { paymasterContext } from "@/lib/gas/policy";
 // "hyperliquid". Verified: viem/chains.hyperEvm.id === 999.
 import { arbitrum, arbitrumSepolia, base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { ethereumChain } from "@/lib/wallets/evmChains";
+import { ETHEREUM_IS_TESTNET } from "@/lib/wallets/chains";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -316,6 +318,12 @@ const PRIVY_CONFIG = {
   // Apple Pay on-ramp's chain (features/perps/hl/onramp.ts). Declared only
   // when config.ts PERPS_NETWORK is "mainnet" — pinned to "testnet" today, so
   // it is absent from this list until that pin is lifted.
+  //
+  // SEPOLIA (2026-11-10, the EVM NFT mint): declared ONLY when the registry's
+  // `ethereum` slug points at it (NEXT_PUBLIC_ETHEREUM_NETWORK=sepolia,
+  // src/lib/wallets/chains.ts), so a Preview can sign the Ethereum NFT path
+  // on worthless ETH. Mainnet stays declared either way — production's list is
+  // exactly what it was when the variable is unset.
   supportedChains: [
     base,
     bsc,
@@ -324,6 +332,7 @@ const PRIVY_CONFIG = {
     robinhoodChain,
     arbitrumSepolia,
     ...(PERPS_NETWORK === "mainnet" ? [arbitrum] : []),
+    ...(ETHEREUM_IS_TESTNET ? [ethereumChain] : []),
   ],
   defaultChain: base,
 
@@ -664,7 +673,10 @@ function SnapshotPublisher({
       // are not what the server built.
       const { hash } = await signRef.current.sendEvmTx(
         {
-          to,
+          // ABSENT, not undefined-valued, for a contract creation: Privy's
+          // send treats a missing `to` as CREATE (the EVM NFT deploy,
+          // useEvmNftCollection.ts). Every pre-existing caller passes one.
+          ...(to ? { to } : {}),
           data,
           value: `0x${value.toString(16)}`,
           chainId: evmChainId,

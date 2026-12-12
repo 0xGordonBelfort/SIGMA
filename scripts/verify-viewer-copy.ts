@@ -745,6 +745,25 @@ async function sectionH() {
     }
   };
 
+  // The EVM readiness variables, set for one call and put back.
+  const GATE_EVM_TREASURY = "0x00000000000000000000000000000000000000A1";
+  const EVM_KEYS = ["NEXT_PUBLIC_PLATFORM_TREASURY_EVM", "NEXT_PUBLIC_APP_URL", "VERCEL_URL", "VERCEL_BRANCH_URL"] as const;
+  const withEvmEnv = async <T,>(env: Partial<Record<(typeof EVM_KEYS)[number], string>>, fn: () => Promise<T>): Promise<T> => {
+    const saved = EVM_KEYS.map((k) => [k, process.env[k]] as const);
+    for (const k of EVM_KEYS) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+    try {
+      return await fn();
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+
   const savedRpc = process.env.SOLANA_RPC_URL;
   try {
     // ── the adapter ──
@@ -766,6 +785,10 @@ async function sectionH() {
     await quiet(collect)();
     process.env.SOLANA_RPC_URL = "http://127.0.0.1:8899";
     await quiet(collect)();
+    // 2026-11-15: the EVM deploy has a THIRD refusal — no usable public app
+    // origin to write into a collection's metadata root. It only shows once
+    // the treasury is set, so collect it under that configuration too.
+    await withEvmEnv({ NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_EVM_TREASURY, NEXT_PUBLIC_APP_URL: "http://localhost:3000" }, quiet(collect));
     checkCopy("every mint adapter reason (readiness, capabilities, deploy / mint refusals; RPC set and unset) passes the denylist", reasons);
     const rows = A.adapterReadiness();
     check(
@@ -807,7 +830,9 @@ async function sectionH() {
     };
 
     logged.length = 0;
-    const evm = await quiet(async () => create.POST(body("ETHEREUM")))();
+    // The treasury is cleared for this call so the check does not depend on
+    // what the shell happens to export.
+    const evm = await withEvmEnv({}, quiet(async () => create.POST(body("ETHEREUM"))));
     const evmBody = (await evm.json()) as { error?: string; message?: string };
     check(
       "POST, Ethereum: still 409 CHAIN_NOT_READY (the code the client branches on), nothing written",
@@ -816,10 +841,102 @@ async function sectionH() {
     );
     checkCopy("…its message is viewer copy", [evmBody.message ?? ""]);
     check(
-      "…and the deploy detail (the npm command, the contract path) went to the server log",
-      logged.some((l) => l.includes("npm run deploy:evm:nft") && l.includes("contracts/evm/SigmaNFTCollection.sol")),
+      // ⚠️ CHANGED DELIBERATELY 2026-11-15 (the EVM NFT mint rebased onto this
+      // gate). This pinned the operator script (`npm run deploy:evm:nft`) and
+      // SigmaNFTCollection.sol. The creator now deploys SigmaBasicNFT from
+      // their own wallet, and what a deployment is missing when it refuses is
+      // Sigma's EVM treasury — so THAT is the detail the log must carry.
+      "…and the deploy detail (the missing treasury variable, the contract path) went to the server log",
+      logged.some((l) => l.includes("NEXT_PUBLIC_PLATFORM_TREASURY_EVM") && l.includes("contracts/evm/SigmaBasicNFT.sol")),
       logged.join(" | ") || "nothing logged"
     );
+
+    // 2026-11-15: the treasury is set but the app origin is the development
+    // default. The metadata root is fixed in the contract and is never taken
+    // from the request, so this deployment does not offer the deploy.
+    for (const chain of ["ROBINHOOD", "ETHEREUM"] as const) {
+      logged.length = 0;
+      const before = createCalls;
+      const res = await withEvmEnv(
+        { NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_EVM_TREASURY, NEXT_PUBLIC_APP_URL: "http://localhost:3000" },
+        quiet(async () => create.POST(body(chain)))
+      );
+      const b = (await res.json()) as { error?: string; message?: string };
+      check(
+        `POST, ${chain} with no usable app origin: 409 CHAIN_NOT_READY, nothing written`,
+        res.status === 409 && b.error === "CHAIN_NOT_READY" && createCalls === before,
+        JSON.stringify(b)
+      );
+      checkCopy("…its message is viewer copy", [b.message ?? ""]);
+      check(
+        "…the variable is named in the server log only, and the request's own host is in neither",
+        logged.some((l) => l.includes("NEXT_PUBLIC_APP_URL")) &&
+          !JSON.stringify(b).includes("NEXT_PUBLIC_APP_URL") &&
+          !/\bgate\b|localhost/.test(JSON.stringify(b)),
+        logged.join(" | ") || "nothing logged"
+      );
+    }
+    // 2026-11-15: an EVM collection with no USD price is refused, not priced
+    // at zero (the gate's body sends none). Checked before any wallet lookup.
+    {
+      logged.length = 0;
+      const before = createCalls;
+      const res = await withEvmEnv(
+        { NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_EVM_TREASURY, NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example" },
+        quiet(async () => create.POST(body("ROBINHOOD")))
+      );
+      const b = (await res.json()) as { error?: string; message?: string };
+      check(
+        "POST, Robinhood with no USD price: 400 PRICE_REQUIRED, nothing written",
+        res.status === 400 && b.error === "PRICE_REQUIRED" && createCalls === before,
+        JSON.stringify(b)
+      );
+      checkCopy("…its message is viewer copy", [b.message ?? ""]);
+    }
+
+    // ── /api/collections/[id]/evm/deploy-args ──
+    {
+      const deployArgs = await import("../src/app/api/collections/[id]/evm/deploy-args/route");
+      const call = () =>
+        deployArgs.POST(new Request("http://gate/deploy-args", { method: "POST", body: "{}" }), { params: Promise.resolve({ id: "gate-col" }) });
+      const row = { id: "gate-col", name: "Gate Copy", symbol: "GATE", supply: 10, royaltyBps: 0, mintPriceMicroUsd: 0n, chain: "ROBINHOOD", createdById: "gate-viewer", deployStatus: "NOT_DEPLOYED", contractAddress: null };
+      const answers: { error?: string; message?: string }[] = [];
+      // The create stub is put back afterwards: the POST checks below need it.
+      const createStub = db.collection;
+      const ask = async (r: Record<string, unknown> | null, env: Parameters<typeof withEvmEnv>[0] = {}) => {
+        db.collection = { findUnique: async () => r };
+        const res = await withEvmEnv(env, quiet(call));
+        const b = (await res.json()) as { error?: string; message?: string };
+        answers.push(b);
+        return { status: res.status, ...b };
+      };
+      const notFound = await ask(null);
+      const forbidden = await ask({ ...row, createdById: "someone-else" });
+      const deployed = await ask({ ...row, deployStatus: "DEPLOYED", contractAddress: "0x00000000000000000000000000000000000000b2" });
+      logged.length = 0;
+      const noTreasury = await ask(row);
+      const treasuryLogged = logged.some((l) => l.includes("NEXT_PUBLIC_PLATFORM_TREASURY_EVM"));
+      logged.length = 0;
+      const noOrigin = await ask(row, { NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_EVM_TREASURY, NEXT_PUBLIC_APP_URL: "http://localhost:3000" });
+      const originLogged = logged.some((l) => l.includes("NEXT_PUBLIC_APP_URL"));
+      check(
+        "deploy-args: NOT_FOUND / FORBIDDEN / ALREADY_DEPLOYED / CHAIN_NOT_READY keep their codes and statuses",
+        notFound.status === 404 && notFound.error === "NOT_FOUND" &&
+          forbidden.status === 403 && forbidden.error === "FORBIDDEN" &&
+          deployed.status === 409 && deployed.error === "ALREADY_DEPLOYED" &&
+          noTreasury.status === 409 && noTreasury.error === "CHAIN_NOT_READY" &&
+          noOrigin.status === 409 && noOrigin.error === "CHAIN_NOT_READY",
+        JSON.stringify([notFound, forbidden, deployed, noTreasury, noOrigin])
+      );
+      check("…none of them is code-only (the client would fall back to generic copy)", answers.every((a) => !!a.message?.trim()), JSON.stringify(answers));
+      checkCopy("…and every message is viewer copy", answers.map((a) => a.message ?? ""));
+      check(
+        "…a readiness refusal names what is missing in the server log (the treasury; then the app origin)",
+        treasuryLogged && originLogged,
+        `treasury logged: ${treasuryLogged}; origin logged: ${originLogged}`
+      );
+      db.collection = createStub;
+    }
 
     delete process.env.SOLANA_RPC_URL;
     logged.length = 0;
@@ -921,13 +1038,21 @@ const CLIENT_FILES = [
   "src/components/collections/MintedItemGrid.tsx",
   "src/components/collections/CollectionItemGrid.tsx",
   "src/components/collections/CollectionRenderPanel.tsx",
+  // 2026-11-15: the EVM NFT mint's three client files. They were added with
+  // the PR and left off this list, so the gate stayed green while they
+  // printed a route's bare code ("UNAUTHORIZED"), the wallet's raw message
+  // and viem's multi-line request error (endpoint URL included).
+  "src/lib/evm/nft/useEvmNftCollection.ts",
+  "src/components/collections/EvmCollectionChainPanel.tsx",
+  "src/components/collections/EvmPublicMintButton.tsx",
 ];
 
 async function sectionI() {
   section("§I  Collection error display on the client: no codes, no raw messages");
   {
-    // A setError / setQuoteErr argument may not read a thrown error's message
-    // or a response's code directly; it goes through viewerError.ts.
+    // A setError / setQuoteErr / setReadErr argument may not read a thrown
+    // error's message or a response's code directly; it goes through
+    // viewerError.ts.
     const RAW = /\be\.message\b|\berr\.message\b|\.error\b|\bString\(\s*e\s*\)/;
     const hits: string[] = [];
     for (const f of CLIENT_FILES) {
@@ -936,11 +1061,11 @@ async function sectionI() {
       const scoped = f.endsWith("CreateConsole.tsx")
         ? src.slice(src.indexOf('fetch("/api/collections"'), src.indexOf('fetch("/api/collections"') + 4000)
         : src;
-      for (const m of scoped.matchAll(/\bset(?:Error|QuoteErr)\(/g)) {
+      for (const m of scoped.matchAll(/\bset(?:Error|QuoteErr|ReadErr)\(/g)) {
         const args = callArgs(scoped, m.index! + m[0].length - 1);
         if (RAW.test(args)) hits.push(`${f}: ${args.replace(/\s+/g, " ").slice(0, 140)}`);
       }
-      for (const m of scoped.matchAll(/\bthrow new (?:Error|ViewerError)\(/g)) {
+      for (const m of scoped.matchAll(/\bthrow new (?:Error|ViewerError|EvmNftError)\(/g)) {
         const args = callArgs(scoped, m.index! + m[0].length - 1);
         if (/\.error\b|\.message\b/.test(args) && !/^\s*responseErrorCopy\(/.test(args)) hits.push(`${f}: throw ${args.slice(0, 140)}`);
       }
@@ -974,6 +1099,46 @@ async function sectionI() {
       "postRecorded builds its message with responseErrorCopy (never the code, `reasons` or the HTTP status)",
       /const why = responseErrorCopy\(data, "[^"]+"\);/.test(client) && !/data\??\.reasons/.test(client)
     );
+  }
+  {
+    // The EVM twin of the NftPathError block above (2026-11-15).
+    const hook = read("src/lib/evm/nft/useEvmNftCollection.ts");
+    check(
+      "useEvmNftCollection: EvmNftError extends ViewerError (its message is viewer copy by construction)",
+      /export class EvmNftError extends ViewerError\b/.test(hook)
+    );
+    const msgs: string[] = [];
+    const dynamic: string[] = [];
+    for (const m of hook.matchAll(/\bnew EvmNftError\(/g)) {
+      const args = callArgs(hook, m.index! + m[0].length - 1);
+      if (/^\s*code,\s*why\s*$/.test(args)) continue; // postRecorded: responseErrorCopy, pinned below
+      const lits = stringLiterals(args);
+      if (lits.length < 2 || /\$\{|`|\?|\+/.test(args.slice(args.indexOf(",")))) dynamic.push(args.replace(/\s+/g, " ").slice(0, 120));
+      else msgs.push(lits[1]);
+    }
+    check(
+      "every EvmNftError message is one fixed literal (no hash, address, chain id or exception text interpolated)",
+      msgs.length >= 10 && dynamic.length === 0,
+      dynamic.join("\n      ") || `only ${msgs.length} found`
+    );
+    checkCopy("…and every one passes the denylist", msgs);
+    check(
+      "its postRecorded builds the message with responseErrorCopy and keeps the route's code only as `code`",
+      /const why = responseErrorCopy\(data, "[^"]+"\);/.test(hook) &&
+        /const code = typeof data\?\.error === "string" \? data\.error : "SERVER";/.test(hook) &&
+        /lastErr = new EvmNftError\(code, why\);/.test(hook) &&
+        !/data\??\.reasons|`HTTP \$\{/.test(hook)
+    );
+    const shown: string[] = [];
+    for (const f of ["src/components/collections/EvmCollectionChainPanel.tsx", "src/components/collections/EvmPublicMintButton.tsx"]) {
+      const src = read(f);
+      const calls = [...src.matchAll(/\bset(?:Error|ReadErr)\(/g)].map((m) => callArgs(src, m.index! + m[0].length - 1).trim());
+      const bad = calls.filter((a) => a !== "null" && !/^thrownErrorCopy\(e, "[^"]+"\)$/.test(a));
+      check(`${f}: every error it shows is thrownErrorCopy(e, <fixed fallback>)`, calls.length >= 2 && bad.length === 0, bad.join(" | "));
+      for (const a of calls) shown.push(...stringLiterals(a));
+      check(`…and it never reads \`.message\` off a thrown error`, !/\be\.message\b|instanceof Error \? e/.test(src));
+    }
+    checkCopy("…the fallbacks pass the denylist", shown);
   }
   {
     const V = await import("../src/lib/mint/viewerError");

@@ -23,10 +23,11 @@
  *   npm run verify:robinhood-nft
  */
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import { adapterFor, adapterReadiness, logReadinessRefusal } from "../src/lib/mint/adapter";
+import { evmNftCanonicalOrigin } from "../src/lib/evm/nft/evmNftReadiness";
 import {
   isEvmMintChain,
   MINT_CHAINS,
@@ -63,14 +64,264 @@ check(mintChainLabel("ROBINHOOD") === "Robinhood Chain", `label is "${mintChainL
 console.log("\n── 2. The adapter reports three capabilities, not one boolean ──");
 const rh = adapterFor("ROBINHOOD").capabilities();
 check(rh.read.ready, "ROBINHOOD reads are LIVE (an RPC is configured)");
-check(!rh.deploy.ready, "ROBINHOOD deploy is refused (needs a funded operator key)");
+// ⚠️ CHANGED DELIBERATELY 2026-11-10 (the EVM NFT mint,
+// docs/evm-nft-mint-2026-11-10.md). This pinned "ROBINHOOD deploy is refused
+// (needs a funded operator key)" and a refusal naming `deploy:evm:nft`. That
+// was true while the only EVM deploy path was the operator script. The
+// creator now deploys SigmaBasicNFT from their own embedded wallet, and the
+// one thing a deployment needs to OFFER it is Sigma's EVM treasury
+// (NEXT_PUBLIC_PLATFORM_TREASURY_EVM — the contract's immutable `treasury`).
+// So the verdict must FOLLOW that variable, both ways, for both EVM chains —
+// and the refusal must name it, the same way the Solana refusal names
+// SOLANA_RPC_URL.
+//
+// ⚠️ CHANGED DELIBERATELY 2026-11-15 (review of the EVM NFT mint, launch
+// blocker). Deploy readiness now follows TWO variables, not one: the treasury
+// AND a usable public app origin (NEXT_PUBLIC_APP_URL). The origin is written
+// into the contract's baseURI, which the app cannot change afterwards, and it
+// used to fall back to the request's own host — so a preview URL or
+// http://localhost:3000 could be baked into a collection for good. A
+// deployment without a usable origin now does not offer the deploy at all.
+// The ambient verdict below is `treasury && origin`; the matrix after it
+// EXECUTES the origin rule against stated values, so "usable" is pinned as a
+// truth table and not as whatever the function happens to return.
+const evmTreasurySet = (() => {
+  const v = process.env.NEXT_PUBLIC_PLATFORM_TREASURY_EVM?.trim() ?? "";
+  return /^0x[0-9a-fA-F]{40}$/.test(v) && !/^0x0{40}$/.test(v);
+})();
+const evmOriginUsable = evmNftCanonicalOrigin() !== null;
+const evmDeployExpected = evmTreasurySet && evmOriginUsable;
+for (const c of ["ROBINHOOD", "ETHEREUM"] as const) {
+  const caps = adapterFor(c).capabilities();
+  check(
+    caps.deploy.ready === evmDeployExpected,
+    evmDeployExpected
+      ? `${c} deploy is READY (creator-signed SigmaBasicNFT; the treasury and a usable public app origin are both set)`
+      : `${c} deploy is refused while ${evmTreasurySet ? "NEXT_PUBLIC_APP_URL is not a usable public https origin (no permanent metadata root)" : "NEXT_PUBLIC_PLATFORM_TREASURY_EVM is unset (no treasury to write into the contract)"}`
+  );
+  check(
+    evmTreasurySet ||
+      (loggedFor(c, caps.deploy).includes("NEXT_PUBLIC_PLATFORM_TREASURY_EVM") &&
+        (caps.deploy as { reason?: string }).reason?.includes("NEXT_PUBLIC_PLATFORM_TREASURY_EVM") === false),
+    `${c}: and the refusal, when there is one, names NEXT_PUBLIC_PLATFORM_TREASURY_EVM in the server log (not in the viewer reason)`
+  );
+  check(
+    adapterFor(c).readiness().ready === caps.deploy.ready,
+    `${c}: readiness() (what POST /api/collections gates on) agrees with the deploy capability`
+  );
+}
 check(!rh.mint.ready, "ROBINHOOD server-side mint is refused (the buyer signs, in their browser)");
+
+// ── 2a. The origin rule, executed (2026-11-15) ──
+// Each row sets the variables, asks the adapter, and puts them back. A valid
+// treasury is supplied so the origin is the only thing being judged — except
+// the last row, which proves the treasury still refuses on its own.
+{
+  const GATE_TREASURY = "0x00000000000000000000000000000000000000A1";
+  const KEYS = ["NEXT_PUBLIC_PLATFORM_TREASURY_EVM", "NEXT_PUBLIC_APP_URL", "VERCEL_URL", "VERCEL_BRANCH_URL"] as const;
+  type Env = Partial<Record<(typeof KEYS)[number], string>>;
+  const withEnv = <T,>(env: Env, fn: () => T): T => {
+    const saved = KEYS.map((k) => [k, process.env[k]] as const);
+    for (const k of KEYS) {
+      if (env[k] === undefined) delete process.env[k];
+      else process.env[k] = env[k];
+    }
+    try {
+      return fn();
+    } finally {
+      for (const [k, v] of saved) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+  const verdict = (env: Env) =>
+    withEnv(env, () => {
+      const out = (["ROBINHOOD", "ETHEREUM"] as const).map((c) => {
+        const a = adapterFor(c);
+        const d = a.capabilities().deploy;
+        return { ready: d.ready, agrees: a.readiness().ready === d.ready, reason: d.ready ? "" : d.reason, log: loggedFor(c, d) };
+      });
+      return out;
+    });
+  const usable: [string, Env][] = [
+    ["a public https origin", { NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example" }],
+    ["the same with a trailing slash", { NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example/" }],
+    [
+      "a STABLE alias on the hosting platform, while this build's own host is something else",
+      { NEXT_PUBLIC_APP_URL: "https://sigma-gate-team.vercel.app", VERCEL_URL: "sigma-gate-a1b2c3d4e-team.vercel.app" },
+    ],
+  ];
+  for (const [what, env] of usable) {
+    const v = verdict({ NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_TREASURY, ...env });
+    check(v.every((x) => x.ready && x.agrees), `origin rule: ${what} → the EVM deploy is OFFERED on both chains`, JSON.stringify(v));
+  }
+  const unusable: [string, Env][] = [
+    ["unset", {}],
+    ["the development default http://localhost:3000", { NEXT_PUBLIC_APP_URL: "http://localhost:3000" }],
+    ["plain http on a public name", { NEXT_PUBLIC_APP_URL: "http://app.sigma-gate.example" }],
+    ["https://localhost", { NEXT_PUBLIC_APP_URL: "https://localhost:3000" }],
+    ["https://127.0.0.1", { NEXT_PUBLIC_APP_URL: "https://127.0.0.1:3000" }],
+    ["a .local host", { NEXT_PUBLIC_APP_URL: "https://sigma-gate.local" }],
+    ["an origin with a path after it", { NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example/app" }],
+    [
+      "this build's own per-deployment host",
+      { NEXT_PUBLIC_APP_URL: "https://sigma-gate-a1b2c3d4e-team.vercel.app", VERCEL_URL: "sigma-gate-a1b2c3d4e-team.vercel.app" },
+    ],
+    [
+      "this build's own per-branch host",
+      { NEXT_PUBLIC_APP_URL: "https://sigma-gate-preview-team.vercel.app", VERCEL_BRANCH_URL: "sigma-gate-preview-team.vercel.app" },
+    ],
+    ["a -git- branch alias", { NEXT_PUBLIC_APP_URL: "https://sigma-gate-git-feature-team.vercel.app" }],
+  ];
+  for (const [what, env] of unusable) {
+    const v = verdict({ NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_TREASURY, ...env });
+    check(
+      v.every((x) => !x.ready && x.agrees),
+      `origin rule: ${what} → the EVM deploy is REFUSED on both chains (readiness() agrees)`,
+      JSON.stringify(v.map((x) => x.ready))
+    );
+    check(
+      v.every((x) => x.log.includes("NEXT_PUBLIC_APP_URL") && !x.reason.includes("NEXT_PUBLIC_APP_URL") && !/https?:|localhost|vercel/i.test(x.reason)),
+      `  …the server log names NEXT_PUBLIC_APP_URL; the viewer reason names neither the variable nor a host`,
+      JSON.stringify(v.map((x) => ({ reason: x.reason, log: x.log.slice(0, 80) })))
+    );
+  }
+  {
+    const v = verdict({ NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example" });
+    check(
+      v.every((x) => !x.ready && x.log.includes("NEXT_PUBLIC_PLATFORM_TREASURY_EVM") && !x.log.includes("NEXT_PUBLIC_APP_URL")),
+      "origin rule: a usable origin does not stand in for the treasury — unset, it still refuses, and the log names the treasury",
+      JSON.stringify(v.map((x) => x.ready))
+    );
+  }
+  const reasons = new Set(
+    [verdict({ NEXT_PUBLIC_APP_URL: "https://app.sigma-gate.example" })[0].reason, verdict({ NEXT_PUBLIC_PLATFORM_TREASURY_EVM: GATE_TREASURY })[0].reason]
+  );
+  check(reasons.size === 2, "the treasury refusal and the origin refusal are DIFFERENT sentences (the log is keyed on the sentence)");
+}
+
+// ── 2b. No EVM NFT code path reads the request for the baseURI (2026-11-15) ──
+// Readiness refusing is half of it; the other half is that nothing can hand a
+// request's origin to the constructor arguments, and that /evm/confirm records
+// only a deploy whose baseURI() is the exact string the server would write.
+{
+  const server = stripComments(read("src/lib/evm/nft/evmNftServer.ts"));
+  const readiness = stripComments(read("src/lib/evm/nft/evmNftReadiness.ts"));
+  const confirm = stripComments(read("src/app/api/collections/[id]/evm/confirm/route.ts"));
+  const deployArgs = stripComments(read("src/app/api/collections/[id]/evm/deploy-args/route.ts"));
+  const create = stripComments(read("src/app/api/collections/route.ts"));
+  check(
+    /const origin = evmNftCanonicalOrigin\(\);\s*if \(!origin\) throw new Error\(/.test(server) &&
+      /baseURI: baseUriFor\(origin, row\.id\),/.test(server),
+    "buildDeployArgs takes the metadata root from evmNftCanonicalOrigin() itself, and throws when there is none"
+  );
+  check(
+    /export async function buildDeployArgs\(\s*row: DeployRow,\s*creator: `0x\$\{string\}`\s*\): Promise/.test(server) &&
+      /export async function buildEvmDeployOffer\(\s*row: DeployRow,\s*chain: EvmMintChain,\s*creator: `0x\$\{string\}`\s*\): Promise/.test(server),
+    "and neither builder HAS an origin parameter a route could fill from a request"
+  );
+  const REQUEST_ORIGIN = /\breq(?:uest)?\.url\b|\breq(?:uest)?\.headers\b|x-forwarded-host|\bheaders\(\)|\bappOrigin|canonicalOriginFor|baseUriPatternFor/;
+  for (const [name, src] of [
+    ["src/lib/evm/nft/evmNftServer.ts", server],
+    ["src/lib/evm/nft/evmNftReadiness.ts", readiness],
+    ["src/app/api/collections/[id]/evm/confirm/route.ts", confirm],
+    ["src/app/api/collections/[id]/evm/deploy-args/route.ts", deployArgs],
+  ] as const) {
+    check(
+      src.length > 0 && !REQUEST_ORIGIN.test(src),
+      `${name} reads no request URL, host header or request-following origin helper`,
+      (REQUEST_ORIGIN.exec(src) ?? [""])[0]
+    );
+  }
+  // POST /api/collections legitimately reads req.url in its GET (the board's
+  // query string), so it is pinned on the CALL instead: three arguments, none
+  // of them the request.
+  {
+    const at = create.indexOf("buildEvmDeployOffer(");
+    const call = at >= 0 ? create.slice(at, create.indexOf(");", at)) : "";
+    check(
+      call.length > 0 && !/\breq\b|origin/i.test(call) && /chainToStore,\s*evmCreator\s*$/.test(call) && !/canonicalOriginFor/.test(create),
+      "POST /api/collections builds the offer from the row, the chain and the creator — no origin argument",
+      call.replace(/\s+/g, " ").slice(0, 200)
+    );
+  }
+  check(
+    /buildEvmDeployOffer\(c, c\.chain, creator\)/.test(deployArgs),
+    "/evm/deploy-args does the same"
+  );
+  check(
+    /const origin = evmNftCanonicalOrigin\(\);\s*if \(!origin\) \{[^}]*return NextResponse\.json\(/.test(confirm) &&
+      /baseURI: baseUriFor\(origin, c\.id\),/.test(confirm) &&
+      !/RegExp|baseURI: \//.test(confirm),
+    "/evm/confirm compares baseURI() to the EXACT baseUriFor(canonical origin, id) — no any-host pattern — and refuses with no origin"
+  );
+  check(
+    /logReadinessRefusal\("collections\/evm\/deploy-args", c\.chain, ready\);\s*return NextResponse\.json\(\{ error: "CHAIN_NOT_READY", message: ready\.reason \}, \{ status: 409 \}\);/.test(
+      deployArgs
+    ),
+    "/evm/deploy-args logs a readiness refusal before its 409, like POST /api/collections"
+  );
+}
+
+// ── 2c. The deploy and the mint are never sponsored; a remembered hash is
+//        forgotten only on a definite not-found (2026-11-15) ──
+{
+  const hook = stripComments(read("src/lib/evm/nft/useEvmNftCollection.ts"));
+  // The verifier only records a plain CREATE sent by the creator
+  // (evmNftVerify.ts), and a sponsored send is relayed. With the app-wide
+  // switch on, every deploy would be refused as permanent.
+  check(
+    /sendAndWait\(chainId, \{ data, value: 0n \}, false, \(h\) =>/.test(hook),
+    "the contract-creation send passes a literal `sponsor: false`"
+  );
+  check(
+    /sendAndWait\(chainId, \{ to: args\.contract, data, value: price \}, false, \(h\) =>/.test(hook),
+    "and so does the mint send"
+  );
+  {
+    const sends = (hook.match(/\bsendAndWait\(/g) ?? []).length;
+    const claimAt = hook.indexOf("const claimProceeds = useCallback(");
+    const flagUses = [...hook.matchAll(/evmSponsorshipEnabled\(\)/g)].map((m) => m.index ?? -1);
+    check(
+      sends === 4 && claimAt > 0 && flagUses.length === 2 && flagUses.every((i) => i > claimAt),
+      "the sponsorship switch is read only inside claimProceeds (2 of the 4 sends) — never by the deploy or the mint",
+      `sends ${sends}, switch reads at ${flagUses.join(",")}, claimProceeds at ${claimAt}`
+    );
+    check(
+      /sponsor: boolean,/.test(hook) && /\bsponsor,\s*\}\);/.test(hook) && !/sponsor: evmSponsorshipEnabled\(\)/.test(hook),
+      "and sendAndWait forwards exactly the flag its caller stated"
+    );
+  }
+  const verify = stripComments(read("src/lib/evm/nft/evmNftVerify.ts"));
+  check(
+    /export function isNotFound\(/.test(verify) && /const \{ isNotFound \} = await import\("\.\/evmNftVerify"\);/.test(hook),
+    "settlePending uses the server's own not-found test (evmNftVerify.ts isNotFound)"
+  );
+  {
+    const at = hook.indexOf("const settlePending = useCallback(");
+    const body = at >= 0 ? hook.slice(at, hook.indexOf("const deployCollection = useCallback(", at)) : "";
+    const guarded = (body.match(/catch \(e\) \{\s*if \(!isNotFound\(e\)\) throw couldNotCheck\(e\);/g) ?? []).length;
+    check(
+      guarded === 2 && !/catch \{/.test(body.slice(0, body.indexOf("waitLanded("))),
+      "both reads rethrow anything that is not a definite not-found — a failed read keeps the remembered hash",
+      `guarded catches: ${guarded}`
+    );
+    check(
+      /if \(!known && Date\.now\(\) - \(p\.at \?\? 0\) > DROPPED_AFTER_MS\) return "gone";/.test(body) &&
+        /new EvmNftError\(\s*"TX_PENDING",/.test(body),
+      'and "gone" still needs the hash to be unknown past the drop window; a failed check is TX_PENDING'
+    );
+  }
+}
 // 2026-11-12, founder: no raw internals reach the client. `reason` is served
 // to the browser (GET /api/mint/chains, POST /api/collections), so it is now
 // viewer copy; the command that fixes the refusal is named in the SERVER LOG
-// by logReadinessRefusal(). This used to pin `reason.includes("deploy:evm:nft")`.
+// by logReadinessRefusal(). This used to pin `reason.includes("deploy:evm:nft")`;
+// since the EVM NFT mint (2026-11-10) the EVM refusal follows the treasury
+// variable instead, and §2 pins THAT name in the log, not in the reason.
 // verify-viewer-copy §H pins the viewer side.
-function loggedFor(chain: "ROBINHOOD" | "SOLANA", r: Parameters<typeof logReadinessRefusal>[2]): string {
+function loggedFor(chain: "ROBINHOOD" | "ETHEREUM" | "SOLANA", r: Parameters<typeof logReadinessRefusal>[2]): string {
   const lines: string[] = [];
   const warn = console.warn;
   console.warn = (...a: unknown[]) => void lines.push(a.map(String).join(" "));
@@ -81,12 +332,59 @@ function loggedFor(chain: "ROBINHOOD" | "SOLANA", r: Parameters<typeof logReadin
   }
   return lines.join("\n");
 }
-check(
-  !rh.deploy.ready && typeof (rh.deploy as { reason: string }).reason === "string" &&
-    loggedFor("ROBINHOOD", rh.deploy).includes("deploy:evm:nft") &&
-    !(rh.deploy as { reason: string }).reason.includes("deploy:evm:nft"),
-  "the deploy refusal's server log names the command that fixes it (the viewer reason does not)"
-);
+// ── 2d. The price a deploy is recorded at, and the counter (2026-11-15) ──
+{
+  const server = stripComments(read("src/lib/evm/nft/evmNftServer.ts"));
+  const confirm = stripComments(read("src/app/api/collections/[id]/evm/confirm/route.ts"));
+  const mints = stripComments(read("src/app/api/collections/[id]/evm/mints/route.ts"));
+  const create = stripComments(read("src/app/api/collections/route.ts"));
+  // The signed offer made the server's own price recordable "at any age",
+  // which also made an OLD offer's price recordable. It is bounded at the
+  // deploy's block time; past it the live tolerance decides.
+  check(
+    /export const EVM_OFFER_MAX_AGE_MS = 15 \* 60 \* 1000;/.test(server) &&
+      /if \(deployedAtMs === null \|\| !Number\.isFinite\(deployedAtMs\)\) return false;/.test(server) &&
+      /return age >= -EVM_OFFER_CLOCK_SKEW_MS && age <= EVM_OFFER_MAX_AGE_MS;/.test(server),
+    "a signed offer is fresh only within 15 minutes of its issue, and never when the deploy's time is unknown"
+  );
+  check(
+    /client\.getBlock\(\{ blockNumber: v\.blockNumber \}\)/.test(confirm) &&
+      /const offerMatches =\s*offer !== null &&\s*evmOfferFreshAt\(offer, deployedAtMs\) &&/.test(confirm) &&
+      /if \(!offerMatches && !weiWithinTolerance\(v\.onChain\.mintPriceWei, quoteWei\)\)/.test(confirm),
+    "/evm/confirm accepts the signed price only for a deploy made while the offer was fresh; otherwise the live tolerance decides"
+  );
+  check(
+    /updateMany\(\{ where: \{ id, minted: \{ lt: target \} \}, data: \{ minted: target \} \}\)/.test(mints) &&
+      !/data: \{ minted: Math\.min\(/.test(mints),
+    "/evm/mints only ever RAISES Collection.minted to the contract's count"
+  );
+  {
+    const multiAt = mints.indexOf('error: "MULTI_MINT_UNRECORDABLE"');
+    const raiseAt = mints.indexOf("await raiseMinted(prisma, c.id, totalMinted, c.supply)");
+    check(raiseAt > 0 && raiseAt < multiAt, "and raises it BEFORE refusing a multi-token transaction");
+    const p2002 = mints.slice(mints.indexOf('if (code === "P2002")'));
+    check(
+      /twin && twin\.collectionId === c\.id/.test(p2002) && /alreadyRecorded: true/.test(p2002) && p2002.indexOf("alreadyRecorded: true") < p2002.indexOf('error: "ALREADY_RECORDED"'),
+      "a duplicate post of the same transaction answers the idempotent 200, before the 409"
+    );
+  }
+  check(
+    /if \(usdMicro === null\) \{\s*return NextResponse\.json\(\s*\{ error: "PRICE_REQUIRED",[^}]*\},\s*\{ status: 400 \}/.test(create) &&
+      !/priceWeiFromMicroUsd\(usdMicro \?\? 0n\)/.test(create),
+    "POST /api/collections refuses an EVM chain with no USD price (a missing price is not a free mint)"
+  );
+}
+// And the server-side deployCollection() stays a refusal: the server holds
+// no key; the creator's wallet signs.
+{
+  const adapterSrc = stripComments(read("src/lib/mint/adapter.ts"));
+  check(
+    /readiness: \(\) => evmNftReady\(evmChain\)/.test(adapterSrc) &&
+      /deploy: evmNftReady\(evmChain\)/.test(adapterSrc) &&
+      /\.\.\.refuse\(EVM_SERVER_DEPLOY_REASON, EVM_MINT_REASON\)/.test(adapterSrc),
+    "the EVM adapter reads evmNftReady() for deploy, and its server-side deploy/mint stay refusals"
+  );
+}
 // 2026-11-09: Solana collections are created and minted CLIENT-SIDE through
 // mpl-core (src/lib/solana/nftCore.ts) and verified by the server over
 // SOLANA_RPC_URL, so the adapter reports deploy READY exactly when that RPC
@@ -125,9 +423,20 @@ for (const r of rows) {
 }
 // And the table must not be uniformly true — a picker that enables everything
 // is the failure this whole section exists to prevent.
+// ⚠️ CHANGED DELIBERATELY 2026-11-10. This was an unconditional "at least
+// one chain is NOT deployable". Since EVM deploy follows the EVM treasury
+// variable (§2), a deployment with BOTH that and SOLANA_RPC_URL set is
+// correctly deployable everywhere, and the old check would fail on correct
+// config. The discrimination is now stated as what it is: unless every
+// prerequisite is configured, at least one chain must be refused — and the
+// per-chain verdicts above are already pinned to their variables.
+// ⚠️ CHANGED DELIBERATELY 2026-11-15: "every prerequisite" now includes the
+// usable app origin (§2), so the exemption reads evmDeployExpected.
 check(
-  rows.some((r) => r.capabilities.deploy === false),
-  "and at least one chain is NOT deployable, so the verdict discriminates"
+  rows.some((r) => r.capabilities.deploy === false) || (evmDeployExpected && solRpc),
+  evmDeployExpected && solRpc
+    ? "every chain is deployable, and that is because every prerequisite is configured"
+    : "and at least one chain is NOT deployable, so the verdict discriminates"
 );
 // STRIPPED, like every sibling in this file, and bound to the CALL rather than
 // the name: the route's own comment contains the literal "adapterReadiness", so
@@ -679,6 +988,147 @@ check(
       "and whether it is executable — a stranded id resolves but is dead code"
     );
   }
+}
+
+console.log("\n── The reveal gate is in the shared metadata builder (audit F073) ──");
+// Both public metadata URIs — the Solana `uri` and the EVM `tokenURI` — are
+// served by ONE builder, and an unminted piece's traits, rank and art must
+// not come out of it: on EVM the next token id is `totalMinted() + 1`, which
+// a contract reads in the same transaction as its mint, so a leak there is a
+// guaranteed rarity snipe. The gate was a line in one route until the EVM
+// route was added beside it without one (2026-11-10 → 2026-11-15); pinned
+// here so a third route cannot repeat that.
+{
+  const builder = stripComments(read("src/lib/collections/itemMetadata.ts"));
+  check(
+    /from "@\/lib\/marketplace\/reveal"/.test(builder) && /isRevealed\(await revealScope\(c, null\), i\)/.test(builder),
+    "buildItemMetadata asks the shared reveal rule, with no viewer exemption"
+  );
+  check(
+    /const item = revealed\s*\?\s*await prisma\.generatedItem\.findUnique/.test(builder),
+    "and reads the generated piece ONLY when it is revealed"
+  );
+  check(
+    !/ITEM_METADATA_CACHE/.test(builder) && /revealed \? "public, max-age=60, s-maxage=60" : "no-store"/.test(builder),
+    "the placeholder is never cached (no fixed cache header is exported)"
+  );
+  // ⚠️ STRENGTHENED 2026-11-15 (review). The pins above fail if the gate is
+  // deleted, but two mutations sailed through them: changing the chain
+  // override's `i < onChain` to `i <= onChain` (which serves the NEXT token's
+  // traits — the atomic snipe itself), and adding a route that reads the
+  // generated pool directly (the loop below named two fixed files while its
+  // comment promised a third route could not repeat the omission).
+  check(
+    /if \(!revealed && opts\.chainMintedCount\) \{\s*const onChain = await opts\.chainMintedCount\(\{ chain: c\.chain, contractAddress: c\.contractAddress \}, i\)\.catch\(\(\) => null\);\s*revealed = onChain !== null && Number\.isInteger\(onChain\) && i < onChain;\s*\}/.test(
+      builder
+    ),
+    "the chain override reveals ONLY an index strictly below the chain's count, and a failed read (null) reveals nothing"
+  );
+  {
+    const writes = (builder.match(/\brevealed\s*=(?!=)/g) ?? []).length;
+    check(
+      writes === 2,
+      `and \`revealed\` is written in exactly two places — the shared rule and that override (found ${writes})`
+    );
+  }
+  check(
+    /name: `\$\{c\.name\} #\$\{opts\.displayNumber \?\? i\}`,/.test(builder) &&
+      !/displayNumber/.test(builder.replace(/name: `[^`]*`,/, "").replace(/displayNumber\?: number;/, "")),
+    "the display number only names the piece — it is read nowhere else in the builder"
+  );
+  {
+    const token = stripComments(read("src/app/api/collections/[id]/token/[tokenId]/route.ts"));
+    check(
+      /buildItemMetadata\(id, Number\(tokenId\) - 1, \{ chainMintedCount, displayNumber: Number\(tokenId\) \}\)/.test(token),
+      "the token route asks for item tokenId - 1 and names it by its token id"
+    );
+    check(
+      /await adapterFor\(chain\)\.getMintedCount\(contract\)\.catch\(\(\) => null\)/.test(token) &&
+        !/readContract|prisma|totalMinted|createPublicClient/.test(token),
+      "its chain count comes ONLY from the mint adapter's getMintedCount — no second reader, no database figure"
+    );
+    {
+      const writes = (token.match(/\be\.count\s*=(?!=)/g) ?? []).length;
+      check(
+        writes === 1 &&
+          /if \(count === null \|\| !Number\.isInteger\(count\) \|\| count < 0\) return null;\s*if \(e\.count === null \|\| count > e\.count\) e\.count = count;/.test(
+            token
+          ),
+        "a failed read is never remembered, and a remembered count only ever goes up",
+        `writes to the remembered count: ${writes}`
+      );
+    }
+    check(
+      /if \(e\.count !== null && index < e\.count\) return e\.count;/.test(token) && !/CHAIN_COUNT_TTL_MS/.test(token),
+      "the memory answers only when it already covers the requested index (no time-based cache of a lower count)"
+    );
+    check(
+      /const CHAIN_READ_MIN_GAP_MS = 1_500;/.test(token) && /if \(e\.inflight\) return e\.inflight;/.test(token),
+      "otherwise the contract is re-read, at most once per 1.5 s per contract, concurrent requests sharing one read"
+    );
+  }
+  for (const route of [
+    "src/app/api/collections/[id]/items/[index]/metadata.json/route.ts",
+    "src/app/api/collections/[id]/token/[tokenId]/route.ts",
+  ]) {
+    const src = stripComments(read(route));
+    check(
+      /buildItemMetadata\(/.test(src) && /itemMetadataCacheFor\(r\)/.test(src) && !/generatedItem/.test(src),
+      `${route} serves the builder's document and reads no generated piece of its own`
+    );
+  }
+  // EVERY collection route, found by walking the tree: a route that touches
+  // the generated pool must take the shared reveal rule, or be on this list.
+  // The list is short on purpose and each entry is justified by what the
+  // file DOES with the pool — and that is checked too: an allowlisted file
+  // may only COUNT rows. A count says how many pieces exist (or have art),
+  // never which traits an index carries, so it cannot single out the next
+  // mint; the moment one of these files reads a row, it fails here.
+  const COUNT_ONLY: Record<string, string> = {
+    // PUT (creator-only, behind ownedCollection): refuses to edit layers once
+    // pieces exist. Reads one total.
+    "src/app/api/collections/[id]/traits/route.ts": "counts the pool to refuse a trait edit under generated pieces",
+    // POST/DELETE are creator-only; GET is PUBLIC and serves render progress
+    // as two totals (pieces, pieces with art) — aggregate, no index.
+    "src/app/api/collections/[id]/render/route.ts": "counts pieces and rendered pieces for the progress bar",
+  };
+  {
+    const walkRoutes = (rel: string, out: string[] = []): string[] => {
+      for (const name of readdirSync(join(ROOT, rel))) {
+        const r = `${rel}/${name}`;
+        if (statSync(join(ROOT, r)).isDirectory()) walkRoutes(r, out);
+        else if (name === "route.ts") out.push(r);
+      }
+      return out;
+    };
+    const routes = walkRoutes("src/app/api/collections");
+    const POOL = /\bgeneratedItem\b/;
+    const readers = routes.filter((r) => POOL.test(stripComments(read(r))));
+    check(routes.length >= 10 && readers.length >= 3, `walked ${routes.length} collection routes; ${readers.length} touch the generated pool`);
+    for (const r of readers) {
+      const src = stripComments(read(r));
+      if (r in COUNT_ONLY) {
+        const uses = [...src.matchAll(/\bgeneratedItem\s*\.\s*(\w+)/g)].map((m) => m[1]);
+        const bare = (src.match(/\bgeneratedItem\b(?!\s*\.)/g) ?? []).length;
+        check(
+          uses.length > 0 && uses.every((u) => u === "count") && bare === 0,
+          `${r} is allowlisted (${COUNT_ONLY[r]}) and only ever COUNTS the pool`,
+          `uses: ${uses.join(", ")}${bare ? `; ${bare} bare reference(s)` : ""}`
+        );
+      } else {
+        check(
+          /from "@\/lib\/marketplace\/reveal"/.test(src) && /\b(?:revealScope|revealedIndexWhere|isRevealed)\(/.test(src),
+          `${r} reads the generated pool and takes the shared reveal rule`
+        );
+      }
+    }
+    const stale = Object.keys(COUNT_ONLY).filter((r) => !readers.includes(r));
+    check(stale.length === 0, "every allowlist entry still names a route that touches the pool", stale.join(", "));
+  }
+  check(
+    /evm-mint-mutable-art-note/.test(read("src/components/collections/EvmPublicMintButton.tsx")),
+    "the EVM mint panel discloses that the creator can change the artwork until they lock it"
+  );
 }
 
 console.log(

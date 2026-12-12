@@ -267,9 +267,16 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
     title: "NFT Drops",
     subtitle:
       "Your own collection: fixed supply, your mint price, minted straight to collectors.",
+    // ⚠️ 2026-11-10 — the app now deploys contracts/evm/SigmaBasicNFT.sol
+    // (ERC-721 + ERC-2981), not SigmaNFTCollection.sol: the creator deploys
+    // it from the create console with their own embedded wallet, per
+    // collection, so there is no single address to show here and the state
+    // stays "code" (no Sigma-owned deployment exists). The fee line was 5%;
+    // both contracts take 1% (PLATFORM_MINT_FEE_BPS = 100, founder
+    // 2026-11-10). docs/evm-nft-mint-2026-11-10.md.
     evm: {
       state: "code",
-      label: "Written, not deployed",
+      label: "Creator-deployed per collection",
       ref: null,
       unverified: false,
     },
@@ -291,14 +298,14 @@ export const CONTRACT_FAMILIES: ContractFamily[] = [
         // PLATFORM_MINT_FEE_BPS (contracts/evm/SigmaNFTCollection.sol), both
         // 100 bps — the founder's 1% on both chains, 2026-11-10.
         "1% platform fee on each mint",
-        "Robinhood Chain (4663) — Ethereum uses the same contract",
+        "Robinhood Chain and Ethereum — one contract (SigmaBasicNFT)",
       ],
     },
     // ⚠️ THIS CARD MUST NOT SHOW A MINTED COUNT, FLOOR, VOLUME OR REVENUE.
     // It carries no fetched data (see the header), and the marketplace
     // figures on beta are DEMO_MODE fixtures. "0 minted" would be
     // indistinguishable from a collection nobody bought.
-    note: "Solana collections are created and minted from the app on devnet. The Robinhood contract is written; no collection is deployed there yet.",
+    note: "Solana collections are created and minted from the app on devnet. On Robinhood and Ethereum, creators deploy and buyers mint from the app (create console, collection page); claim is on the creator's panel. Freeze and setBaseURI have no caller yet.",
   },
   {
     key: "nft3",

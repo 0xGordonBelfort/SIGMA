@@ -63,6 +63,8 @@ import { useSigma, readWindowSigner } from "@/lib/solana/useSigma";
 import { FeeShareSetup } from "@/components/feeSharing/FeeShareSetup";
 import { isFeeSharingProgramConfiguredRaw } from "@/lib/feeSharing/constants";
 import { createCollectionOnChain } from "@/lib/solana/nftCoreClient";
+import { useEvmNftCollection } from "@/lib/evm/nft/useEvmNftCollection";
+import type { EvmDeployArgsWire } from "@/lib/evm/nft/evmNftVerify";
 import {
   BIG_RED_BUYBACK_BPS_MAX,
   BIG_RED_BUYBACK_BPS_MIN,
@@ -90,7 +92,7 @@ import { PairPicker } from "@/components/launchpad/PairPicker";
 import { pairRowsFor, type PairRow } from "@/lib/launchpad/pairTabs";
 import { availabilityForPair, HOLDERS_ON_PAIR_SENTENCE } from "@/lib/launchpad/pairAvailability";
 import { isPairMarket } from "@/lib/solana/launchSplit";
-import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { responseErrorCopy, thrownErrorCopy } from "@/lib/mint/viewerError";
 import { collectionBrandHref } from "@/lib/collections/href";
 // Zero Capital's figures (docs/zero-capital-launch-2026-11-06.md §3, §8) —
@@ -208,7 +210,11 @@ const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
   coins: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
   // Same composer, same chains as a fair launch.
   presale: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
-  nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
+  // ETHEREUM opened 2026-11-10 (the EVM NFT mint): the creator deploys
+  // SigmaBasicNFT from their own embedded wallet, on the same path as
+  // Robinhood. Whether THIS deployment can offer it (Sigma's EVM treasury
+  // configured) is the deploy note's job, as for every chip.
+  nfts: { SOLANA: true, ROBINHOOD: true, ETHEREUM: true, BASE: false, BNB: false },
   hybrids: { SOLANA: true, ROBINHOOD: true, ETHEREUM: false, BASE: false, BNB: false },
 };
 
@@ -221,7 +227,7 @@ const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
   coins: "Solana and Robinhood launches are open — Ethereum, Base and BNB unlock later and use this same form.",
   presale: "Solana pre-sales are open — Robinhood pre-sales aren't available yet. Ethereum, Base and BNB unlock later and use this same form.",
-  nfts: "Solana collections are open — Robinhood collections open once the EVM mint path is live. Ethereum, Base and BNB unlock later and use this same form.",
+  nfts: "Solana, Robinhood and Ethereum collections are open — Base and BNB unlock later and use this same form.",
   hybrids: "Hybrids open once the 404 contract is deployed — on Solana and Robinhood first. Ethereum, Base and BNB unlock later and use this same form.",
 };
 
@@ -229,6 +235,18 @@ const UNAVAILABLE_REASON: Record<CreateKind, string> = {
  *  unavailable — the chip is greyed then, and the line says so plainly. */
 const COINS_ROBINHOOD_CLOSED_REASON =
   "Solana launches are open — Robinhood launches aren't open yet. Ethereum, Base and BNB unlock later and use this same form.";
+
+/** The NFTs line. Robinhood and Ethereum collections are open only where GET
+ *  /api/mint/chains gives their chip no deploy note — the submit row refuses
+ *  a noted chain with that note — so a noted chain is named as not open
+ *  rather than called open above a refusal (the rule over UNAVAILABLE_REASON). */
+function nftsChainLine(deployNote: Partial<Record<Chain, string>>): string {
+  const evm: Chain[] = ["ROBINHOOD", "ETHEREUM"];
+  const closed = evm.filter((c) => deployNote[c]);
+  if (closed.length === 0) return UNAVAILABLE_REASON.nfts;
+  const open: Chain[] = ["SOLANA", ...evm.filter((c) => !deployNote[c])];
+  return `${open.map((c) => CHAIN_LABEL[c]).join(" and ")} collections are open — ${closed.map((c) => CHAIN_LABEL[c]).join(" and ")} collections aren't open yet. Base and BNB unlock later and use this same form.`;
+}
 
 /* ══════════════════════════════════════════════════════════════════════
    PER-CHAIN MECHANICS — THE PART THAT ACTUALLY DIFFERS
@@ -359,6 +377,52 @@ export function CreateConsole({
    *  form before leaving. Skip and Continue both go on to `finishCreate`
    *  with the create's own warnings, so nothing the create reported is lost. */
   const [shareSetup, setShareSetup] = useState<{ mint: string; ticker: string; href: string; warnings: string[] } | null>(null);
+  /** Set when a CLEAN create is navigating to its page. The submit stays off
+   *  until the navigation commits: the collection path clears `busy` in its
+   *  `finally`, so on a slow navigation the button came back to life over a
+   *  thing that already exists, and a second press made a second row — and,
+   *  on an EVM chain, opened a second contract-creation prompt. It is its
+   *  own flag rather than `created` because `created` renders the "something
+   *  to finish" card, and a clean create has nothing to finish. */
+  const [navigating, setNavigating] = useState(false);
+  useEffect(() => {
+    // A page restored from the back/forward cache comes back with this still
+    // set and nothing on screen to explain a dead button. Returning to the
+    // form is a deliberate act, not a slow navigation, so it is released.
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setNavigating(false);
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
+  // The EVM collection deploy (Robinhood / Ethereum NFTs): the creator's
+  // embedded wallet signs the contract creation the server's arguments
+  // describe — see submitCollection.
+  const evmNft = useEvmNftCollection();
+  const [evmStep, setEvmStep] = useState<string | null>(null);
+
+  /* Query-param prefill (2026-11-10): /create?tab=nfts&chain=ROBINHOOD opens
+     the console on that tab with that chain picked — the token-creation
+     success states link here ("Launch an NFT collection on Robinhood"). Read
+     once on mount from window.location rather than useSearchParams, so the
+     page needs no Suspense boundary. A chain the tab does not offer is
+     ignored, never forced. */
+  useEffect(() => {
+    try {
+      const q = new URLSearchParams(window.location.search);
+      const tab = q.get("tab");
+      const wantChain = q.get("chain")?.toUpperCase();
+      const k: CreateKind | null =
+        tab === "nfts" || tab === "coins" || tab === "presale" || tab === "hybrids" ? tab : null;
+      if (k) setKind(k);
+      const kk = k ?? "coins";
+      if (wantChain && (CHAIN_ORDER as string[]).includes(wantChain) && CHAIN_AVAILABILITY[kk][wantChain as Chain]) {
+        setChain(wantChain as Chain);
+      }
+    } catch {
+      /* no prefill */
+    }
+  }, []);
 
   /** Server-reported deploy readiness, the SAME source CreateCollectionModal
    *  reads (GET /api/mint/chains → adapterReadiness()). It does not change
@@ -609,7 +673,11 @@ export function CreateConsole({
       ? { ...CHAIN_AVAILABILITY[kind], ROBINHOOD: false }
       : CHAIN_AVAILABILITY[kind];
   const chainLine =
-    kind === "coins" && robinhoodLaunchClosed ? COINS_ROBINHOOD_CLOSED_REASON : UNAVAILABLE_REASON[kind];
+    kind === "coins" && robinhoodLaunchClosed
+      ? COINS_ROBINHOOD_CLOSED_REASON
+      : kind === "nfts"
+        ? nftsChainLine(deployNote)
+        : UNAVAILABLE_REASON[kind];
   // A Robinhood pick made before the feed answered "closed" falls back to the
   // default chain rather than holding a chip that is now greyed.
   useEffect(() => {
@@ -742,16 +810,22 @@ export function CreateConsole({
     kind === "nfts"
       ? chain === "SOLANA"
         ? { enabled: true }
-        : {
-            // The route has no EVM collection path yet, and this used to drop
-            // the Robinhood pick and save a chainless SOL row as a success
-            // (audits F031/F039). Said here instead of silently converted.
-            enabled: false,
-            reason:
-              chain === null
-                ? "Pick a chain."
-                : "Robinhood collections can't be created yet — the EVM mint path isn't live. Pick Solana to create one now.",
-          }
+        : (chain === "ROBINHOOD" || chain === "ETHEREUM") && !deployNote[chain]
+          ? // EVM (2026-11-10): the creator's embedded wallet deploys
+            // SigmaBasicNFT right after the row. Offered only while this
+            // deployment reports it can deploy there (no note on the chip).
+            { enabled: true }
+          : {
+              // Never a silent fallback: this used to drop the pick and save
+              // a chainless SOL row as a success (audits F031/F039). The
+              // reason is the chain's own deploy note — viewer copy from
+              // GET /api/mint/chains — when there is one.
+              enabled: false,
+              reason:
+                chain === null
+                  ? "Pick a chain."
+                  : (deployNote[chain] ?? "Collections can't be created on this chain yet. Pick Solana to create one now."),
+            }
       : solanaCoin
         ? contract === null
           ? { enabled: false, reason: "Pick a contract." }
@@ -788,7 +862,7 @@ export function CreateConsole({
               "The 404 contract isn't deployed yet, so a hybrid can't be created from anywhere today.",
           };
 
-  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy && !created;
+  const canSubmit = !locked && fieldsReady && submitState.enabled && !busy && !created && !navigating;
 
   const submitLabel = useMemo(() => {
     if (kind === "coins") return "Create token";
@@ -797,24 +871,38 @@ export function CreateConsole({
     return "Create hybrid";
   }, [kind]);
 
-  /** The ONE live create path. POST /api/collections writes the row; for a
-   *  Solana pick with a connected Sigma wallet the route answers
-   *  `onchain.status: "SIGNATURE_REQUIRED"` and the chain leg runs right
-   *  after (createCollectionOnChain — mpl-core collection + the royalty
-   *  program's initialize, one signature, verified and recorded by
-   *  /confirm). Other chains stay DB-only rows: their mint paths are not
-   *  built, and the route says so with CHAIN_NOT_READY if asked.
+  /** The ONE live create path. POST /api/collections writes the row and
+   *  answers the chain leg to run right after it:
+   *   - Solana, with a connected Sigma wallet: `onchain.status:
+   *     "SIGNATURE_REQUIRED"` → createCollectionOnChain (mpl-core collection
+   *     + the royalty program's initialize, one signature, verified and
+   *     recorded by /confirm).
+   *   - Robinhood Chain / Ethereum: the same status with `kind:
+   *     "evm-deploy"` and the constructor arguments the SERVER computed →
+   *     the embedded wallet signs the contract creation and /evm/confirm
+   *     re-reads it from the chain.
+   *  The chain is always sent. A deployment that cannot put a collection on
+   *  the picked chain refuses the create (CHAIN_NOT_READY) rather than saving
+   *  a chainless row as a success, and submitState says so before the press.
+   *
+   *  (2026-11-15: this said "Other chains stay DB-only rows: their mint paths
+   *  are not built". That described the code before the EVM NFT mint; no
+   *  path here saves a DB-only EVM row any more.)
    *
    *  (This used to say `chain` was deliberately not sent because every chain
    *  409'd — the Bubblegum-tree readiness story. Solana is mpl-core now.) */
   async function submitCollection() {
+    // An EVM collection (Robinhood / Ethereum) is deployed by the creator's
+    // embedded wallet from arguments the server computes; it needs no Solana
+    // signer. submitState only lets one through when this deployment can
+    // deploy it.
+    const evmCollection = chain === "ROBINHOOD" || chain === "ETHEREUM";
     setError(null);
     setNotice(null);
-    // Only Solana reaches here (submitState). The collection is created on
-    // chain right after the row, signed by the Sigma wallet — so with no
-    // signer yet, connect instead of silently saving a DB-only row that reads
-    // LIVE and can never mint (audit F039).
-    if (!readWindowSigner()) {
+    // A Solana collection is created on chain right after the row, signed by
+    // the Sigma wallet — so with no signer yet, connect instead of silently
+    // saving a DB-only row that reads LIVE and can never mint (audit F039).
+    if (!evmCollection && !readWindowSigner()) {
       if (!sigma.ready) {
         try {
           await sigma.connect();
@@ -851,9 +939,15 @@ export function CreateConsole({
           // did not store), and checked by /confirm against what is signed.
           royaltyBps,
           // A Solana collection is created on chain right after the row,
-          // signed by the connected Sigma wallet (checked above). No other
-          // chain reaches this function — submitState refuses them.
-          chain: "SOLANA",
+          // signed by the connected Sigma wallet (checked above). An EVM
+          // collection is sent with its chain too, ALWAYS: the route answers
+          // an `evm-deploy` offer and the embedded wallet (named here; the
+          // server checks it is theirs) signs the contract creation right
+          // after the row. The chain is never dropped to save a chainless
+          // row as a success (audits F031/F039) — a deployment that cannot
+          // deploy it refuses, and submitState says so before the press.
+          chain: evmCollection ? chain : "SOLANA",
+          creatorAddress: evmCollection && evmNft.walletAddress ? evmNft.walletAddress : undefined,
           currency: "SOL",
           mintPrice: 0,
           // ALWAYS sent: blank means an explicit free mint. A missing USD
@@ -870,7 +964,17 @@ export function CreateConsole({
         | {
             slug?: string;
             collectionId?: string;
-            onchain?: { enabled: boolean; status: "SIGNATURE_REQUIRED" | "OFF"; reason?: string };
+            onchain?: {
+              enabled: boolean;
+              status: "SIGNATURE_REQUIRED" | "OFF";
+              reason?: string;
+              /** "evm-deploy" on a Robinhood/Ethereum row: the constructor
+               *  arguments the server computed, for the creator to sign. */
+              kind?: "evm-deploy";
+              chainId?: number;
+              args?: EvmDeployArgsWire;
+              offerToken?: string | null;
+            };
             error?: string;
             message?: string;
           }
@@ -893,7 +997,34 @@ export function CreateConsole({
       // page (CollectionChainPanel) — so the error says where to go rather
       // than pretending nothing was created.
       const warnings: string[] = [];
-      if (data?.onchain?.status === "SIGNATURE_REQUIRED" && readWindowSigner() && data?.collectionId) {
+      // The EVM chain leg: deploy SigmaBasicNFT from the embedded wallet with
+      // the server's arguments, then /evm/confirm re-reads it. A failure
+      // leaves a saved row the creator deploys from its page (the "Deploy"
+      // retry in the collection's chain panel) — a warning, like the Solana
+      // leg below, so the page stops and says so instead of navigating on.
+      if (
+        data?.onchain?.status === "SIGNATURE_REQUIRED" &&
+        data.onchain.kind === "evm-deploy" &&
+        data.onchain.args &&
+        data.onchain.chainId &&
+        data.collectionId
+      ) {
+        try {
+          setEvmStep("Confirm the deploy in your wallet…");
+          await evmNft.deployCollection({
+            collectionId: data.collectionId,
+            chainId: data.onchain.chainId,
+            args: data.onchain.args,
+            offerToken: data.onchain.offerToken ?? null,
+          });
+        } catch (e) {
+          warnings.push(
+            ["Saved, but the deploy didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
+          );
+        } finally {
+          setEvmStep(null);
+        }
+      } else if (data?.onchain?.status === "SIGNATURE_REQUIRED" && !data.onchain.kind && readWindowSigner() && data?.collectionId) {
         try {
           await createCollectionOnChain({ collectionId: data.collectionId, name: name.trim(), royaltyBps });
         } catch (e) {
@@ -903,6 +1034,14 @@ export function CreateConsole({
             ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         }
+      } else if (evmCollection && data?.onchain?.status === "OFF") {
+        // An EVM row whose deploy offer could not be prepared (the price feed
+        // dropped between the route's check and its offer). The route's
+        // reason is already one whole sentence that says where to deploy it,
+        // so it is shown as it is — the Solana wording below wrapped it in a
+        // second "Saved, but…" and ended on "once minting is available",
+        // which is wrong here: the creator can deploy from the page now.
+        warnings.push(data.onchain.reason?.trim() || "Saved, but the deploy couldn't be prepared just now. Deploy it from the collection page.");
       } else if (data?.onchain?.status === "OFF") {
         // The route saved the row but could not put it on chain here (no
         // Solana RPC on this deployment). Not a success to navigate past.
@@ -950,6 +1089,9 @@ export function CreateConsole({
   /** Navigate on a clean create; otherwise stop on the warnings (audit F034). */
   function finishCreate(href: string, label: string, warnings: string[]) {
     if (warnings.length === 0) {
+      // Latched BEFORE the navigation starts and never cleared here: the page
+      // is leaving, and until it has, the thing must not be creatable twice.
+      setNavigating(true);
       window.location.href = href;
       return;
     }
@@ -1391,6 +1533,7 @@ export function CreateConsole({
           {kind === "nfts" ? (
             <>
               <NftFields
+                chain={chain}
                 supply={supply}
                 setSupply={setSupply}
                 price={price}
@@ -1584,6 +1727,11 @@ export function CreateConsole({
             ) : null}
           </div>
 
+          {evmStep && !error ? (
+            <p className="mt-2.5 text-[12.5px] leading-snug text-[#8a938a]" aria-live="polite">
+              {evmStep}
+            </p>
+          ) : null}
           {error ? (
             <p
               role="alert"
@@ -1870,7 +2018,22 @@ function solEquivalentLine(priceUsd: string, solUsd: number | null): string {
   return `\u2248 ${shown} SOL at $${solUsd.toFixed(2)} per SOL \u00b7 live`;
 }
 
+/** The live ETH equivalent on Robinhood / Ethereum — the SOL line's twin.
+ *  ETH/USD from /api/oracle/eth-usd (one asset on both EVM chains). */
+function ethEquivalentLine(priceUsd: string, ethUsd: number | null): string {
+  // The SOL line's shape check (main's e2e sweep 2026-11-17: the inputs keep
+  // what was typed), so this line never prices a value the submit row refuses.
+  const t = priceUsd.trim();
+  const usd = /^(\d+(\.\d*)?|\.\d+)$/.test(t) ? Number(t) : NaN;
+  if (!t || !Number.isFinite(usd) || usd <= 0 || usd > NFT_MAX_PRICE_USD) return "Buyers pay in ETH at the rate set when the collection deploys.";
+  if (ethUsd === null || ethUsd <= 0) return "ETH equivalent unavailable \u2014 the price feed hasn't answered.";
+  const eth = usd / ethUsd;
+  const shown = eth >= 1 ? eth.toFixed(3) : eth >= 0.001 ? eth.toFixed(5) : eth.toFixed(7);
+  return `\u2248 ${shown} ETH at $${ethUsd.toFixed(2)} per ETH \u00b7 fixed in the contract at deploy`;
+}
+
 function NftFields({
+  chain,
   supply,
   setSupply,
   price,
@@ -1880,6 +2043,7 @@ function NftFields({
   royaltyBps,
   setRoyaltyBps,
 }: {
+  chain: Chain | null;
   supply: string;
   setSupply: (v: string) => void;
   price: string;
@@ -1890,7 +2054,12 @@ function NftFields({
   setRoyaltyBps: (v: number) => void;
 }) {
   const { price: solUsd } = useSolUsd();
-  const priceSolEquivalent = solEquivalentLine(price, solUsd);
+  const { price: ethUsd } = useNativeUsd("robinhood");
+  // EVM collections fix a WEI price into the contract at deploy (exact
+  // payment, SigmaBasicNFT.mint), so their line says so; Solana's is quoted
+  // per mint.
+  const evm = chain === "ROBINHOOD" || chain === "ETHEREUM";
+  const priceSolEquivalent = evm ? ethEquivalentLine(price, ethUsd) : solEquivalentLine(price, solUsd);
   return (
     <>
       <div className="mt-3.5 grid gap-3.5 sm:grid-cols-2">
@@ -1972,7 +2141,9 @@ function NftFields({
         <p className="mt-1.5 text-[12px] leading-snug text-[#6f776f]">
           Charged on secondary sales, capped at 5%. Set once at creation and
           saved with the drop; on Solana it is signed into Sigma&rsquo;s royalty
-          splitter when the collection goes on chain, and can never be changed.
+          splitter when the collection goes on chain, on Robinhood and Ethereum
+          it is an immutable argument of the collection contract (ERC-2981),
+          and it can never be changed.
         </p>
       </div>
 

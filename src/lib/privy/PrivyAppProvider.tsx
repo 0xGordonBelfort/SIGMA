@@ -178,7 +178,11 @@ export type EvmEoaSendArgs = {
   /** WHICH embedded wallet. Required for the same reason SolanaSignArgs.address
    *  is: an account can have several, and the server built for exactly one. */
   address: string;
-  to: `0x${string}`;
+  /** The callee. OMITTED for a contract-creation transaction (`data` is then
+   *  the creation bytecode + encoded constructor) — the EVM NFT deploy
+   *  (src/lib/evm/nft/useEvmNftCollection.ts) is the one caller that omits
+   *  it. Every other caller passes a contract or recipient. */
+  to?: `0x${string}`;
   data: `0x${string}`;
   value: bigint;
   /** Ask Privy to sponsor gas. Falls back to the user paying if unconfigured;

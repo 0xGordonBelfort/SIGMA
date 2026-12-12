@@ -135,6 +135,53 @@ const ROBINHOOD_NETWORKS = {
   },
 } as const satisfies Record<RobinhoodNetwork, Pick<ChainMeta, "caip2" | "evmChainId" | "label" | "explorerTxUrl" | "moneyEnabled" | "depositsWatched">>;
 
+/**
+ * ── WHICH ETHEREUM NETWORK THE `ethereum` SLUG POINTS AT ──
+ *
+ * The Robinhood switch above, mirrored for Ethereum (2026-11-10, the EVM NFT
+ * mint): NEXT_PUBLIC_ETHEREUM_NETWORK=sepolia points the slug at Sepolia
+ * (11155111) so a Vercel Preview can prove the Ethereum create/mint path with
+ * a Privy browser wallet and worthless ETH. Anything else — unset, "mainnet",
+ * a typo — is MAINNET, exactly the entry this replaced, so production is
+ * untouched unless someone sets the variable.
+ *
+ * ⚠️ SEPOLIA IS NOT A MONEY CHAIN. Both money gates are OFF on it, as on the
+ * Robinhood testnet: no deposit watcher credits Sepolia USDC, no withdrawal or
+ * bridge is offered. NFT create/mint is the user's own wallet paying the
+ * contract, which never touches the ledger.
+ *
+ * ⚠️ WALLET ROWS ARE KEYED BY caip2. On a Sepolia-pointed deployment
+ * `caip2For("ethereum")` is eip155:11155111, which no provisioned Wallet row
+ * carries — so per-chain wallet lookups for "ethereum" find nothing there.
+ * Code that needs "the user's EVM address" regardless of network must look
+ * the address up by chainType EVM (the EOA is the same on every EVM chain),
+ * which is what the NFT routes do (src/lib/evm/nft/evmNftServer.ts).
+ */
+export type EthereumNetwork = "mainnet" | "sepolia";
+export const ETHEREUM_NETWORK: EthereumNetwork =
+  process.env.NEXT_PUBLIC_ETHEREUM_NETWORK === "sepolia" ? "sepolia" : "mainnet";
+export const ETHEREUM_IS_TESTNET = ETHEREUM_NETWORK === "sepolia";
+const ETHEREUM_NETWORKS = {
+  // The values the `ethereum` entry carried before this switch existed,
+  // verbatim — see the probes recorded on the entry below.
+  mainnet: {
+    caip2: "eip155:1",
+    evmChainId: 1,
+    label: "Ethereum",
+    explorerTxUrl: "https://etherscan.io/tx/",
+    moneyEnabled: true,
+    depositsWatched: true,
+  },
+  sepolia: {
+    caip2: "eip155:11155111",
+    evmChainId: 11155111,
+    label: "Ethereum Sepolia",
+    explorerTxUrl: "https://sepolia.etherscan.io/tx/",
+    moneyEnabled: false,
+    depositsWatched: false,
+  },
+} as const satisfies Record<EthereumNetwork, Pick<ChainMeta, "caip2" | "evmChainId" | "label" | "explorerTxUrl" | "moneyEnabled" | "depositsWatched">>;
+
 export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
   solana: {
     caip2: SOLANA_MAINNET_CAIP2,
@@ -191,14 +238,16 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
   //   filtered eth_getLogs over an OLD range -> 1391 logs in 240ms
   // (the second probe is the one that matters; see evmRpc.ts's header for
   // the two outages caused by skipping it).
+  //
+  // The network-specific half (caip2, id, label, explorer, the two money
+  // gates) comes from ETHEREUM_NETWORKS above — mainnet unless
+  // NEXT_PUBLIC_ETHEREUM_NETWORK=sepolia. The money-gate notes below are
+  // about MAINNET; Sepolia carries both gates false.
   ethereum: {
-    caip2: "eip155:1",
     chainType: "EVM",
     privyChainType: "ethereum",
-    evmChainId: 1,
-    label: "Ethereum",
     nativeSymbol: "ETH",
-    explorerTxUrl: "https://etherscan.io/tx/",
+    ...ETHEREUM_NETWORKS[ETHEREUM_NETWORK],
     // ✅ ENABLED 2026-08-28 (founder: "make it executable now — we'll plug in
     // paid RPCs later"). verify:money-ready reported GO on everything it can
     // test: chainId 1, archive getLogs 4,750 logs, USDC 6dp Circle-canonical,
@@ -207,10 +256,10 @@ export const CHAINS: Readonly<Record<SigmaChain, ChainMeta>> = {
     // set. That endpoint class is what cost Base 14.6h of uncredited deposits
     // when its cursor fell behind — `npm run verify:money-ready -- ethereum`
     // and the lag column in status.sh are the early warning.
-    moneyEnabled: true,
+    //   moneyEnabled: true   (mainnet; set in ETHEREUM_NETWORKS)
     // In DEPOSIT_CHAINS since 2026-08-28: the archive probe PASSED (4,750 logs
     // at -50,000 blocks), which is exactly why this is true and 999 is not.
-    depositsWatched: true,
+    //   depositsWatched: true (mainnet; set in ETHEREUM_NETWORKS)
   },
   // ⚠️ THE SLUG IS "hyperevm", NOT "hyperliquid", AND THAT IS DELIBERATE.
   //

@@ -61,6 +61,10 @@ export interface CollectionVM {
   onChain?: boolean;
   collectionMint?: string | null;
   chain?: "SOLANA" | "ETHEREUM" | "ROBINHOOD" | null;
+  /** EVM (Robinhood / Ethereum): the SigmaBasicNFT contract, once
+   *  /api/collections/[id]/evm/confirm verified the creator's deploy. Null
+   *  before that (and on Solana rows, whose address is collectionMint). */
+  contractAddress?: string | null;
   royaltyBps?: number;
   /** Buyers may mint (the creator named Sigma's mint authority as a
    *  delegate on the collection and the server verified it). */
