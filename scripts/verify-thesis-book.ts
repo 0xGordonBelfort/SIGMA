@@ -66,10 +66,16 @@
 // - Deploy, init and update scripts. They take their limits from
 //   THESIS_DEPLOY_LIMITS, and review enforces that; no script is parsed (§F).
 // - A price cap written into either chain's code. The shared file holds
-//   accepted orders and fills of every kind above both old caps, so a cap
-//   fails that chain's own replay; one in the port fails §E here.
-// - Rust and Solidity source beyond the few constants and names read here:
-//   each chain's suite pins its own code (thesis.rs's book_parties among it).
+//   accepted orders and fills of every kind above both old caps (§E), so a
+//   cap fails that chain's replay of it: OP's Foundry suite; on Solana,
+//   cargo's byte-compare for book.rs and the LiteSVM replay for the committed
+//   program (a cap in thesis.rs once its .so is rebuilt). One in the port
+//   fails §E here.
+// - Rust and Solidity source beyond the few constants and names read here.
+//   Each chain's suite pins its own code; thesis.rs's book_parties is only
+//   modelled in §H (the LiteSVM replay names every party, the taker's own
+//   victim too), so a change to it the account helper does not follow is
+//   review's to see.
 // - Source written to defeat the comment stripper (scripts/lib/
 //   strip-comments.mjs), through which the retired-name search reads.
 //
