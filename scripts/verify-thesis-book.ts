@@ -22,10 +22,11 @@
 //       example and its two continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
-//       (at their level, among the key's own orders, priced above or below
-//       the exit), after a fill or an eviction takes one of two, beside the
-//       other side's sell and the key's buys (no block), before the price
-//       check, after the close, over MAX_QTY, and on a sells-off market
+//       (at their level, among the key's own orders, in any slot, behind
+//       another key's sell of the kind, priced above or below the exit),
+//       after a fill or an eviction takes one of two, beside the other side's
+//       sell and the key's buys (no block), before the price check, after the
+//       close, over MAX_QTY, and on a sells-off market
 //   §D  the shared file is the current version: no retired refusal, a lock
 //       section with no seed input, a seed section pulling value + rake, its
 //       constants the port's and book.rs's, and the spec's printed cases
@@ -45,8 +46,8 @@
 //       declare_id!), the four PDAs against thesis.rs's seed constants and
 //       the IDL's seeds for place_order and under any program id given, the
 //       ids' bounds, the remaining accounts read from a placement's result
-//       against a model of book_parties, and the stale-plan guard for each way
-//       a plan's slots can change
+//       against a model of book_parties, quote's close (now < closes_at), and
+//       the stale-plan guard for each way a plan's slots can change
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster (book.rs's enum), the config bounds and closesAt (directed),
 //       the crank's and settlement's refusals on an open market, book.rs's
@@ -1355,6 +1356,29 @@ function sectionC(): void {
     });
     check(got.every((c) => c === "SellsClosed"), `on a sells-off market a whole YES or NO balance offered for 60¢ or for $1.40 is SellsClosed (${got})`);
   });
+  guard("C11", () => {
+    // Another key's sell of the same kind rests in a lower slot than the key's
+    // own, which sits past the first side_cap slots (side_cap 2): R3.6 reads
+    // every slot, by owner, not the first sell of the kind nor half the book.
+    const got = (["YES", "NO"] as const).map((side) => {
+      const s = mk({ sideCap: 2 });
+      if (side === "NO") run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+      // t1, then t3, holds 3 shares of the side, minted at x 60.
+      for (const [k, partner] of [["t1", "t2"], ["t3", "t4"]]) {
+        must(s, side === "YES" ? k : partner, "BUY_YES", 60, 3n * SH);
+        must(s, side === "YES" ? partner : k, "BUY_NO", 50, 3n * SH);
+      }
+      must(s, "t3", sellOf(side), 90, 2n * SH);
+      if (side === "NO") must(s, "t5", "BUY_NO", 30, 10n * SH);
+      must(s, "t1", sellOf(side), 80, 2n * SH);
+      const slots = [s.book.slots.findIndex((x) => x.owner === "t3" && x.kind === B.kindCode(sellOf(side))), s.book.slots.findIndex((x) => x.owner === "t1" && x.kind === B.kindCode(sellOf(side)))];
+      return [...slots, put(s, "t1", sellOf(side), 40, freeOf(s, side)).code];
+    });
+    check(
+      got.every(([a, b, c]) => typeof a === "number" && typeof b === "number" && a < b && b >= 2 && c === "BelowMinimum"),
+      `the key's resting sell, past the first side_cap slots and behind another key's sell of that kind in a lower slot, still blocks its whole-balance exit under $1, on both sides (slots and results ${json(got)})`,
+    );
+  });
 }
 
 /* ══ §D ══════════════════════════════════════════════════════════════════ */
@@ -2036,6 +2060,10 @@ function sectionH(idl: Idl): void {
       unchanged && json(q.placed) === json(placed) && json(q.parties) === json([t2]) && json(q.remainingAccounts.map((x) => x.pubkey.toBase58())) === json([pos(t2)]),
       `quotePlaceOrder previews on copies (the market and book unchanged), equals the placement made after it, and names t2 alone`,
     );
+    // quote reads the close as thesis.rs does: trading while now < closes_at.
+    const at = (now: bigint) => attempt(() => B.quote({ ...quoteOf(s, t2, ord("BUY_NO", 40, 10n * SH)), now, closesAt: CLOSES_AT }));
+    const edge = [at(CLOSES_AT - 1n), at(CLOSES_AT), at(CLOSES_AT + 1n)];
+    check(json(edge) === json(["ok", "TradingClosed", "TradingClosed"]), `quote takes an order a second before closes_at and refuses it at closes_at and after (${edge.join(", ")})`);
     // The slot-index helpers are gone: nothing names accounts from a plan.
     const exported = [...Object.keys(B), ...Object.keys(A)];
     check(!exported.includes("parties") && !exported.includes("placeOrderRemainingAccounts"), `the library exports no account helper that reads a plan's slots (parties, placeOrderRemainingAccounts are gone)`);
