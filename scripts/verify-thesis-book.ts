@@ -26,7 +26,11 @@
 //       the exit), after a fill or an eviction takes one of two, beside the
 //       other side's sell and the key's buys (no block), before the price
 //       check, after the close, over MAX_QTY, and on a sells-off market
-//   §D  the shared file is the one these rules produce, not an older one
+//   §D  the shared file is the current version: no retired refusal, a lock
+//       section with no seed input, a seed section pulling value + rake, its
+//       constants the port's and book.rs's, and the spec's printed cases
+//       (the worked example, its sells continuation, the fill cap reached,
+//       R12's windows) present, found by their orders
 //   §E  no file under programs/prediction-escrow, contracts/evm or test/
 //       names AuthorNoSide or SeedLocked in code or a string (static); no 50¢
 //       limit or 95¢ ceiling (behaviour): the port takes every kind, and the
@@ -363,6 +367,9 @@ interface FileStep {
   target: string;
   result: string;
   fills: FileFill[];
+  pulled: string;
+  rested: string;
+  state: { vault: string };
 }
 interface FileScenario {
   name: string;
@@ -1464,6 +1471,48 @@ function sectionD(): void {
     const port = B as unknown as Record<string, unknown>;
     const off = names.filter((n) => consts.get(n) === undefined || `${port[n]}` !== consts.get(n));
     check(off.length === 0, `and the port's ${names.length} compiled constants equal book.rs's`, off.map((n) => `${n}: book.rs ${consts.get(n)}, port ${port[n]}`).join("; "));
+  });
+  guard("the spec's cases", () => {
+    // The hand-written cases whose figures the spec prints are in the file,
+    // found by their orders and results, whatever they are named: the worked
+    // example (the vault $2,509.50 before the close) and its sells
+    // continuation ($2,566.20); fill_cap 1 reached with nothing more crossing
+    // ($115.50 pulled, 100 shares resting); and R12's two window sequences.
+    const sig = (st: FileStep) => `${st.kind} ${st.price} ${st.qty} ${st.result}`;
+    const W = ["BUY_YES 55 400000000 ok", "BUY_NO 50 600000000 ok", "BUY_YES 60 500000000 ok", "BUY_NO 45 1000000000 ok", "BUY_YES 56 300000000 ok"];
+    const worked = (more: string[], vault: string) =>
+      d.scenarios.some((sc) => {
+        const p = sc.steps.filter((st) => st.op === "place");
+        const want = [...W, ...more];
+        return sc.steps[0]?.amount === "1050000000" && sc.steps[0].price === "50" && p.length >= want.length && want.every((w, i) => sig(p[i]) === w) && p[want.length - 1].state.vault === vault;
+      });
+    const capped = d.scenarios.some(
+      (sc) => sc.fill_cap === "1" && sc.steps.some((st) => st.op === "place" && sig(st) === "BUY_YES 55 200000000 ok" && st.tif === "GTC" && st.fills.length === 1 && st.pulled === "115500000" && st.rested === "100000000"),
+    );
+    // Each key's placements and cancels, as "t result", must hold the spec's
+    // sequence in order.
+    const windows = (max: string, win: string, seq: string[]) =>
+      d.scenarios.some((sc) => {
+        if (sc.rate_max !== max || sc.rate_window !== win) return false;
+        return sc.keys.some((k) => {
+          const acts = sc.steps.filter((st) => (st.op === "place" || st.op === "cancel") && st.key === k).map((st) => `${st.t} ${st.result}`);
+          let i = 0;
+          for (const a of acts) if (a === seq[i]) i += 1;
+          return i === seq.length;
+        });
+      });
+    const found = [
+      worked([], "2509500000"),
+      worked(["SELL_YES 54 100000000 ok", "BUY_YES 54 100000000 ok"], "2566200000"),
+      capped,
+      windows("3", "10", ["2 ok", "15 ok", "16 ok", "17 ok", "22 RateLimited", "25 ok"]),
+      windows("2", "60", ["5 ok", "6 ok", "60 RateLimited", "64 RateLimited", "65 ok"]),
+    ];
+    check(
+      found.every(Boolean),
+      `the file holds the spec's printed cases: the worked example to its $2,509.50 vault and its sells continuation to $2,566.20, fill_cap 1 reached with nothing more crossing ($115.50 pulled, 100 shares resting), and R12's windows (3 per 10 s acting at t 2, 15, 16, 17, refused at 22, free at 25; 2 per 60 s acting at 5 and 6, refused at 60 and 64, free at 65)`,
+      `found: ${json(found)}`,
+    );
   });
 }
 
