@@ -20,8 +20,12 @@
 //       and an ordinary order (raked, cancellable, evictable); R6's eviction
 //       of a key's own order; R9's crank order; both void rules; the worked
 //       example and its two continuations
-//   §C  R3.6 cases the shared file cannot tell apart from a shortcut, on the
-//       YES side and the NO side
+//   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
+//       under min_trade against the key's resting sells wherever they stand
+//       (at their level, among the key's own orders, priced above or below
+//       the exit), after a fill or an eviction takes one of two, beside the
+//       other side's sell and the key's buys (no block), before the price
+//       check, after the close, over MAX_QTY, and on a sells-off market
 //   §D  the shared file is the one these rules produce, not an older one
 //   §E  no file under programs/prediction-escrow, contracts/evm or test/
 //       names AuthorNoSide or SeedLocked in code or a string (static); no 50¢
@@ -1123,11 +1127,11 @@ function value(q: bigint, p: number): bigint {
 /* ══ §C ══════════════════════════════════════════════════════════════════ */
 
 function sectionC(): void {
-  head("C", "R3.6 cases the shared file cannot separate from a shortcut");
+  head("C", "R3.6 directed: whole-balance exits under min_trade, on both sides");
   /** A market where t1 holds `n` shares of YES (or NO), minted against t2 at
    *  x 60 (each order worth at least $1 at its own limit from 2 shares up). */
-  const holding = (side: "YES" | "NO", n: bigint): B.Sim => {
-    const s = mk();
+  const holding = (side: "YES" | "NO", n: bigint, o: Mk = {}): B.Sim => {
+    const s = mk(o);
     if (side === "YES") {
       must(s, "t1", "BUY_YES", 60, n);
       must(s, "t2", "BUY_NO", 50, n);
@@ -1254,6 +1258,80 @@ function sectionC(): void {
     const free = s.position("t1").yes;
     const a = put(s, "t1", "SELL_YES", 50, free).code;
     check(free > B.MAX_QTY && a === "BadQuantity", `a whole balance over MAX_QTY (${fmt(free / SH)} shares) is BadQuantity (${a})`);
+  });
+  const sellOf = (side: "YES" | "NO"): B.Kind => (side === "YES" ? "SELL_YES" : "SELL_NO");
+  const freeOf = (s: B.Sim, side: "YES" | "NO") => s.position("t1")[side === "YES" ? "yes" : "no"];
+  guard("C6", () => {
+    // A resting sell of the other side, and the key's own bids and asks, do
+    // not block: t1 holds 3 YES and 3 NO, lists 2 of one side, rests a YES bid
+    // and a NO bid, and exits the other side whole for 90¢.
+    const got = (["YES", "NO"] as const).map((exit) => {
+      const s = mk();
+      must(s, "t1", "BUY_YES", 60, 3n * SH);
+      must(s, "t2", "BUY_NO", 50, 3n * SH);
+      must(s, "t3", "BUY_YES", 60, 3n * SH);
+      must(s, "t1", "BUY_NO", 50, 3n * SH);
+      must(s, "t1", sellOf(exit === "YES" ? "NO" : "YES"), 80, 2n * SH);
+      must(s, "t1", "BUY_YES", 10, 20n * SH);
+      must(s, "t1", "BUY_NO", 10, 20n * SH);
+      return put(s, "t1", sellOf(exit), 30, 3n * SH).code;
+    });
+    check(json(got) === json(["ok", "ok"]), `a whole-YES exit under $1 is a full exit while the key's SELL_NO and its own bids and asks rest, and a whole-NO exit while its SELL_YES and its buys rest (${got})`);
+  });
+  guard("C7", () => {
+    // The key's resting sell as its oldest, middle or newest resting order,
+    // its others a YES bid and a NO bid: R3.6 sees it wherever it stands.
+    const got = (["YES", "NO"] as const).flatMap((side) =>
+      [0, 1, 2].map((before) => {
+        const s = holding(side, 4n * SH);
+        const buys: B.Kind[] = ["BUY_YES", "BUY_NO"];
+        for (const k of buys.slice(0, before)) must(s, "t1", k, 10, 20n * SH);
+        must(s, "t1", sellOf(side), 90, 2n * SH);
+        for (const k of buys.slice(before)) must(s, "t1", k, 10, 20n * SH);
+        return put(s, "t1", sellOf(side), 40, freeOf(s, side)).code;
+      }),
+    );
+    check(got.every((c) => c === "BelowMinimum"), `the key's resting sell blocks a whole-balance exit under $1 as the oldest, the middle or the newest of the key's own resting orders, on both sides (${got})`);
+  });
+  guard("C8", () => {
+    // The key's resting sell priced below the exit's price blocks it, as one
+    // priced above does.
+    const got = (["YES", "NO"] as const).flatMap((side) =>
+      [35, 90].map((p) => {
+        const s = holding(side, 4n * SH);
+        run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+        must(s, "t1", sellOf(side), p, 3n * SH);
+        return put(s, "t1", sellOf(side), 40, freeOf(s, side)).code;
+      }),
+    );
+    check(got.every((c) => c === "BelowMinimum"), `the key's resting sell at 35¢ blocks a whole-balance exit at 40¢ under $1, as one at 90¢ does, on both sides (${got})`);
+  });
+  guard("C9", () => {
+    // Two of the key's sells rest on a full side (side_cap 3) and another
+    // key's better order evicts the worse: the other still blocks a whole-
+    // balance exit under $1 (a count lowered twice would let it through), and
+    // once the key cancels it the exit goes.
+    const got = (["YES", "NO"] as const).map((side) => {
+      const s = holding(side, 4n * SH, { sideCap: 3 });
+      const keep = must(s, "t1", sellOf(side), 80, lots(150));
+      const gone = must(s, "t1", sellOf(side), 90, lots(120));
+      if (side === "YES") must(s, "t2", "BUY_NO", 30, 10n * SH);
+      const ev = must(s, "t3", side === "YES" ? "BUY_NO" : "BUY_YES", 15, 10n * SH).evicted;
+      return [ev?.id === gone.id, put(s, "t1", sellOf(side), 30, freeOf(s, side)).code, run(s, { op: "cancel", key: "t1", id: keep.id }), put(s, "t1", sellOf(side), 20, freeOf(s, side)).code];
+    });
+    check(
+      json(got) === json([[true, "BelowMinimum", "ok", "ok"], [true, "BelowMinimum", "ok", "ok"]]),
+      `one of the key's two resting sells evicted: the whole-balance exit under $1 stays BelowMinimum while the other rests, and goes once it is cancelled, on both sides (${json(got)})`,
+    );
+  });
+  guard("C10", () => {
+    // SellsClosed before the full-exit exemption: on a sells-off market a
+    // whole balance offered under $1 or over it is SellsClosed.
+    const got = (["YES", "NO"] as const).flatMap((side) => {
+      const s = holding(side, 2n * SH, { sells: false });
+      return [30, 70].map((p) => put(s, "t1", sellOf(side), p, 2n * SH).code);
+    });
+    check(got.every((c) => c === "SellsClosed"), `on a sells-off market a whole YES or NO balance offered for 60¢ or for $1.40 is SellsClosed (${got})`);
   });
 }
 
