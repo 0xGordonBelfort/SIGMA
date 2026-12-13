@@ -24,9 +24,10 @@
 //       under min_trade against the key's resting sells wherever they stand
 //       (at their level, among the key's own orders, in any slot, behind
 //       another key's sell of the kind, priced above or below the exit),
-//       after a fill or an eviction takes one of two, beside the other side's
-//       sell and the key's buys (no block), before the price check, after the
-//       close, over MAX_QTY, and on a sells-off market
+//       after a fill or an eviction takes one of two, resting after a partial
+//       fill as taker, beside the other side's sell and the key's buys (no
+//       block), before the price check, after the close, over MAX_QTY, and on
+//       a sells-off market
 //   §D  the shared file is the current version: no retired refusal, a lock
 //       section with no seed input, a seed section pulling value + rake, its
 //       constants the port's and book.rs's, and the spec's printed cases
@@ -1383,6 +1384,22 @@ function sectionC(): void {
     check(
       got.every(([a, b, c]) => typeof a === "number" && typeof b === "number" && a < b && b >= 2 && c === "BelowMinimum"),
       `the key's resting sell, past the first side_cap slots and behind another key's sell of that kind in a lower slot, still blocks its whole-balance exit under $1, on both sides (slots and results ${json(got)})`,
+    );
+  });
+  guard("C12", () => {
+    // A sell that fills in part as a taker and rests the rest blocks the
+    // whole-balance exit under $1 while it rests, and once cancelled no
+    // longer does (counted once on resting, and once off on the cancel).
+    const got = (["YES", "NO"] as const).map((side) => {
+      const s = holding(side, 4n * SH);
+      if (side === "NO") run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+      must(s, "t2", side === "YES" ? "BUY_YES" : "BUY_NO", 70, lots(150));
+      const p = must(s, "t1", sellOf(side), 70, lots(250));
+      return [p.fills.length, p.outcome, put(s, "t1", sellOf(side), 40, freeOf(s, side)).code, run(s, { op: "cancel", key: "t1", id: p.id }), put(s, "t1", sellOf(side), 30, freeOf(s, side)).code];
+    });
+    check(
+      json(got) === json([[1, "rest", "BelowMinimum", "ok", "ok"], [1, "rest", "BelowMinimum", "ok", "ok"]]),
+      `a sell resting after a partial fill as taker blocks the whole-balance exit under $1, and its cancel frees it, on both sides (${json(got)})`,
     );
   });
 }
