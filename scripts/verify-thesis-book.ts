@@ -14,12 +14,13 @@
 //   §B  directed cases: R3's order for every kind at every adjacent pair it
 //       can reach, R4's cap on both sides, R8's order for every kind of
 //       resting order; R5's cumulative rake and each fill's maker and taker
-//       legs (at 521 bps too, where rounding shows); R12's windows, and what
-//       never counts (withdrawals, the crank, claims, an eviction's victim);
-//       no key carved out at any size; the seed's checks in order, its size,
-//       and an ordinary order (raked, cancellable, evictable); R6's eviction
-//       of a key's own order; R9's crank order; both void rules; the worked
-//       example and its two continuations
+//       legs (at 521 bps too, where rounding shows); R12's windows, what
+//       counts (an IOC that fills nothing, buy or sell) and what never does
+//       (withdrawals, the crank, claims, an eviction's victim); no key carved
+//       out at any size; the seed's checks in order, its size, and an
+//       ordinary order (raked, cancellable, evictable); R6's eviction of a
+//       key's own order and with every slot taken; R9's crank order; both
+//       void rules; the worked example and its two continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
 //       (at their level, among the key's own orders, in any slot, behind
@@ -709,6 +710,21 @@ function sectionB(): void {
       seedCounted === 0 && refused === "BelowMinimum" && first === "ok" && second === "RateLimited",
       `the seed is not counted, and a refused order uses none of the count: at rate_max 1 a refusal, then an accepted order, then RateLimited (${seedCounted}, ${refused}, ${first}, ${second})`,
     );
+    // An IOC sell of either side that fills nothing counts as any accepted
+    // placement does: t1 mints YES and NO in one window (rate_max 2), then in
+    // the next sells each for 99¢ IOC, crossing nothing, and is then refused.
+    const d = mk({ rateMax: 2 });
+    must(d, "t1", "BUY_YES", 60, 3n * SH);
+    must(d, "t2", "BUY_NO", 50, 3n * SH);
+    must(d, "t3", "BUY_YES", 60, 3n * SH);
+    must(d, "t1", "BUY_NO", 50, 3n * SH);
+    d.at(60n);
+    const iocs = [put(d, "t1", "SELL_YES", 99, 2n * SH, "IOC"), put(d, "t1", "SELL_NO", 99, 2n * SH, "IOC")].map((r) => `${r.code} ${r.placed?.outcome} ${r.placed?.fills.length}`);
+    const third = put(d, "t1", "BUY_YES", 10, 20n * SH, "IOC").code;
+    check(
+      json(iocs) === json(["ok ioc 0", "ok ioc 0"]) && json(d.position("t1").window) === json({ start: 60n, count: 2 }) && third === "RateLimited",
+      `an IOC SELL_YES and an IOC SELL_NO that fill nothing are each counted: at rate_max 2 a third action in the window is RateLimited (${iocs.join(", ")}; ${third})`,
+    );
   });
   guard("R12 never counted", () => {
     // rate_max 2. t2's better bid evicts t1's from a full side (side_cap 2):
@@ -954,6 +970,15 @@ function sectionB(): void {
     check(
       pb.outcome === "rest" && pb.evicted?.owner === "t1" && pb.evicted.id === 2n && pa.outcome === "rest" && pa.evicted?.owner === "t1" && pa.evicted.id === 3n && b.position("t1").credit === U("4.20") && a.position("t1").credit === U("3.15"),
       `a key may evict its own older order, on the bid side and on the ask side, and gets its lock back as credit (${pb.outcome} evicting ${pb.evicted?.owner}#${pb.evicted?.id}; ${pa.outcome} evicting ${pa.evicted?.owner}#${pa.evicted?.id})`,
+    );
+    // Every slot taken (side_cap 1: the seed's bid and one ask): the victim
+    // leaves before the taker rests in its place.
+    const full = mk({ sideCap: 1 });
+    must(full, "t2", "BUY_NO", 45, 10n * SH);
+    const r = put(full, "t1", "BUY_YES", 51, 10n * SH);
+    check(
+      r.placed?.outcome === "rest" && r.placed.evicted?.id === B.SEED_ID && full.book.slots.every((x) => x.kind !== 0) && full.check().length === 0,
+      `with every slot of the book taken, a better bid evicts the seed and rests in its slot (${r.code} ${r.placed?.outcome}, evicting #${r.placed?.evicted?.id})`,
     );
   });
 
