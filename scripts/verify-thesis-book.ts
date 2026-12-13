@@ -11,11 +11,15 @@
 //
 //   §A  the committed test/vectors/thesis-book.json replays through the port:
 //       every recorded figure, 0 mismatches
-//   §B  directed cases built with the port and checked against the spec's
-//       figures: R3's check order (with R4's and R8's), R5's cumulative rake
-//       and its legs (at 521 bps too, where rounding shows), R12's windows,
-//       no key carved out, the seed, both void rules, the worked example and
-//       its two continuations
+//   §B  directed cases: R3's order for every kind at every adjacent pair it
+//       can reach, R4's cap on both sides, R8's order for every kind of
+//       resting order; R5's cumulative rake and each fill's maker and taker
+//       legs (at 521 bps too, where rounding shows); R12's windows, and what
+//       never counts (withdrawals, the crank, claims, an eviction's victim);
+//       no key carved out at any size; the seed's checks in order, its size,
+//       and an ordinary order (raked, cancellable, evictable); R6's eviction
+//       of a key's own order; R9's crank order; both void rules; the worked
+//       example and its two continuations
 //   §C  R3.6 cases the shared file cannot tell apart from a shortcut, on the
 //       YES side and the NO side
 //   §D  the shared file is the one these rules produce, not an older one
@@ -289,6 +293,18 @@ const lockRef = (left: bigint, p: number, vBefore: bigint, rakeBps: number) => {
   const v = (left * BigInt(p)) / 100n;
   return v + RkRef(vBefore + v, rakeBps) - RkRef(vBefore, rakeBps);
 };
+/** "" when each fill's maker legs and taker legs are R5's split of that
+ *  party's own rake; else the first fill that is not. */
+function legsOff(placed: B.Placed[], rates: B.Rates): string {
+  for (const p of placed) {
+    for (const f of p.fills) {
+      if (json(f.makerLegs) !== json(splitRef(f.makerRake, rates)) || json(f.takerLegs) !== json(splitRef(f.takerRake, rates))) {
+        return `order ${p.id} filling order ${f.makerId}: maker legs ${json(f.makerLegs)} on ${f.makerRake}, taker legs ${json(f.takerLegs)} on ${f.takerRake}`;
+      }
+    }
+  }
+  return "";
+}
 
 /** splitmix64, as book.rs's test kit: deterministic draws for the property checks. */
 class Mix {
@@ -400,118 +416,115 @@ function sectionA(): void {
 function sectionB(): void {
   head("B", "directed cases built with the port, against the spec's figures");
 
-  console.log("  R3's checks in order, one case per adjacent pair (the order failing both gets the earlier)");
-  guard("R3.1/R3.2", () => {
-    const closed = mk();
-    run(closed, { op: "halt" });
-    closed.at(CLOSES_AT);
-    const a = put(closed, "t1", "BUY_YES", 50, 10n * SH).code;
-    const open = mk();
-    run(open, { op: "halt" });
-    const b = put(open, "t1", "BUY_YES", 50, 10n * SH).code;
-    check(a === "TradingClosed" && b === "FeedHalted", `R3.1 before R3.2: a buy on a halted feed is TradingClosed at the close, FeedHalted before it (${a}, ${b})`);
-  });
-  guard("R3.2/R3.3", () => {
-    const halted = mk();
-    run(halted, { op: "halt" });
-    const a = [0, 100].map((p) => put(halted, "t1", "BUY_NO", p, 10n * SH).code);
-    const live = mk();
-    const b = [0, 100].map((p) => put(live, "t1", "BUY_NO", p, 10n * SH).code);
+  console.log("  R3's order for every kind: two adjacent checks failed together give the earlier refusal");
+  // t1's order of `kind` after a setup that makes it fail exactly the checks
+  // in `fail` (R3's numbers; 9 is R4's SelfTrade), on a market allowing one
+  // counted action a minute: "ok" or the refusal. Each of t1's actions opens
+  // a new window, so R12 binds only when 8 asks for it.
+  const R3_NAMES = ["", "TradingClosed", "FeedHalted", "PriceOutOfRange", "BadQuantity", "SellsClosed", "BelowMinimum", "NotEnoughShares", "RateLimited", "SelfTrade"];
+  const r3 = (kind: B.Kind, ...fail: number[]): string => {
+    const f = new Set(fail);
+    const s = mk({ sells: !f.has(5), rateMax: 1, rateWindow: 60 });
+    run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+    let t = 0n;
+    const tick = () => s.at((t += 60n));
+    if (!B.isBuy(kind)) {
+      // t1 holds 3 shares of the side it sells, minted against t2 at x 60.
+      tick();
+      must(s, B.isYes(kind) ? "t1" : "t2", "BUY_YES", 60, 3n * SH);
+      must(s, B.isYes(kind) ? "t2" : "t1", "BUY_NO", 40, 3n * SH);
+    }
+    if (f.has(9)) {
+      // t1's own order is the first the new one crosses.
+      tick();
+      must(s, "t1", B.sideOf(kind) === "bid" ? "BUY_NO" : "BUY_YES", 55, 2n * SH);
+    } else if (f.has(8) && B.isBuy(kind)) {
+      tick();
+      must(s, "t1", "BUY_YES", 10, 20n * SH, "IOC");
+    }
+    if (!f.has(8)) tick();
+    if (f.has(2)) run(s, { op: "halt" });
+    if (f.has(1)) s.at(CLOSES_AT);
+    const qty = f.has(4) ? B.LOT / 2n : f.has(7) ? 4n * SH : f.has(6) ? SH : 2n * SH;
+    return put(s, "t1", kind, f.has(3) ? 0 : f.has(6) && f.has(7) ? 20 : 50, qty).code;
+  };
+  for (const kind of B.KINDS) {
+    guard(`R3 ${kind}`, () => {
+      const order = B.isBuy(kind) ? [1, 2, 3, 4, 6, 8, 9] : [1, 3, 4, 5, 6, 7, 8, 9];
+      const off: string[] = [];
+      const want = (got: string, w: string, what: string) => {
+        if (got !== w) off.push(`${what}: ${got}, want ${w}`);
+      };
+      want(r3(kind), "ok", "failing nothing");
+      // R3.2 asks only buys, R3.5 and R3.7 only sells.
+      want(r3(kind, B.isBuy(kind) ? 5 : 2), "ok", B.isBuy(kind) ? "on a sells-off market" : "on a halted feed");
+      for (let i = 0; i + 1 < order.length; i++) {
+        const [a, b] = [order[i], order[i + 1]];
+        want(r3(kind, a, b), R3_NAMES[a], `failing R3.${a} and R3.${b}`);
+        want(r3(kind, b), R3_NAMES[b], `failing R3.${b}`);
+      }
+      check(
+        off.length === 0,
+        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier; ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
+        off.join("\n"),
+      );
+    });
+  }
+
+  console.log("  R4: the cap after the cross check and before SelfTrade, for a bid taker and an ask taker");
+  guard("R4", () => {
+    const off: string[] = [];
+    for (const [taker, maker, tp, mp, pulled] of [
+      ["BUY_YES", "BUY_NO", 55, 45, "115.50"],
+      ["BUY_NO", "BUY_YES", 45, 55, "94.50"],
+    ] as const) {
+      // fill_cap 1 and one maker crossing: one fill, and the remainder rests.
+      const s = mk({ fillCap: 1 });
+      must(s, "t1", maker, mp, 100n * SH);
+      const p = must(s, "t2", taker, tp, 200n * SH);
+      if (p.fills.length !== 1 || p.outcome !== "rest" || p.rested !== 100n * SH || p.pulled !== U(pulled)) off.push(`${taker} at fill_cap 1: ${p.fills.length} fills, ${p.outcome}, rested ${p.rested}, pulled ${p.pulled}`);
+      // The taker's next maker is its own: fill_cap when the cap comes first.
+      const go = (cap: number) => {
+        const c = mk({ fillCap: cap });
+        must(c, "t1", maker, mp, 10n * SH);
+        must(c, "t2", maker, mp, 10n * SH);
+        const r = put(c, "t2", taker, tp, 20n * SH);
+        return r.placed?.outcome ?? r.code;
+      };
+      if (go(1) !== "fill_cap" || go(2) !== "SelfTrade") off.push(`${taker} reaching its own order: ${go(1)} at cap 1, ${go(2)} at cap 2`);
+    }
     check(
-      a.every((c) => c === "FeedHalted") && b.every((c) => c === "PriceOutOfRange"),
-      `R3.2 before R3.3: a NO buy at 0¢ or 100¢ is FeedHalted on a halted feed, PriceOutOfRange on a live one (${a}; ${b})`,
+      off.length === 0,
+      `a YES bid and a NO bid each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap, SelfTrade before it`,
+      off.join("\n"),
     );
-  });
-  guard("R3.3/R3.4", () => {
-    const s = mk();
-    const a = [0n, 5_000n, B.MAX_QTY + B.LOT].map((q) => put(s, "t1", "BUY_YES", 100, q).code);
-    const b = [0n, 5_000n, B.MAX_QTY + B.LOT].map((q) => put(s, "t1", "BUY_YES", 50, q).code);
-    check(
-      a.every((c) => c === "PriceOutOfRange") && b.every((c) => c === "BadQuantity"),
-      `R3.3 before R3.4: a quantity of 0, half a lot or over MAX_QTY is PriceOutOfRange at 100¢, BadQuantity at 50¢ (${a}; ${b})`,
-    );
-  });
-  guard("R3.4/R3.5", () => {
-    const s = mk({ sells: false });
-    const a = put(s, "t1", "SELL_YES", 50, 5_000n).code;
-    const b = put(s, "t1", "SELL_YES", 50, 10n * SH).code;
-    check(a === "BadQuantity" && b === "SellsClosed", `R3.4 before R3.5: on a sells-off market a sell of half a lot is BadQuantity, of 10 shares SellsClosed (${a}, ${b})`);
-  });
-  guard("R3.5/R3.6", () => {
-    const a = put(mk({ sells: false }), "t1", "SELL_YES", 50, SH).code;
-    const b = put(mk(), "t1", "SELL_YES", 50, SH).code;
-    check(a === "SellsClosed" && b === "BelowMinimum", `R3.5 before R3.6: a 50¢ sell of one share by a key holding none is SellsClosed with sells off, BelowMinimum with sells on (${a}, ${b})`);
-  });
-  guard("R3.6/R3.7", () => {
-    const s = mk();
-    const a = put(s, "t1", "SELL_YES", 50, SH).code;
-    const b = put(s, "t1", "SELL_YES", 50, 10n * SH).code;
-    check(a === "BelowMinimum" && b === "NotEnoughShares", `R3.6 before R3.7: a key holding no YES sells $0.50 of it (BelowMinimum), then $5 of it (NotEnoughShares) (${a}, ${b})`);
-  });
-  guard("R3.7/R3.8", () => {
-    const s = mk({ rateMax: 1 });
-    must(s, "t1", "BUY_YES", 60, 10n * SH);
-    must(s, "t2", "BUY_NO", 40, 10n * SH);
-    const a = put(s, "t1", "SELL_YES", 50, 20n * SH).code;
-    const b = put(s, "t1", "SELL_YES", 50, 5n * SH).code;
-    check(a === "NotEnoughShares" && b === "RateLimited", `R3.7 before R3.8: a key at rate_max 1 sells 20 of its 10 YES (NotEnoughShares), then 5 (RateLimited) (${a}, ${b})`);
-  });
-  guard("R3.8/R4", () => {
-    const s = mk({ rateMax: 1 });
-    must(s, "t1", "BUY_YES", 60, 10n * SH);
-    const a = put(s, "t1", "BUY_NO", 40, 10n * SH).code;
-    s.at(60n);
-    const b = put(s, "t1", "BUY_NO", 40, 10n * SH).code;
-    check(a === "RateLimited" && b === "SelfTrade", `R3.8 before R4's SelfTrade: a key's NO crossing its own bid is RateLimited inside its window, SelfTrade once the window has run out (${a}, ${b})`);
   });
 
-  console.log("  R4: the cap after the cross check, and before SelfTrade");
-  guard("R4 cap", () => {
-    const s = mk({ fillCap: 1 });
-    must(s, "t1", "BUY_NO", 45, 100n * SH);
-    const p = must(s, "t2", "BUY_YES", 55, 200n * SH);
-    check(
-      p.fills.length === 1 && p.outcome === "rest" && p.rested === 100n * SH && p.pulled === U("115.50"),
-      `with fill_cap 1 and nothing more crossing, a 200-share YES bid fills once, keeps 100 shares resting and takes $115.50 (outcome rest, not fill_cap) (${p.fills.length}, ${p.outcome}, ${p.rested}, ${p.pulled})`,
-    );
-  });
-  guard("R4 cap/SelfTrade", () => {
-    const go = (cap: number) => {
-      const s = mk({ fillCap: cap });
-      must(s, "t1", "BUY_NO", 45, 10n * SH);
-      must(s, "t2", "BUY_NO", 45, 10n * SH);
-      const r = put(s, "t2", "BUY_YES", 55, 20n * SH);
-      return r.placed?.outcome ?? r.code;
-    };
-    const a = go(1);
-    const b = go(2);
-    check(a === "fill_cap" && b === "SelfTrade", `a key's order whose next maker is its own: fill_cap when the cap comes first, SelfTrade when it does not (${a}, ${b})`);
-  });
-
-  console.log("  R8: cancel's checks and cancel_market's, in order");
-  guard("R8.1/R8.2", () => {
-    const s = mk();
-    s.at(CLOSES_AT);
-    const a = run(s, { op: "cancel", key: "t1", id: 999n });
-    const b = run(mk(), { op: "cancel", key: "t1", id: 999n });
-    check(a === "TradingClosed" && b === "NotResting", `R8.1 before R8.2: a cancel of an id that never existed is TradingClosed after the close, NotResting before it (${a}, ${b})`);
-  });
-  guard("R8.2/R8.3", () => {
-    const s = mk();
-    must(s, "t1", "BUY_YES", 55, 10n * SH);
-    must(s, "t2", "BUY_NO", 45, 10n * SH);
-    const a = run(s, { op: "cancel", key: "t3", id: 2n });
-    const b = run(s, { op: "cancel", key: "t3", id: 1n });
-    check(a === "NotResting" && b === "NotOrderOwner", `R8.2 before R8.3: another key cancels a filled order (NotResting), then the resting seed (NotOrderOwner) (${a}, ${b})`);
-  });
-  guard("R8.3/R8.4", () => {
-    const s = mk({ rateMax: 1 });
-    must(s, "t1", "BUY_YES", 40, 10n * SH);
-    must(s, "t2", "BUY_YES", 41, 10n * SH);
-    const a = run(s, { op: "cancel", key: "t2", id: 2n });
-    const b = run(s, { op: "cancel", key: "t2", id: 3n });
-    check(a === "NotOrderOwner" && b === "RateLimited", `R8.3 before R8.4: a key at rate_max 1 cancels another's order (NotOrderOwner), then its own (RateLimited) (${a}, ${b})`);
-  });
+  console.log("  R8: cancel's checks in order for every kind of resting order, and cancel_market's");
+  for (const kind of B.KINDS) {
+    guard(`R8 ${kind}`, () => {
+      // t1's order of this kind rests; t2 has used its one action a minute.
+      const s = mk({ rateMax: 1, rateWindow: 60 });
+      if (!B.isBuy(kind)) {
+        must(s, B.isYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
+        must(s, B.isYes(kind) ? "t3" : "t1", "BUY_NO", 40, 3n * SH);
+      }
+      s.at(60n);
+      const id = must(s, "t1", kind, B.isBuy(kind) ? 40 : 70, B.isBuy(kind) ? 5n * SH : 2n * SH).id;
+      const own = must(s, "t2", "BUY_YES", 30, 5n * SH).id;
+      const got = [run(s, { op: "cancel", key: "t2", id }), run(s, { op: "cancel", key: "t2", id: own }), run(s, { op: "cancel", key: "t4", id })];
+      s.at(120n);
+      run(s, { op: "halt" });
+      got.push(run(s, { op: "cancel", key: "t1", id }), run(s, { op: "cancel", key: "t4", id }), run(s, { op: "cancel", key: "t4", id: 999n }));
+      s.at(CLOSES_AT);
+      got.push(run(s, { op: "cancel", key: "t4", id }), run(s, { op: "cancel", key: "t2", id: own }));
+      const want = ["NotOrderOwner", "RateLimited", "NotOrderOwner", "ok", "NotResting", "NotResting", "TradingClosed", "TradingClosed"];
+      check(
+        json(got) === json(want),
+        `a resting ${kind}: a rate-limited key cancelling it is NotOrderOwner, its own order RateLimited; on a halted feed its owner cancels it; then another key gets NotResting (as for an id never used), and after the close TradingClosed (${got.join(", ")})`,
+      );
+    });
+  }
   guard("cancel_market", () => {
     const v = mk({ creator: "creator" });
     const ok = run(v, { op: "cancel_market", key: "creator" });
@@ -523,8 +536,8 @@ function sectionB(): void {
     const c = run(traded, { op: "cancel_market", key: "t1" });
     const d = run(traded, { op: "cancel_market", key: "creator" });
     check(
-      ok === "ok" && a === "MarketNotOpen" && b === "NotCreator" && c === "NotCreator" && d === "MarketTraded",
-      `cancel_market: MarketNotOpen before NotCreator before MarketTraded (voided ${a}; open ${b}; traded ${c}, by the creator ${d})`,
+      ok === "ok" && a === "MarketNotOpen" && b === "NotCreator" && c === "NotCreator" && d === "MarketTraded" && v.position("creator").window.count === 0,
+      `cancel_market: MarketNotOpen before NotCreator before MarketTraded, and R12 never counts it (voided ${a}; open ${b}; traded ${c}, by the creator ${d})`,
     );
   });
 
@@ -621,6 +634,7 @@ function sectionB(): void {
       const legs = B.zeroLegs();
       for (const p of placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
       const discriminating = json(wantTaker) !== json(perFill(vt)) && json(wantMaker) !== json(perFill(vm)) && takerLock !== restValue + RkRef(restValue, rates.rakeBps);
+      const fillLegs = legsOff(placed, rates);
       check(
         json(takerRakes) === json(wantTaker) &&
           taker.rested === lots(91) &&
@@ -628,10 +642,11 @@ function sectionB(): void {
           json(makerRakes) === json(wantMaker) &&
           makerLocks.length === 0 &&
           json(s.m.legs) === json(legs) &&
+          fillLegs === "" &&
           discriminating &&
           r11.length === 0,
-        `${label}: the taker's fills pay ${wantTaker.join(", ")} and it rests 91 lots locking ${takerLock}; the maker's pay ${wantMaker.join(", ")}, its lock tracking Rk(V + value) − Rk(V) down to exactly 0; the legs are each rake's own split (rounding each fill alone, or a lock blind to V, gives other figures)`,
-        `taker ${takerRakes} rested ${taker.rested} lock ${taker.lock}; maker ${makerRakes}; ${makerLocks.join("; ")}; legs ${json(s.m.legs)} want ${json(legs)}; R11 ${r11.join("; ")}`,
+        `${label}: the taker's fills pay ${wantTaker.join(", ")} and it rests 91 lots locking ${takerLock}; the maker's pay ${wantMaker.join(", ")}, its lock tracking Rk(V + value) − Rk(V) down to exactly 0; each fill's maker legs and taker legs are that party's rake split alone, and the market's legs their sum (rounding each fill alone, or a lock blind to V, gives other figures)`,
+        `taker ${takerRakes} rested ${taker.rested} lock ${taker.lock}; maker ${makerRakes}; ${makerLocks.join("; ")}; legs ${json(s.m.legs)} want ${json(legs)}; ${fillLegs}; R11 ${r11.join("; ")}`,
       );
     }
   });
@@ -659,6 +674,39 @@ function sectionB(): void {
     check(
       seedCounted === 0 && refused === "BelowMinimum" && first === "ok" && second === "RateLimited",
       `the seed is not counted, and a refused order uses none of the count: at rate_max 1 a refusal, then an accepted order, then RateLimited (${seedCounted}, ${refused}, ${first}, ${second})`,
+    );
+  });
+  guard("R12 never counted", () => {
+    // rate_max 2. t2's better bid evicts t1's from a full side (side_cap 2):
+    // it counts for t2, not for t1. t1's withdrawal of the lock it got back
+    // counts for nothing either, so t1 has one action left in its window.
+    // Then the crank, the settlements and the claims count for no one.
+    const s = mk({ sideCap: 2, rateMax: 2 });
+    must(s, "t1", "BUY_YES", 40, 10n * SH);
+    const ev = must(s, "t2", "BUY_YES", 45, 10n * SH).evicted;
+    const after = [s.position("t1").window, s.position("t2").window];
+    const paid = s.run({ op: "withdraw", key: "t1" });
+    const t1 = s.position("t1").window;
+    const next = [put(s, "t1", "BUY_YES", 10, 20n * SH, "IOC").code, put(s, "t1", "BUY_YES", 10, 20n * SH, "IOC").code];
+    const windows = () => json(s.keys.map((k) => s.position(k).window));
+    const before = windows();
+    run(s, { op: "close" });
+    const closed = windows();
+    for (const e of B.ENDINGS) s.settle(e);
+    const m = B.cloneMarket(s.m);
+    B.resolve(m, true);
+    for (const k of s.keys) B.payout(m, s.position(k));
+    const one = json({ start: 0n, count: 1 });
+    check(
+      ev?.owner === "t1" &&
+        json(after) === json([{ start: 0n, count: 1 }, { start: 0n, count: 1 }]) &&
+        paid.done === "withdrew" &&
+        paid.paid === U("4.20") &&
+        json(t1) === one &&
+        json(next) === json(["ok", "RateLimited"]) &&
+        closed === before &&
+        windows() === before,
+      `an eviction counts for the taker and not its victim, a withdrawal never counts (the victim still has its second action, then RateLimited), and the crank, the settlements and the claims leave every window as it was (${json(after)}, ${next})`,
     );
   });
 
@@ -692,28 +740,34 @@ function sectionB(): void {
   });
   guard("carve-out symmetry", () => {
     // The author's, the creator's and a plain key's orders, from the same
-    // position and with no order of theirs resting, plan identically.
-    const s = mk({ creator: "creator", keys: ["author", "creator", "t1", "t2", "t3", "t9"] });
-    run(s, { op: "cancel", key: "creator", id: 1n });
-    must(s, "t1", "BUY_YES", 48, 10n * SH);
-    must(s, "t2", "BUY_NO", 45, 10n * SH);
-    must(s, "t3", "BUY_YES", 52, 5n * SH);
-    must(s, "t3", "BUY_NO", 30, 5n * SH);
-    const halted = s.clone();
-    run(halted, { op: "halt" });
+    // position and with no order of theirs resting, plan identically: in a
+    // market someone else opened and in one the author opened, live and
+    // halted, on both sides, at sizes from 3 lots to MAX_QTY.
+    const markets = [true, false].flatMap((authorOpens) => {
+      const s = mk({ creator: authorOpens ? "author" : "creator", keys: ["author", "creator", "t1", "t2", "t3", "t9"] });
+      run(s, { op: "cancel", key: authorOpens ? "author" : "creator", id: B.SEED_ID });
+      must(s, "t1", "BUY_YES", 48, 10n * SH);
+      must(s, "t2", "BUY_NO", 45, 10n * SH);
+      must(s, "t3", "BUY_YES", 52, 5n * SH);
+      must(s, "t3", "BUY_NO", 30, 5n * SH);
+      const halted = s.clone();
+      run(halted, { op: "halt" });
+      return [s, halted];
+    });
     const positions = [
       { yes: 10n * SH, no: 10n * SH, count: 0 },
       { yes: 0n, no: 0n, count: 0 },
       { yes: lots(7), no: lots(3), count: 0 },
+      { yes: B.MAX_QTY, no: B.MAX_QTY, count: 0 },
       { yes: 10n * SH, no: 10n * SH, count: B.RATE_MAX_MAX },
     ];
     let probes = 0;
     let bad = "";
-    for (const market of [s, halted]) {
+    for (const market of markets) {
       for (const pos of positions) {
         for (const kind of B.KINDS) {
           for (const price of [0, 1, 30, 45, 52, 55, 70, 99, 100]) {
-            for (const qty of [lots(3), lots(7), SH, 10n * SH, 10n * SH + lots(1)]) {
+            for (const qty of [lots(3), lots(7), SH, 10n * SH, 10n * SH + lots(1), 2_000n * SH + lots(1), 100_000n * SH, B.MAX_QTY]) {
               for (const tif of B.TIFS) {
                 const seen = new Set<string>();
                 for (const owner of ["author", "creator", "t9"]) {
@@ -739,7 +793,7 @@ function sectionB(): void {
         }
       }
     }
-    check(bad === "", `the author's, the creator's and a plain key's orders plan alike in ${fmt(probes)} probes (all kinds, prices 0–100¢, live and halted, free and rate-limited)`, bad);
+    check(bad === "", `the author's, the creator's and a plain key's orders plan alike in ${fmt(probes)} probes (all kinds, prices 0–100¢, sizes up to MAX_QTY, either key opening, live and halted, free and rate-limited)`, bad);
   });
 
   console.log("  the seed: fee-inclusive size, raked, cancellable, evictable");
@@ -823,6 +877,77 @@ function sectionB(): void {
     check(
       alone && v?.owner === "t1" && v.id === 2n && same === "book_full" && worse === "book_full" && better === B.SEED_ID,
       `a better bid evicts the seed from a full side, its lock credited back; beside a newer order at its level the newer goes; an equal or worse bid is book_full (${p.evicted?.id}, ${v?.owner}#${v?.id}, ${same}, ${worse}, ${better})`,
+    );
+  });
+  guard("seed checks", () => {
+    // The seed's own checks, in order: its amount within [min_seed, max_seed]
+    // (max_seed 0: no cap), then its price, then a whole lot up to MAX_QTY.
+    const d = B.DEFAULTS;
+    const size = (amount: bigint, price: number, min: bigint = d.minSeed, max: bigint = d.maxSeed) => attempt(() => B.seedSize(amount, price, min, max, B.CREATOR_IS_AUTHOR));
+    const terms = { keys: ["author"], author: "author", creator: "author", rates: B.CREATOR_IS_AUTHOR, minTrade: d.minTrade, sideCap: 64, fillCap: 8, sells: true, minSeed: d.minSeed, maxSeed: d.maxSeed, rateMax: 30, rateWindow: 60, closesAt: CLOSES_AT };
+    const got = [
+      size(d.minSeed - 1n, 0),
+      size(d.maxSeed + 1n, 100),
+      attempt(() => B.Sim.create(terms, d.minSeed - 1n, 0)),
+      size(d.minSeed, 0),
+      size(d.maxSeed, 100),
+      size(1n, 0, 1n, 0n),
+      size(1n, 50, 1n, 0n),
+      size(10n ** 15n, 1, 1n, 0n),
+      size(d.minSeed, 50),
+      size(d.maxSeed, 50),
+      size(10n ** 15n, 99, 1n, 0n),
+    ];
+    const want = ["SeedOutOfRange", "SeedOutOfRange", "SeedOutOfRange", "PriceOutOfRange", "PriceOutOfRange", "PriceOutOfRange", "BadQuantity", "BadQuantity", "ok", "ok", "ok"];
+    check(
+      json(got) === json(want),
+      `the seed's amount is checked before its price, and its price before its size: an amount out of range at 0¢ or 100¢ is SeedOutOfRange (at create too), an amount in range at a bad price PriceOutOfRange, then BadQuantity under one lot or over MAX_QTY; both bounds included, max_seed 0 no cap (${got.join(", ")})`,
+    );
+  });
+
+  console.log("  R6: a full side evicts the newest order at its worst level, a key's own included");
+  guard("own eviction", () => {
+    // Bids: the seed and t1's 40¢ fill side_cap 2, and t1's 45¢ bid evicts
+    // t1's own. Asks: t2's at x 55 and t1's at x 70, and t1's NO bid at x 65
+    // evicts t1's own again.
+    const b = mk({ sideCap: 2 });
+    must(b, "t1", "BUY_YES", 40, 10n * SH);
+    const pb = must(b, "t1", "BUY_YES", 45, 10n * SH);
+    const a = mk({ sideCap: 2 });
+    must(a, "t2", "BUY_NO", 45, 10n * SH);
+    must(a, "t1", "BUY_NO", 30, 10n * SH);
+    const pa = must(a, "t1", "BUY_NO", 35, 10n * SH);
+    check(
+      pb.outcome === "rest" && pb.evicted?.owner === "t1" && pb.evicted.id === 2n && pa.outcome === "rest" && pa.evicted?.owner === "t1" && pa.evicted.id === 3n && b.position("t1").credit === U("4.20") && a.position("t1").credit === U("3.15"),
+      `a key may evict its own older order, on the bid side and on the ask side, and gets its lock back as credit (${pb.outcome} evicting ${pb.evicted?.owner}#${pb.evicted?.id}; ${pa.outcome} evicting ${pa.evicted?.owner}#${pa.evicted?.id})`,
+    );
+  });
+
+  console.log("  R9: the crank takes every bid, best level first and oldest first, then every ask the same way");
+  guard("crank order", () => {
+    // Bids on three levels and asks on two, two orders at a level on each
+    // side, a sell among each side's; the crank counts for no one.
+    const s = mk({ keys: ["author", "t1", "t2", "t3", "t5", "t6", "t7", "t8"] });
+    must(s, "t7", "BUY_YES", 70, 10n * SH);
+    must(s, "t8", "BUY_NO", 30, 10n * SH);
+    const ids = [
+      must(s, "t1", "BUY_YES", 45, 10n * SH),
+      must(s, "t2", "BUY_YES", 48, 10n * SH),
+      must(s, "t8", "SELL_NO", 52, 5n * SH),
+      must(s, "t3", "BUY_YES", 45, 10n * SH),
+      must(s, "t5", "BUY_NO", 40, 10n * SH),
+      must(s, "t7", "SELL_YES", 60, 5n * SH),
+      must(s, "t6", "BUY_NO", 35, 10n * SH),
+      must(s, "t2", "BUY_NO", 35, 10n * SH),
+    ].map((p) => p.id);
+    const windows = json(s.keys.map((k) => s.position(k).window));
+    const done = s.run({ op: "close" });
+    const order = done.done === "closed" ? done.returned.map((r) => r.id) : [];
+    const want = [B.SEED_ID, ids[1], ids[2], ids[0], ids[3], ids[4], ids[5], ids[6], ids[7]];
+    check(
+      json(order) === json(want) && json(s.keys.map((k) => s.position(k).window)) === windows,
+      `bids at x 50, 48 and 45 and asks at x 60 and 65, two at each but the seed's: returned ${order.join(", ")} (the bids best first, oldest first at a level, then the asks)`,
+      `want ${want.join(", ")}`,
     );
   });
 
@@ -916,9 +1041,10 @@ function sectionB(): void {
         json(f5) === json([[4n, "MINT", 60, 500n * SH, U("200"), U("10")]]) &&
         p[3].rested === 500n * SH &&
         p[3].lock === U("236.25") &&
-        json(f6) === json([[5n, "MINT", 55, 300n * SH, U("165"), U("8.25"), U("135"), U("6.75")]]),
-      `orders 2–6 pull $231.00, $294.00, $315.00, $446.25 and $173.25, with the printed fills, rakes and T4's $225 + $11.25 lock`,
-      `pulled ${json(pulled)}; #3 ${json(f3)}; #5 ${json(f5)}; #6 ${json(f6)}`,
+        json(f6) === json([[5n, "MINT", 55, 300n * SH, U("165"), U("8.25"), U("135"), U("6.75")]]) &&
+        legsOff(p, B.CREATOR_IS_AUTHOR) === "",
+      `orders 2–6 pull $231.00, $294.00, $315.00, $446.25 and $173.25, with the printed fills, rakes and T4's $225 + $11.25 lock, each fill's maker and taker legs their own rake's split (T1's $11 as $6.60 + $4.40, T2's $9 as $5.40 + $3.60)`,
+      `pulled ${json(pulled)}; #3 ${json(f3)}; #5 ${json(f5)}; #6 ${json(f6)}; ${legsOff(p, B.CREATOR_IS_AUTHOR)}`,
     );
     const done = s.run({ op: "close" });
     const back = done.done === "closed" ? done.returned.map((r) => [r.id, r.left, r.lock]) : [];
@@ -960,8 +1086,10 @@ function sectionB(): void {
         rake === U("72.70") &&
         s.m.legs.sigma === U("43.62") &&
         s.m.legs.author === U("29.08") &&
+        json(f.takerLegs) === json({ sigma: U("1.62"), author: U("1.08"), creator: 0n }) &&
+        json(f.makerLegs) === json(B.zeroLegs()) &&
         s.vault === U("2566.20"),
-      `T1 lists 100 YES at 54¢ (it rests) and T6 takes them: NORMAL_YES, $54 + $2.70; rake $72.70 ($43.62, $29.08); vault before the close $2,566.20`,
+      `T1 lists 100 YES at 54¢ (it rests) and T6 takes them: NORMAL_YES, $54 + $2.70 (legs $1.62 + $1.08, none on the sell); rake $72.70 ($43.62, $29.08); vault before the close $2,566.20`,
       `${list.outcome}, ${f?.fillType}, pulled ${take.pulled}, legs ${json(s.m.legs)}, vault ${s.vault}`,
     );
     run(s, { op: "close" });
