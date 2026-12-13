@@ -23,10 +23,11 @@
 //
 // The program address is the app's IDL copy's (src/lib/escrow/
 // prediction_escrow.json); a caller on another deployment passes its own.
-// scripts/verify-thesis-book.ts (§H) checks every seed here against
-// thesis.rs's constants and account contexts and against the IDL's declared
-// PDA seeds, and the list against a model of book_parties. Pure: no RPC; the
-// only dependency is @solana/web3.js, for PublicKey and the PDA search.
+// scripts/verify-thesis-book.ts (§H) checks the four seed prefixes here
+// against thesis.rs's constants, each PDA against the IDL's seeds for
+// place_order's accounts and under another program id, and the list against
+// a model of book_parties. Pure: no RPC; the only dependency is
+// @solana/web3.js, for PublicKey and the PDA search.
 
 import { PublicKey, type AccountMeta } from "@solana/web3.js";
 import idl from "../../escrow/prediction_escrow.json";

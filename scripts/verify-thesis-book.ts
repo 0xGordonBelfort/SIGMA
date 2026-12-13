@@ -37,15 +37,20 @@
 //       compiled bounds
 //   §G  the byte-compare: the committed file is the pinned one, and cargo's
 //       test that compares it with book.rs's output exists by name
-//   §H  place_order's accounts: the program address, the four PDAs against
-//       thesis.rs's seed constants and the IDL's seeds for place_order, and the
-//       remaining accounts, read from a placement's result, against a model of
-//       book_parties
+//   §H  place_order's accounts: the program address (the IDL's, lib.rs's
+//       declare_id!), the four PDAs against thesis.rs's seed constants and
+//       the IDL's seeds for place_order and under any program id given, the
+//       ids' bounds, the remaining accounts read from a placement's result
+//       against a model of book_parties, and the stale-plan guard for each way
+//       a plan's slots can change
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster (book.rs's enum), the config bounds and closesAt (directed),
 //       the crank's and settlement's refusals on an open market, book.rs's
-//       integer edges, and R11's checker flagging planted broken markets
-//   §J  the app's helpers: Position.from and the headline price
+//       integer edges, and R11's checker on planted breaks of every rule in
+//       both directions and on both sides, Sim.check's money too
+//   §J  the app's helpers: Position.from field by field at both ends of each
+//       Rust type, and the headline price (sells at the top of the book, the
+//       seed's price always checked)
 //
 // Deliberately NOT policed here:
 // - CI configuration. program-tests, a required check on main, runs cargo's
@@ -257,6 +262,16 @@ function attempt(f: () => unknown): string {
 }
 
 const run = (sim: B.Sim, op: B.Op): string => attempt(() => sim.run(op));
+
+/** Does `f` throw a RangeError (a caller's bug, never a BookError)? */
+function rangeError(f: () => unknown): boolean {
+  try {
+    f();
+    return false;
+  } catch (e) {
+    return e instanceof RangeError;
+  }
+}
 
 /** What the app would pass `quote` for this order on this market: closes_at
  *  as the Sim reads it (its own while trading runs, the clock once the close
@@ -1772,6 +1787,29 @@ function sectionH(idl: Idl): void {
       `the helper's program is the IDL copy's address, which is lib.rs's declare_id! (${idl.address})`,
       `helper ${A.THESIS_PROGRAM_ID.toBase58()}, IDL ${idl.address}, lib.rs ${declared}`,
     );
+    // Given another program id, every helper derives under it: the gate's own
+    // derivations, from thesis.rs's seed constants and its own u64 encoding.
+    const other = new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => i + 7));
+    const seed = (name: string) => new TextEncoder().encode(consts.get(name) ?? "?");
+    const pda = (seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds, other)[0].toBase58();
+    const le = (n: bigint) => Uint8Array.from({ length: 8 }, (_, i) => Number((n >> BigInt(8 * i)) & 0xffn));
+    const keys = ["author", "maker", "taker"].map((n) => addressOf(`program/${n}`));
+    const market = A.thesisMarketPda(5n, other)[0];
+    const owner = new PublicKey(keys[1]);
+    const feed = Uint8Array.from(createHash("sha256").update("program/feed").digest());
+    const s = mk({ keys, author: keys[0] });
+    must(s, keys[1], "BUY_NO", 45, 10n * SH);
+    const o = ord("BUY_YES", 55, 10n * SH);
+    const quoted = A.quotePlaceOrder(market, quoteOf(s, keys[2], o), other).remainingAccounts.map((m) => m.pubkey.toBase58());
+    const named = A.remainingAccountsFor(market, s.place(keys[2], o), keys[2], other).map((m) => m.pubkey.toBase58());
+    const position = pda([seed("THESIS_POSITION_SEED"), market.toBytes(), owner.toBytes()]);
+    const got = [market.toBase58(), A.thesisBookPda(market, other)[0].toBase58(), A.thesisPositionPda(market, owner, other)[0].toBase58(), A.thesisFeedPda(feed, other)[0].toBase58(), ...quoted, ...named];
+    const want = [pda([seed("THESIS_MARKET_SEED"), le(5n)]), pda([seed("THESIS_BOOK_SEED"), market.toBytes()]), position, pda([seed("THESIS_FEED_SEED"), feed]), position, position];
+    check(
+      json(got) === json(want) && position !== A.thesisPositionPda(market, owner)[0].toBase58(),
+      `given another program id, the market, book, position and feed PDAs and both lists of remaining accounts (quotePlaceOrder's, remainingAccountsFor's) are derived under it`,
+      `got  ${got.join(" ")}\nwant ${want.join(" ")}`,
+    );
   });
   guard("seeds", () => {
     const pairs: [string, string][] = [
@@ -1807,20 +1845,14 @@ function sectionH(idl: Idl): void {
       }
     }
     check(!off, `the helper's market, book, position and feed PDAs equal the IDL's recipes for place_order's accounts in ${compared} derivations (market ids 0 to 2^64 − 1)`, off);
-    let threw = "";
-    try {
-      A.thesisFeedPda(new Uint8Array(31));
-      threw = "a 31-byte feed id was accepted";
-    } catch (e) {
-      if (!(e instanceof RangeError)) threw = String(e);
-    }
-    try {
-      A.thesisMarketPda(-1n);
-      threw = "a negative market id was accepted";
-    } catch (e) {
-      if (!(e instanceof RangeError)) threw = String(e);
-    }
-    check(!threw, `a feed id that is not 32 bytes, or a market id that is not a u64, is a RangeError`, threw);
+    const refused = [
+      ["a 31-byte feed id", () => A.thesisFeedPda(new Uint8Array(31))],
+      ["a 33-byte feed id", () => A.thesisFeedPda(new Uint8Array(33))],
+      ["market id −1", () => A.thesisMarketPda(-1n)],
+      ["market id 2^64", () => A.thesisMarketPda(B.U64_MAX + 1n)],
+    ] as const;
+    const taken = refused.filter(([, f]) => !rangeError(f)).map(([w]) => w);
+    check(taken.length === 0, `a feed id of 31 or 33 bytes, or a market id of −1 or 2^64, is a RangeError`, `not refused: ${taken.join(", ")}`);
   });
   guard("remaining accounts", () => {
     // thesis.rs's own case: K fills twice and is evicted, M fills once.
@@ -1991,24 +2023,40 @@ function sectionH(idl: Idl): void {
     );
   });
   guard("stale plan", () => {
-    // A plan made on a book that then changes (t2 cancels; t3's bid takes the
-    // freed slot) is refused by apply before anything moves.
-    const s = mk();
-    must(s, "t2", "BUY_NO", 45, 10n * SH);
-    const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 56, 10n * SH), true, 0n);
-    run(s, { op: "cancel", key: "t2", id: 2n });
-    must(s, "t3", "BUY_NO", 40, 10n * SH);
-    const slotNow = s.book.slot(plan.fills[0]?.slot ?? -1).owner;
-    const before = json({ m: s.m, book: s.book });
-    let threw = "no error";
-    try {
-      B.apply(s.m, s.book, plan);
-    } catch (e) {
-      threw = e instanceof RangeError ? "RangeError" : String(e);
-    }
+    // apply refuses a plan whose slots changed since, a RangeError thrown
+    // before anything moves: a maker's slot emptied, holding another order,
+    // or its order partly filled; a victim's slot emptied or refilled.
+    const maker = (change: (s: B.Sim) => void) => {
+      const s = mk();
+      must(s, "t2", "BUY_NO", 45, 10n * SH);
+      const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 56, 10n * SH), true, 0n);
+      change(s);
+      return { s, plan };
+    };
+    const victim = (change: (s: B.Sim) => void) => {
+      const s = mk({ sideCap: 2 });
+      must(s, "t2", "BUY_YES", 40, 10n * SH);
+      const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 45, 10n * SH), true, 0n);
+      change(s);
+      return { s, plan };
+    };
+    const stale: [string, { s: B.Sim; plan: B.Plan }][] = [
+      ["the maker cancelled", maker((s) => run(s, { op: "cancel", key: "t2", id: 2n }))],
+      ["another order in the maker's slot", maker((s) => (run(s, { op: "cancel", key: "t2", id: 2n }), must(s, "t3", "BUY_NO", 40, 10n * SH)))],
+      ["the maker partly filled", maker((s) => must(s, "t3", "BUY_YES", 56, 4n * SH))],
+      ["the victim cancelled", victim((s) => run(s, { op: "cancel", key: "t2", id: 2n }))],
+      ["another order in the victim's slot", victim((s) => (run(s, { op: "cancel", key: "t2", id: 2n }), must(s, "t3", "BUY_YES", 41, 10n * SH)))],
+    ];
+    const off = stale.flatMap(([what, { s, plan }]) => {
+      const before = json({ m: s.m, book: s.book });
+      const refused = rangeError(() => B.apply(s.m, s.book, plan));
+      return refused && json({ m: s.m, book: s.book }) === before ? [] : [`${what}: ${refused ? "state changed" : "applied"}`];
+    });
+    const fresh = maker(() => undefined);
     check(
-      slotNow === "t3" && threw === "RangeError" && json({ m: s.m, book: s.book }) === before,
-      `apply refuses a plan whose slot now holds another order (t3's in t2's), a RangeError thrown before anything changes (${threw})`,
+      off.length === 0 && fresh.plan.victim === null && B.apply(fresh.s.m, fresh.s.book, fresh.plan).fills.length === 1,
+      `apply refuses a plan whose maker was cancelled, replaced in its slot or partly filled since, or whose victim was cancelled or replaced, before anything changes; a plan still true applies`,
+      off.join("\n"),
     );
   });
   guard("over the file", () => {
@@ -2246,86 +2294,84 @@ function sectionI(): void {
     );
   });
   guard("R11 checker", () => {
-    // A market with bids, asks, both kinds of sell, a credit and a full bid
-    // side (side_cap 3); then one broken state at a time, each of which
-    // R11's checker, and Sim.check over it, must flag by its own rule alone.
-    const base = mk({ sideCap: 3 });
+    // A sound market: a full bid side (side_cap 4) with two bids at one level
+    // and a SELL_NO, two asks at one level, a credit. Then one broken state at
+    // a time, each way a rule can break (over and under, bids and asks, a
+    // locked book and a crossed one), which R11's checker, and Sim.check over
+    // it, must flag by that rule alone; and Sim.check's money both ways.
+    const base = mk({ sideCap: 4 });
     must(base, "t1", "BUY_YES", 55, 10n * SH);
     must(base, "t2", "BUY_NO", 45, 4n * SH);
     must(base, "t1", "SELL_YES", 70, 2n * SH);
     must(base, "t2", "SELL_NO", 40, 3n * SH);
     must(base, "t3", "BUY_NO", 25, 5n * SH);
     must(base, "t5", "BUY_NO", 25, 5n * SH);
+    must(base, "t6", "BUY_YES", 55, 3n * SH);
     must(base, "t4", "BUY_YES", 70, 2n * SH);
-    const slotOf = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind));
+    const slot = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slot(c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind)));
     const pay = (c: B.Sim, owner: string, amount: bigint) => {
       c.vault += amount;
       c.moneyIn.set(owner, (c.moneyIn.get(owner) ?? 0n) + amount);
     };
-    const restRaw = (c: B.Sim, owner: string, kind: B.Kind, price: number, left: bigint) => {
-      const lock = B.isBuy(kind) ? B.lockFor(left, price, 0n, c.m.rates) : 0n;
-      c.book.rest({ owner, id: c.m.nextId, left, valueFilled: 0n, lock, next: 0, prev: 0, kind: B.kindCode(kind), price });
+    const restRaw = (c: B.Sim, kind: B.Kind, price: number) => {
+      const lock = B.isBuy(kind) ? B.lockFor(2n * SH, price, 0n, c.m.rates) : 0n;
+      c.book.rest({ owner: "t6", id: c.m.nextId, left: 2n * SH, valueFilled: 0n, lock, next: 0, prev: 0, kind: B.kindCode(kind), price });
       c.m.nextId += 1n;
-      pay(c, owner, lock);
+      pay(c, "t6", lock);
     };
-    const plants: { what: string; rule: RegExp; money?: boolean; plant: (c: B.Sim) => void }[] = [
-      { what: "YES held one lot over sets", rule: /^R11\.1:/, plant: (c) => (c.position("t1").yes += B.LOT) },
-      { what: "the vault one unit over", rule: /^R11\.2:/, plant: (c) => pay(c, "t1", 1n) },
-      { what: "a crossed book (an ask at x 55 under the best bid at x 60)", rule: /^R11\.3:/, plant: (c) => restRaw(c, "t6", "BUY_NO", 45, 2n * SH) },
-      {
-        what: "a resting buy's lock one unit wrong",
-        rule: /^R11\.4:/,
-        plant: (c) => {
-          c.book.slot(slotOf(c, "t1", "BUY_YES")).lock += 1n;
-          pay(c, "t1", 1n);
-        },
-      },
-      { what: "a side over side_cap (a fourth bid)", rule: /^R11\.5:/, plant: (c) => restRaw(c, "t6", "BUY_YES", 40, 2n * SH) },
-      { what: "a side's count off its list", rule: /^R11\.5:/, plant: (c) => (c.book.count[0] += 1) },
-      { what: "a count over rate_max", rule: /^R11\.7:/, plant: (c) => (c.position("t3").window = { start: 0n, count: c.m.rateMax + 1 }) },
-      {
-        what: "a remainder that is not a whole lot (its lock and the vault kept true)",
-        rule: /^order 1 rests with /,
-        plant: (c) => {
-          const s = c.book.slot(c.book.find(B.SEED_ID) ?? -1);
-          s.left -= 1n;
-          const lock = B.lockFor(s.left, s.price, s.valueFilled, c.m.rates);
-          pay(c, "author", lock - s.lock);
-          s.lock = lock;
-        },
-      },
-      {
-        what: "two orders at one level out of time priority",
-        rule: /priority is broken/,
-        plant: (c) => {
-          const [i, j] = [slotOf(c, "t3", "BUY_NO"), slotOf(c, "t5", "BUY_NO")];
-          [c.book.slots[i].id, c.book.slots[j].id] = [c.book.slots[j].id, c.book.slots[i].id];
-        },
-      },
-      {
-        what: "a used slot on no list",
-        rule: /slots are used but/,
-        plant: (c) => {
-          const i = c.book.slots.findIndex((x) => x.kind === 0);
-          c.book.slots[i] = { ...c.book.slots[i], owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 };
-        },
-      },
-      { what: "USDC pulled one unit over what the vault holds (Sim.check's own rule)", rule: /^USDC pulled less USDC paid/, money: true, plant: (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n) },
+    /** A resting order's left set, its lock and the vault kept true. */
+    const leave = (c: B.Sim, s: B.Slot, left: bigint) => {
+      if (s.kind === B.kindCode("SELL_NO")) c.position("t2").no += s.left - left;
+      s.left = left;
+      if (B.isBuy(B.KINDS[s.kind - 1])) {
+        const lock = B.lockFor(left, s.price, s.valueFilled, c.m.rates);
+        pay(c, s.owner, lock - s.lock);
+        s.lock = lock;
+      }
+    };
+    const swapIds = (a: B.Slot, b: B.Slot) => ([a.id, b.id] = [b.id, a.id]);
+    const R111 = /^R11\.1:/;
+    const plants: [string, RegExp, (c: B.Sim) => void, boolean?][] = [
+      ["YES one lot over sets", R111, (c) => (c.position("t1").yes += B.LOT)],
+      ["YES one lot under", R111, (c) => (c.position("t1").yes -= B.LOT)],
+      ["NO one lot over", R111, (c) => (c.position("t2").no += B.LOT)],
+      ["NO one lot under", R111, (c) => (c.position("t2").no -= B.LOT)],
+      ["the vault one unit over", /^R11\.2:/, (c) => pay(c, "t1", 1n)],
+      ["the vault one unit under", /^R11\.2:/, (c) => pay(c, "t1", -1n)],
+      ["a crossed book (an ask at x 55 under the best bid at x 60)", /^R11\.3:/, (c) => restRaw(c, "BUY_NO", 45)],
+      ["a locked book (an ask at x 60, the best bid's)", /^R11\.3:/, (c) => restRaw(c, "BUY_NO", 40)],
+      ["a lock one unit over", /^R11\.4:/, (c) => ((slot(c, "t1", "BUY_YES").lock += 1n), pay(c, "t1", 1n))],
+      ["a lock one unit under", /^R11\.4:/, (c) => ((slot(c, "t1", "BUY_YES").lock -= 1n), pay(c, "t1", -1n))],
+      ["a fifth bid over side_cap 4", /^R11\.5:/, (c) => restRaw(c, "BUY_YES", 40)],
+      ["the bids' count one over their list", /^R11\.5:/, (c) => (c.book.count[0] += 1)],
+      ["the bids' count one under", /^R11\.5:/, (c) => (c.book.count[0] -= 1)],
+      ["the asks' count one over", /^R11\.5:/, (c) => (c.book.count[1] += 1)],
+      ["the asks' count one under", /^R11\.5:/, (c) => (c.book.count[1] -= 1)],
+      ["a count over rate_max", /^R11\.7:/, (c) => (c.position("t3").window = { start: 0n, count: c.m.rateMax + 1 })],
+      ["a bid's remainder not a whole lot", /^order 1 rests with /, (c) => leave(c, slot(c, "author", "BUY_YES"), 200n * SH - 1n)],
+      ["an ask's remainder not a whole lot", /^order 6 rests with /, (c) => leave(c, slot(c, "t3", "BUY_NO"), 5n * SH - 1n)],
+      ["a resting buy with 0 left", /^order 8 rests with 0$/, (c) => leave(c, slot(c, "t6", "BUY_YES"), 0n)],
+      ["a resting sell with 0 left", /^order 5 rests with 0$/, (c) => leave(c, slot(c, "t2", "SELL_NO"), 0n)],
+      ["two bids at one level out of time priority", /^the bids' priority is broken/, (c) => swapIds(slot(c, "t1", "BUY_YES"), slot(c, "t6", "BUY_YES"))],
+      ["two asks at one level out of time priority", /^the asks' priority is broken/, (c) => swapIds(slot(c, "t3", "BUY_NO"), slot(c, "t5", "BUY_NO"))],
+      ["a used slot on no list", /slots are used but/, (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 })],
+      ["USDC pulled one unit over the vault", /^USDC pulled less USDC paid/, (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n), true],
+      ["USDC pulled one unit under the vault", /^USDC pulled less USDC paid/, (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) - 1n), true],
     ];
     const view = (c: B.Sim) => B.checkInvariants({ m: c.m, book: c.book, positions: c.keys.map((k) => c.position(k)), vault: c.vault });
-    const clean = view(base).length === 0 && base.check().length === 0;
+    const clean = view(base).length === 0 && base.check().length === 0 && base.book.countOf("bid") === 4;
     const wrong: string[] = [];
-    for (const p of plants) {
+    for (const [what, rule, plant, money] of plants) {
       const c = base.clone();
-      p.plant(c);
+      plant(c);
       const inv = view(c);
       const all = c.check();
-      const ok = p.money ? inv.length === 0 && all.length === 1 && p.rule.test(all[0]) : inv.length === 1 && p.rule.test(inv[0]) && json(all) === json(inv);
-      if (!ok) wrong.push(`${p.what}: checkInvariants ${json(inv)}; Sim.check ${json(all)}`);
+      const ok = money ? inv.length === 0 && all.length === 1 && rule.test(all[0]) : inv.length === 1 && rule.test(inv[0]) && json(all) === json(inv);
+      if (!ok) wrong.push(`${what}: checkInvariants ${json(inv)}; Sim.check ${json(all)}`);
     }
     check(
       clean && wrong.length === 0,
-      `R11's checker and Sim.check pass a sound market and flag each of ${plants.length} planted broken ones by its own rule alone: YES off sets, the vault off by 1, a crossed book, a wrong lock, a side over side_cap, a count off its list, a count over rate_max, a part lot, priority, an unlisted slot, and money in less out off the vault`,
+      `R11's checker and Sim.check pass a sound market and flag each of ${plants.length} planted broken ones by its own rule alone: YES and NO each over and under sets, the vault over and under, a crossed and a locked book, a lock over and under, a fifth bid, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, and money in less out over and under the vault`,
       `${clean ? "" : `the sound market: ${json(view(base))} ${json(base.check())}\n`}${wrong.join("\n")}`,
     );
   });
@@ -2351,27 +2397,35 @@ function sectionJ(): void {
         return e instanceof Error ? e.message : String(e);
       }
     };
+    // Each field lands where it belongs: seven distinct figures.
+    const r = B.Position.from({ yes: 1n, no: 2n, paidValue: 3n, rakePaid: 4n, credit: 5n, windowStart: -6n, windowCount: 7 });
     check(
-      q instanceof B.Position && json(q) === json(p) && planned(q) === planned(p) && p.credit > 0n && p.window.count > 0 && p.paidValue > 0n,
-      `Position.from builds a Position from a decoded account's seven fields: the same figures (credit and R12 window included) and the same plan as the position it was read from`,
+      q instanceof B.Position && json(q) === json(p) && planned(q) === planned(p) && p.credit > 0n && p.window.count > 0 && p.paidValue > 0n &&
+        json([r.yes, r.no, r.paidValue, r.rakePaid, r.credit, r.window.start, r.window.count]) === json([1n, 2n, 3n, 4n, 5n, -6n, 7]),
+      `Position.from builds a Position from a decoded account's seven fields, each in its place: the same figures (credit and R12 window included) and the same plan as the position it was read from`,
     );
-    const bad: [string, B.PositionFields][] = [
-      ["yes -1", { ...fields, yes: -1n }],
-      ["credit 2^64", { ...fields, credit: B.U64_MAX + 1n }],
-      ["window_start 2^63", { ...fields, windowStart: B.I64_MAX + 1n }],
-      ["window_count 65,536", { ...fields, windowCount: 65_536 }],
-      ["window_count 1.5", { ...fields, windowCount: 1.5 }],
-      ["paid_value as a number", { ...fields, paidValue: 5 as unknown as bigint }],
+    // Every field at both ends of its Rust type, and one past each.
+    const u64s = ["yes", "no", "paidValue", "rakePaid", "credit"] as const;
+    const edges: [string, Partial<B.PositionFields>, boolean][] = [
+      ...u64s.flatMap((k): [string, Partial<B.PositionFields>, boolean][] => [
+        [`${k} 0`, { [k]: 0n }, true],
+        [`${k} 2^64 − 1`, { [k]: B.U64_MAX }, true],
+        [`${k} −1`, { [k]: -1n }, false],
+        [`${k} 2^64`, { [k]: B.U64_MAX + 1n }, false],
+        [`${k} as a number`, { [k]: 5 as unknown as bigint }, false],
+      ]),
+      ["windowStart −2^63", { windowStart: B.I64_MIN }, true],
+      ["windowStart 2^63 − 1", { windowStart: B.I64_MAX }, true],
+      ["windowStart −2^63 − 1", { windowStart: B.I64_MIN - 1n }, false],
+      ["windowStart 2^63", { windowStart: B.I64_MAX + 1n }, false],
+      ["windowCount 0", { windowCount: 0 }, true],
+      ["windowCount 65,535", { windowCount: 65_535 }, true],
+      ["windowCount −1", { windowCount: -1 }, false],
+      ["windowCount 65,536", { windowCount: 65_536 }, false],
+      ["windowCount 1.5", { windowCount: 1.5 }, false],
     ];
-    const accepted = bad.filter(([, f]) => {
-      try {
-        B.Position.from(f);
-        return true;
-      } catch (e) {
-        return !(e instanceof RangeError);
-      }
-    });
-    check(accepted.length === 0, `and refuses, with a RangeError, any figure its Rust type could not hold (${bad.map(([w]) => w).join(", ")})`, accepted.map(([w]) => w).join(", "));
+    const off = edges.filter(([, f, ok]) => rangeError(() => B.Position.from({ ...fields, ...f })) === ok).map(([w, , ok]) => `${w} ${ok ? "refused" : "accepted"}`);
+    check(off.length === 0, `each of its seven fields is taken at both ends of its Rust type (u64, i64, u16) and refused, with a RangeError, one past either end or as the wrong JS type (${edges.length} cases)`, off.join(", "));
   });
   guard("headline", () => {
     const h = (s: B.Sim, last: number | null, seed = 50) => {
@@ -2415,6 +2469,22 @@ function sectionJ(): void {
       x === 58 && json(after) === json(["58 last_trade", "58 last_trade", "52.5 midpoint", "58 last_trade"]),
       `after a trade at 58¢: the last trade with one side only, at a 20¢ spread and on an empty book; the midpoint once the spread is 5¢ (${after.join("; ")})`,
     );
+    // Sells at the top of the book, read on the YES axis: a SELL_YES at 55¢
+    // as the best ask over the seed's 50¢ bid; a SELL_NO at 45¢ (x 55) as the
+    // best bid under a NO bid at 40¢ (x 60). The last trade was at x 60.
+    const ask = mk();
+    must(ask, "t1", "BUY_YES", 60, 4n * SH);
+    must(ask, "t2", "BUY_NO", 50, 4n * SH);
+    must(ask, "t1", "SELL_YES", 55, 2n * SH);
+    const bid = mk();
+    must(bid, "t2", "BUY_YES", 60, 4n * SH);
+    must(bid, "t1", "BUY_NO", 50, 4n * SH);
+    must(bid, "t1", "SELL_NO", 45, 3n * SH);
+    must(bid, "t3", "BUY_NO", 40, 5n * SH);
+    const sells = [h(ask, 60), h(bid, 60)];
+    check(json(sells) === json(["52.5 midpoint", "57.5 midpoint"]), `with sells at the top of the book: a SELL_YES best ask at 55¢ over a 50¢ bid gives 52.5¢; a SELL_NO best bid at x 55 under an ask at x 60 gives 57.5¢ (${sells.join("; ")})`);
+    // A price that is not a whole 1–99¢ is refused, the seed's even when a
+    // trade or the book sets the headline.
     const refused = (
       [
         [0, 50],
@@ -2422,16 +2492,12 @@ function sectionJ(): void {
         [50.5, 50],
         [null, 0],
         [null, 100],
+        [58, 0],
+        [58, 100],
+        [58, 50.5],
       ] as const
-    ).filter(([last, seed]) => {
-      try {
-        B.headlinePrice(open.book, last, seed);
-        return true;
-      } catch (e) {
-        return !(e instanceof RangeError);
-      }
-    });
-    check(refused.length === 0, `a last trade or a seed price that is not a whole 1–99¢ is a RangeError`, json(refused));
+    ).filter(([last, seed]) => !rangeError(() => B.headlinePrice(open.book, last, seed)) || !rangeError(() => B.headlinePrice(tight.book, last, seed)));
+    check(refused.length === 0, `a last trade or a seed price that is not a whole 1–99¢ is a RangeError, the seed's checked even when a last trade or a midpoint is shown`, json(refused));
   });
 }
 
