@@ -74,7 +74,21 @@ export const DEFAULTS = Object.freeze({
  * The rake legs are the config's three; a market the author creates gets
  * Sigma's and the author's two (`ratesForMarket`).
  */
-export const THESIS_DEPLOY_LIMITS = Object.freeze({
+export interface ThesisDeployLimits {
+  sells: boolean;
+  minTrade: bigint;
+  rateMax: number;
+  rateWindow: number;
+  sideCap: number;
+  fillCap: number;
+  minSeed: bigint;
+  maxSeed: bigint;
+  sigmaBps: number;
+  authorBps: number;
+  creatorBps: number;
+}
+
+export const THESIS_DEPLOY_LIMITS: Readonly<ThesisDeployLimits> = Object.freeze({
   sells: true,
   minTrade: 1_000_000n,
   rateMax: 30,
