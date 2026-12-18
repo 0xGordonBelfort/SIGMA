@@ -63,16 +63,25 @@ export const DEFAULTS = Object.freeze({
 });
 
 /**
- * The limits every thesis deploy and init uses: Solana's init_thesis_config
- * (ThesisConfigArgs, these fields in camelCase), any update_thesis_config
- * that sets them, and OP's SigmaThesisMarkets constructor and setLimits.
+ * The thesis book's limits for deploys and inits, one object for both chains.
  *
- * The convention: a script that deploys thesis markets or initialises or
- * updates their config takes these figures from this object and never types
- * its own; review enforces that. verify:thesis-book (§F) checks every figure
- * against the spec's Config and the compiled bounds, and that `sells` is on.
- * The rake legs are the config's three; a market the author creates gets
- * Sigma's and the author's two (`ratesForMarket`).
+ * - Solana: exactly init_thesis_config's ThesisConfigArgs less its four keys
+ *   (these fields in camelCase), and the same figures in any
+ *   update_thesis_config that sets them.
+ * - OP: SigmaThesisEscrow's Limits (the SigmaThesisMarkets constructor and
+ *   setLimits) has 16 fields. This object supplies its eight book and seed
+ *   fields: minSeed, maxSeed, minTrade, sideCap, fillCap, sells, rateMax and
+ *   rateWindow. The other eight (the market window, close buffer, feed age,
+ *   trading session and threshold distance) are OP's own and not here. OP
+ *   compiles its rake legs as constants (SIGMA_RAKE_BPS, AUTHOR_RAKE_BPS,
+ *   CREATOR_RAKE_BPS), so the three bps figures here must equal them.
+ *
+ * A convention for scripts still to come: no thesis deploy, init or update
+ * script exists on either branch yet. One written later takes these figures
+ * from here and never types its own; review enforces that. verify:thesis-book
+ * (§F) checks every figure against the spec's Config and the compiled bounds,
+ * and that `sells` is on. A market the author creates gets Sigma's leg and
+ * the author's two (`ratesForMarket`).
  */
 export interface ThesisDeployLimits {
   sells: boolean;
