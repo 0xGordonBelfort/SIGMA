@@ -672,13 +672,13 @@ function sectionB(): void {
       const got = [run(s, { op: "cancel", key: "t2", id }), run(s, { op: "cancel", key: "t2", id: own }), run(s, { op: "cancel", key: "t4", id })];
       s.at(120n);
       run(s, { op: "halt" });
-      got.push(run(s, { op: "cancel", key: "t1", id }), run(s, { op: "cancel", key: "t4", id }), run(s, { op: "cancel", key: "t4", id: 999n }));
+      got.push(run(s, { op: "cancel", key: "t1", id }), run(s, { op: "cancel", key: "t4", id }), run(s, { op: "cancel", key: "t4", id: 999n }), run(s, { op: "cancel", key: "t4", id: 0n }));
       s.at(CLOSES_AT);
       got.push(run(s, { op: "cancel", key: "t4", id }), run(s, { op: "cancel", key: "t2", id: own }));
-      const want = ["NotOrderOwner", "RateLimited", "NotOrderOwner", "ok", "NotResting", "NotResting", "TradingClosed", "TradingClosed"];
+      const want = ["NotOrderOwner", "RateLimited", "NotOrderOwner", "ok", "NotResting", "NotResting", "NotResting", "TradingClosed", "TradingClosed"];
       check(
         json(got) === json(want),
-        `a resting ${kind}: a rate-limited key cancelling it is NotOrderOwner, its own order RateLimited; on a halted feed its owner cancels it; then another key gets NotResting (as for an id never used), and after the close TradingClosed (${got.join(", ")})`,
+        `a resting ${kind}: a rate-limited key cancelling it is NotOrderOwner, its own order RateLimited; on a halted feed its owner cancels it; then another key gets NotResting (as for an id never used, 999 or 0), and after the close TradingClosed (${got.join(", ")})`,
       );
     });
   }
@@ -1415,6 +1415,34 @@ function sectionB(): void {
       `a seed filled in part (50 of 200 shares) is cancelled by its owner, its $78.75 lock paid back, and is evicted from a full side by a better bid, the $78.75 credited back (${cancelled}, paid ${paid}; ${p.outcome} evicting #${p.evicted?.id}, credit ${back})`,
     );
   });
+  guard("seed and its owner", () => {
+    // The seed's owner gets no shelter for it and no bar on it. With side_cap
+    // 1, the owner's own better bid evicts the seed (the toast author's, and
+    // a creator's who is not the author), the $105 lock credited back to that
+    // owner. On a halted feed the creator cancels its seed: paid the whole
+    // lock at once, and R12 counts the cancel.
+    const evict = (creator: string) => {
+      const s = mk({ sideCap: 1, creator });
+      const credit = s.position(creator).credit;
+      const r = put(s, creator, "BUY_YES", 51, 10n * SH);
+      return { s, r, back: s.position(creator).credit - credit };
+    };
+    const own = ["author", "creator"].map((c) => {
+      const { s, r, back } = evict(c);
+      const ok = r.placed?.outcome === "rest" && r.placed.evicted?.id === B.SEED_ID && back === U("105") && s.book.find(B.SEED_ID) === null && s.book.countOf("bid") === 1;
+      return ok ? "ok" : `${c}: ${r.placed?.outcome ?? r.code} evicting #${r.placed?.evicted?.id}, credited ${back}`;
+    });
+    const h = mk({ creator: "creator" });
+    const lock = h.book.slot(h.book.find(B.SEED_ID) ?? -1).lock;
+    run(h, { op: "halt" });
+    const before = h.moneyOut.get("creator") ?? 0n;
+    const done = run(h, { op: "cancel", key: "creator", id: B.SEED_ID });
+    const paid = (h.moneyOut.get("creator") ?? 0n) - before;
+    check(
+      json(own) === json(["ok", "ok"]) && h.m.halted && done === "ok" && lock === U("105") && paid === lock && h.book.find(B.SEED_ID) === null && json(h.position("creator").window) === json({ start: 0n, count: 1 }),
+      `at side_cap 1 the toast author's 51¢ bid, and a creator's who is not the author, rests evicting its own seed, $105 credited back (${own.join(", ")}); on a halted feed the creator cancels its seed (${done}), is paid the $105 lock (${paid}) and has the cancel counted`,
+    );
+  });
   guard("seed checks", () => {
     // The seed's own checks, in order: its amount within [min_seed, max_seed]
     // (max_seed 0: no cap), then its price, then a whole lot up to MAX_QTY.
@@ -1489,7 +1517,22 @@ function sectionB(): void {
     );
   });
 
-  console.log("  R9: the crank takes every bid, best level first and oldest first, then every ask the same way");
+  guard("eviction at the outermost levels", () => {
+    // Each side's worst level is an ordinary one: a bid at x 1, and an ask at
+    // x 99, rest on a full side (side_cap 1, the seed cancelled) and are
+    // evicted by a better order of their kind.
+    const at = (kind: B.Kind) => {
+      const s = mk({ sideCap: 1 });
+      run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+      const id = must(s, "t1", kind, 1, 100n * SH).id;
+      const p = must(s, "t2", kind, 2, 100n * SH);
+      return p.outcome === "rest" && p.evicted?.id === id ? "ok" : `${kind} at 2¢: ${p.outcome} evicting #${p.evicted?.id}`;
+    };
+    const got = [at("BUY_YES"), at("BUY_NO")];
+    check(json(got) === json(["ok", "ok"]), `a 2¢ YES bid evicts a 1¢ one (x 1, the worst bid level) and a 2¢ NO bid a 1¢ one (x 99, the worst ask level) from a full side (${got.join(", ")})`);
+  });
+
+  console.log("  R9: the crank returns the bids from the top level down, oldest first within each level, and then the asks likewise");
   guard("crank order", () => {
     // Bids on three levels and asks on two, two orders at a level on each
     // side, a sell among each side's; the crank counts for no one.
@@ -1666,6 +1709,24 @@ function sectionB(): void {
     };
     const off = (["YES", "NO", "VOID"] as const).map((e) => netsMatch(s, e, table[e], e === "VOID" ? "half" : "")).filter(Boolean);
     check(off.length === 0, `after the sale the nets are as printed for YES and NO, and the void pays 50¢ a share (half), each column summing to zero with Sigma's legs`, off.join("\n"));
+  });
+  guard("halt, no sale", () => {
+    // The halt alone moves no void rule: after it a YES buy and a NO buy are
+    // refused FeedHalted, nothing changes hands, and the void after the close
+    // is still a refund of paid_value plus credit to every key, the legs paid
+    // in full, with the worked example's void nets.
+    const { s } = worked();
+    run(s, { op: "halt" });
+    const buys = [put(s, "t6", "BUY_YES", 50, 10n * SH).code, put(s, "t6", "BUY_NO", 50, 10n * SH).code];
+    run(s, { op: "close" });
+    const st = s.settle("VOID");
+    const each = s.keys.filter((k, j) => st.payouts[j] !== s.position(k).paidValue + s.position(k).credit);
+    const off = netsMatch(s, "VOID", { author: "23", t1: "-11", t2: "-14", t3: "-15", t4: "-16.75", t5: "-8.25", t6: "0", sigma: "42" }, "refund");
+    check(
+      json(buys) === json(["FeedHalted", "FeedHalted"]) && s.m.halted && !s.m.anyTransfer && each.length === 0 && json(st.legs) === json({ sigma: U("42"), author: U("28"), creator: 0n }) && st.total === s.vault && off === "",
+      `a halt with no sale after it: a YES and a NO buy FeedHalted, then the void refunds paid_value plus credit to each key and pays the legs ($42.00 + $28.00): author +$23.00, T1 −$11.00, T2 −$14.00, T3 −$15.00, T4 −$16.75, T5 −$8.25`,
+      `${buys}; payouts off for ${each.join(", ")}; legs ${json(st.legs)}; ${off}`,
+    );
   });
   guard("halt switch", () => {
     const { s } = worked();
@@ -3066,6 +3127,9 @@ function sectionI(): void {
     must(base, "t4", "BUY_YES", 70, 2n * SH);
     const asks = mk({ sideCap: 4 });
     ["t1", "t2", "t3", "t4"].forEach((k, j) => must(asks, k, "BUY_NO", 40 + j, 10n * SH));
+    // The sound market after the close step: the crank has returned every order.
+    const shut = base.clone();
+    run(shut, { op: "close" });
     const slot = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slot(c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind)));
     const pay = (c: B.Sim, owner: string, amount: bigint) => {
       c.vault += amount;
@@ -3098,6 +3162,7 @@ function sectionI(): void {
       ["NO one lot over", "R11.1", (c) => (c.position("t2").no += B.LOT)],
       ["NO one lot under", "R11.1", (c) => (c.position("t2").no -= B.LOT)],
       ["YES and NO each one lot over sets, together", "R11.1", (c) => ((c.position("t1").yes += B.LOT), (c.position("t2").no += B.LOT))],
+      ["YES and NO each one lot under sets, together", "R11.1", (c) => ((c.position("t1").yes -= B.LOT), (c.position("t2").no -= B.LOT))],
       ["the vault one unit over", "R11.2", (c) => pay(c, "t1", 1n)],
       ["the vault one unit under", "R11.2", (c) => pay(c, "t1", -1n)],
       ["a crossed book (an ask at x 55 under the best bid at x 60)", "R11.3", (c) => restRaw(c, "BUY_NO", 45)],
@@ -3120,12 +3185,16 @@ function sectionI(): void {
       ["two bids at one level out of time priority", "priority", (c) => swapIds(slot(c, "t1", "BUY_YES"), slot(c, "t6", "BUY_YES"))],
       ["two asks at one level out of time priority", "priority", (c) => swapIds(slot(c, "t3", "BUY_NO"), slot(c, "t5", "BUY_NO"))],
       ["a used slot on no list", "listed", (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 })],
+      // t1's two bids at x 55 linked into a loop: the bids cannot be listed.
+      ["a level whose list runs in a circle", "unreadable", (c) => (slot(c, "t6", "BUY_YES").next = c.book.slots.indexOf(slot(c, "t1", "BUY_YES")) + 1)],
       ["USDC pulled one unit over the vault", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n)],
       ["USDC pulled one unit under the vault", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) - 1n)],
+      ["USDC pulled one unit over the vault, after the close", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n), shut],
+      ["USDC pulled one unit under the vault, after the close", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) - 1n), shut],
     ];
     const view = (c: B.Sim) => B.invariantViolations({ m: c.m, book: c.book, positions: c.keys.map((k) => c.position(k)), vault: c.vault });
     const rules = (v: B.Violation[]) => v.map((x) => x.rule);
-    const clean = [base, asks].every((c) => view(c).length === 0 && c.violations().length === 0 && c.check().length === 0) && base.book.countOf("bid") === 4 && asks.book.countOf("ask") === 4;
+    const clean = [base, asks, shut].every((c) => view(c).length === 0 && c.violations().length === 0 && c.check().length === 0) && base.book.countOf("bid") === 4 && asks.book.countOf("ask") === 4 && shut.closed && shut.book.countOf("bid") + shut.book.countOf("ask") === 0;
     const wrong: string[] = [];
     for (const [what, rule, plant, from] of plants) {
       const c = (from ?? base).clone();
@@ -3139,8 +3208,8 @@ function sectionI(): void {
     }
     check(
       clean && wrong.length === 0,
-      `R11's checker and Sim.check pass two sound markets and flag each of ${plants.length} planted broken ones under its rule's id: YES and NO each over and under sets and both over together, the vault over and under, a crossed and a locked book, a YES bid's and a NO bid's lock over and under, a fifth bid and a fifth ask, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, and money in less out over and under the vault`,
-      `${clean ? "" : `the sound markets: ${json(view(base))} ${json(base.violations())} ${json(view(asks))}\n`}${wrong.join("\n")}`,
+      `R11's checker and Sim.check pass three sound markets (one after its close) and flag each of ${plants.length} planted broken ones under its rule's id: YES and NO each over and under sets and both over, and both under, together; the vault over and under, a crossed and a locked book, a YES bid's and a NO bid's lock over and under, a fifth bid and a fifth ask, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, a level's list looping back on itself (unreadable), and money in less out over and under the vault, before the close and after it`,
+      `${clean ? "" : `the sound markets: ${json(view(base))} ${json(base.violations())} ${json(view(asks))} ${json(shut.violations())}\n`}${wrong.join("\n")}`,
     );
   });
 }
