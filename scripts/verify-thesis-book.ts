@@ -651,18 +651,23 @@ function sectionB(): void {
   });
 
   console.log("  R5: the rake is cumulative per order, split per fill by the market's rates");
-  for (const [name, rates] of [
-    ["creator_is_author", B.CREATOR_IS_AUTHOR],
-    ["three_one_one", B.THREE_ONE_ONE],
+  // Three rate shapes: the author creating (3/2/0), someone else creating
+  // (3/1/1), and unequal non-zero legs (Sigma 300, author 150, creator 50),
+  // where an author's rate used for the creator's leg shows.
+  for (const [name, rates, seed, legs1000] of [
+    ["creator_is_author", B.CREATOR_IS_AUTHOR, 32n, [600n, 400n, 0n]],
+    ["three_one_one", B.THREE_ONE_ONE, 311n, [600n, 200n, 200n]],
+    ["unequal legs 300/150/50", { rakeBps: 500, authorBps: 150, creatorBps: 50 }, 315n, [600n, 300n, 100n]],
   ] as const) {
     guard(`R5 ${name}`, () => {
       const a = B.fillRake(0n, 1n, rates);
       const b = B.fillRake(1n, 1n, rates);
+      const c = B.fillRake(0n, 20_000n, rates);
       check(
-        a.r === 1n && a.legs.sigma === 1n && a.legs.author === 0n && a.legs.creator === 0n && b.r === 0n,
-        `${name}: raw inputs round up: (V 0, v 1) owes 1 unit, Sigma's alone; (V 1, v 1) owes 0 (${a.r} ${json(a.legs)}, ${b.r})`,
+        a.r === 1n && a.legs.sigma === 1n && a.legs.author === 0n && a.legs.creator === 0n && b.r === 0n && c.r === 1_000n && json([c.legs.sigma, c.legs.author, c.legs.creator]) === json(legs1000),
+        `${name}: raw inputs round up: (V 0, v 1) owes 1 unit, Sigma's alone; (V 1, v 1) owes 0; a rake of 1,000 splits ${legs1000.join("/")} (${a.r} ${json(a.legs)}, ${b.r}, ${c.r} ${json(c.legs)})`,
       );
-      const g = new Mix(name === "three_one_one" ? 311n : 32n);
+      const g = new Mix(seed);
       let fills = 0;
       let bad = "";
       for (let order = 0; order < 400 && !bad; order++) {
@@ -694,6 +699,8 @@ function sectionB(): void {
     // value, not Rk of each fill; a buy that rests after filling locks
     // value + Rk(V + value) − Rk(V) for its remainder, and a maker's lock
     // shrinks the same way until it runs out exactly. R11 after every step.
+    // The YES taker's case and its NO mirror; the taker is t4, the author or
+    // the creator by turns, so neither key is spared the rake.
     const running = (vs: bigint[], rake: number) => {
       let v = 0n;
       return vs.map((x) => {
@@ -702,62 +709,126 @@ function sectionB(): void {
         return r;
       });
     };
-    for (const [label, rates, author, creator] of [
-      ["521 bps, 3/1/1-shaped", { rakeBps: 521, authorBps: 104, creatorBps: 104 }, "author", "creator"],
-      ["521 bps, the author creating", { rakeBps: 521, authorBps: 208, creatorBps: 0 }, "author", "author"],
-    ] as const) {
-      const s = mk({ rates, author, creator });
-      const r11: string[] = [];
-      const placed: B.Placed[] = [];
-      const step = (k: string, kind: B.Kind, price: number, qty: bigint): B.Placed => {
-        const p = must(s, k, kind, price, qty);
-        placed.push(p);
-        r11.push(...s.check());
-        return p;
-      };
-      for (const k of ["t1", "t2", "t3"]) step(k, "BUY_NO", 45, lots(303));
-      // The taker fills three makers at x 55, then rests 91 lots.
-      const taker = step("t4", "BUY_YES", 55, lots(1_000));
-      const vt = value(lots(303), 55);
-      const wantTaker = running([vt, vt, vt], rates.rakeBps);
-      const restValue = value(lots(91), 55);
-      const takerLock = lockRef(lots(91), 55, 3n * vt, rates.rakeBps);
-      // The maker rests 909 lots at 56¢ and three takers fill it.
-      step("t5", "BUY_YES", 56, lots(909));
-      const vm = value(lots(303), 56);
-      const wantMaker = running([vm, vm, vm], rates.rakeBps);
-      const makerRakes: bigint[] = [];
-      const makerLocks: string[] = [];
-      ["t1", "t2", "t3"].forEach((k, j) => {
-        const p = step(k, "BUY_NO", 44, lots(303));
-        makerRakes.push(p.fills[0]?.makerRake ?? -1n);
-        const sl = s.book.slots.find((x) => x.owner === "t5" && x.kind !== 0);
-        if (j < 2) {
-          const want = lockRef(lots(909 - 303 * (j + 1)), 56, vm * BigInt(j + 1), rates.rakeBps);
-          if (sl?.lock !== want) makerLocks.push(`after fill ${j + 1} it locks ${sl?.lock}, not ${want}`);
-        } else if (sl !== undefined) makerLocks.push(`it still rests after its last fill, locking ${sl.lock}`);
-      });
-      const perFill = (v: bigint) => [v, v, v].map((x) => RkRef(x, rates.rakeBps));
-      const takerRakes = taker.fills.map((f) => f.takerRake);
-      // Each fill's two rakes are split on their own by the market's rates.
-      const legs = B.zeroLegs();
-      for (const p of placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
-      const discriminating = json(wantTaker) !== json(perFill(vt)) && json(wantMaker) !== json(perFill(vm)) && takerLock !== restValue + RkRef(restValue, rates.rakeBps);
-      const fillLegs = legsOff(placed, rates);
-      check(
-        json(takerRakes) === json(wantTaker) &&
-          taker.rested === lots(91) &&
-          taker.lock === takerLock &&
-          json(makerRakes) === json(wantMaker) &&
-          makerLocks.length === 0 &&
-          json(s.m.legs) === json(legs) &&
-          fillLegs === "" &&
-          discriminating &&
-          r11.length === 0,
-        `${label}: the taker's fills pay ${wantTaker.join(", ")} and it rests 91 lots locking ${takerLock}; the maker's pay ${wantMaker.join(", ")}, its lock tracking Rk(V + value) − Rk(V) down to exactly 0; each fill's maker legs and taker legs are that party's rake split alone, and the market's legs their sum (rounding each fill alone, or a lock blind to V, gives other figures)`,
-        `taker ${takerRakes} rested ${taker.rested} lock ${taker.lock}; maker ${makerRakes}; ${makerLocks.join("; ")}; legs ${json(s.m.legs)} want ${json(legs)}; ${fillLegs}; R11 ${r11.join("; ")}`,
-      );
+    // Makers of `maker` at `mp`; the taker of `taker` at `tp` fills them and
+    // rests 91 lots; then t5's `taker` order at `p2` rests 909 lots and three
+    // takers of `maker` at `q2` fill it, nothing else crossing.
+    const shapes = [
+      { side: "YES", maker: "BUY_NO", mp: 45, taker: "BUY_YES", tp: 55, p2: 56, q2: 44 },
+      { side: "NO", maker: "BUY_YES", mp: 55, taker: "BUY_NO", tp: 45, p2: 47, q2: 53 },
+    ] as const;
+    for (const sh of shapes) {
+      for (const [label, rates, author, creator, takerKey] of [
+        ["521 bps, 3/1/1-shaped", { rakeBps: 521, authorBps: 104, creatorBps: 104 }, "author", "creator", "t4"],
+        ["521 bps, the author creating and taking", { rakeBps: 521, authorBps: 208, creatorBps: 0 }, "author", "author", "author"],
+        ["521 bps, legs 150/50, the creator taking", { rakeBps: 521, authorBps: 150, creatorBps: 50 }, "author", "creator", "creator"],
+      ] as const) {
+        const s = mk({ rates, author, creator });
+        const r11: string[] = [];
+        const placed: B.Placed[] = [];
+        const step = (k: string, kind: B.Kind, price: number, qty: bigint): B.Placed => {
+          const p = must(s, k, kind, price, qty);
+          placed.push(p);
+          r11.push(...s.check());
+          return p;
+        };
+        for (const k of ["t1", "t2", "t3"]) step(k, sh.maker, sh.mp, lots(303));
+        const taker = step(takerKey, sh.taker, sh.tp, lots(1_000));
+        const vt = value(lots(303), sh.tp);
+        const wantTaker = running([vt, vt, vt], rates.rakeBps);
+        const restValue = value(lots(91), sh.tp);
+        const takerLock = lockRef(lots(91), sh.tp, 3n * vt, rates.rakeBps);
+        step("t5", sh.taker, sh.p2, lots(909));
+        const vm = value(lots(303), sh.p2);
+        const wantMaker = running([vm, vm, vm], rates.rakeBps);
+        const makerRakes: bigint[] = [];
+        const makerLocks: string[] = [];
+        ["t1", "t2", "t3"].forEach((k, j) => {
+          const p = step(k, sh.maker, sh.q2, lots(303));
+          makerRakes.push(p.fills.length === 1 && p.fills[0].maker === "t5" ? p.fills[0].makerRake : -1n);
+          const sl = s.book.slots.find((x) => x.owner === "t5" && x.kind !== 0);
+          if (j < 2) {
+            const want = lockRef(lots(909 - 303 * (j + 1)), sh.p2, vm * BigInt(j + 1), rates.rakeBps);
+            if (sl?.lock !== want) makerLocks.push(`after fill ${j + 1} it locks ${sl?.lock}, not ${want}`);
+          } else if (sl !== undefined) makerLocks.push(`it still rests after its last fill, locking ${sl.lock}`);
+        });
+        const perFill = (v: bigint) => [v, v, v].map((x) => RkRef(x, rates.rakeBps));
+        const takerRakes = taker.fills.map((f) => f.takerRake);
+        const takerPulled = 3n * vt + wantTaker.reduce((a, b) => a + b, 0n) + takerLock;
+        // Each fill's two rakes are split on their own by the market's rates.
+        const legs = B.zeroLegs();
+        for (const p of placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
+        const discriminating = json(wantTaker) !== json(perFill(vt)) && json(wantMaker) !== json(perFill(vm)) && takerLock !== restValue + RkRef(restValue, rates.rakeBps);
+        const fillLegs = legsOff(placed, rates);
+        check(
+          json(takerRakes) === json(wantTaker) &&
+            taker.rested === lots(91) &&
+            taker.lock === takerLock &&
+            taker.pulled === takerPulled &&
+            json(makerRakes) === json(wantMaker) &&
+            makerLocks.length === 0 &&
+            json(s.m.legs) === json(legs) &&
+            fillLegs === "" &&
+            discriminating &&
+            r11.length === 0,
+          `${sh.side} side, ${label}: the ${sh.taker} taker's fills pay ${wantTaker.join(", ")}, it rests 91 lots locking ${takerLock} and pulls ${takerPulled}; t5's ${sh.taker} maker's fills pay ${wantMaker.join(", ")}, its lock tracking Rk(V + value) − Rk(V) down to exactly 0; each fill's maker legs and taker legs are that party's rake split alone, and the market's legs their sum (rounding each fill alone, or a lock blind to V, gives other figures)`,
+          `taker ${takerRakes} rested ${taker.rested} lock ${taker.lock} pulled ${taker.pulled}; maker ${makerRakes}; ${makerLocks.join("; ")}; legs ${json(s.m.legs)} want ${json(legs)}; ${fillLegs}; discriminating ${discriminating}; R11 ${r11.join("; ")}`,
+        );
+      }
     }
+  });
+
+  guard("R5 price, R7 money", () => {
+    // Every fill is at the maker's x, and each party's value is the fill at
+    // its own price there: the maker trades at its limit and the taker keeps
+    // any improvement, sells included. A sell taker is paid its proceeds in
+    // the instruction, never as credit; a maker's proceeds are credit. An IOC
+    // buy pulls only its fills' value and rake. A sale leaves the seller's
+    // paid_value as it was.
+    const base = () => {
+      const s = mk();
+      must(s, "t1", "BUY_YES", 60, 10n * SH);
+      must(s, "t2", "BUY_NO", 40, 10n * SH);
+      return s;
+    };
+    const paidOut = (s: B.Sim, k: string, f: () => B.Placed) => {
+      const before = s.moneyOut.get(k) ?? 0n;
+      const p = f();
+      return { p, paid: (s.moneyOut.get(k) ?? 0n) - before };
+    };
+    const ny = base();
+    must(ny, "t1", "SELL_YES", 60, 4n * SH);
+    const a = must(ny, "t3", "BUY_YES", 65, 4n * SH);
+    const nn = base();
+    must(nn, "t2", "SELL_NO", 40, 4n * SH);
+    const b = must(nn, "t3", "BUY_NO", 45, 4n * SH);
+    const mg = base();
+    must(mg, "t1", "SELL_YES", 60, 4n * SH);
+    const c = paidOut(mg, "t2", () => must(mg, "t2", "SELL_NO", 35, 4n * SH));
+    const st = base();
+    must(st, "t4", "BUY_YES", 58, 4n * SH);
+    const paidValue = st.position("t1").paidValue;
+    const d = paidOut(st, "t1", () => must(st, "t1", "SELL_YES", 55, 4n * SH));
+    const io = mk();
+    must(io, "t2", "BUY_NO", 45, 4n * SH);
+    const e = must(io, "t1", "BUY_YES", 56, 10n * SH, "IOC");
+    const row = (p: B.Placed) => {
+      const f = p.fills[0];
+      return p.fills.length === 1 ? [f.fillType, f.x, f.makerValue, f.takerValue, p.pulled, p.proceeds] : [p.fills.length];
+    };
+    const got = [row(a), row(b), row(c.p), row(d.p), row(e)];
+    const want = [
+      ["NORMAL_YES", 60, U("2.40"), U("2.40"), U("2.52"), 0n],
+      ["NORMAL_NO", 60, U("1.60"), U("1.60"), U("1.68"), 0n],
+      ["MERGE", 60, U("2.40"), U("1.60"), 0n, U("1.60")],
+      ["NORMAL_YES", 58, U("2.32"), U("2.32"), 0n, U("2.32")],
+      ["MINT", 55, U("1.80"), U("2.20"), U("2.31"), 0n],
+    ];
+    const credits = [ny.position("t1").credit, nn.position("t2").credit, mg.position("t1").credit, mg.position("t2").credit, st.position("t1").credit];
+    check(
+      json(got) === json(want) && json(credits) === json([U("2.40"), U("1.60"), U("2.40"), 0n, 0n]) && c.paid === U("1.60") && d.paid === U("2.32") && st.position("t1").paidValue === paidValue && ny.position("t1").paidValue === U("6") && e.outcome === "ioc" && e.rested === 0n,
+      `fills at the maker's x with each side at its own price: a 65¢ YES bid takes a 60¢ YES sell ($2.52 pulled), a 45¢ NO bid a 40¢ NO sell ($1.68), a 35¢ NO sell a 60¢ YES sell (MERGE: $2.40 credited to the maker, $1.60 paid to the taker), a 55¢ YES sell a 58¢ bid ($2.32 paid at once, no credit, paid_value unchanged); an IOC YES bid at 56¢ fills 4 shares at x 55 and pulls $2.31, its remainder never taken`,
+      `${json(got)}; credits ${json(credits)}; paid ${c.paid} ${d.paid}`,
+    );
   });
 
   console.log("  R12: windows are fixed and begin with each key's own first action, not on the clock");
@@ -860,6 +931,46 @@ function sectionB(): void {
     check(
       cNo.placed?.fills[0]?.fillType === "MINT" && cSelf === "SelfTrade" && aSell.placed?.fills[0]?.fillType === "NORMAL_NO" && json(o.m.rates) === json(B.THREE_ONE_ONE),
       `opened by a creator who is not the author (rates 3/1/1): that creator buys NO (${cNo.placed?.fills[0]?.fillType}) and is SelfTrade against its own seed (${cSelf}); the author sells NO (${aSell.placed?.fills[0]?.fillType})`,
+    );
+  });
+  guard("carve-out money", () => {
+    // The author's and the creator's own buys as takers pay R5 like any key's:
+    // v + Rk(v) pulled for a first fill, that rake split by the market's
+    // rates, and their positions' paid_value and rake_paid raised by it.
+    const o = mk({ creator: "creator" });
+    must(o, "t1", "BUY_NO", 45, 10n * SH);
+    const aYes = must(o, "author", "BUY_YES", 55, 10n * SH);
+    must(o, "t2", "BUY_YES", 56, 10n * SH);
+    const cNo = must(o, "creator", "BUY_NO", 44, 10n * SH);
+    must(o, "t3", "BUY_NO", 43, 10n * SH);
+    const cYes = must(o, "creator", "BUY_YES", 57, 10n * SH);
+    must(o, "t4", "BUY_YES", 58, 10n * SH);
+    const aNo = must(o, "author", "BUY_NO", 42, 10n * SH);
+    const t = mk();
+    must(t, "t1", "BUY_NO", 45, 10n * SH);
+    const tYes = must(t, "author", "BUY_YES", 55, 10n * SH);
+    must(t, "t2", "BUY_YES", 56, 10n * SH);
+    const tNo = must(t, "author", "BUY_NO", 44, 10n * SH);
+    const rows: [string, B.Placed, B.Rates, string, string][] = [
+      ["the author's YES at x 55", aYes, B.THREE_ONE_ONE, "5.50", "0.275"],
+      ["the creator's NO at x 56", cNo, B.THREE_ONE_ONE, "4.40", "0.22"],
+      ["the creator's YES at x 57", cYes, B.THREE_ONE_ONE, "5.70", "0.285"],
+      ["the author's NO at x 58", aNo, B.THREE_ONE_ONE, "4.20", "0.21"],
+      ["the toast author's YES at x 55", tYes, B.CREATOR_IS_AUTHOR, "5.50", "0.275"],
+      ["the toast author's NO at x 56", tNo, B.CREATOR_IS_AUTHOR, "4.40", "0.22"],
+    ];
+    const off = rows.flatMap(([what, p, rates, v, r]) => {
+      const f = p.fills[0];
+      const ok = p.fills.length === 1 && p.outcome === "filled" && f.takerValue === U(v) && f.takerRake === U(r) && p.pulled === U(v) + U(r) && json(f.takerLegs) === json(splitRef(U(r), rates));
+      return ok ? [] : [`${what}: ${p.fills.length} fills, value ${f?.takerValue}, rake ${f?.takerRake}, pulled ${p.pulled}, legs ${json(f?.takerLegs ?? null)}`];
+    });
+    const a = o.position("author");
+    const c = o.position("creator");
+    const books = [a.paidValue, a.rakePaid, c.paidValue, c.rakePaid];
+    check(
+      off.length === 0 && json(books) === json([U("9.70"), U("0.485"), U("10.10"), U("0.505")]) && json(tYes.fills[0]?.takerLegs) === json({ sigma: U("0.165"), author: U("0.11"), creator: 0n }),
+      `the author's and the creator's buys as takers, YES and NO, opened by another key or by the author: each pulls its value plus 5% (e.g. $5.50 + $0.275), the rake split by the market's rates ($0.165 + $0.11 when the author opened it), and paid_value and rake_paid rise by them ($9.70 and $0.485 for the author, $10.10 and $0.505 for the creator)`,
+      `${off.join("\n")}; positions ${json(books)}`,
     );
   });
   guard("carve-out symmetry", () => {
