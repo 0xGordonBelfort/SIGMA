@@ -27,8 +27,8 @@
 // cargo's test and lib.rs's `mod book_vectors;` found by name (§G); lib.rs's
 // declare_id! (§H); book.rs's enum BookError, read tolerantly (§I); and reads
 // of generated artifacts in place of Rust: the IDL (§F's ThesisConfigArgs
-// keys, §H's place_order seeds and recipes) and the file's constants section,
-// which book.rs's generator writes (§D).
+// keys, §H's place_order seeds and recipes and BookHead's shape) and the
+// file's constants section, which book.rs's generator writes (§D).
 //
 //   §A  the committed file replays through the port: every recorded figure,
 //       0 mismatches, R11 after every step
@@ -76,8 +76,9 @@
 //       declare_id!), the four PDAs against the IDL's const seeds and recipes
 //       and under any program id given, the ids' bounds, the remaining
 //       accounts read from a placement's result against a model of
-//       book_parties, quote's close (now < closes_at), and the stale-plan
-//       guard on every fill's slot and quantity and on the victim's
+//       book_parties, quote's close (now < closes_at), the stale-plan guard
+//       on every fill's slot and quantity and on the victim's, and the
+//       port's book shaped as the IDL's BookHead
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster, the config bounds and closesAt (directed), the crank's and
 //       settlement's refusals on an open market, book.rs's integer edges,
@@ -1924,7 +1925,7 @@ function sectionD(): void {
     // book.rs's generator wrote that section, so it stands for book.rs here
     // (no Rust is parsed): R12's two named defaults are its defaults' figures.
     // The close lead's bounds are pinned by §I's closesAt rows, and LEVELS by
-    // every price from 1¢ to 99¢ resting and filling (§E).
+    // the IDL's BookHead (§H) and every price from 1¢ to 99¢ (§E).
     const defaults = (d.constants as { defaults?: Record<string, unknown> }).defaults ?? {};
     check(
       `${B.RATE_MAX_DEFAULT}` === defaults.rate_max && `${B.RATE_WINDOW_DEFAULT}` === defaults.rate_window,
@@ -2362,6 +2363,20 @@ function sectionH(idl: Idl): void {
       json(got) === json(want) && position !== A.thesisPositionPda(market, owner)[0].toBase58(),
       `given another program id, the market, book, position and feed PDAs and both lists of remaining accounts (quotePlaceOrder's, remainingAccountsFor's) are derived under it`,
       `got  ${got.join(" ")}\nwant ${want.join(" ")}`,
+    );
+  });
+  guard("book layout", () => {
+    // The app reads a decoded ThesisBook account as the port's Book, so the
+    // port's level arrays are the IDL's BookHead, which is generated from the
+    // program: head and tail, two sides of LEVELS u16 links, a count a side.
+    const fields = idl.types.find((t) => t.name === "BookHead")?.type.fields ?? [];
+    const typeOf = (n: string) => json(fields.find((f) => f.name === n)?.type ?? null);
+    const levels = json({ array: [{ array: ["u16", B.LEVELS] }, 2] });
+    const b = B.Book.empty(4);
+    check(
+      typeOf("head") === levels && typeOf("tail") === levels && typeOf("count") === json({ array: ["u16", 2] }) && [...b.head, ...b.tail].every((l) => l.length === B.LEVELS) && b.count.length === 2,
+      `the port's book is the IDL's BookHead in shape: head and tail of 2 sides × ${B.LEVELS} levels, and a count per side`,
+      `head ${typeOf("head")}, tail ${typeOf("tail")}, count ${typeOf("count")}`,
     );
   });
   guard("seeds", () => {
