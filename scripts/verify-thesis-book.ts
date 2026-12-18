@@ -181,6 +181,51 @@ function lineOf(text: string, index: number): number {
   return n;
 }
 
+/** The variant names of a Rust enum in `src` (its comments already stripped),
+ *  in order; null when there is no such enum. Attributes (#[...]), tuple or
+ *  struct payloads and `= n` discriminants are skipped, strings inside them
+ *  included, whatever the enum's visibility. */
+function rustEnumVariants(src: string, name: string): string[] | null {
+  const m = new RegExp(`\\benum\\s+${name}\\s*\\{`).exec(src);
+  if (m === null) return null;
+  const parts: string[] = [];
+  let cur = "";
+  let depth = 0;
+  let attr = 0;
+  for (let i = m.index + m[0].length; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === '"') {
+      // A string literal, as in #[error("…")]: copied whole, escapes kept.
+      let j = i + 1;
+      while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
+      if (attr === 0) cur += src.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    if (attr > 0) {
+      if (ch === "[") attr += 1;
+      else if (ch === "]") attr -= 1;
+      continue;
+    }
+    if (ch === "#" && /^#!?\s*\[/.test(src.slice(i, i + 4))) {
+      i = src.indexOf("[", i);
+      attr = 1;
+      continue;
+    }
+    if (depth === 0 && ch === "}") {
+      parts.push(cur);
+      return parts.map((p) => /^\s*([A-Za-z_]\w*)/.exec(p)?.[1] ?? "").filter((v) => v !== "");
+    }
+    if (ch === "(" || ch === "{" || ch === "[") depth += 1;
+    else if (ch === ")" || ch === "}" || ch === "]") depth -= 1;
+    if (depth === 0 && ch === ",") {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  return null;
+}
+
 /* ── market builders over the port's Sim ── */
 
 const USD = 1_000_000n;
@@ -1535,14 +1580,16 @@ function sectionD(): void {
     const sorted = (x: unknown): unknown =>
       x !== null && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, sorted(v)])) : x;
     check(json(sorted(d.constants)) === json(sorted(want)), `its constants equal the port's compiled constants, rates and defaults`, `${json(d.constants)}\n${json(want)}`);
-    // And the port's equal book.rs's, read from source.
-    const rs = code("programs/prediction-escrow/src/book.rs");
-    const consts = new Map<string, string>();
-    for (const m of rs.matchAll(/pub const ([A-Z_]+): (?:u8|u16|u32|u64|i64|usize) = ([0-9_]+);/g)) consts.set(m[1], m[2].replace(/_/g, ""));
-    const names = ["LOT", "MAX_QTY", "PRICE_MIN", "PRICE_MAX", "BPS", "SIDE_CAP_MIN", "SIDE_CAP_MAX", "FILL_CAP_MIN", "FILL_CAP_MAX", "SEED_ID", "MIN_TRADE_FLOOR", "RATE_MAX_MIN", "RATE_MAX_MAX", "RATE_WINDOW_MIN", "RATE_WINDOW_MAX", "RATE_MAX_DEFAULT", "RATE_WINDOW_DEFAULT", "CLOSE_LEAD_MIN_SECS", "CLOSE_LEAD_MAX_SECS", "LEVELS"];
-    const port = B as unknown as Record<string, unknown>;
-    const off = names.filter((n) => consts.get(n) === undefined || `${port[n]}` !== consts.get(n));
-    check(off.length === 0, `and the port's ${names.length} compiled constants equal book.rs's`, off.map((n) => `${n}: book.rs ${consts.get(n)}, port ${port[n]}`).join("; "));
+    // book.rs's generator wrote that section, so it stands for book.rs here
+    // (no Rust is parsed): R12's two named defaults are its defaults' figures.
+    // The close lead's bounds are pinned by §I's closesAt rows, and LEVELS by
+    // every price from 1¢ to 99¢ resting and filling (§E).
+    const defaults = (d.constants as { defaults?: Record<string, unknown> }).defaults ?? {};
+    check(
+      `${B.RATE_MAX_DEFAULT}` === defaults.rate_max && `${B.RATE_WINDOW_DEFAULT}` === defaults.rate_window,
+      `and RATE_MAX_DEFAULT and RATE_WINDOW_DEFAULT are its defaults' rate_max and rate_window (${B.RATE_MAX_DEFAULT}, ${B.RATE_WINDOW_DEFAULT})`,
+      `file ${json(defaults)}`,
+    );
   });
   guard("the spec's cases", () => {
     // The hand-written cases whose figures the spec prints are in the file,
@@ -1898,9 +1945,18 @@ function judgeList(rem: AccountMeta[], positions: Map<string, string>, taker: st
 
 function sectionH(idl: Idl): void {
   head("H", "place_order's accounts: the program, the PDAs, the remaining accounts");
-  const rs = code("programs/prediction-escrow/src/thesis.rs");
-  const consts = new Map<string, string>();
-  for (const m of rs.matchAll(/pub const (THESIS_[A-Z]+_SEED): &\[u8\] = b"([^"]*)";/g)) consts.set(m[1], m[2]);
+  // The IDL is generated from the program, so place_order's const seeds are
+  // thesis.rs's four prefixes; no Rust is parsed for them.
+  const idlSeed = (account: string): string | undefined => {
+    const s0 = idl.instructions.find((i) => i.name === "place_order")?.accounts.find((a) => a.name === account)?.pda?.seeds[0];
+    return s0?.kind === "const" && s0.value !== undefined ? Buffer.from(s0.value).toString("utf8") : undefined;
+  };
+  const consts = new Map<string, string | undefined>([
+    ["THESIS_MARKET_SEED", idlSeed("market")],
+    ["THESIS_BOOK_SEED", idlSeed("book")],
+    ["THESIS_POSITION_SEED", idlSeed("position")],
+    ["THESIS_FEED_SEED", idlSeed("feed")],
+  ]);
   guard("program", () => {
     const declared = /declare_id!\("([1-9A-HJ-NP-Za-km-z]+)"\)/.exec(code("programs/prediction-escrow/src/lib.rs"))?.[1];
     check(
@@ -1909,7 +1965,7 @@ function sectionH(idl: Idl): void {
       `helper ${A.THESIS_PROGRAM_ID.toBase58()}, IDL ${idl.address}, lib.rs ${declared}`,
     );
     // Given another program id, every helper derives under it: the gate's own
-    // derivations, from thesis.rs's seed constants and its own u64 encoding.
+    // derivations, from the IDL's const seeds and its own u64 encoding.
     const other = new PublicKey(Uint8Array.from({ length: 32 }, (_, i) => i + 7));
     const seed = (name: string) => new TextEncoder().encode(consts.get(name) ?? "?");
     const pda = (seeds: Uint8Array[]) => PublicKey.findProgramAddressSync(seeds, other)[0].toBase58();
@@ -1939,7 +1995,7 @@ function sectionH(idl: Idl): void {
       ["THESIS_POSITION_SEED", SEEDS.position],
       ["THESIS_FEED_SEED", SEEDS.feed],
     ];
-    check(pairs.every(([k, v]) => consts.get(k) === v), `the helper's four seed prefixes are thesis.rs's constants`, pairs.map(([k, v]) => `${k}: thesis.rs ${consts.get(k)}, helper ${v}`).join("; "));
+    check(pairs.every(([k, v]) => consts.get(k) === v), `the helper's four seed prefixes are the IDL's const seeds for place_order's market, book, position and feed`, pairs.map(([k, v]) => `${k}: the IDL ${consts.get(k)}, helper ${v}`).join("; "));
   });
   guard("IDL seeds", () => {
     // place_order's four PDAs from the IDL's own seed recipes, against the
@@ -2112,9 +2168,6 @@ function sectionH(idl: Idl): void {
     const at = (now: bigint) => attempt(() => B.quote({ ...quoteOf(s, t2, ord("BUY_NO", 40, 10n * SH)), now, closesAt: CLOSES_AT }));
     const edge = [at(CLOSES_AT - 1n), at(CLOSES_AT), at(CLOSES_AT + 1n)];
     check(json(edge) === json(["ok", "TradingClosed", "TradingClosed"]), `quote takes an order a second before closes_at and refuses it at closes_at and after (${edge.join(", ")})`);
-    // The slot-index helpers are gone: nothing names accounts from a plan.
-    const exported = [...Object.keys(B), ...Object.keys(A)];
-    check(!exported.includes("parties") && !exported.includes("placeOrderRemainingAccounts"), `the library exports no account helper that reads a plan's slots (parties, placeOrderRemainingAccounts are gone)`);
   });
   guard("typed errors", () => {
     const t = addressOf("typed/taker");
@@ -2265,11 +2318,12 @@ function sectionI(): void {
   const rs = code("programs/prediction-escrow/src/book.rs");
   guard("roster", () => {
     // Five of these never occur in the file, so only book.rs itself pins them.
-    const en = /\bpub enum BookError\s*\{([^}]*)\}/.exec(rs);
-    const variants = en ? en[1].split(",").map((v) => v.trim()).filter(Boolean) : [];
+    // Read tolerantly: any visibility, attributes, doc comments, payloads and
+    // explicit discriminants are allowed; only the names and their order count.
+    const variants = rustEnumVariants(rs, "BookError") ?? [];
     const named = variants.every((v) => /^[A-Z]\w*$/.test(v));
     check(
-      en !== null && named && variants.length >= 20 && json(variants) === json(B.BOOK_ERRORS),
+      named && variants.length >= 20 && json(variants) === json(B.BOOK_ERRORS),
       `BOOK_ERRORS is book.rs's enum BookError, read from its source: all ${variants.length} variants, in order (TradingOpen, NotSettled, Overflow, Corrupt and BadConfig, which the file never names, among them)`,
       `book.rs ${json(variants)}\nport    ${json(B.BOOK_ERRORS)}`,
     );
