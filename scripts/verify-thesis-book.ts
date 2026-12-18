@@ -28,10 +28,15 @@
 //
 // Static checks, each narrow: the retired names (§E); the file's pin, and
 // cargo's test and lib.rs's `mod book_vectors;` found by name (§G); lib.rs's
-// declare_id! (§H); book.rs's enum BookError, read tolerantly (§I); and reads
-// of generated artifacts in place of Rust: the IDL (§F's ThesisConfigArgs
-// keys, §H's place_order seeds and recipes and BookHead's shape) and the
-// file's constants section, which book.rs's generator writes (§D).
+// declare_id!, in the one form `anchor keys sync` reads (§H); book.rs's enum
+// BookError, read tolerantly (§I); and reads of generated artifacts in place
+// of Rust: the IDL (§F's ThesisConfigArgs keys, §H's place_order seeds and
+// recipes and BookHead's shape) and the file's constants section, which
+// book.rs's generator writes (§D). §G, §H and §I split Rust into tokens with
+// the gate's own lexer (nested block comments, raw strings, chars and
+// lifetimes as rustc has them); §E alone reads through the shared comment
+// stripper. Records are compared with their keys sorted, and JSON is read
+// with any BOM forgiven: neither key order nor a BOM is part of any rule.
 //
 //   §A  the committed file replays through the port: every recorded figure,
 //       0 mismatches, R11 after every step
@@ -75,22 +80,24 @@
 //       constants section the port's, and the spec's printed cases (the
 //       worked example, its sells continuation, the fill cap reached, R12's
 //       windows) present, found by their orders
-//   §E  the retired names, in code or a string under programs/prediction-
-//       escrow, contracts/evm and test/ (static); no price cap (behaviour):
-//       every kind at every price from 1¢ to 99¢, taking and then resting,
-//       for a plain key, the toast author, an author who did not open the
-//       market and its creator, the takers GTC and IOC; the seed at every
-//       price; every kind at 60¢, 96¢ and 98¢ resting beside the other side's
-//       orders; and the shared file's accepted orders and fills of every kind
-//       above both caps
+//   §E  the retired names, in code or in a string literal, in any file
+//       below test/, contracts/evm or programs/prediction-escrow (static);
+//       no price cap (behaviour): every kind at every price from 1¢ to 99¢,
+//       taking and then resting, for a plain key, the toast author, an author
+//       who did not open the market and its creator, the takers GTC and IOC;
+//       the seed at every price; every kind at 60¢, 96¢ and 98¢ resting
+//       beside the other side's orders; and the shared file's accepted orders
+//       and fills of every kind above both caps
 //   §F  THESIS_DEPLOY_LIMITS (types.ts) and DEFAULTS against the spec's
 //       Config written here: sells on, each figure, the IDL's config keys,
 //       the compiled bounds
-//   §G  the byte-compare: the committed file is the pinned one, and cargo's
-//       test that compares it with book.rs's output exists by name
+//   §G  the byte-compare: the committed file is the pinned one, byte for
+//       byte (a copy written out again in another layout fails, and the
+//       failure says cargo's byte-compare decides), and cargo's test that
+//       compares it with book.rs's output exists by name
 //   §H  place_order's accounts: the program address (the IDL's, lib.rs's
-//       declare_id!), the four PDAs against the IDL's const seeds and recipes
-//       and under any program id given, the ids' bounds, the remaining
+//       declare_id!("…")), the four PDAs against the IDL's const seeds and
+//       recipes and under any program id given, the ids' bounds, the remaining
 //       accounts read from a placement's result against a model of
 //       book_parties, quote's close (now < closes_at), the stale-plan guard
 //       on every fill's slot and quantity and on the victim's, and the
@@ -134,7 +141,11 @@
 //   change to it the account helper does not follow is review's to see. No
 //   export name is banned: the account lists are judged by what they hold.
 // - Source written to defeat the comment stripper (scripts/lib/
-//   strip-comments.mjs), through which the retired-name search reads.
+//   strip-comments.mjs), through which the retired-name search reads. Its
+//   Rust mode also takes a few valid comment shapes for code (a block
+//   comment nested in another, one after a raw string that ends in a
+//   backslash, one after a `}` and a `/`), so a retired name inside one of
+//   those fails §E: an error toward failing, which the failure line marks.
 //
 // No network, no chain, no keys.
 //
@@ -184,7 +195,21 @@ function guard(label: string, f: () => void): void {
 }
 
 const fmt = (x: number | bigint) => x.toLocaleString("en-US");
-const json = (x: unknown) => JSON.stringify(x, (_k, v) => (typeof v === "bigint" ? `${v}` : v));
+/** `x` rebuilt with each object's keys in sorted order (toJSON applied first,
+ *  arrays left in their order): no rule depends on the order a record lists
+ *  its keys in, so no comparison here may either. */
+const canon = (x: unknown): unknown => {
+  if (Array.isArray(x)) return x.map(canon);
+  if (x === null || typeof x !== "object") return x;
+  const o = x as Record<string, unknown> & { toJSON?: () => unknown };
+  if (typeof o.toJSON === "function") return canon(o.toJSON());
+  return Object.fromEntries(Object.keys(o).sort().map((k) => [k, canon(o[k])]));
+};
+const bigints = (_k: string, v: unknown) => (typeof v === "bigint" ? `${v}` : v);
+/** JSON for comparing two values: key order never counts. */
+const json = (x: unknown) => JSON.stringify(canon(x), bigints);
+/** JSON as written, for a before-and-after snapshot of one and the same object. */
+const snap = (x: unknown) => JSON.stringify(x, bigints);
 
 /* ── reading the tree ── */
 
@@ -199,10 +224,19 @@ function raw(rel: string): string {
   return existsSync(p) ? readFileSync(p, "utf8") : "";
 }
 
-/** A source file with its comments removed ("" when missing). */
-function code(rel: string): string {
+/** Text with a leading byte order mark dropped (JSON.parse refuses one). */
+const noBom = (s: string) => (s.charCodeAt(0) === 0xfeff ? s.slice(1) : s);
+
+/** A JSON file of the tree, parsed with any BOM forgiven; null when it is
+ *  missing or does not parse. */
+function readJson<T>(rel: string): T | null {
   const s = raw(rel);
-  return s ? stripComments(s, rel) : "";
+  if (s === "") return null;
+  try {
+    return JSON.parse(noBom(s)) as T;
+  } catch {
+    return null;
+  }
 }
 
 /** Every regular file under `rel`, symlinks and build or package folders left out. */
@@ -236,47 +270,159 @@ function lineOf(text: string, index: number): number {
   return n;
 }
 
-/** The variant names of a Rust enum in `src` (its comments already stripped),
- *  in order; null when there is no such enum. Attributes (#[...]), tuple or
- *  struct payloads and `= n` discriminants are skipped, strings inside them
- *  included, whatever the enum's visibility. */
-function rustEnumVariants(src: string, name: string): string[] | null {
-  const m = new RegExp(`\\benum\\s+${name}\\s*\\{`).exec(src);
-  if (m === null) return null;
-  const parts: string[] = [];
-  let cur = "";
-  let depth = 0;
-  let attr = 0;
-  for (let i = m.index + m[0].length; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === '"') {
-      // A string literal, as in #[error("…")]: copied whole, escapes kept.
+/* ── Rust, read with the gate's own lexer ── */
+
+// lib.rs, book.rs and book_vectors.rs are read for a few names and one enum.
+// They are split into tokens here, as rustc does, rather than through the
+// shared comment stripper: block comments nest, a raw string has no escapes,
+// '"' is a char and 'a a lifetime, and a `/` is only ever an operator. The
+// names are then matched as tokens, so text inside a comment or a string
+// literal never stands in for code.
+
+interface RustToken {
+  kind: "comment" | "string" | "char" | "lifetime" | "ident" | "number" | "punct";
+  text: string;
+  at: number;
+}
+
+/** r"…", r#"…"#, br"…", cr#"…"# and the like: no escapes inside. */
+const RUST_RAW = /[bc]?r(#*)"/y;
+const identStart = (c: string | undefined) => c !== undefined && /[\p{L}_]/u.test(c);
+const identPart = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}_]/u.test(c);
+
+function rustTokens(src: string): RustToken[] {
+  const out: RustToken[] = [];
+  let i = 0;
+  const take = (kind: RustToken["kind"], end: number) => {
+    const stop = Math.min(Math.max(end, i + 1), src.length);
+    out.push({ kind, text: src.slice(i, stop), at: i });
+    i = stop;
+  };
+  while (i < src.length) {
+    const c = src[i];
+    RUST_RAW.lastIndex = i;
+    const rawString = identPart(src[i - 1]) ? null : RUST_RAW.exec(src);
+    if (/\s/.test(c)) {
+      i += 1;
+    } else if (src.startsWith("//", i)) {
+      const nl = src.indexOf("\n", i);
+      take("comment", nl < 0 ? src.length : nl);
+    } else if (src.startsWith("/*", i)) {
+      let j = i + 2;
+      for (let depth = 1; depth > 0 && j < src.length; ) {
+        if (src.startsWith("/*", j)) {
+          depth += 1;
+          j += 2;
+        } else if (src.startsWith("*/", j)) {
+          depth -= 1;
+          j += 2;
+        } else j += 1;
+      }
+      take("comment", j);
+    } else if (rawString !== null) {
+      const fence = `"${rawString[1]}`;
+      const close = src.indexOf(fence, i + rawString[0].length);
+      take("string", close < 0 ? src.length : close + fence.length);
+    } else if (c === '"') {
       let j = i + 1;
       while (j < src.length && src[j] !== '"') j += src[j] === "\\" ? 2 : 1;
-      if (attr === 0) cur += src.slice(i, j + 1);
-      i = j;
+      take("string", j + 1);
+    } else if (c === "'") {
+      // A char ('x', '"', '\'', '\u{2014}') ends at its closing quote; a
+      // lifetime or a label ('a, 'static) is a quote and a name.
+      let j = i + 1;
+      if (src[j] === "\\") j = src[j + 1] === "u" && src[j + 2] === "{" ? src.indexOf("}", j) + 1 : src[j + 1] === "x" ? j + 4 : j + 2;
+      else if (j < src.length) j += String.fromCodePoint(src.codePointAt(j) ?? 0).length;
+      if (j > i + 1 && src[j] === "'") take("char", j + 1);
+      else if (identStart(src[i + 1])) {
+        j = i + 2;
+        while (identPart(src[j])) j += 1;
+        take("lifetime", j);
+      } else take("punct", i + 1);
+    } else if (identStart(c)) {
+      // A raw identifier (r#type) is one name.
+      let j = c === "r" && src[i + 1] === "#" && identStart(src[i + 2]) ? i + 3 : i + 1;
+      while (identPart(src[j])) j += 1;
+      take("ident", j);
+    } else if (/[0-9]/.test(c)) {
+      let j = i + 1;
+      while (identPart(src[j])) j += 1;
+      take("number", j);
+    } else take("punct", i + 1);
+  }
+  return out;
+}
+
+/** Rust source with its comments blanked out, line breaks kept. */
+function rustStrip(src: string): string {
+  let out = "";
+  let from = 0;
+  for (const t of rustTokens(src)) {
+    if (t.kind !== "comment") continue;
+    out += src.slice(from, t.at) + t.text.replace(/[^\r\n]/g, " ");
+    from = t.at + t.text.length;
+  }
+  return out + src.slice(from);
+}
+
+/** A Rust file of the tree as tokens, its comments dropped (none when missing). */
+const rustCode = (rel: string) => rustTokens(raw(rel)).filter((t) => t.kind !== "comment");
+
+const isPunct = (t: RustToken | undefined, chars: string) => t?.kind === "punct" && chars.includes(t.text);
+
+/** Do these names and marks occur as consecutive tokens, outside any string
+ *  or comment? */
+const hasRun = (t: RustToken[], run: string[]) =>
+  t.some((_, k) => run.every((w, j) => t[k + j] !== undefined && (t[k + j].kind === "ident" || t[k + j].kind === "punct") && t[k + j].text === w));
+
+/** The id in `declare_id!("<id>")`, written with nothing between its tokens:
+ *  the one form `anchor keys sync` finds and rewrites. */
+function declaredId(t: RustToken[]): string | undefined {
+  for (let k = 0; k + 4 < t.length; k++) {
+    const run = t.slice(k, k + 5);
+    const tight = run.every((x, j) => j === 0 || x.at === run[j - 1].at + run[j - 1].text.length);
+    const id = /^"([1-9A-HJ-NP-Za-km-z]+)"$/.exec(run[3].kind === "string" ? run[3].text : "")?.[1];
+    if (run[0].kind === "ident" && run[0].text === "declare_id" && isPunct(run[1], "!") && isPunct(run[2], "(") && isPunct(run[4], ")") && tight && id !== undefined) return id;
+  }
+  return undefined;
+}
+
+/** A variant's name: its first identifier once its attributes are passed. */
+function variantName(part: RustToken[]): string | null {
+  let k = 0;
+  while (isPunct(part[k], "#")) {
+    k += isPunct(part[k + 1], "!") ? 2 : 1;
+    if (!isPunct(part[k], "[")) return null;
+    for (let depth = 0; k < part.length; k++) {
+      if (isPunct(part[k], "([{")) depth += 1;
+      else if (isPunct(part[k], ")]}") && --depth === 0) break;
+    }
+    k += 1;
+  }
+  const t = part[k];
+  return t?.kind === "ident" ? t.text.replace(/^r#/, "") : null;
+}
+
+/** The variant names of `enum <name>` in Rust source, in order; null when
+ *  there is no such enum. Comments are gone before the enum is read;
+ *  attributes (#[...]), tuple and struct payloads and `= n` discriminants are
+ *  passed over, whatever strings they hold, and any visibility is allowed. */
+function rustEnumVariants(src: string, name: string): string[] | null {
+  const t = rustTokens(src).filter((x) => x.kind !== "comment");
+  const start = t.findIndex((x, k) => x.kind === "ident" && x.text === "enum" && t[k + 1]?.kind === "ident" && t[k + 1].text === name && isPunct(t[k + 2], "{"));
+  if (start < 0) return null;
+  const parts: RustToken[][] = [[]];
+  let depth = 0;
+  for (let k = start + 3; k < t.length; k++) {
+    if (isPunct(t[k], "([{")) depth += 1;
+    else if (isPunct(t[k], ")]}")) {
+      if (depth === 0) return parts.map(variantName).filter((v): v is string => v !== null);
+      depth -= 1;
+    } else if (depth === 0 && isPunct(t[k], ",")) {
+      parts.push([]);
       continue;
     }
-    if (attr > 0) {
-      if (ch === "[") attr += 1;
-      else if (ch === "]") attr -= 1;
-      continue;
-    }
-    if (ch === "#" && /^#!?\s*\[/.test(src.slice(i, i + 4))) {
-      i = src.indexOf("[", i);
-      attr = 1;
-      continue;
-    }
-    if (depth === 0 && ch === "}") {
-      parts.push(cur);
-      return parts.map((p) => /^\s*([A-Za-z_]\w*)/.exec(p)?.[1] ?? "").filter((v) => v !== "");
-    }
-    if (ch === "(" || ch === "{" || ch === "[") depth += 1;
-    else if (ch === ")" || ch === "}" || ch === "]") depth -= 1;
-    if (depth === 0 && ch === ",") {
-      parts.push(cur);
-      cur = "";
-    } else cur += ch;
+    parts[parts.length - 1].push(t[k]);
   }
   return null;
 }
@@ -395,7 +541,7 @@ function quoteOf(sim: B.Sim, taker: string, order: B.NewOrder): B.QuoteRequest {
 
 /** The market and its book, to compare before and after a quote. */
 function stateKey(sim: B.Sim): string {
-  return json({ m: sim.m, count: sim.book.count, head: sim.book.head, tail: sim.book.tail, slots: sim.book.slots });
+  return snap({ m: sim.m, count: sim.book.count, head: sim.book.head, tail: sim.book.tail, slots: sim.book.slots });
 }
 
 /** Each key's net for one ending: what it was paid during trading, plus its
@@ -526,6 +672,8 @@ const RETIRED = ["AuthorNoSide", "SeedLocked"];
 let fileText = "";
 let fileSha = "";
 let doc: FileDoc | null = null;
+/** Did §A replay every figure of the file with no mismatch? */
+let replayClean = false;
 
 /* ══ §A ══════════════════════════════════════════════════════════════════ */
 
@@ -536,8 +684,10 @@ function sectionA(): void {
     const bytes = readFileSync(join(ROOT, FILE_REL));
     fileSha = createHash("sha256").update(bytes).digest("hex");
     fileText = bytes.toString("utf8");
-    const parsed: unknown = JSON.parse(fileText);
+    // The pin above is over the bytes as they are; the parse forgives a BOM.
+    const parsed: unknown = JSON.parse(noBom(fileText));
     const r = replayDocument(parsed);
+    replayClean = r.mismatchCount === 0;
     doc = parsed as FileDoc;
     const mm = r.mismatches.slice(0, 12).map(formatMismatch).join("\n");
     check(r.mismatchCount === 0, `every figure agrees: ${fmt(r.mismatchCount)} mismatches in ${fmt(r.checks)} checks`, r.mismatchCount ? `${mm}${r.mismatchCount > 12 ? `\n… and ${fmt(r.mismatchCount - 12)} more` : ""}` : undefined);
@@ -2079,14 +2229,14 @@ function sectionD(): void {
   });
   guard("lock", () => {
     const inputs = (d.about.schema.lock ?? "").split("->")[0].trim();
-    const shapes = new Set(d.lock.map((e) => Object.keys(e).join(",")));
+    const shapes = new Set(d.lock.map((e) => Object.keys(e).sort().join(",")));
     let bad = "";
     for (const e of d.lock) {
       const rates = e.rates === "three_one_one" ? B.THREE_ONE_ONE : B.CREATOR_IS_AUTHOR;
       if (BigInt(e.lock) !== lockRef(BigInt(e.left), Number(e.p), BigInt(e.V), rates.rakeBps)) bad = json(e);
     }
     check(
-      inputs === "rates, left, p, V" && json([...shapes]) === json(["rates,left,p,V,lock"]) && !bad && d.lock.length > 0,
+      inputs === "rates, left, p, V" && json([...shapes]) === json(["V,left,lock,p,rates"]) && !bad && d.lock.length > 0,
       `no lock entry has a seed input: all ${d.lock.length} take only rates, left, p and V, and give value + Rk(V + value) − Rk(V)`,
       `${inputs} ${json([...shapes])} ${bad}`,
     );
@@ -2226,7 +2376,17 @@ function sectionE(): void {
     const hits: string[] = [];
     const files = RETIRED_ROOTS.map((r) => {
       const all = walk(r);
-      for (const p of all) for (const line of found(readForScan(p))) hits.push(`${relPath(p)}:${line}`);
+      for (const p of all) {
+        const lines = found(readForScan(p));
+        if (lines.length === 0) continue;
+        // A hit the gate's Rust lexer puts inside a comment still counts, as
+        // this search reads through the shared stripper; the line says so.
+        const coded = p.endsWith(".rs") ? new Set(found(rustStrip(readFileSync(p, "utf8")))) : null;
+        for (const line of lines) {
+          const note = coded !== null && !coded.has(line) ? " (inside a comment as rustc reads it, but code to the shared stripper this search reads through, so it counts)" : "";
+          hits.push(`${relPath(p)}:${line}${note}`);
+        }
+      }
       return all.length;
     });
     check(
@@ -2436,11 +2596,18 @@ function sectionF(idl: Idl): void {
 function sectionG(): void {
   head("G", "the byte-compare: the pinned file, and cargo's test that compares it");
   guard("§G", () => {
-    check(fileSha === FILE_SHA256, `the committed file is the one the port was verified against: sha256 ${fileSha.slice(0, 8)}…`, `sha256 ${fileSha}, pinned ${FILE_SHA256}`);
-    const bv = code("programs/prediction-escrow/src/book_vectors.rs");
-    const lib = code("programs/prediction-escrow/src/lib.rs");
+    // A file whose bytes moved fails here even when its figures did not (a
+    // re-serialised copy, other line endings): which bytes are right is
+    // cargo's byte-compare's call, against book.rs's own output.
     check(
-      /\bfn\s+the_vectors_file_is_book_rs_output\s*\(/.test(bv) && /\bmod\s+book_vectors\s*;/.test(lib),
+      fileSha === FILE_SHA256,
+      `the committed file is the one the port was verified against: sha256 ${fileSha.slice(0, 8)}…`,
+      `sha256 ${fileSha}, pinned ${FILE_SHA256}: the file's bytes are not the pinned bytes${replayClean ? ", though every figure in it replays (§A), as a copy written out again in another layout would" : ""}. cargo's byte-compare (book_vectors) is the arbiter of the bytes: write the file with book.rs's generator and move FILE_SHA256 only together with that regeneration, never to a hand-formatted copy`,
+    );
+    const bv = rustCode("programs/prediction-escrow/src/book_vectors.rs");
+    const lib = rustCode("programs/prediction-escrow/src/lib.rs");
+    check(
+      hasRun(bv, ["fn", "the_vectors_file_is_book_rs_output", "("]) && hasRun(lib, ["mod", "book_vectors", ";"]),
       `cargo's byte-compare of the file with book.rs's output is there by name: book_vectors::the_vectors_file_is_book_rs_output (program-tests, a required check on main, runs it)`,
     );
   });
@@ -2581,11 +2748,14 @@ function sectionH(idl: Idl): void {
     ["THESIS_FEED_SEED", idlSeed("feed")],
   ]);
   guard("program", () => {
-    const declared = /declare_id!\("([1-9A-HJ-NP-Za-km-z]+)"\)/.exec(code("programs/prediction-escrow/src/lib.rs"))?.[1];
+    // lib.rs's id counts only as declare_id!("<id>"), nothing inside it but
+    // the quoted id: the one shape `anchor keys sync` (lib.rs's own note)
+    // finds and rewrites, so a spaced, wrapped or braced call fails here.
+    const declared = declaredId(rustCode("programs/prediction-escrow/src/lib.rs"));
     check(
       A.THESIS_PROGRAM_ID.toBase58() === idl.address && declared === idl.address,
       `the helper's program is the IDL copy's address, which is lib.rs's declare_id! (${idl.address})`,
-      `helper ${A.THESIS_PROGRAM_ID.toBase58()}, IDL ${idl.address}, lib.rs ${declared}`,
+      `helper ${A.THESIS_PROGRAM_ID.toBase58()}, IDL ${idl.address}, lib.rs ${declared ?? 'none written as declare_id!("<base58 id>"), with no space, line break, brace or bracket in it, which is what anchor keys sync reads'}`,
     );
     // Given another program id, every helper derives under it: the gate's own
     // derivations, from the IDL's const seeds and its own u64 encoding.
@@ -2793,9 +2963,9 @@ function sectionH(idl: Idl): void {
       `${json(rest.list)}, slot 1 now ${slot1 === t1 ? "t1" : slot1}; full fill ${json(full.list)}`,
     );
     // quote() runs on copies: the market and the book are as they were.
-    const before = json({ m: s.m, book: s.book });
+    const before = snap({ m: s.m, book: s.book });
     const q = A.quotePlaceOrder(market, quoteOf(s, t1, ord("BUY_YES", 56, 20n * SH)));
-    const unchanged = json({ m: s.m, book: s.book }) === before;
+    const unchanged = snap({ m: s.m, book: s.book }) === before;
     const placed = s.place(t1, ord("BUY_YES", 56, 20n * SH));
     check(
       unchanged && json(q.placed) === json(placed) && json(q.parties) === json([t2]) && json(q.remainingAccounts.map((x) => x.pubkey.toBase58())) === json([pos(t2)]),
@@ -2880,9 +3050,9 @@ function sectionH(idl: Idl): void {
       ["the second maker, same id and slot on another book, holding 4 of its 10 shares", { s: makers(4n * SH), plan: two(() => undefined).plan }],
     ];
     const off = stale.flatMap(([what, { s, plan }]) => {
-      const before = json({ m: s.m, book: s.book });
+      const before = snap({ m: s.m, book: s.book });
       const refused = rangeError(() => B.apply(s.m, s.book, plan));
-      return refused && json({ m: s.m, book: s.book }) === before ? [] : [`${what}: ${refused ? "state changed" : "applied"}`];
+      return refused && snap({ m: s.m, book: s.book }) === before ? [] : [`${what}: ${refused ? "state changed" : "applied"}`];
     });
     const fresh = maker(() => undefined);
     check(
@@ -2969,11 +3139,13 @@ function sectionH(idl: Idl): void {
 
 function sectionI(): void {
   head("I", "the port against book.rs where the shared file is silent");
-  const rs = code("programs/prediction-escrow/src/book.rs");
+  const rs = raw("programs/prediction-escrow/src/book.rs");
   guard("roster", () => {
     // Five of these never occur in the file, so only book.rs itself pins them.
-    // Read tolerantly: any visibility, attributes, doc comments, payloads and
-    // explicit discriminants are allowed; only the names and their order count.
+    // Read tolerantly, by the gate's Rust lexer: any visibility, attributes,
+    // comments of any kind (nested block comments too), raw strings,
+    // payloads and explicit discriminants are allowed; only the names and
+    // their order count.
     const variants = rustEnumVariants(rs, "BookError") ?? [];
     const named = variants.every((v) => /^[A-Z]\w*$/.test(v));
     check(
@@ -3384,7 +3556,7 @@ function sectionJ(): void {
 
 function main(): number {
   console.log("verify-thesis-book: the thesis order book's TypeScript port, its shared file and its Solana accounts");
-  const idl = JSON.parse(raw("src/lib/escrow/prediction_escrow.json") || "null") as Idl | null;
+  const idl = readJson<Idl>("src/lib/escrow/prediction_escrow.json");
   sectionA();
   sectionB();
   sectionC();
@@ -3392,12 +3564,12 @@ function main(): number {
   sectionE();
   if (idl === null) {
     head("F", "THESIS_DEPLOY_LIMITS");
-    check(false, "src/lib/escrow/prediction_escrow.json could not be read");
+    check(false, "src/lib/escrow/prediction_escrow.json is missing or does not parse as JSON");
   } else sectionF(idl);
   sectionG();
   if (idl === null) {
     head("H", "place_order's accounts");
-    check(false, "src/lib/escrow/prediction_escrow.json could not be read");
+    check(false, "src/lib/escrow/prediction_escrow.json is missing or does not parse as JSON");
   } else sectionH(idl);
   sectionI();
   sectionJ();
