@@ -649,6 +649,30 @@ function sectionB(): void {
       `cancel_market: MarketNotOpen before NotCreator before MarketTraded, and R12 never counts it (voided ${a}; open ${b}; traded ${c}, by the creator ${d})`,
     );
   });
+  guard("cancel_market's void", () => {
+    // Cancelled before any fill, a market is voided at once: before closes_at
+    // it takes no order and no cancel, and, its orders returned by the crank
+    // at once, it settles VOID alone, paying out the vault. The author
+    // who did not create it may not cancel it; the creator may after the close.
+    const s = mk({ creator: "creator" });
+    const id = must(s, "t1", "BUY_YES", 40, 10n * SH).id;
+    const byAuthor = run(s, { op: "cancel_market", key: "author" });
+    const done = run(s, { op: "cancel_market", key: "creator" });
+    const after = [put(s, "t2", "BUY_YES", 45, 10n * SH).code, put(s, "t2", "BUY_NO", 45, 10n * SH).code, run(s, { op: "cancel", key: "t1", id }), run(s, { op: "cancel", key: "creator", id: B.SEED_ID })];
+    run(s, { op: "close" });
+    const ends = B.ENDINGS.map((e) => attempt(() => s.settle(e)));
+    const v = s.settle("VOID");
+    const late = mk({ creator: "creator" });
+    late.at(CLOSES_AT + 5n);
+    const lateDone = run(late, { op: "cancel_market", key: "creator" });
+    const lateEnds = B.ENDINGS.map((e) => attempt(() => late.settle(e)));
+    const closed = ["TradingClosed", "TradingClosed", "TradingClosed", "TradingClosed"];
+    const voidOnly = ["MarketNotOpen", "MarketNotOpen", "ok"];
+    check(
+      byAuthor === "NotCreator" && done === "ok" && s.now < CLOSES_AT && json(after) === json(closed) && json(ends) === json(voidOnly) && v.rule === "refund" && v.total === s.vault && lateDone === "ok" && json(lateEnds) === json(voidOnly),
+      `cancel_market by the author who did not create the market is NotCreator; by the creator it voids the market, which then refuses buys and cancels before closes_at (TradingClosed) and settles VOID alone (YES and NO MarketNotOpen); the creator cancels an untraded market after the close too (${byAuthor}, ${done}; ${after.join(", ")}; ${ends.join(", ")}; late ${lateDone}, ${lateEnds.join(", ")})`,
+    );
+  });
 
   console.log("  R5: the rake is cumulative per order, split per fill by the market's rates");
   // Three rate shapes: the author creating (3/2/0), someone else creating
@@ -904,6 +928,51 @@ function sectionB(): void {
       `an eviction counts for the taker and not its victim, a withdrawal never counts (the victim still has its second action, then RateLimited), and the crank, the settlements and the claims leave every window as it was (${json(after)}, ${next})`,
     );
   });
+  guard("R12 every outcome, every key", () => {
+    // Every accepted placement counts whatever its outcome, and takes the
+    // next id even when it fills nothing and does not rest: book_full and
+    // fill_cap (GTC and IOC) here, the IOC that fills nothing above.
+    const full = mk({ sideCap: 1 });
+    const bf = must(full, "t1", "BUY_YES", 49, 10n * SH);
+    const afterFull = must(full, "t2", "BUY_NO", 45, 10n * SH).id;
+    const capped = (tif: B.Tif) => {
+      const c = mk({ fillCap: 1 });
+      must(c, "t2", "BUY_NO", 45, 10n * SH);
+      must(c, "t3", "BUY_NO", 45, 10n * SH);
+      return [must(c, "t1", "BUY_YES", 55, 20n * SH, tif), c.position("t1").window.count] as const;
+    };
+    const [fc, fcCount] = capped("GTC");
+    const [fi, fiCount] = capped("IOC");
+    const none = mk();
+    const ioc = must(none, "t1", "BUY_YES", 10, 20n * SH, "IOC");
+    const afterIoc = must(none, "t2", "BUY_YES", 11, 20n * SH).id;
+    check(
+      bf.outcome === "book_full" && bf.fills.length === 0 && bf.id === 2n && afterFull === 3n && full.position("t1").window.count === 1 &&
+        fc.outcome === "fill_cap" && fcCount === 1 && fi.outcome === "fill_cap" && fiCount === 1 &&
+        ioc.outcome === "ioc" && ioc.fills.length === 0 && ioc.pulled === 0n && ioc.id === 2n && afterIoc === 3n && none.position("t1").window.count === 1,
+      `a book_full order with no fill, a fill_cap stop (GTC and IOC) and an IOC that fills nothing are each counted and each take an id (${bf.outcome} #${bf.id} then #${afterFull}; ${fc.outcome} ${fcCount}, ${fi.outcome} ${fiCount}; ${ioc.outcome} #${ioc.id}, pulled ${ioc.pulled}, then #${afterIoc})`,
+    );
+    // The author's and the creator's keys are limited and counted like any
+    // key's, cancels included (rate_max 2): place, cancel, then a third
+    // action is RateLimited; and with two placements in, a cancel is.
+    const seqs: string[] = [];
+    for (const [creator, k] of [
+      ["author", "author"],
+      ["creator", "author"],
+      ["creator", "creator"],
+    ] as const) {
+      const a = mk({ creator, rateMax: 2 });
+      const id = must(a, k, "BUY_NO", 40, 10n * SH).id;
+      seqs.push([run(a, { op: "cancel", key: k, id }), json(a.position(k).window), put(a, k, "BUY_NO", 40, 10n * SH).code].join(" "));
+      const b = mk({ creator, rateMax: 2 });
+      const first = must(b, k, "BUY_NO", 40, 10n * SH).id;
+      must(b, k, "BUY_NO", 39, 10n * SH);
+      seqs.push(run(b, { op: "cancel", key: k, id: first }));
+    }
+    const w2 = json({ start: 0n, count: 2 });
+    const want = [`ok ${w2} RateLimited`, "RateLimited", `ok ${w2} RateLimited`, "RateLimited", `ok ${w2} RateLimited`, "RateLimited"];
+    check(json(seqs) === json(want), `the author's key (opening the market or not) and the creator's: a cancel is counted, and refused at the limit, as any key's (${seqs.join("; ")})`);
+  });
 
   console.log("  no key carved out of R3");
   guard("carve-out", () => {
@@ -971,6 +1040,28 @@ function sectionB(): void {
       off.length === 0 && json(books) === json([U("9.70"), U("0.485"), U("10.10"), U("0.505")]) && json(tYes.fills[0]?.takerLegs) === json({ sigma: U("0.165"), author: U("0.11"), creator: 0n }),
       `the author's and the creator's buys as takers, YES and NO, opened by another key or by the author: each pulls its value plus 5% (e.g. $5.50 + $0.275), the rake split by the market's rates ($0.165 + $0.11 when the author opened it), and paid_value and rake_paid rise by them ($9.70 and $0.485 for the author, $10.10 and $0.505 for the creator)`,
       `${off.join("\n")}; positions ${json(books)}`,
+    );
+  });
+  guard("carve-out, the seed resting", () => {
+    // While the seed rests, its owner's key and the author's still trade both
+    // sides at any price: the toast author bids YES over 50¢ and over 95¢,
+    // and sells YES, into a bid and onto the book; a creator who is not the
+    // author rests NO bids beside its seed.
+    const t = mk();
+    must(t, "t1", "BUY_NO", 45, 10n * SH);
+    must(t, "author", "BUY_YES", 55, 10n * SH);
+    const bids = [put(t, "author", "BUY_YES", 60, 5n * SH), put(t, "author", "BUY_YES", 97, 5n * SH)].map((r) => r.placed?.outcome ?? r.code);
+    must(t, "t2", "BUY_YES", 98, 5n * SH);
+    const sold = put(t, "author", "SELL_YES", 98, 5n * SH);
+    const listed = put(t, "author", "SELL_YES", 99, 5n * SH).placed?.outcome;
+    const toast = t.book.find(B.SEED_ID) !== null;
+    const c = mk({ creator: "creator" });
+    const d = mk({ creator: "creator" });
+    const rests = [put(c, "creator", "BUY_NO", 40, 10n * SH), put(c, "creator", "BUY_NO", 3, 100n * SH), put(d, "author", "BUY_YES", 60, 5n * SH), put(d, "author", "BUY_YES", 96, 5n * SH)].map((r) => r.placed?.outcome ?? r.code);
+    const other = c.book.find(B.SEED_ID) !== null && d.book.find(B.SEED_ID) !== null;
+    check(
+      toast && other && json(bids) === json(["rest", "rest"]) && sold.placed?.fills[0]?.fillType === "NORMAL_YES" && sold.placed.outcome === "filled" && listed === "rest" && json(rests) === json(["rest", "rest", "rest", "rest"]),
+      `with its seed resting, the toast author bids YES at 60¢ and 97¢ (${bids.join(", ")}), sells YES into a 98¢ bid (${sold.placed?.fills[0]?.fillType ?? sold.code}) and lists YES at 99¢ (${listed}); in a market another key opened, that creator rests NO bids at 40¢ and 3¢ beside its seed and the author YES bids at 60¢ and 96¢ (${rests.join(", ")})`,
     );
   });
   guard("carve-out symmetry", () => {
@@ -1114,6 +1205,28 @@ function sectionB(): void {
       `a better bid evicts the seed from a full side, its lock credited back; beside a newer order at its level the newer goes; an equal or worse bid is book_full (${p.evicted?.id}, ${v?.owner}#${v?.id}, ${same}, ${worse}, ${better})`,
     );
   });
+  guard("seed partly filled", () => {
+    // A seed that has filled in part stays an ordinary order: 50 of its 200
+    // shares sold at 50¢ ($25 + $1.25) leave a $78.75 lock, which its owner's
+    // cancel pays back, and which a better bid's eviction credits back.
+    const fill = (s: B.Sim) => must(s, "t1", "BUY_NO", 50, 50n * SH).fills[0];
+    const c = mk({ creator: "creator" });
+    const f = fill(c);
+    const lock = c.book.slot(c.book.find(B.SEED_ID) ?? -1).lock;
+    const before = c.moneyOut.get("creator") ?? 0n;
+    const cancelled = run(c, { op: "cancel", key: "creator", id: B.SEED_ID });
+    const paid = (c.moneyOut.get("creator") ?? 0n) - before;
+    const e = mk({ sideCap: 2 });
+    fill(e);
+    must(e, "t2", "BUY_YES", 52, 10n * SH);
+    const credit = e.position("author").credit;
+    const p = must(e, "t3", "BUY_YES", 51, 10n * SH);
+    const back = e.position("author").credit - credit;
+    check(
+      f?.makerId === B.SEED_ID && f.qty === 50n * SH && lock === U("78.75") && cancelled === "ok" && paid === U("78.75") && p.outcome === "rest" && p.evicted?.id === B.SEED_ID && p.evicted.left === 150n * SH && back === U("78.75"),
+      `a seed filled in part (50 of 200 shares) is cancelled by its owner, its $78.75 lock paid back, and is evicted from a full side by a better bid, the $78.75 credited back (${cancelled}, paid ${paid}; ${p.outcome} evicting #${p.evicted?.id}, credit ${back})`,
+    );
+  });
   guard("seed checks", () => {
     // The seed's own checks, in order: its amount within [min_seed, max_seed]
     // (max_seed 0: no cap), then its price, then a whole lot up to MAX_QTY.
@@ -1164,6 +1277,27 @@ function sectionB(): void {
     check(
       r.placed?.outcome === "rest" && r.placed.evicted?.id === B.SEED_ID && full.book.slots.every((x) => x.kind !== 0) && full.check().length === 0,
       `with every slot of the book taken, a better bid evicts the seed and rests in its slot (${r.code} ${r.placed?.outcome}, evicting #${r.placed?.evicted?.id})`,
+    );
+  });
+  guard("ask-side eviction", () => {
+    // Asks on a full side (side_cap 2), two at the worst ask level x 60: a
+    // better ask evicts the newer of them; an ask at x 60 or worse is
+    // book_full. The same for a sell: t1's SELL_YES at 59¢.
+    const build = () => {
+      const s = mk({ sideCap: 2 });
+      must(s, "t5", "BUY_YES", 60, 3n * SH);
+      must(s, "t6", "BUY_NO", 50, 3n * SH);
+      must(s, "t1", "BUY_NO", 40, 10n * SH);
+      must(s, "t2", "BUY_NO", 40, 10n * SH);
+      return s;
+    };
+    const better = must(build(), "t3", "BUY_NO", 41, 10n * SH);
+    const sell = must(build(), "t5", "SELL_YES", 59, 3n * SH);
+    const outcomes = [40, 39].map((p) => put(build(), "t3", "BUY_NO", p, 10n * SH).placed?.outcome);
+    const sellSame = put(build(), "t5", "SELL_YES", 60, 3n * SH).placed?.outcome;
+    check(
+      better.outcome === "rest" && better.evicted?.owner === "t2" && better.evicted.id === 5n && sell.outcome === "rest" && sell.evicted?.owner === "t2" && json(outcomes) === json(["book_full", "book_full"]) && sellSame === "book_full",
+      `on a full ask side, a NO bid at x 59 and a YES sell at 59¢ each evict the newer of two asks at the worst level x 60; an ask at x 60 or x 61 is book_full (${better.outcome} evicting ${better.evicted?.owner}#${better.evicted?.id}; ${sell.outcome} evicting ${sell.evicted?.owner}; ${outcomes.join(", ")}, ${sellSame})`,
     );
   });
 
@@ -1833,6 +1967,35 @@ function sectionE(): void {
       }
     }
     check(bad === "", `every kind at every price from 1¢ to 99¢ is accepted and fills at its own price, as taker and as maker (${fmt(fills)} fills)`, bad);
+  });
+  guard("beside the other side", () => {
+    // Each kind at 60¢, 96¢ and 98¢ rests beside resting orders of the other
+    // side that it does not cross, as alone: no cap of either kind applies
+    // conditionally (only while the other side holds orders, say).
+    let bad = "";
+    let n = 0;
+    for (const kind of B.KINDS) {
+      for (const p of [60, 96, 98]) {
+        const s = mk();
+        if (!B.isBuy(kind)) {
+          // t1 holds 3 shares of the side it sells, minted against t3 at x 60.
+          must(s, B.isYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
+          must(s, B.isYes(kind) ? "t3" : "t1", "BUY_NO", 50, 3n * SH);
+        }
+        if (B.sideOf(kind) === "ask") {
+          // The bids: only a YES bid at 1¢ (x 1), the seed cancelled.
+          run(s, { op: "cancel", key: "author", id: B.SEED_ID });
+          must(s, "t2", "BUY_YES", 1, 100n * SH);
+        } else {
+          // The asks: a NO bid at 1¢ (x 99), above every x tried here.
+          must(s, "t2", "BUY_NO", 1, 100n * SH);
+        }
+        const r = put(s, "t1", kind, p, 2n * SH);
+        n += 1;
+        if (r.placed?.outcome !== "rest" || s.book.countOf("bid") === 0 || s.book.countOf("ask") === 0) bad ||= `${kind} at ${p}¢: ${r.placed?.outcome ?? r.code}, bids ${s.book.countOf("bid")}, asks ${s.book.countOf("ask")}`;
+      }
+    }
+    check(bad === "", `every kind at 60¢, 96¢ and 98¢ rests beside resting orders of the other side (${n} orders)`, bad);
   });
   guard("the seed at every price", () => {
     let bad = "";
