@@ -1,83 +1,118 @@
 // verify-thesis-book — the thesis order book's TypeScript port (src/lib/thesis/
 // book, the quote library) against the spec's rules and the shared file, and
-// its Solana account helper against thesis.rs and the IDL.
+// its Solana account helper against the IDL.
 //
-// What the spec asks this gate to pin is pinned by behaviour: the port runs
-// directed cases whose expected figures are written here from the spec (R1–
-// R12 are its rule numbers), never read from the shared file, so a change to
-// the port, the file and the file's pin together still fails them. Static
-// checks are kept only where they are narrow: the retired names, a few
-// constants and seeds read from book.rs and thesis.rs, the file's pin.
+// What it guards, and what it takes as given:
+// - It guards the PORT against regressions, and it pins the items the spec's
+//   gate list names, by behaviour.
+// - It takes test/vectors/thesis-book.json, the shared file, as given. Two
+//   suites outside this gate tie that file to the chains: cargo's
+//   byte-compare (book_vectors.rs, run by program-tests, a required check on
+//   main) ties it to the Rust engine, and OP's replay of it ties it to OP. A
+//   coordinated change that regenerates the file through the port and moves
+//   FILE_SHA256 with it is therefore outside this gate, and a port mutant
+//   that only survives such a change is out of scope here.
+// - Except on the gate list's items: no key carved out of R3; the seed an
+//   ordinary order; no 50¢ limit and no 95¢ ceiling; the order of R3's
+//   checks; the rake running per order (R5) and its split into legs; and
+//   both void rules. Those get directed cases whose expected figures are
+//   written here from the spec (R1–R12 are its rule numbers) and never read
+//   from the file, so they fail whatever the file and its pin say.
+// - The file's completeness is cargo's to pin as well. A file regenerated
+//   with hand-written scenarios, a round, table entries or its about prose
+//   dropped or changed, and the pin moved, passes here; the byte-compare
+//   against book.rs's output is what refuses it.
 //
-//   §A  the committed test/vectors/thesis-book.json replays through the port:
-//       every recorded figure, 0 mismatches
+// Static checks, each narrow: the retired names (§E); the file's pin, and
+// cargo's test and lib.rs's `mod book_vectors;` found by name (§G); lib.rs's
+// declare_id! (§H); book.rs's enum BookError, read tolerantly (§I); and reads
+// of generated artifacts in place of Rust: the IDL (§F's ThesisConfigArgs
+// keys, §H's place_order seeds and recipes) and the file's constants section,
+// which book.rs's generator writes (§D).
+//
+//   §A  the committed file replays through the port: every recorded figure,
+//       0 mismatches, R11 after every step
 //   §B  directed cases: R3's order for every kind at every adjacent pair it
-//       can reach, R4's cap on both sides, R8's order for every kind of
-//       resting order; R5's cumulative rake and each fill's maker and taker
-//       legs (at 521 bps too, where rounding shows); R12's windows, what
-//       counts (an IOC that fills nothing, buy or sell) and what never does
-//       (withdrawals, the crank, claims, an eviction's victim); no key carved
-//       out at any size; the seed's checks in order, its size, and an
-//       ordinary order (raked, cancellable, evictable); R6's eviction of a
-//       key's own order and with every slot taken; R9's crank order; both
-//       void rules; the worked example and its two continuations
+//       can reach, R3.3's and R3.4's edges at each (0¢, 100¢, 255¢; q 0, half
+//       a lot, MAX_QTY + LOT) and R3.2 as an IOC too; R4's cap on both sides,
+//       GTC and IOC, and its outcome names; R8's order for every kind of
+//       resting order; cancel_market's refusals and the void it leaves; R5's
+//       cumulative rake and each fill's maker and taker legs at 521 bps, for
+//       a YES taker and a NO taker, with unequal legs, and with the author or
+//       the creator taking; R5's price rule and R7's money (a sell taker paid
+//       at once, an IOC remainder never pulled); R12's windows, what counts
+//       (every outcome and every key, cancels included) and what never does;
+//       no key carved out, its seed resting or not, the author's and the
+//       creator's own buys paying the rake as takers; the seed's checks, its
+//       size, and its life as an ordinary order (raked, cancellable and
+//       evictable, after a partial fill too); R6 on both sides; R9's crank
+//       order; both void rules; the worked example and its two continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
 //       (at their level, among the key's own orders, in any slot, behind
 //       another key's sell of the kind, priced above or below the exit),
 //       after a fill or an eviction takes one of two, resting after a partial
-//       fill as taker, beside the other side's sell and the key's buys (no
-//       block), before the price check, after the close, over MAX_QTY, and on
-//       a sells-off market
+//       fill as taker, beside the other side's sell, the key's buys or
+//       another key's sell of the kind (no block), as an IOC, on a halted
+//       feed, counted by R12, the free balance plus listed shares refused
+//       first by R3.6, before the price check, after the close, over MAX_QTY,
+//       and on a sells-off market
 //   §D  the shared file is the current version: no retired refusal, a lock
 //       section with no seed input, a seed section pulling value + rake, its
-//       constants the port's and book.rs's, and the spec's printed cases
-//       (the worked example, its sells continuation, the fill cap reached,
-//       R12's windows) present, found by their orders
-//   §E  no file under programs/prediction-escrow, contracts/evm or test/
-//       names AuthorNoSide or SeedLocked in code or a string (static); no 50¢
-//       limit or 95¢ ceiling (behaviour): the port takes every kind, and the
-//       seed, at every price from 1¢ to 99¢, and the shared file accepts and
-//       fills every kind above both old caps
-//   §F  THESIS_DEPLOY_LIMITS (types.ts), the one limits object for thesis
-//       deploys and inits: sells on, each figure the spec's Config, inside the
-//       compiled bounds
+//       constants section the port's, and the spec's printed cases (the
+//       worked example, its sells continuation, the fill cap reached, R12's
+//       windows) present, found by their orders
+//   §E  the retired names, in code or a string under programs/prediction-
+//       escrow, contracts/evm and test/ (static); no price cap (behaviour):
+//       every kind, and the seed, at every price from 1¢ to 99¢, every kind at
+//       60¢, 96¢ and 98¢ resting beside the other side's orders, and the
+//       shared file's accepted orders and fills of every kind above both caps
+//   §F  THESIS_DEPLOY_LIMITS (types.ts) and DEFAULTS against the spec's
+//       Config written here: sells on, each figure, the IDL's config keys,
+//       the compiled bounds
 //   §G  the byte-compare: the committed file is the pinned one, and cargo's
 //       test that compares it with book.rs's output exists by name
 //   §H  place_order's accounts: the program address (the IDL's, lib.rs's
-//       declare_id!), the four PDAs against thesis.rs's seed constants and
-//       the IDL's seeds for place_order and under any program id given, the
-//       ids' bounds, the remaining accounts read from a placement's result
-//       against a model of book_parties, quote's close (now < closes_at), and
-//       the stale-plan guard for each way a plan's slots can change
+//       declare_id!), the four PDAs against the IDL's const seeds and recipes
+//       and under any program id given, the ids' bounds, the remaining
+//       accounts read from a placement's result against a model of
+//       book_parties, quote's close (now < closes_at), and the stale-plan
+//       guard on every fill's slot and quantity and on the victim's
 //   §I  the port against book.rs where the file is silent: the BookError
-//       roster (book.rs's enum), the config bounds and closesAt (directed),
-//       the crank's and settlement's refusals on an open market, book.rs's
-//       integer edges, and R11's checker on planted breaks of every rule in
-//       both directions and on both sides, Sim.check's money too
+//       roster, the config bounds and closesAt (directed), the crank's and
+//       settlement's refusals on an open market, book.rs's integer edges,
+//       and R11's checker on planted breaks of every rule, both directions and
+//       both sides, read by rule id, Sim.check's money too
 //   §J  the app's helpers: Position.from field by field at both ends of each
-//       Rust type, and the headline price (sells at the top of the book, the
+//       Rust type and of the wrong JS type, and the headline price at its
+//       edges before and after a trade (sells at the top of the book, the
 //       seed's price always checked)
 //
 // Deliberately NOT policed here:
-// - CI configuration. program-tests, a required check on main, runs cargo's
-//   byte-compare (book_vectors) and the LiteSVM replay of the file through
-//   the committed program (npm run verify:thesis-replay); OP's Foundry suite
-//   replays the file on its branch. Whether CI still runs them is review's to
-//   see: this gate only pins the file and finds the test by name (§G).
-// - Deploy, init and update scripts. They take their limits from
-//   THESIS_DEPLOY_LIMITS, and review enforces that; no script is parsed (§F).
+// - CI and cargo configuration. program-tests runs cargo's byte-compare
+//   (book_vectors) and the LiteSVM replay of the file through the committed
+//   program (npm run verify:thesis-replay); OP's Foundry suite replays the
+//   file on its branch. Whether CI still runs them, and whether cargo still
+//   builds the test (a `[lib] test = false` in Cargo.toml, a runner in a
+//   .cargo/config.toml), is review's to see: this gate only pins the file
+//   and finds the test by name (§G).
+// - Rules outside the directed cases. §A's replay of the pinned file is
+//   their only pin here, so a regeneration that moves the pin with them is
+//   review's to see, as the threat model above says.
+// - Deploy, init and update scripts. None exists on either branch yet; the
+//   convention for those to come is that they take their limits from
+//   THESIS_DEPLOY_LIMITS, which review enforces. No script is parsed (§F).
 // - A price cap written into either chain's code. The shared file holds
 //   accepted orders and fills of every kind above both old caps (§E), so a
 //   cap fails that chain's replay of it: OP's Foundry suite; on Solana,
 //   cargo's byte-compare for book.rs and the LiteSVM replay for the committed
-//   program (a cap in thesis.rs once its .so is rebuilt). One in the port
-//   fails §E here.
-// - Rust and Solidity source beyond the few constants and names read here.
-//   Each chain's suite pins its own code; thesis.rs's book_parties is only
-//   modelled in §H (the LiteSVM replay names every party, the taker's own
-//   victim too), so a change to it the account helper does not follow is
-//   review's to see.
+//   program (a cap in thesis.rs once its .so is rebuilt). A cap in the port,
+//   alone or only beside the other side's orders, fails §E here.
+// - Rust and Solidity source beyond the few names read here. Each chain's
+//   suite pins its own code; thesis.rs's book_parties is only modelled in §H
+//   (the LiteSVM replay names every party, the taker's own victim too), so a
+//   change to it the account helper does not follow is review's to see. No
+//   export name is banned: the account lists are judged by what they hold.
 // - Source written to defeat the comment stripper (scripts/lib/
 //   strip-comments.mjs), through which the retired-name search reads.
 //
@@ -1267,7 +1302,7 @@ function sectionB(): void {
     const pa = must(a, "t1", "BUY_NO", 35, 10n * SH);
     check(
       pb.outcome === "rest" && pb.evicted?.owner === "t1" && pb.evicted.id === 2n && pa.outcome === "rest" && pa.evicted?.owner === "t1" && pa.evicted.id === 3n && b.position("t1").credit === U("4.20") && a.position("t1").credit === U("3.15"),
-      `a key may evict its own older order, on the bid side and on the ask side, and gets its lock back as credit (${pb.outcome} evicting ${pb.evicted?.owner}#${pb.evicted?.id}; ${pa.outcome} evicting ${pa.evicted?.owner}#${pa.evicted?.id})`,
+      `a key's better order pushes out that same key's older one, bids and asks alike, the lock coming back to it as credit (${pb.outcome} evicting ${pb.evicted?.owner}#${pb.evicted?.id}; ${pa.outcome} evicting ${pa.evicted?.owner}#${pa.evicted?.id})`,
     );
     // Every slot taken (side_cap 1: the seed's bid and one ask): the victim
     // leaves before the taker rests in its place.
@@ -1699,8 +1734,8 @@ function sectionC(): void {
     );
   });
   guard("C10", () => {
-    // SellsClosed before the full-exit exemption: on a sells-off market a
-    // whole balance offered under $1 or over it is SellsClosed.
+    // R3.5 is checked before R3.6 exempts anything: with sells off, a whole
+    // balance is SellsClosed at any value.
     const got = (["YES", "NO"] as const).flatMap((side) => {
       const s = holding(side, 2n * SH, { sells: false });
       return [30, 70].map((p) => put(s, "t1", sellOf(side), p, 2n * SH).code);
@@ -2143,7 +2178,7 @@ function sectionF(idl: Idl): void {
     const seeds = [L.minSeed, L.maxSeed].map((a) => attempt(() => B.seedSize(a, 50, L.minSeed, L.maxSeed, B.CREATOR_IS_AUTHOR)));
     check(
       json(bounds) === json([1, 64, 1, 32, 1, 1_000, 1, 3_600, 1_000_000n]) && inside && json([...opens, ...seeds]) === json(["ok", "ok", "ok", "ok"]),
-      `each figure sits inside the compiled bounds, which are the spec's (side_cap 1–64, fill_cap 1–32, rate_max 1–1,000, rate_window 1–3,600 s, min_trade at least $1): a market made from them opens, the author creating or not, and seeds of min_seed and max_seed size`,
+      `each figure sits inside the compiled bounds, which are the spec's (side_cap from 1 to 64, fill_cap from 1 to 32, rate_max from 1 to 1,000, rate_window from 1 s to an hour, a min_trade floor of $1): a market made from them opens, the author creating or not, and seeds of min_seed and max_seed size`,
       `bounds ${json(bounds)}; inside ${inside}; ${json([...opens, ...seeds])}`,
     );
   });
@@ -2687,11 +2722,12 @@ function sectionI(): void {
     );
   });
   guard("config bounds", () => {
-    // The spec's Config bounds, each edge in and one past it out: side_cap
-    // 1–64, fill_cap 1–32, min_trade at least $1, rate_max 1–1,000,
-    // rate_window 1–3,600 s, a rake total above 0. Where the spec is silent,
-    // book.rs's Rates::valid and Rates::for_market: the total at most 10,000
-    // bps, with the author's and creator's legs inside it (Sigma's may be 0).
+    // The Config section's bounds, each edge in and one past it out: side_cap
+    // from 1 to 64 (and 257, which a cut to one byte would make 1), fill_cap
+    // from 1 to 32, a min_trade floor of $1, rate_max from 1 to 1,000,
+    // rate_window from 1 s to an hour, a rake total over 0. Where the spec is
+    // silent, book.rs's Rates::valid and Rates::for_market: the total at most
+    // 10,000 bps, the author's and creator's legs inside it (Sigma's may be 0).
     const t0: B.MarketTerms = { author: "a", creator: "c", rates: B.THREE_ONE_ONE, minTrade: 1_000_000n, sideCap: 64, fillCap: 8, sells: true, rateMax: 30, rateWindow: 60 };
     const r = (rakeBps: number, authorBps: number, creatorBps: number): Partial<B.MarketTerms> => ({ rates: { rakeBps, authorBps, creatorBps } });
     const rows: [string, Partial<B.MarketTerms>, string][] = [
