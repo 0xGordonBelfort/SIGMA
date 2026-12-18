@@ -500,9 +500,16 @@ function sectionB(): void {
   // t1's order of `kind` after a setup that makes it fail exactly the checks
   // in `fail` (R3's numbers; 9 is R4's SelfTrade), on a market allowing one
   // counted action a minute: "ok" or the refusal. Each of t1's actions opens
-  // a new window, so R12 binds only when 8 asks for it.
+  // a new window, so R12 binds only when 8 asks for it. `edge` picks R3.3's
+  // bad price and R3.4's bad quantity (0¢ and half a lot unless given), and
+  // the order's time in force.
   const R3_NAMES = ["", "TradingClosed", "FeedHalted", "PriceOutOfRange", "BadQuantity", "SellsClosed", "BelowMinimum", "NotEnoughShares", "RateLimited", "SelfTrade"];
-  const r3 = (kind: B.Kind, ...fail: number[]): string => {
+  interface Edge {
+    price?: number;
+    qty?: bigint;
+    tif?: B.Tif;
+  }
+  const r3 = (kind: B.Kind, fail: number[], edge: Edge = {}): string => {
     const f = new Set(fail);
     const s = mk({ sells: !f.has(5), rateMax: 1, rateWindow: 60 });
     run(s, { op: "cancel", key: "author", id: B.SEED_ID });
@@ -525,27 +532,39 @@ function sectionB(): void {
     if (!f.has(8)) tick();
     if (f.has(2)) run(s, { op: "halt" });
     if (f.has(1)) s.at(CLOSES_AT);
-    const qty = f.has(4) ? B.LOT / 2n : f.has(7) ? 4n * SH : f.has(6) ? SH : 2n * SH;
-    return put(s, "t1", kind, f.has(3) ? 0 : f.has(6) && f.has(7) ? 20 : 50, qty).code;
+    const qty = f.has(4) ? (edge.qty ?? B.LOT / 2n) : f.has(7) ? 4n * SH : f.has(6) ? SH : 2n * SH;
+    return put(s, "t1", kind, f.has(3) ? (edge.price ?? 0) : f.has(6) && f.has(7) ? 20 : 50, qty, edge.tif).code;
   };
+  // R3.3 at 0¢, 100¢ and 255¢; R3.4 at q 0, half a lot and MAX_QTY + LOT
+  // (that one cannot also fail R3.6); R3.2 with GTC and IOC. Every edge a
+  // pair or a single check touches is run.
+  const edgesOf = (fail: number[]): Edge[] => {
+    const prices = fail.includes(3) ? [0, 100, 255] : [undefined];
+    const qtys = fail.includes(4) ? [0n, B.LOT / 2n, ...(fail.includes(6) ? [] : [B.MAX_QTY + B.LOT])] : [undefined];
+    const tifs: B.Tif[] = fail.includes(2) ? ["GTC", "IOC"] : ["GTC"];
+    return prices.flatMap((price) => qtys.flatMap((qty) => tifs.map((tif) => ({ price, qty, tif }))));
+  };
+  const edgeName = (e: Edge) => [e.price !== undefined ? `${e.price}¢` : "", e.qty !== undefined ? `q ${e.qty}` : "", e.tif === "IOC" ? "IOC" : ""].filter(Boolean).join(", ");
   for (const kind of B.KINDS) {
     guard(`R3 ${kind}`, () => {
       const order = B.isBuy(kind) ? [1, 2, 3, 4, 6, 8, 9] : [1, 3, 4, 5, 6, 7, 8, 9];
       const off: string[] = [];
+      let runs = 0;
       const want = (got: string, w: string, what: string) => {
+        runs += 1;
         if (got !== w) off.push(`${what}: ${got}, want ${w}`);
       };
-      want(r3(kind), "ok", "failing nothing");
+      want(r3(kind, []), "ok", "failing nothing");
       // R3.2 asks only buys, R3.5 and R3.7 only sells.
-      want(r3(kind, B.isBuy(kind) ? 5 : 2), "ok", B.isBuy(kind) ? "on a sells-off market" : "on a halted feed");
+      want(r3(kind, [B.isBuy(kind) ? 5 : 2]), "ok", B.isBuy(kind) ? "on a sells-off market" : "on a halted feed");
       for (let i = 0; i + 1 < order.length; i++) {
         const [a, b] = [order[i], order[i + 1]];
-        want(r3(kind, a, b), R3_NAMES[a], `failing R3.${a} and R3.${b}`);
-        want(r3(kind, b), R3_NAMES[b], `failing R3.${b}`);
+        for (const e of edgesOf([a, b])) want(r3(kind, [a, b], e), R3_NAMES[a], `failing R3.${a} and R3.${b} (${edgeName(e)})`);
+        for (const e of edgesOf([b])) want(r3(kind, [b], e), R3_NAMES[b], `failing R3.${b} (${edgeName(e)})`);
       }
       check(
         off.length === 0,
-        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier; ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
+        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier, at R3.3's edges 0¢, 100¢ and 255¢, R3.4's q 0, half a lot and MAX_QTY + LOT${B.isBuy(kind) ? ", and R3.2 GTC or IOC" : ""} (${runs} orders); ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
         off.join("\n"),
       );
     });
@@ -563,19 +582,29 @@ function sectionB(): void {
       must(s, "t1", maker, mp, 100n * SH);
       const p = must(s, "t2", taker, tp, 200n * SH);
       if (p.fills.length !== 1 || p.outcome !== "rest" || p.rested !== 100n * SH || p.pulled !== U(pulled)) off.push(`${taker} at fill_cap 1: ${p.fills.length} fills, ${p.outcome}, rested ${p.rested}, pulled ${p.pulled}`);
-      // The taker's next maker is its own: fill_cap when the cap comes first.
-      const go = (cap: number) => {
+      // The taker's next maker is its own: fill_cap when the cap comes first,
+      // GTC or IOC alike.
+      const go = (cap: number, tif: B.Tif) => {
         const c = mk({ fillCap: cap });
         must(c, "t1", maker, mp, 10n * SH);
         must(c, "t2", maker, mp, 10n * SH);
-        const r = put(c, "t2", taker, tp, 20n * SH);
+        const r = put(c, "t2", taker, tp, 20n * SH, tif);
         return r.placed?.outcome ?? r.code;
       };
-      if (go(1) !== "fill_cap" || go(2) !== "SelfTrade") off.push(`${taker} reaching its own order: ${go(1)} at cap 1, ${go(2)} at cap 2`);
+      for (const tif of B.TIFS) {
+        if (go(1, tif) !== "fill_cap" || go(2, tif) !== "SelfTrade") off.push(`${taker} ${tif} reaching its own order: ${go(1, tif)} at cap 1, ${go(2, tif)} at cap 2`);
+        // Emptied by its last fill: filled, even at the cap and as an IOC.
+        for (const cap of [1, 8]) {
+          const c = mk({ fillCap: cap });
+          must(c, "t1", maker, mp, 10n * SH);
+          const r = put(c, "t2", taker, tp, 10n * SH, tif);
+          if (r.placed?.outcome !== "filled" || r.placed.fills.length !== 1) off.push(`${taker} ${tif} filled by its one maker at fill_cap ${cap}: ${r.placed?.outcome ?? r.code}`);
+        }
+      }
     }
     check(
       off.length === 0,
-      `a YES bid and a NO bid each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap, SelfTrade before it`,
+      `a YES bid and a NO bid each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap and SelfTrade before it, GTC or IOC; a taker emptied by its one fill is filled, at fill_cap 1 too, GTC or IOC`,
       off.join("\n"),
     );
   });
