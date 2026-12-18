@@ -1746,6 +1746,38 @@ function sectionC(): void {
       `a sell resting after a partial fill as taker blocks the whole-balance exit under $1, and its cancel frees it, on both sides (${json(got)})`,
     );
   });
+  guard("C13", () => {
+    // More of a whole-balance exit, on both sides: as an IOC; on a halted
+    // feed, under $1 and over; beside another key's resting sell of its kind;
+    // and as an R12 action, counted when accepted and refused at the limit.
+    const got = (["YES", "NO"] as const).map((side) => {
+      const ioc = put(holding(side, 2n * SH), "t1", sellOf(side), 30, 2n * SH, "IOC").code;
+      const halted = [30, 60].map((p) => {
+        const s = holding(side, (p === 30 ? 2n : 3n) * SH);
+        run(s, { op: "halt" });
+        return put(s, "t1", sellOf(side), p, freeOf(s, side)).code;
+      });
+      const other = holding(side, 2n * SH);
+      must(other, side === "YES" ? "t3" : "t4", "BUY_YES", 60, 3n * SH);
+      must(other, side === "YES" ? "t4" : "t3", "BUY_NO", 50, 3n * SH);
+      must(other, "t3", sellOf(side), 90, 2n * SH);
+      const beside = put(other, "t1", sellOf(side), 30, 2n * SH).code;
+      const two = holding(side, 2n * SH, { rateMax: 2 });
+      const counted = [put(two, "t1", sellOf(side), 30, 2n * SH).code, put(two, "t1", "BUY_YES", 10, 20n * SH, "IOC").code];
+      const limited = put(holding(side, 2n * SH, { rateMax: 1 }), "t1", sellOf(side), 30, 2n * SH).code;
+      // With 1.50 of its 4 shares listed, the free 2.50 plus the listed 1.50
+      // offered for 80¢: R3.6 refuses it before R3.7 could.
+      const listed = holding(side, 4n * SH);
+      must(listed, "t1", sellOf(side), 90, lots(150));
+      const plus = put(listed, "t1", sellOf(side), 20, 4n * SH).code;
+      return [ioc, ...halted, beside, ...counted, limited, plus];
+    });
+    const want = ["ok", "ok", "ok", "ok", "ok", "RateLimited", "RateLimited", "BelowMinimum"];
+    check(
+      json(got) === json([want, want]),
+      `a whole-balance exit under $1 goes as an IOC, on a halted feed (as does one over $1), and beside another key's resting sell of its kind; it is counted by R12 (the next action RateLimited at rate_max 2) and refused RateLimited at the limit; the free balance plus the key's listed shares under $1 is BelowMinimum, not NotEnoughShares; on both sides (${json(got)})`,
+    );
+  });
 }
 
 /* ══ §D ══════════════════════════════════════════════════════════════════ */
@@ -2073,6 +2105,12 @@ function sectionF(idl: Idl): void {
     check(L.sells === true, `sells is on (B1)`);
     const off = keys.filter((k) => got[k] !== SPEC_CONFIG[k]).map((k) => `${k} ${String(got[k])}, the spec ${String(SPEC_CONFIG[k])}`);
     check(off.length === 0, `every figure is the spec's Config: min_trade $1, rate_max 30 per 60 s, side_cap 64, fill_cap 8, min_seed $100, max_seed $10,000, the rake's legs 300/100/100 bps`, off.join("; "));
+    // DEFAULTS, the terms the port's own markets and the file's open with,
+    // is the same Config: compared here with the figures written above, not
+    // only with the file the port generated alongside.
+    const D = B.DEFAULTS as Readonly<Record<string, bigint | number | boolean>>;
+    const dOff = keys.filter((k) => D[k] !== SPEC_CONFIG[k]).map((k) => `${k} ${String(D[k])}, the spec ${String(SPEC_CONFIG[k])}`);
+    check(json(Object.keys(D).sort()) === json(keys) && dOff.length === 0, `DEFAULTS holds the same eleven figures, each the spec's`, `${json(Object.keys(D).sort())} ${dOff.join("; ")}`);
     // The compiled bounds are the spec's, and each figure sits inside them.
     const bounds = [B.SIDE_CAP_MIN, B.SIDE_CAP_MAX, B.FILL_CAP_MIN, B.FILL_CAP_MAX, B.RATE_MAX_MIN, B.RATE_MAX_MAX, B.RATE_WINDOW_MIN, B.RATE_WINDOW_MAX, B.MIN_TRADE_FLOOR];
     const inside =
@@ -2521,12 +2559,29 @@ function sectionH(idl: Idl): void {
       change(s);
       return { s, plan };
     };
+    // Two makers, t2's order 2 in slot 1 and t3's order 3 in slot 2: every
+    // fill's slot and quantity is checked, not only the first's.
+    const makers = (t3: bigint) => {
+      const s = mk();
+      must(s, "t2", "BUY_NO", 45, 10n * SH);
+      must(s, "t3", "BUY_NO", 44, t3);
+      return s;
+    };
+    const two = (change: (s: B.Sim) => void) => {
+      const s = makers(10n * SH);
+      const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 57, 20n * SH), true, 0n);
+      change(s);
+      return { s, plan };
+    };
     const stale: [string, { s: B.Sim; plan: B.Plan }][] = [
       ["the maker cancelled", maker((s) => run(s, { op: "cancel", key: "t2", id: 2n }))],
       ["another order in the maker's slot", maker((s) => (run(s, { op: "cancel", key: "t2", id: 2n }), must(s, "t3", "BUY_NO", 40, 10n * SH)))],
       ["the maker partly filled", maker((s) => must(s, "t3", "BUY_YES", 56, 4n * SH))],
       ["the victim cancelled", victim((s) => run(s, { op: "cancel", key: "t2", id: 2n }))],
       ["another order in the victim's slot", victim((s) => (run(s, { op: "cancel", key: "t2", id: 2n }), must(s, "t3", "BUY_YES", 41, 10n * SH)))],
+      ["the second of two makers cancelled", two((s) => run(s, { op: "cancel", key: "t3", id: 3n }))],
+      ["another order in the second maker's slot", two((s) => (run(s, { op: "cancel", key: "t3", id: 3n }), must(s, "t4", "BUY_NO", 43, 10n * SH)))],
+      ["the second maker, same id and slot on another book, holding 4 of its 10 shares", { s: makers(4n * SH), plan: two(() => undefined).plan }],
     ];
     const off = stale.flatMap(([what, { s, plan }]) => {
       const before = json({ m: s.m, book: s.book });
@@ -2536,7 +2591,7 @@ function sectionH(idl: Idl): void {
     const fresh = maker(() => undefined);
     check(
       off.length === 0 && fresh.plan.victim === null && B.apply(fresh.s.m, fresh.s.book, fresh.plan).fills.length === 1,
-      `apply refuses a plan whose maker was cancelled, replaced in its slot or partly filled since, or whose victim was cancelled or replaced, before anything changes; a plan still true applies`,
+      `apply refuses a plan whose maker was cancelled, replaced in its slot or partly filled since, or whose victim was cancelled or replaced, before anything changes, whichever of its fills is stale (the second of two makers gone, replaced, or holding less on another book); a plan still true applies`,
       off.join("\n"),
     );
   });
@@ -2644,6 +2699,7 @@ function sectionI(): void {
       ["side_cap 64", { sideCap: 64 }, "ok"],
       ["side_cap 0", { sideCap: 0 }, "BadConfig"],
       ["side_cap 65", { sideCap: 65 }, "BadConfig"],
+      ["side_cap 257 (1 if cut to a byte)", { sideCap: 257 }, "BadConfig"],
       ["fill_cap 1", { fillCap: 1 }, "ok"],
       ["fill_cap 32", { fillCap: 32 }, "ok"],
       ["fill_cap 0", { fillCap: 0 }, "BadConfig"],
@@ -2914,6 +2970,8 @@ function sectionJ(): void {
       ["windowStart 2^63 − 1", { windowStart: B.I64_MAX }, true],
       ["windowStart −2^63 − 1", { windowStart: B.I64_MIN - 1n }, false],
       ["windowStart 2^63", { windowStart: B.I64_MAX + 1n }, false],
+      ["windowStart as a number", { windowStart: 5 as unknown as bigint }, false],
+      ["windowCount as a bigint", { windowCount: 5n as unknown as number }, false],
       ["windowCount 0", { windowCount: 0 }, true],
       ["windowCount 65,535", { windowCount: 65_535 }, true],
       ["windowCount −1", { windowCount: -1 }, false],
@@ -2964,6 +3022,26 @@ function sectionJ(): void {
     check(
       x === 58 && json(after) === json(["58 last_trade", "58 last_trade", "52.5 midpoint", "58 last_trade"]),
       `after a trade at 58¢: the last trade with one side only, at a 20¢ spread and on an empty book; the midpoint once the spread is 5¢ (${after.join("; ")})`,
+    );
+    // After that trade, the seed's 50¢ bid against one NO bid: a spread of
+    // 11¢ shows the last trade; 10¢, 8¢ and 6¢ the midpoint.
+    const spreads = [39, 40, 42, 44].map((noPrice) => {
+      const s = mk();
+      must(s, "t2", "BUY_NO", 42, 10n * SH);
+      const t = must(s, "t1", "BUY_YES", 58, 10n * SH).fills[0]?.x ?? 0;
+      must(s, "t4", "BUY_NO", noPrice, 10n * SH);
+      return h(s, t);
+    });
+    // Before any trade, the seed cancelled: a YES bid at 48¢ and a NO bid at
+    // 45¢ (x 55) show their midpoint.
+    const noSeed = mk();
+    run(noSeed, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(noSeed, "t1", "BUY_YES", 48, 10n * SH);
+    must(noSeed, "t2", "BUY_NO", 45, 10n * SH);
+    const midNoSeed = h(noSeed, null);
+    check(
+      json(spreads) === json(["58 last_trade", "55 midpoint", "54 midpoint", "53 midpoint"]) && midNoSeed === "51.5 midpoint",
+      `after a trade at 58¢, spreads of 11¢, 10¢, 8¢ and 6¢ show the last trade, then the midpoint at 10¢ and under (${spreads.join("; ")}); before any trade with the seed gone, a 7¢ spread shows its midpoint (${midNoSeed})`,
     );
     // Sells at the top of the book, read on the YES axis: a SELL_YES at 55¢
     // as the best ask over the seed's 50¢ bid; a SELL_NO at 45¢ (x 55) as the
