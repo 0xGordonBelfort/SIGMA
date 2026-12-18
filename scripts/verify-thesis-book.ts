@@ -406,6 +406,16 @@ const lockRef = (left: bigint, p: number, vBefore: bigint, rakeBps: number) => {
   const v = (left * BigInt(p)) / 100n;
   return v + RkRef(vBefore + v, rakeBps) - RkRef(vBefore, rakeBps);
 };
+/** R5's r for each of one order's fills of these values, in turn: Rk of the
+ *  running total less Rk of the total before it. */
+const running = (vs: bigint[], rake: number) => {
+  let v = 0n;
+  return vs.map((x) => {
+    const r = RkRef(v + x, rake) - RkRef(v, rake);
+    v += x;
+    return r;
+  });
+};
 /** "" when each fill's maker legs and taker legs are R5's split of that
  *  party's own rake; else the first fill that is not. */
 function legsOff(placed: B.Placed[], rates: B.Rates): string {
@@ -761,14 +771,6 @@ function sectionB(): void {
     // shrinks the same way until it runs out exactly. R11 after every step.
     // The YES taker's case and its NO mirror; the taker is t4, the author or
     // the creator by turns, so neither key is spared the rake.
-    const running = (vs: bigint[], rake: number) => {
-      let v = 0n;
-      return vs.map((x) => {
-        const r = RkRef(v + x, rake) - RkRef(v, rake);
-        v += x;
-        return r;
-      });
-    };
     // Makers of `maker` at `mp`; the taker of `taker` at `tp` fills them and
     // rests 91 lots; then t5's `taker` order at `p2` rests 909 lots and three
     // takers of `maker` at `q2` fill it, nothing else crossing.
@@ -835,6 +837,126 @@ function sectionB(): void {
         );
       }
     }
+  });
+
+  guard("R5 engine, NORMAL fills and the seed", () => {
+    // R5 away from MINT, at 521 bps with legs 150/50 on a market whose author
+    // did not create it. t1–t3 each hold 303 lots of one side, minted against
+    // t6 at x 60. Taker side: a buy crosses their three sells (NORMAL fills),
+    // its three rakes running on one V; its 391-lot remainder rests with that
+    // V in its lock, and t5's MINT then fills it whole. Maker side: a 909-lot
+    // buy rests and the three holders' sells fill it, the lock shrinking with
+    // the running rake to exactly 0. The buyer is t4, the author or the
+    // creator by turns. Then the creator's seed ($105 at 50¢: 19,960 lots at
+    // this rake) is filled by NO buys of 6,651, 6,651 and 6,658 lots. Every
+    // expected figure comes from RkRef, lockRef and splitRef; R11 and the
+    // money are checked after every placement.
+    type Run = { s: B.Sim; placed: B.Placed[] };
+    const rates: B.Rates = { rakeBps: 521, authorBps: 150, creatorBps: 50 };
+    const rake = rates.rakeBps;
+    const off: string[] = [];
+    let placements = 0;
+    let discriminating = true;
+    const want = (what: string, got: unknown, w: unknown) => {
+      if (json(got) !== json(w)) off.push(`${what}: ${json(got)}, want ${json(w)}`);
+    };
+    const open = (): Run => ({ s: mk({ rates, author: "author", creator: "creator" }), placed: [] });
+    const step = (c: Run, k: string, kind: B.Kind, price: number, qty: bigint): B.Placed => {
+      const p = must(c.s, k, kind, price, qty);
+      c.placed.push(p);
+      placements += 1;
+      const found = c.s.check();
+      if (found.length > 0) off.push(`after ${k}'s ${kind} at ${price}¢: ${found.join("; ")}`);
+      return p;
+    };
+    const resting = (s: B.Sim, id: bigint) => {
+      const i = s.book.find(id);
+      return i === null ? null : s.book.slot(i);
+    };
+    // The market's legs: each fill's two rakes, each split alone, summed.
+    const legsHold = (c: Run, what: string) => {
+      const legs = B.zeroLegs();
+      for (const p of c.placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
+      want(`${what}, the market's legs`, c.s.m.legs, legs);
+      const each = legsOff(c.placed, rates);
+      if (each !== "") off.push(`${what}: ${each}`);
+    };
+    for (const yes of [true, false]) {
+      const [buy, sell, cross] = (yes ? ["BUY_YES", "SELL_YES", "BUY_NO"] : ["BUY_NO", "SELL_NO", "BUY_YES"]) as B.Kind[];
+      const type = yes ? "NORMAL_YES" : "NORMAL_NO";
+      const holders = (c: Run) => {
+        for (const k of ["t1", "t2", "t3"]) {
+          step(c, yes ? k : "t6", "BUY_YES", 60, lots(303));
+          step(c, yes ? "t6" : k, "BUY_NO", 40, lots(303));
+        }
+      };
+      for (const buyer of ["t4", "author", "creator"]) {
+        const tag = `${buy} by ${buyer}`;
+        // Taker side: the sells at YES 55¢ or NO 45¢, x 55 either way.
+        const a = open();
+        holders(a);
+        const tp = yes ? 55 : 45;
+        for (const k of ["t1", "t2", "t3"]) step(a, k, sell, tp, lots(303));
+        const t = step(a, buyer, buy, tp, lots(1_300));
+        const vt = value(lots(303), tp);
+        const rk = running([vt, vt, vt], rake);
+        const lock = lockRef(lots(391), tp, 3n * vt, rake);
+        want(`${tag} as taker, its fills (type, value, its rake, the seller's)`, t.fills.map((f) => [f.fillType, f.takerValue, f.takerRake, f.makerRake]), rk.map((r) => [type, vt, r, 0n]));
+        want(`${tag} as taker, outcome, rested, lock, pulled`, [t.outcome, t.rested, t.lock, t.pulled], ["rest", lots(391), lock, 3n * vt + rk[0] + rk[1] + rk[2] + lock]);
+        const sl = resting(a.s, t.id);
+        want(`${tag}, its remainder's V and lock`, [sl?.valueFilled, sl?.lock], [3n * vt, lock]);
+        // t5's MINT at x 55 empties the remainder, whose rake runs on from
+        // the V that the NORMAL fills left.
+        const vr = value(lots(391), tp);
+        const t5 = step(a, "t5", cross, 100 - tp, lots(391));
+        want(`${tag}, its remainder filled by t5`, [t5.fills.map((f) => [f.makerId, f.fillType, f.makerValue, f.makerRake, f.makerLeft]), resting(a.s, t.id)], [[[t.id, "MINT", vr, RkRef(3n * vt + vr, rake) - RkRef(3n * vt, rake), 0n]], null]);
+        legsHold(a, `${tag} as taker`);
+        discriminating &&= json(rk) !== json([vt, vt, vt].map((v) => RkRef(v, rake))) && lock !== vr + RkRef(vr, rake);
+        // Maker side: the buy rests at YES 56¢ or NO 47¢; sells at YES 44¢ or
+        // NO 40¢ fill it at its own price.
+        const b = open();
+        holders(b);
+        const mp = yes ? 56 : 47;
+        const vm = value(lots(303), mp);
+        const rm = running([vm, vm, vm], rake);
+        const r = step(b, buyer, buy, mp, lots(909));
+        const first = lockRef(lots(909), mp, 0n, rake);
+        want(`${tag} resting, outcome, lock, pulled`, [r.outcome, r.lock, r.pulled], ["rest", first, first]);
+        ["t1", "t2", "t3"].forEach((k, j) => {
+          const p = step(b, k, sell, yes ? 44 : 40, lots(303));
+          const left = lots(909 - 303 * (j + 1));
+          want(`${tag} as maker, ${k}'s sell (fill, proceeds, pulled, the lock left)`, [p.fills.map((f) => [f.makerId, f.fillType, f.makerValue, f.makerRake, f.takerValue, f.takerRake]), p.proceeds, p.pulled, resting(b.s, r.id)?.lock ?? null], [[[r.id, type, vm, rm[j], vm, 0n]], vm, 0n, left > 0n ? lockRef(left, mp, vm * BigInt(j + 1), rake) : null]);
+        });
+        legsHold(b, `${tag} as maker`);
+        discriminating &&= json(rm) !== json([vm, vm, vm].map((v) => RkRef(v, rake)));
+      }
+    }
+    // The seed: the most whole lots whose lock fits $105 at 50¢, by the
+    // seed's own formula, then NO buys of three odd sizes empty it.
+    const d = open();
+    const amount = 105n * USD;
+    let L = (amount * 10_000n) / (BigInt(10_000 + rake) * 100n * 50n);
+    while (lockRef(L * B.LOT, 50, 0n, rake) > amount) L -= 1n;
+    const pieces = [6_651, 6_651, 6_658];
+    want("the seed's lots, and the three pieces' sum", [resting(d.s, B.SEED_ID)?.left, resting(d.s, B.SEED_ID)?.lock, L], [L * B.LOT, lockRef(L * B.LOT, 50, 0n, rake), 19_960n]);
+    const vs = pieces.map((n) => value(lots(n), 50));
+    const rs = running(vs, rake);
+    let v = 0n;
+    let left = L * B.LOT;
+    pieces.forEach((n, j) => {
+      const p = step(d, ["t1", "author", "t2"][j], "BUY_NO", 50, lots(n));
+      v += vs[j];
+      left -= lots(n);
+      want(`the seed's fill ${j + 1} (fill, the taker's pull, the seed's lock left)`, [p.fills.map((f) => [f.makerId, f.fillType, f.makerValue, f.makerRake, f.takerValue, f.takerRake]), p.pulled, resting(d.s, B.SEED_ID)?.lock ?? null], [[[B.SEED_ID, "MINT", vs[j], rs[j], vs[j], RkRef(vs[j], rake)]], vs[j] + RkRef(vs[j], rake), left > 0n ? lockRef(left, 50, v, rake) : null]);
+    });
+    want("the creator's rake on its seed", [d.s.position("creator").rakePaid, left], [RkRef(v, rake), 0n]);
+    legsHold(d, "the seed");
+    discriminating &&= json(rs) !== json(vs.map((x) => RkRef(x, rake)));
+    check(
+      off.length === 0 && discriminating,
+      `NORMAL fills at 521 bps, legs 150/50, the author not the creator: a YES buy and a NO buy as taker across three sells and as a resting maker under three sells, by t4, the author and the creator in turn: every fill's rake runs on its order's V, the taker's 391-lot remainder rests with that V in its lock and a MINT then fills it from there, the maker's lock runs down to exactly 0, pulls and proceeds as R5 and R7 give; the seed's 19,960 lots raked the same way under NO buys of 6,651, 6,651 and 6,658 lots; each fill's legs its own rake split alone, the market's legs their sum; R11 and the money after each of ${placements} placements (a per-fill rake gives other figures here)`,
+      `${off.join("\n")}${discriminating ? "" : "\nthe figures no longer tell a running rake from a per-fill one"}`,
+    );
   });
 
   guard("R5 price, R7 money", () => {
