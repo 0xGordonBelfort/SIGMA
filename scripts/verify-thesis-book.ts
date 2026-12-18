@@ -12,12 +12,15 @@
 //   coordinated change that regenerates the file through the port and moves
 //   FILE_SHA256 with it is therefore outside this gate, and a port mutant
 //   that only survives such a change is out of scope here.
-// - Except on the gate list's items: no key carved out of R3; the seed an
-//   ordinary order; no 50¢ limit and no 95¢ ceiling; the order of R3's
-//   checks; the rake running per order (R5) and its split into legs; and
-//   both void rules. Those get directed cases whose expected figures are
-//   written here from the spec (R1–R12 are its rule numbers) and never read
-//   from the file, so they fail whatever the file and its pin say.
+// - Except on the gate list's items: no key carved out of R3; the seed
+//   treated as any other order; no 50¢ limit and no 95¢ ceiling; the order
+//   of R3's checks; the rake running per order (R5) and its split into legs;
+//   and both void rules. Each has the directed cases listed under §B, §C and
+//   §E below, whose expected figures are written here from the spec's rules
+//   (R1–R12 are its rule numbers) and never read from the file. A port that
+//   breaks one of those items in a way those cases try fails here whatever
+//   the file and its pin say; a break of a shape they do not try is pinned
+//   by §A alone, like a rule off the list (see "Deliberately NOT policed").
 // - The file's completeness is cargo's to pin as well. A file regenerated
 //   with hand-written scenarios, a round, table entries or its about prose
 //   dropped or changed, and the pin moved, passes here; the byte-compare
@@ -32,21 +35,31 @@
 //
 //   §A  the committed file replays through the port: every recorded figure,
 //       0 mismatches, R11 after every step
-//   §B  directed cases: R3's order for every kind at every adjacent pair it
-//       can reach, R3.3's and R3.4's edges at each (0¢, 100¢, 255¢; q 0, half
-//       a lot, MAX_QTY + LOT) and R3.2 as an IOC too; R4's cap on both sides,
-//       GTC and IOC, and its outcome names; R8's order for every kind of
-//       resting order; cancel_market's refusals and the void it leaves; R5's
-//       cumulative rake and each fill's maker and taker legs at 521 bps, for
-//       a YES taker and a NO taker, with unequal legs, and with the author or
-//       the creator taking; R5's price rule and R7's money (a sell taker paid
-//       at once, an IOC remainder never pulled); R12's windows, what counts
-//       (every outcome and every key, cancels included) and what never does;
-//       no key carved out, its seed resting or not, the author's and the
-//       creator's own buys paying the rake as takers; the seed's checks, its
-//       size, and its life as an ordinary order (raked, cancellable and
-//       evictable, after a partial fill too); R6 on both sides; R9's crank
-//       order; both void rules; the worked example and its two continuations
+//   §B  directed cases: R3's order for every kind, each adjacent pair it can
+//       reach failed together and each check failed alone, at R3.3's and
+//       R3.4's edges (0¢, 100¢, 255¢; q 0, half a lot, MAX_QTY + LOT), every
+//       case as a GTC and as an IOC; R4's cap on both sides, GTC and IOC, and
+//       its outcome names; R8's order for every kind of resting order (ids
+//       999 and 0 never resting); cancel_market's refusals and the void it
+//       leaves; R5's cumulative rake at 521 bps: MINT fills for a YES taker
+//       and a NO taker, NORMAL fills for a YES buy and a NO buy as taker (its
+//       remainder resting with its V, then filled) and as a maker whose lock
+//       runs to exactly 0, and the seed filled in three odd pieces, each
+//       fill's maker and taker legs checked with unequal legs, the buyer a
+//       plain key, the author or the creator; R5's price rule and R7's money
+//       (a sell taker paid at once, an IOC remainder never pulled); R12's
+//       windows, what counts (every outcome and every key, cancels included)
+//       and what never does; no key carved out: the author's key, the
+//       creator's and a plain key plan alike with the seed cancelled, and
+//       with it resting (its owner on every order that cannot reach it), and
+//       their buys as takers pay the rake; the seed's checks, its size, and
+//       its life as any other order's (raked; cancellable, on a halted feed
+//       too; evictable, by its own owner's better bid too; after a partial
+//       fill too); R6 on both sides and at each side's outermost level; R9's
+//       crank order; both void rules (a refund after MINT fills only, after
+//       cancel_market, and after a halt with no sale; 50/50 after a NORMAL or
+//       MERGE fill, and after a sale made once halted); the worked example
+//       and its two continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
 //       (at their level, among the key's own orders, in any slot, behind
@@ -57,16 +70,19 @@
 //       feed, counted by R12, the free balance plus listed shares refused
 //       first by R3.6, before the price check, after the close, over MAX_QTY,
 //       and on a sells-off market
-//   §D  the shared file is the current version: no retired refusal, a lock
+//   §D  the shared file is this version's: no retired refusal, a lock
 //       section with no seed input, a seed section pulling value + rake, its
 //       constants section the port's, and the spec's printed cases (the
 //       worked example, its sells continuation, the fill cap reached, R12's
 //       windows) present, found by their orders
 //   §E  the retired names, in code or a string under programs/prediction-
 //       escrow, contracts/evm and test/ (static); no price cap (behaviour):
-//       every kind, and the seed, at every price from 1¢ to 99¢, every kind at
-//       60¢, 96¢ and 98¢ resting beside the other side's orders, and the
-//       shared file's accepted orders and fills of every kind above both caps
+//       every kind at every price from 1¢ to 99¢, taking and then resting,
+//       for a plain key, the toast author, an author who did not open the
+//       market and its creator, the takers GTC and IOC; the seed at every
+//       price; every kind at 60¢, 96¢ and 98¢ resting beside the other side's
+//       orders; and the shared file's accepted orders and fills of every kind
+//       above both caps
 //   §F  THESIS_DEPLOY_LIMITS (types.ts) and DEFAULTS against the spec's
 //       Config written here: sells on, each figure, the IDL's config keys,
 //       the compiled bounds
@@ -83,7 +99,9 @@
 //       roster, the config bounds and closesAt (directed), the crank's and
 //       settlement's refusals on an open market, book.rs's integer edges,
 //       and R11's checker on planted breaks of every rule, both directions and
-//       both sides, read by rule id, Sim.check's money too
+//       both sides (YES and NO off sets together, over and under), and on a
+//       book it cannot list, read by rule id; Sim.check's money too, before
+//       and after the close
 //   §J  the app's helpers: Position.from field by field at both ends of each
 //       Rust type and of the wrong JS type, and the headline price at its
 //       edges before and after a trade (sells at the top of the book, the
@@ -97,8 +115,9 @@
 //   builds the test (a `[lib] test = false` in Cargo.toml, a runner in a
 //   .cargo/config.toml), is review's to see: this gate only pins the file
 //   and finds the test by name (§G).
-// - Rules outside the directed cases. §A's replay of the pinned file is
-//   their only pin here, so a regeneration that moves the pin with them is
+// - Rules outside the directed cases, and breaks of a gate-list item in a
+//   shape no directed case tries. §A's replay of the pinned file is their
+//   only pin here, so a regeneration that moves the pin with them is
 //   review's to see, as the threat model above says.
 // - Deploy, init and update scripts. None exists on either branch yet; the
 //   convention for those to come is that they take their limits from
@@ -652,7 +671,7 @@ function sectionB(): void {
     }
     check(
       off.length === 0,
-      `a YES bid and a NO bid each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap and SelfTrade before it, GTC or IOC; a taker emptied by its one fill is filled, at fill_cap 1 too, GTC or IOC`,
+      `a bid for YES and one for NO, each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap and SelfTrade before it, GTC or IOC; a taker emptied by its one fill is filled, at fill_cap 1 too, GTC or IOC`,
       off.join("\n"),
     );
   });
@@ -963,11 +982,12 @@ function sectionB(): void {
 
   guard("R5 price, R7 money", () => {
     // Every fill is at the maker's x, and each party's value is the fill at
-    // its own price there: the maker trades at its limit and the taker keeps
-    // any improvement, sells included. A sell taker is paid its proceeds in
-    // the instruction, never as credit; a maker's proceeds are credit. An IOC
-    // buy pulls only its fills' value and rake. A sale leaves the seller's
-    // paid_value as it was.
+    // its own price there: the resting order gets exactly its own price, and
+    // a taker priced through the maker pays or receives the maker's price,
+    // sells included. A sell taker is paid its proceeds in the instruction,
+    // never as credit; a maker's proceeds are credit. An IOC buy pulls only
+    // its fills' value and rake. A sale leaves the seller's paid_value as it
+    // was.
     const base = () => {
       const s = mk();
       must(s, "t1", "BUY_YES", 60, 10n * SH);
@@ -1090,8 +1110,8 @@ function sectionB(): void {
   });
   guard("R12 every outcome, every key", () => {
     // Every accepted placement counts whatever its outcome, and takes the
-    // next id even when it fills nothing and does not rest: book_full and
-    // fill_cap (GTC and IOC) here, the IOC that fills nothing above.
+    // next id even with no fill and nothing left on the book: book_full and
+    // fill_cap (GTC and IOC) here, the IOC that crosses nothing above.
     const full = mk({ sideCap: 1 });
     const bf = must(full, "t1", "BUY_YES", 49, 10n * SH);
     const afterFull = must(full, "t2", "BUY_NO", 45, 10n * SH).id;
@@ -1112,7 +1132,7 @@ function sectionB(): void {
         ioc.outcome === "ioc" && ioc.fills.length === 0 && ioc.pulled === 0n && ioc.id === 2n && afterIoc === 3n && none.position("t1").window.count === 1,
       `a book_full order with no fill, a fill_cap stop (GTC and IOC) and an IOC that fills nothing are each counted and each take an id (${bf.outcome} #${bf.id} then #${afterFull}; ${fc.outcome} ${fcCount}, ${fi.outcome} ${fiCount}; ${ioc.outcome} #${ioc.id}, pulled ${ioc.pulled}, then #${afterIoc})`,
     );
-    // The author's and the creator's keys are limited and counted like any
+    // The author's key and the creator's are limited and counted like any
     // key's, cancels included (rate_max 2): place, cancel, then a third
     // action is RateLimited; and with two placements in, a cancel is.
     const seqs: string[] = [];
@@ -1163,7 +1183,7 @@ function sectionB(): void {
     );
   });
   guard("carve-out money", () => {
-    // The author's and the creator's own buys as takers pay R5 like any key's:
+    // Buys by the author's key and by the creator's, as takers, pay R5 like any key's:
     // v + Rk(v) pulled for a first fill, that rake split by the market's
     // rates, and their positions' paid_value and rake_paid raised by it.
     const o = mk({ creator: "creator" });
@@ -1198,7 +1218,7 @@ function sectionB(): void {
     const books = [a.paidValue, a.rakePaid, c.paidValue, c.rakePaid];
     check(
       off.length === 0 && json(books) === json([U("9.70"), U("0.485"), U("10.10"), U("0.505")]) && json(tYes.fills[0]?.takerLegs) === json({ sigma: U("0.165"), author: U("0.11"), creator: 0n }),
-      `the author's and the creator's buys as takers, YES and NO, opened by another key or by the author: each pulls its value plus 5% (e.g. $5.50 + $0.275), the rake split by the market's rates ($0.165 + $0.11 when the author opened it), and paid_value and rake_paid rise by them ($9.70 and $0.485 for the author, $10.10 and $0.505 for the creator)`,
+      `buys by the author's key and by the creator's as takers, YES and NO, opened by another key or by the author: each pulls its value plus 5% (e.g. $5.50 + $0.275), the rake split by the market's rates ($0.165 + $0.11 when the author opened it), and paid_value and rake_paid rise by them ($9.70 and $0.485 for the author, $10.10 and $0.505 for the creator)`,
       `${off.join("\n")}; positions ${json(books)}`,
     );
   });
@@ -1698,7 +1718,7 @@ function sectionB(): void {
         json(f.takerLegs) === json({ sigma: U("1.62"), author: U("1.08"), creator: 0n }) &&
         json(f.makerLegs) === json(B.zeroLegs()) &&
         s.vault === U("2566.20"),
-      `T1 lists 100 YES at 54¢ (it rests) and T6 takes them: NORMAL_YES, $54 + $2.70 (legs $1.62 + $1.08, none on the sell); rake $72.70 ($43.62, $29.08); vault before the close $2,566.20`,
+      `T1 offers 100 YES at 54¢, resting, and T6 takes them: NORMAL_YES, $54 + $2.70 (legs $1.62 + $1.08, none on the sell); rake $72.70 ($43.62, $29.08); vault before the close $2,566.20`,
       `${list.outcome}, ${f?.fillType}, pulled ${take.pulled}, legs ${json(s.m.legs)}, vault ${s.vault}`,
     );
     run(s, { op: "close" });
@@ -1885,9 +1905,9 @@ function sectionC(): void {
   const sellOf = (side: "YES" | "NO"): B.Kind => (side === "YES" ? "SELL_YES" : "SELL_NO");
   const freeOf = (s: B.Sim, side: "YES" | "NO") => s.position("t1")[side === "YES" ? "yes" : "no"];
   guard("C6", () => {
-    // A resting sell of the other side, and the key's own bids and asks, do
-    // not block: t1 holds 3 YES and 3 NO, lists 2 of one side, rests a YES bid
-    // and a NO bid, and exits the other side whole for 90¢.
+    // The key's resting sell on the opposite side, and its own bids and asks,
+    // do not block: t1 holds 3 YES and 3 NO, lists 2 of one side, rests a bid
+    // for YES and one for NO, and exits the other side whole for 90¢.
     const got = (["YES", "NO"] as const).map((exit) => {
       const s = mk();
       must(s, "t1", "BUY_YES", 60, 3n * SH);
@@ -1903,7 +1923,7 @@ function sectionC(): void {
   });
   guard("C7", () => {
     // The key's resting sell as its oldest, middle or newest resting order,
-    // its others a YES bid and a NO bid: R3.6 sees it wherever it stands.
+    // its others a bid for YES and one for NO: R3.6 sees it wherever it stands.
     const got = (["YES", "NO"] as const).flatMap((side) =>
       [0, 1, 2].map((before) => {
         const s = holding(side, 4n * SH);
@@ -1954,7 +1974,7 @@ function sectionC(): void {
       const s = holding(side, 2n * SH, { sells: false });
       return [30, 70].map((p) => put(s, "t1", sellOf(side), p, 2n * SH).code);
     });
-    check(got.every((c) => c === "SellsClosed"), `on a sells-off market a whole YES or NO balance offered for 60¢ or for $1.40 is SellsClosed (${got})`);
+    check(got.every((c) => c === "SellsClosed"), `with sells switched off, an exit of all of a key's YES, or of all its NO, offered for 60¢ or for $1.40 is SellsClosed (${got})`);
   });
   guard("C11", () => {
     // Another key's sell of the same kind rests in a lower slot than the key's
@@ -2968,7 +2988,7 @@ function sectionI(): void {
     // from 1 to 32, a min_trade floor of $1, rate_max from 1 to 1,000,
     // rate_window from 1 s to an hour, a rake total over 0. Where the spec is
     // silent, book.rs's Rates::valid and Rates::for_market: the total at most
-    // 10,000 bps, the author's and creator's legs inside it (Sigma's may be 0).
+    // 10,000 bps, the author's leg and the creator's inside it (Sigma's may be 0).
     const t0: B.MarketTerms = { author: "a", creator: "c", rates: B.THREE_ONE_ONE, minTrade: 1_000_000n, sideCap: 64, fillCap: 8, sells: true, rateMax: 30, rateWindow: 60 };
     const r = (rakeBps: number, authorBps: number, creatorBps: number): Partial<B.MarketTerms> => ({ rates: { rakeBps, authorBps, creatorBps } });
     const rows: [string, Partial<B.MarketTerms>, string][] = [
