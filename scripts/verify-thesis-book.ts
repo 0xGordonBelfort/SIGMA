@@ -582,13 +582,13 @@ function sectionB(): void {
     return put(s, "t1", kind, f.has(3) ? (edge.price ?? 0) : f.has(6) && f.has(7) ? 20 : 50, qty, edge.tif).code;
   };
   // R3.3 at 0¢, 100¢ and 255¢; R3.4 at q 0, half a lot and MAX_QTY + LOT
-  // (that one cannot also fail R3.6); R3.2 with GTC and IOC. Every edge a
+  // (that one cannot also fail R3.6); every one of them as a GTC and as an
+  // IOC, so an IOC path with its own order of checks shows. Every edge a
   // pair or a single check touches is run.
   const edgesOf = (fail: number[]): Edge[] => {
     const prices = fail.includes(3) ? [0, 100, 255] : [undefined];
     const qtys = fail.includes(4) ? [0n, B.LOT / 2n, ...(fail.includes(6) ? [] : [B.MAX_QTY + B.LOT])] : [undefined];
-    const tifs: B.Tif[] = fail.includes(2) ? ["GTC", "IOC"] : ["GTC"];
-    return prices.flatMap((price) => qtys.flatMap((qty) => tifs.map((tif) => ({ price, qty, tif }))));
+    return prices.flatMap((price) => qtys.flatMap((qty) => B.TIFS.map((tif) => ({ price, qty, tif }))));
   };
   const edgeName = (e: Edge) => [e.price !== undefined ? `${e.price}¢` : "", e.qty !== undefined ? `q ${e.qty}` : "", e.tif === "IOC" ? "IOC" : ""].filter(Boolean).join(", ");
   for (const kind of B.KINDS) {
@@ -600,9 +600,11 @@ function sectionB(): void {
         runs += 1;
         if (got !== w) off.push(`${what}: ${got}, want ${w}`);
       };
-      want(r3(kind, []), "ok", "failing nothing");
-      // R3.2 asks only buys, R3.5 and R3.7 only sells.
-      want(r3(kind, [B.isBuy(kind) ? 5 : 2]), "ok", B.isBuy(kind) ? "on a sells-off market" : "on a halted feed");
+      for (const tif of B.TIFS) {
+        want(r3(kind, [], { tif }), "ok", `failing nothing (${tif})`);
+        // R3.2 asks only buys, R3.5 and R3.7 only sells.
+        want(r3(kind, [B.isBuy(kind) ? 5 : 2], { tif }), "ok", `${B.isBuy(kind) ? "on a sells-off market" : "on a halted feed"} (${tif})`);
+      }
       for (let i = 0; i + 1 < order.length; i++) {
         const [a, b] = [order[i], order[i + 1]];
         for (const e of edgesOf([a, b])) want(r3(kind, [a, b], e), R3_NAMES[a], `failing R3.${a} and R3.${b} (${edgeName(e)})`);
@@ -610,7 +612,7 @@ function sectionB(): void {
       }
       check(
         off.length === 0,
-        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier, at R3.3's edges 0¢, 100¢ and 255¢, R3.4's q 0, half a lot and MAX_QTY + LOT${B.isBuy(kind) ? ", and R3.2 GTC or IOC" : ""} (${runs} orders); ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
+        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier and each check failed alone giving its own, at R3.3's edges 0¢, 100¢ and 255¢ and R3.4's q 0, half a lot and MAX_QTY + LOT, every case as a GTC and as an IOC (${runs} orders); ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
         off.join("\n"),
       );
     });
@@ -1222,39 +1224,28 @@ function sectionB(): void {
       `with its seed resting, the toast author bids YES at 60¢ and 97¢ (${bids.join(", ")}), sells YES into a 98¢ bid (${sold.placed?.fills[0]?.fillType ?? sold.code}) and lists YES at 99¢ (${listed}); in a market another key opened, that creator rests NO bids at 40¢ and 3¢ beside its seed and the author YES bids at 60¢ and 96¢ (${rests.join(", ")})`,
     );
   });
-  guard("carve-out symmetry", () => {
-    // The author's, the creator's and a plain key's orders, from the same
-    // position and with no order of theirs resting, plan identically: in a
-    // market someone else opened and in one the author opened, live and
-    // halted, on both sides, at sizes from 3 lots to MAX_QTY.
-    const markets = [true, false].flatMap((authorOpens) => {
-      const s = mk({ creator: authorOpens ? "author" : "creator", keys: ["author", "creator", "t1", "t2", "t3", "t9"] });
-      run(s, { op: "cancel", key: authorOpens ? "author" : "creator", id: B.SEED_ID });
-      must(s, "t1", "BUY_YES", 48, 10n * SH);
-      must(s, "t2", "BUY_NO", 45, 10n * SH);
-      must(s, "t3", "BUY_YES", 52, 5n * SH);
-      must(s, "t3", "BUY_NO", 30, 5n * SH);
-      const halted = s.clone();
-      run(halted, { op: "halt" });
-      return [s, halted];
-    });
-    const positions = [
-      { yes: 10n * SH, no: 10n * SH, count: 0 },
-      { yes: 0n, no: 0n, count: 0 },
-      { yes: lots(7), no: lots(3), count: 0 },
-      { yes: B.MAX_QTY, no: B.MAX_QTY, count: 0 },
-      { yes: 10n * SH, no: 10n * SH, count: B.RATE_MAX_MAX },
-    ];
+  // The carve-out probes: each order planned for each of `owners` from the
+  // same position (B.plan reads only), its result with the owner blanked;
+  // the first order whose results differ, and the number of orders tried.
+  const SYM_POSITIONS = [
+    { yes: 10n * SH, no: 10n * SH, count: 0 },
+    { yes: 0n, no: 0n, count: 0 },
+    { yes: lots(7), no: lots(3), count: 0 },
+    { yes: B.MAX_QTY, no: B.MAX_QTY, count: 0 },
+    { yes: 10n * SH, no: 10n * SH, count: B.RATE_MAX_MAX },
+  ];
+  const symmetry = (markets: B.Sim[], owners: (s: B.Sim) => string[], prices: number[], qtys: bigint[], skip: (kind: B.Kind, price: number) => boolean = () => false) => {
     let probes = 0;
     let bad = "";
     for (const market of markets) {
-      for (const pos of positions) {
+      for (const pos of SYM_POSITIONS) {
         for (const kind of B.KINDS) {
-          for (const price of [0, 1, 30, 45, 52, 55, 70, 99, 100]) {
-            for (const qty of [lots(3), lots(7), SH, 10n * SH, 10n * SH + lots(1), 2_000n * SH + lots(1), 100_000n * SH, B.MAX_QTY]) {
+          for (const price of prices) {
+            if (skip(kind, price)) continue;
+            for (const qty of qtys) {
               for (const tif of B.TIFS) {
                 const seen = new Set<string>();
-                for (const owner of ["author", "creator", "t9"]) {
+                for (const owner of owners(market)) {
                   const p = new B.Position();
                   p.yes = pos.yes;
                   p.no = pos.no;
@@ -1270,14 +1261,53 @@ function sectionB(): void {
                   seen.add(out);
                 }
                 probes += 1;
-                if (seen.size !== 1 && !bad) bad = `${kind} ${price}¢ × ${qty} ${tif}: ${[...seen].join(" | ")}`;
+                if (seen.size !== 1 && !bad) bad = `${owners(market).join(" vs ")}${market.m.halted ? ", halted" : ""}: ${kind} ${price}¢ × ${qty} ${tif}: ${[...seen].join(" | ")}`;
               }
             }
           }
         }
       }
     }
+    return { probes, bad };
+  };
+  // A market with t1's, t2's and t3's orders on both sides, the seed resting
+  // or cancelled, live and halted.
+  const symMarkets = (creator: string, seed: boolean): B.Sim[] => {
+    const s = mk({ creator, keys: [...new Set(["author", "creator", "t1", "t2", "t3", "t9"])] });
+    if (!seed) run(s, { op: "cancel", key: creator, id: B.SEED_ID });
+    must(s, "t1", "BUY_YES", 48, 10n * SH);
+    must(s, "t2", "BUY_NO", 45, 10n * SH);
+    must(s, "t3", "BUY_YES", 52, 5n * SH);
+    must(s, "t3", "BUY_NO", 30, 5n * SH);
+    const halted = s.clone();
+    run(halted, { op: "halt" });
+    return [s, halted];
+  };
+  guard("carve-out symmetry", () => {
+    // The author's, the creator's and a plain key's orders, from the same
+    // position and with no order of theirs resting, plan identically: in a
+    // market someone else opened and in one the author opened, live and
+    // halted, on both sides, at sizes from 3 lots to MAX_QTY.
+    const markets = [...symMarkets("author", false), ...symMarkets("creator", false)];
+    const { probes, bad } = symmetry(markets, () => ["author", "creator", "t9"], [0, 1, 30, 45, 52, 55, 70, 99, 100], [lots(3), lots(7), SH, 10n * SH, 10n * SH + lots(1), 2_000n * SH + lots(1), 100_000n * SH, B.MAX_QTY]);
     check(bad === "", `the author's, the creator's and a plain key's orders plan alike in ${fmt(probes)} probes (all kinds, prices 0–100¢, sizes up to MAX_QTY, either key opening, live and halted, free and rate-limited)`, bad);
+  });
+  guard("carve-out symmetry, the seed resting", () => {
+    // The same with the creator's seed resting at x 50. An author who did not
+    // open the market owns nothing on the book, so it plans as a plain key
+    // does at every price from 0¢ to 100¢. Whoever owns the seed (the creator, or
+    // the toast author) plans as a plain key does on every order that cannot
+    // cross the seed: any bid, and any ask above x 50 (an ask at x 50 or
+    // under reaches the seed, where its owner is SelfTrade).
+    const every = Array.from({ length: 101 }, (_, p) => p);
+    const qtys = [lots(3), SH, 10n * SH + lots(1), 100_000n * SH, B.MAX_QTY];
+    const author = symmetry(symMarkets("creator", true), () => ["author", "t9"], every, qtys);
+    const owner = symmetry([...symMarkets("creator", true), ...symMarkets("author", true)], (s) => [s.m.creator, "t9"], every, qtys, (kind, price) => price >= 1 && price <= 99 && (kind === "SELL_YES" ? price <= 50 : kind === "BUY_NO" && price >= 50));
+    check(
+      author.bad === "" && owner.bad === "",
+      `with the seed resting, the author of a market another key opened plans as a plain key in ${fmt(author.probes)} probes (all kinds, every price 0–100¢, live and halted, free and rate-limited, GTC and IOC), and whoever owns the seed (a creator, or the toast author) in ${fmt(owner.probes)} probes on the orders that cannot reach its seed`,
+      `${author.bad}\n${owner.bad}`.trim(),
+    );
   });
 
   console.log("  the seed: fee-inclusive size, raked, cancellable, evictable");
@@ -2127,36 +2157,49 @@ function sectionE(): void {
   guard("every price", () => {
     // Each kind at every price from 1¢ to 99¢, taking a resting order at its
     // axis price and then resting there for another key to take: accepted and
-    // filled at its own price each time. 100 shares are worth $1 at 1¢.
+    // filled at its own price each time. 100 shares are worth $1 at 1¢. The
+    // key trying it is a plain key, the toast author, an author who did not
+    // open the market, or that market's creator (each market's seed
+    // cancelled), and both takers are GTC or both IOC (the resting order is
+    // GTC).
     const Q = 100n * SH;
     const other: Record<B.Kind, B.Kind> = { BUY_YES: "BUY_NO", BUY_NO: "BUY_YES", SELL_YES: "BUY_YES", SELL_NO: "BUY_NO" };
     let fills = 0;
     let bad = "";
-    for (const kind of B.KINDS) {
-      for (let p = 1; p <= 99 && !bad; p++) {
-        const s = mk();
-        run(s, { op: "cancel", key: "author", id: B.SEED_ID });
-        if (!B.isBuy(kind)) {
-          // t1 holds 200 shares of the side it sells, minted against t3 at x 50.
-          must(s, B.isYes(kind) ? "t1" : "t3", "BUY_YES", 50, 2n * Q);
-          must(s, B.isYes(kind) ? "t3" : "t1", "BUY_NO", 50, 2n * Q);
+    for (const [k, creator] of [
+      ["t1", "author"],
+      ["author", "author"],
+      ["author", "creator"],
+      ["creator", "creator"],
+    ]) {
+      for (const tif of B.TIFS) {
+        for (const kind of B.KINDS) {
+          for (let p = 1; p <= 99 && !bad; p++) {
+            const s = mk({ creator });
+            run(s, { op: "cancel", key: creator, id: B.SEED_ID });
+            if (!B.isBuy(kind)) {
+              // k holds 200 shares of the side it sells, minted against t3 at x 50.
+              must(s, B.isYes(kind) ? k : "t3", "BUY_YES", 50, 2n * Q);
+              must(s, B.isYes(kind) ? "t3" : k, "BUY_NO", 50, 2n * Q);
+            }
+            const x = B.axis(kind, p);
+            const o = other[kind];
+            const q = B.axis(o, x);
+            must(s, "t2", o, q, Q);
+            const taker = put(s, k, kind, p, Q, tif);
+            const rested = put(s, k, kind, p, Q);
+            const taken = rested.placed?.outcome === "rest" ? put(s, "t2", o, q, Q, tif) : rested;
+            const [f1, f2] = [taker.placed?.fills, taken.placed?.fills];
+            const ok =
+              taker.placed?.outcome === "filled" && f1?.length === 1 && f1[0].x === x && f1[0].takerValue === value(Q, p) && f1[0].makerValue === value(Q, q) &&
+              taken.placed?.outcome === "filled" && f2?.length === 1 && f2[0].x === x && f2[0].makerValue === value(Q, p) && f2[0].takerValue === value(Q, q);
+            if (!ok) bad = `${k} (${creator} opened) ${kind} at ${p}¢, ${tif}: taking ${taker.code} ${json(f1 ?? null)}; resting ${rested.code}, then taken ${taken.code} ${json(f2 ?? null)}`;
+            fills += 2;
+          }
         }
-        const x = B.axis(kind, p);
-        const o = other[kind];
-        const q = B.axis(o, x);
-        must(s, "t2", o, q, Q);
-        const taker = put(s, "t1", kind, p, Q);
-        const rested = put(s, "t1", kind, p, Q);
-        const taken = rested.placed?.outcome === "rest" ? put(s, "t2", o, q, Q) : rested;
-        const [f1, f2] = [taker.placed?.fills, taken.placed?.fills];
-        const ok =
-          f1?.length === 1 && f1[0].x === x && f1[0].takerValue === value(Q, p) && f1[0].makerValue === value(Q, q) &&
-          f2?.length === 1 && f2[0].x === x && f2[0].makerValue === value(Q, p) && f2[0].takerValue === value(Q, q);
-        if (!ok) bad = `${kind} at ${p}¢: taking ${taker.code} ${json(f1 ?? null)}; resting ${rested.code}, then taken ${taken.code} ${json(f2 ?? null)}`;
-        fills += 2;
       }
     }
-    check(bad === "", `every kind at every price from 1¢ to 99¢ is accepted and fills at its own price, as taker and as maker (${fmt(fills)} fills)`, bad);
+    check(bad === "", `every kind at every price from 1¢ to 99¢ is accepted and fills at its own price, as taker and as maker, for a plain key, the toast author, an author who did not open the market and its creator, GTC and IOC (${fmt(fills)} fills)`, bad);
   });
   guard("beside the other side", () => {
     // Each kind at 60¢, 96¢ and 98¢ rests beside resting orders of the other
