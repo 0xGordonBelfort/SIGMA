@@ -2420,10 +2420,12 @@ function sectionI(): void {
   });
   guard("R11 checker", () => {
     // A sound market: a full bid side (side_cap 4) with two bids at one level
-    // and a SELL_NO, two asks at one level, a credit. Then one broken state at
-    // a time, each way a rule can break (over and under, bids and asks, a
-    // locked book and a crossed one), which R11's checker, and Sim.check over
-    // it, must flag by that rule alone; and Sim.check's money both ways.
+    // and a SELL_NO, two asks at one level, a credit; and one with four asks.
+    // Then one broken state at a time, each way a rule can break (over and
+    // under, bids and asks, a YES bid's lock and a NO bid's, a locked book
+    // and a crossed one), which R11's checker, and Sim.check over it, must
+    // flag under that rule's id; and Sim.check's money both ways. Findings
+    // are read by rule id, never by their wording.
     const base = mk({ sideCap: 4 });
     must(base, "t1", "BUY_YES", 55, 10n * SH);
     must(base, "t2", "BUY_NO", 45, 4n * SH);
@@ -2433,6 +2435,8 @@ function sectionI(): void {
     must(base, "t5", "BUY_NO", 25, 5n * SH);
     must(base, "t6", "BUY_YES", 55, 3n * SH);
     must(base, "t4", "BUY_YES", 70, 2n * SH);
+    const asks = mk({ sideCap: 4 });
+    ["t1", "t2", "t3", "t4"].forEach((k, j) => must(asks, k, "BUY_NO", 40 + j, 10n * SH));
     const slot = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slot(c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind)));
     const pay = (c: B.Sim, owner: string, amount: bigint) => {
       c.vault += amount;
@@ -2454,50 +2458,60 @@ function sectionI(): void {
         s.lock = lock;
       }
     };
+    const relock = (c: B.Sim, owner: string, kind: B.Kind, by: bigint) => {
+      slot(c, owner, kind).lock += by;
+      pay(c, owner, by);
+    };
     const swapIds = (a: B.Slot, b: B.Slot) => ([a.id, b.id] = [b.id, a.id]);
-    const R111 = /^R11\.1:/;
-    const plants: [string, RegExp, (c: B.Sim) => void, boolean?][] = [
-      ["YES one lot over sets", R111, (c) => (c.position("t1").yes += B.LOT)],
-      ["YES one lot under", R111, (c) => (c.position("t1").yes -= B.LOT)],
-      ["NO one lot over", R111, (c) => (c.position("t2").no += B.LOT)],
-      ["NO one lot under", R111, (c) => (c.position("t2").no -= B.LOT)],
-      ["the vault one unit over", /^R11\.2:/, (c) => pay(c, "t1", 1n)],
-      ["the vault one unit under", /^R11\.2:/, (c) => pay(c, "t1", -1n)],
-      ["a crossed book (an ask at x 55 under the best bid at x 60)", /^R11\.3:/, (c) => restRaw(c, "BUY_NO", 45)],
-      ["a locked book (an ask at x 60, the best bid's)", /^R11\.3:/, (c) => restRaw(c, "BUY_NO", 40)],
-      ["a lock one unit over", /^R11\.4:/, (c) => ((slot(c, "t1", "BUY_YES").lock += 1n), pay(c, "t1", 1n))],
-      ["a lock one unit under", /^R11\.4:/, (c) => ((slot(c, "t1", "BUY_YES").lock -= 1n), pay(c, "t1", -1n))],
-      ["a fifth bid over side_cap 4", /^R11\.5:/, (c) => restRaw(c, "BUY_YES", 40)],
-      ["the bids' count one over their list", /^R11\.5:/, (c) => (c.book.count[0] += 1)],
-      ["the bids' count one under", /^R11\.5:/, (c) => (c.book.count[0] -= 1)],
-      ["the asks' count one over", /^R11\.5:/, (c) => (c.book.count[1] += 1)],
-      ["the asks' count one under", /^R11\.5:/, (c) => (c.book.count[1] -= 1)],
-      ["a count over rate_max", /^R11\.7:/, (c) => (c.position("t3").window = { start: 0n, count: c.m.rateMax + 1 })],
-      ["a bid's remainder not a whole lot", /^order 1 rests with /, (c) => leave(c, slot(c, "author", "BUY_YES"), 200n * SH - 1n)],
-      ["an ask's remainder not a whole lot", /^order 6 rests with /, (c) => leave(c, slot(c, "t3", "BUY_NO"), 5n * SH - 1n)],
-      ["a resting buy with 0 left", /^order 8 rests with 0$/, (c) => leave(c, slot(c, "t6", "BUY_YES"), 0n)],
-      ["a resting sell with 0 left", /^order 5 rests with 0$/, (c) => leave(c, slot(c, "t2", "SELL_NO"), 0n)],
-      ["two bids at one level out of time priority", /^the bids' priority is broken/, (c) => swapIds(slot(c, "t1", "BUY_YES"), slot(c, "t6", "BUY_YES"))],
-      ["two asks at one level out of time priority", /^the asks' priority is broken/, (c) => swapIds(slot(c, "t3", "BUY_NO"), slot(c, "t5", "BUY_NO"))],
-      ["a used slot on no list", /slots are used but/, (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 })],
-      ["USDC pulled one unit over the vault", /^USDC pulled less USDC paid/, (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n), true],
-      ["USDC pulled one unit under the vault", /^USDC pulled less USDC paid/, (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) - 1n), true],
+    const plants: [string, B.InvariantRule, (c: B.Sim) => void, B.Sim?][] = [
+      ["YES one lot over sets", "R11.1", (c) => (c.position("t1").yes += B.LOT)],
+      ["YES one lot under", "R11.1", (c) => (c.position("t1").yes -= B.LOT)],
+      ["NO one lot over", "R11.1", (c) => (c.position("t2").no += B.LOT)],
+      ["NO one lot under", "R11.1", (c) => (c.position("t2").no -= B.LOT)],
+      ["YES and NO each one lot over sets, together", "R11.1", (c) => ((c.position("t1").yes += B.LOT), (c.position("t2").no += B.LOT))],
+      ["the vault one unit over", "R11.2", (c) => pay(c, "t1", 1n)],
+      ["the vault one unit under", "R11.2", (c) => pay(c, "t1", -1n)],
+      ["a crossed book (an ask at x 55 under the best bid at x 60)", "R11.3", (c) => restRaw(c, "BUY_NO", 45)],
+      ["a locked book (an ask at x 60, the best bid's)", "R11.3", (c) => restRaw(c, "BUY_NO", 40)],
+      ["a YES bid's lock one unit over", "R11.4", (c) => relock(c, "t1", "BUY_YES", 1n)],
+      ["a YES bid's lock one unit under", "R11.4", (c) => relock(c, "t1", "BUY_YES", -1n)],
+      ["a NO bid's lock one unit over", "R11.4", (c) => relock(c, "t3", "BUY_NO", 1n)],
+      ["a NO bid's lock one unit under", "R11.4", (c) => relock(c, "t3", "BUY_NO", -1n)],
+      ["a fifth bid over side_cap 4", "R11.5", (c) => restRaw(c, "BUY_YES", 40)],
+      ["a fifth ask over side_cap 4", "R11.5", (c) => restRaw(c, "BUY_NO", 30), asks],
+      ["the bids' count one over their list", "R11.5", (c) => (c.book.count[0] += 1)],
+      ["the bids' count one under", "R11.5", (c) => (c.book.count[0] -= 1)],
+      ["the asks' count one over", "R11.5", (c) => (c.book.count[1] += 1)],
+      ["the asks' count one under", "R11.5", (c) => (c.book.count[1] -= 1)],
+      ["a count over rate_max", "R11.7", (c) => (c.position("t3").window = { start: 0n, count: c.m.rateMax + 1 })],
+      ["a bid's remainder not a whole lot", "lots", (c) => leave(c, slot(c, "author", "BUY_YES"), 200n * SH - 1n)],
+      ["an ask's remainder not a whole lot", "lots", (c) => leave(c, slot(c, "t3", "BUY_NO"), 5n * SH - 1n)],
+      ["a resting buy with 0 left", "lots", (c) => leave(c, slot(c, "t6", "BUY_YES"), 0n)],
+      ["a resting sell with 0 left", "lots", (c) => leave(c, slot(c, "t2", "SELL_NO"), 0n)],
+      ["two bids at one level out of time priority", "priority", (c) => swapIds(slot(c, "t1", "BUY_YES"), slot(c, "t6", "BUY_YES"))],
+      ["two asks at one level out of time priority", "priority", (c) => swapIds(slot(c, "t3", "BUY_NO"), slot(c, "t5", "BUY_NO"))],
+      ["a used slot on no list", "listed", (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 })],
+      ["USDC pulled one unit over the vault", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n)],
+      ["USDC pulled one unit under the vault", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) - 1n)],
     ];
-    const view = (c: B.Sim) => B.checkInvariants({ m: c.m, book: c.book, positions: c.keys.map((k) => c.position(k)), vault: c.vault });
-    const clean = view(base).length === 0 && base.check().length === 0 && base.book.countOf("bid") === 4;
+    const view = (c: B.Sim) => B.invariantViolations({ m: c.m, book: c.book, positions: c.keys.map((k) => c.position(k)), vault: c.vault });
+    const rules = (v: B.Violation[]) => v.map((x) => x.rule);
+    const clean = [base, asks].every((c) => view(c).length === 0 && c.violations().length === 0 && c.check().length === 0) && base.book.countOf("bid") === 4 && asks.book.countOf("ask") === 4;
     const wrong: string[] = [];
-    for (const [what, rule, plant, money] of plants) {
-      const c = base.clone();
+    for (const [what, rule, plant, from] of plants) {
+      const c = (from ?? base).clone();
       plant(c);
-      const inv = view(c);
-      const all = c.check();
-      const ok = money ? inv.length === 0 && all.length === 1 && rule.test(all[0]) : inv.length === 1 && rule.test(inv[0]) && json(all) === json(inv);
-      if (!ok) wrong.push(`${what}: checkInvariants ${json(inv)}; Sim.check ${json(all)}`);
+      const inv = rules(view(c));
+      const all = rules(c.violations());
+      // The planted rule is flagged; Sim.check reports whatever the checker
+      // does, and its money finding only when the money is what was planted.
+      const ok = (rule === "money" ? !inv.includes(rule) : inv.includes(rule)) && all.includes(rule) && inv.every((r) => all.includes(r)) && (rule === "money" || !all.includes("money")) && c.check().length === all.length;
+      if (!ok) wrong.push(`${what}: checkInvariants ${json(view(c))}; Sim.check ${json(c.violations())}`);
     }
     check(
       clean && wrong.length === 0,
-      `R11's checker and Sim.check pass a sound market and flag each of ${plants.length} planted broken ones by its own rule alone: YES and NO each over and under sets, the vault over and under, a crossed and a locked book, a lock over and under, a fifth bid, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, and money in less out over and under the vault`,
-      `${clean ? "" : `the sound market: ${json(view(base))} ${json(base.check())}\n`}${wrong.join("\n")}`,
+      `R11's checker and Sim.check pass two sound markets and flag each of ${plants.length} planted broken ones under its rule's id: YES and NO each over and under sets and both over together, the vault over and under, a crossed and a locked book, a YES bid's and a NO bid's lock over and under, a fifth bid and a fifth ask, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, and money in less out over and under the vault`,
+      `${clean ? "" : `the sound markets: ${json(view(base))} ${json(base.violations())} ${json(view(asks))}\n`}${wrong.join("\n")}`,
     );
   });
 }

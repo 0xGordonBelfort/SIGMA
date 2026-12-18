@@ -5,7 +5,7 @@
 
 import { Book } from "./book";
 import { cancel, cancelMarket, closeNext, newMarket, open, place, Position, type Market, type MarketTerms } from "./engine";
-import { checkInvariants } from "./invariants";
+import { invariantViolations, type Violation } from "./invariants";
 import { add, seedSize, sub } from "./math";
 import { settlement, type Ending, type Settlement } from "./settle";
 import type { Key, NewOrder, Placed, Returned, Seeded } from "./types";
@@ -176,12 +176,18 @@ export class Sim {
   }
 
   /** R11 (all but 6, which `settle`'s total pins), and the USDC pulled less
-   *  the USDC paid equal to the vault. Empty when everything holds. */
-  check(): string[] {
-    const out = checkInvariants({ m: this.m, book: this.book, positions: this.keys.map((k) => this.position(k)), vault: this.vault });
+   *  the USDC paid equal to the vault ("money"), each finding with the rule it
+   *  breaks. Empty when everything holds. */
+  violations(): Violation[] {
+    const out = invariantViolations({ m: this.m, book: this.book, positions: this.keys.map((k) => this.position(k)), vault: this.vault });
     let net = 0n;
     for (const k of this.keys) net += (this.moneyIn.get(k) ?? 0n) - (this.moneyOut.get(k) ?? 0n);
-    if (net !== this.vault) out.push(`USDC pulled less USDC paid is ${net}, the vault ${this.vault}`);
+    if (net !== this.vault) out.push({ rule: "money", message: `USDC pulled less USDC paid is ${net}, the vault ${this.vault}` });
     return out;
+  }
+
+  /** The same findings as messages only. */
+  check(): string[] {
+    return this.violations().map((x) => x.message);
   }
 }
