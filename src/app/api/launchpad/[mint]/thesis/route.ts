@@ -78,7 +78,7 @@ export async function POST(
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const gate = rateLimit(`thesis:${user.id}`, SOCIAL_LIMITS.comment);
+  const gate = await rateLimit(`thesis:${user.id}`, SOCIAL_LIMITS.comment);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;

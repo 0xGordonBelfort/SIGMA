@@ -264,7 +264,7 @@ export async function POST(req: Request) {
     }
   }
 
-  const limit = rateLimit(`collections:create:${user.id}`, {
+  const limit = await rateLimit(`collections:create:${user.id}`, {
     max: 10,
     windowMs: 10 * 60 * 1000,
   });

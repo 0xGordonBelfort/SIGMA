@@ -1,4 +1,8 @@
-// Shared in-memory sliding-window rate limiter.
+import { Ratelimit } from "@upstash/ratelimit";
+import { Redis } from "@upstash/redis";
+
+// Shared sliding-window rate limiter: one store for every instance when
+// Upstash is configured, per-instance memory otherwise (see "Shared store").
 //
 // ── Why in-memory, and the caveat that is ALREADY LIVE ───────────
 // CORRECTION 2026-08-28. This block used to open with "Sigma's beta
@@ -70,20 +74,224 @@ const buckets = new Map<string, Bucket>();
 // just means that user starts a fresh window, which is harmless).
 const MAX_KEYS = 50_000;
 
+// ── Shared store (H5) ───────────────────────────────────────────
+// When UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are set, every
+// instance counts in one store (Upstash Redis), so a cap no longer multiplies
+// with the instance count. When they are missing, the in-memory limiter below
+// is used (dev / tests) and a warning is logged ONCE. Which of the two an
+// instance is doing shows in its log: that warning, or one line the first
+// time the store answers. Either value may instead come under the name the
+// client's own loader also accepts (KV_REST_API_URL, KV_REST_API_TOKEN), for
+// a host that provides the store under those.
+//
+// The shared window is the library's, and differs from the in-memory one in
+// two ways:
+//   • it is an approximation (the current fixed window plus a weighted share
+//     of the previous one), not an exact log of timestamps, so `max` is
+//     approximate where two windows meet;
+//   • `retryAfterMs` is the time to the end of the current fixed window, not
+//     to the expiry of the oldest event.
+//
+// A store that is slow, down or misconfigured must neither take the limited
+// routes down nor hold each of them up: one call to it gets
+// SHARED_STORE_TIMEOUT_MS, and on a timeout or an error that call is answered
+// by the in-memory limiter instead. That is the per-instance cap this file
+// had before the shared store, never no cap at all. Once
+// SKIP_STORE_AFTER_UNANSWERED calls have gone unanswered (timed out, or failed
+// on the network) since the store last answered one, the store is not asked
+// at all for SKIP_STORE_MS, so an outage costs a few calls the timeout rather
+// than every call; after that it is asked again, and one more unanswered call
+// starts the next pause. An error the store answers with comes back at once,
+// so it never starts a pause: the in-memory limiter answers that one call and
+// the next call asks the store again. Failures are logged, at most one line
+// per FAILURE_LOG_EVERY_MS. The DB-state guards remain the hard double-spend
+// gates.
+
+type LimitResult = { ok: true } | { ok: false; retryAfterMs: number };
+
+/** The longest one call to the shared store may hold a request up. */
+const SHARED_STORE_TIMEOUT_MS = 1_000;
+/** The pause before the one second try at a request the store did not take. */
+const SHARED_STORE_RETRY_AFTER_MS = 50;
+/** At most one failure line per this long, per instance. */
+const FAILURE_LOG_EVERY_MS = 10_000;
+/** After this many calls in a row that the shared store left unanswered, stop asking it. */
+const SKIP_STORE_AFTER_UNANSWERED = 3;
+/** How long the shared store then goes unasked, per instance. */
+const SKIP_STORE_MS = 10_000;
+
+let redis: Redis | null | undefined;
+let warned = false;
+let failuresSinceLog = 0;
+let lastFailureLogAt = 0;
+let unansweredInARow = 0;
+let skipStoreUntil = 0;
+let answerLogged = false;
+const limiters = new Map<string, Ratelimit>();
+
+function sharedRedis(): Redis | null {
+  if (redis !== undefined) return redis;
+  // Trimmed, like the other secrets this app reads: a space or a line break
+  // pasted with a value is not part of it. Left in, it made the URL unusable
+  // and went out with the token.
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim() || process.env.KV_REST_API_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || process.env.KV_REST_API_TOKEN?.trim();
+  if (!url || !token) {
+    if (!warned) {
+      warned = true;
+      console.warn(
+        "[rateLimit] UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN not set " +
+          "(nor KV_REST_API_URL / KV_REST_API_TOKEN) — " +
+          "falling back to the per-instance in-memory limiter (NOT a shared cap)."
+      );
+    }
+    redis = null;
+    return redis;
+  }
+  try {
+    redis = new Redis({
+      url,
+      token,
+      // Abort a request the store has not answered in time (retries included),
+      // so a hung store cannot leave an open socket behind every limited call.
+      signal: () => AbortSignal.timeout(SHARED_STORE_TIMEOUT_MS),
+      // One second try, then give up and report what went wrong. The client's
+      // default is five retries with a growing pause, which runs past
+      // SHARED_STORE_TIMEOUT_MS: a store that refused the connection at once
+      // still held the call for the whole timeout, and the log line named the
+      // timeout instead of the refusal.
+      retry: { retries: 1, backoff: () => SHARED_STORE_RETRY_AFTER_MS },
+    });
+  } catch {
+    // The client throws on a URL that is not http(s). Without this, every
+    // limited route would answer 500 for as long as the value stayed wrong.
+    // Logged once per instance; neither value is printed.
+    console.error(
+      "[rateLimit] the store's REST URL (UPSTASH_REDIS_REST_URL, or KV_REST_API_URL) is not a usable " +
+        "https:// URL: check it for quotes around the value, for a space inside it, and that it is the " +
+        "REST URL, not the rediss:// one — " +
+        "falling back to the per-instance in-memory limiter (NOT a shared cap)."
+    );
+    redis = null;
+  }
+  return redis;
+}
+
+function limiterFor(r: Redis, max: number, windowMs: number): Ratelimit {
+  const id = `${max}:${windowMs}`;
+  let l = limiters.get(id);
+  if (!l) {
+    l = new Ratelimit({
+      redis: r,
+      limiter: Ratelimit.slidingWindow(max, `${windowMs} ms`),
+      prefix: "sigma:rl",
+      analytics: false,
+      // The library's default is 5000 ms, and when its timer wins it answers
+      // "allowed" with reason "timeout". rateLimit() treats that as a failure.
+      timeout: SHARED_STORE_TIMEOUT_MS,
+    });
+    limiters.set(id, l);
+  }
+  return l;
+}
+
+/**
+ * Whether a failed call means the shared store did not answer at all: the
+ * request failed on the network (fetch throws a TypeError) or was cut off by
+ * SHARED_STORE_TIMEOUT_MS. Anything else is an error the store answered with.
+ */
+function storeDidNotAnswer(why: unknown): boolean {
+  if (why instanceof TypeError) return true;
+  const name = typeof why === "object" && why !== null ? (why as { name?: unknown }).name : undefined;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+/**
+ * Count a failed call to the shared store and log it, at most once per
+ * interval. A call the store left unanswered also counts towards the pause,
+ * which starts (or is renewed) once enough of them have come in a row.
+ */
+function sharedStoreFailed(why: unknown, unanswered: boolean): void {
+  failuresSinceLog += 1;
+  const now = Date.now();
+  if (unanswered) {
+    unansweredInARow += 1;
+    if (unansweredInARow >= SKIP_STORE_AFTER_UNANSWERED) skipStoreUntil = now + SKIP_STORE_MS;
+  }
+  if (now - lastFailureLogAt < FAILURE_LOG_EVERY_MS) return;
+  console.error(
+    `[rateLimit] Upstash call failed (${failuresSinceLog} since the last line); ` +
+      "answering from the per-instance limiter:",
+    why
+  );
+  lastFailureLogAt = now;
+  failuresSinceLog = 0;
+}
+
+/**
+ * The shared store answered a call: the run of unanswered calls is over. The first
+ * answer on an instance is logged, once, as the sign that its limits are
+ * being counted in the store.
+ */
+function sharedStoreAnswered(): void {
+  unansweredInARow = 0;
+  if (answerLogged) return;
+  answerLogged = true;
+  console.info("[rateLimit] the shared store answered: limits are counted across instances.");
+}
+
 /**
  * Record one event against `key` and report whether it is allowed.
- *
- * @param key     Caller-namespaced bucket id, e.g. `like:${userId}`.
- * @param opts.max       Max events permitted per window.
- * @param opts.windowMs  Sliding-window length in ms.
- * @returns `{ ok: true }` when allowed (the event IS recorded), or
- *          `{ ok: false, retryAfterMs }` when denied (nothing
- *          recorded — a denied call doesn't extend the window).
+ * ASYNC since the Upstash swap — callers `await rateLimit(...)`. Same result
+ * shape as before: `{ ok: true }` or `{ ok: false, retryAfterMs }`.
  */
-export function rateLimit(
+export async function rateLimit(
   key: string,
   opts: { max: number; windowMs: number }
-): { ok: true } | { ok: false; retryAfterMs: number } {
+): Promise<LimitResult> {
+  const r = sharedRedis();
+  if (!r) return rateLimitInMemory(key, opts);
+  // The store has just left several calls in a row unanswered: leave it alone for now.
+  if (Date.now() < skipStoreUntil) return rateLimitInMemory(key, opts);
+  try {
+    const res = await limiterFor(r, opts.max, opts.windowMs).limit(key);
+    if (res.reason !== "timeout") {
+      // The store answered. ("cacheBlock" is the library repeating a denial
+      // from its own memory without asking the store, so it proves nothing.)
+      if (res.reason !== "cacheBlock") sharedStoreAnswered();
+      if (res.success) return { ok: true };
+      return { ok: false, retryAfterMs: Math.max(0, res.reset - Date.now()) };
+    }
+    sharedStoreFailed(`no answer within ${SHARED_STORE_TIMEOUT_MS} ms`, true);
+  } catch (e) {
+    sharedStoreFailed(e, storeDidNotAnswer(e));
+  }
+  return rateLimitInMemory(key, opts);
+}
+
+/** Test hook: forget the cached client so env changes take effect. */
+export function __resetRateLimitForTests(): void {
+  redis = undefined;
+  warned = false;
+  failuresSinceLog = 0;
+  lastFailureLogAt = 0;
+  unansweredInARow = 0;
+  skipStoreUntil = 0;
+  answerLogged = false;
+  limiters.clear();
+  buckets.clear();
+}
+
+/**
+ * The previous in-memory sliding window, kept as the fallback: used when the
+ * Upstash env is missing, for any call the shared store fails to answer, and
+ * for every call while the store is being left alone after going unanswered.
+ * `{ ok: true }` records the event; a denial records nothing.
+ */
+export function rateLimitInMemory(
+  key: string,
+  opts: { max: number; windowMs: number }
+): LimitResult {
   const { max, windowMs } = opts;
   const now = Date.now();
 
@@ -141,7 +349,7 @@ export function rateLimit(
  * seconds. Pass the `retryAfterMs` from a denied `rateLimit()`.
  *
  * Usage:
- *   const gate = rateLimit(`like:${me.id}`, { max: 120, windowMs: 60_000 });
+ *   const gate = await rateLimit(`like:${me.id}`, { max: 120, windowMs: 60_000 });
  *   if (!gate.ok) return rateLimited(gate.retryAfterMs);
  */
 export function rateLimited(retryAfterMs: number): Response {
@@ -190,13 +398,8 @@ export const SOCIAL_LIMITS = {
   convoCreate: { max: 20, windowMs: 10 * 60_000 },
 } as const;
 
-// ── Swapping for a shared store (multi-instance) ─────────────────
-// Replace the body of `rateLimit()` with a Redis call and keep the
-// signature identical so no call site changes:
-//   const n = await redis.incr(key);
-//   if (n === 1) await redis.pexpire(key, windowMs);   // fixed window
-//   return n > max ? { ok:false, retryAfterMs: await redis.pttl(key) }
-//                  : { ok:true };
-// (A fixed window is simpler in Redis; for a true sliding window use
-// a sorted-set of timestamps with ZREMRANGEBYSCORE + ZCARD.) The
-// call sites and `rateLimited()` helper stay exactly as they are.
+// ── The shared store (multi-instance) ────────────────────────────
+// In place: see "Shared store" above. `rateLimit()` is async because of
+// it, so every call site must `await` it. An un-awaited call hands back a
+// Promise, whose `.ok` is undefined: the route would then answer 429 to
+// every request.

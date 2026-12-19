@@ -97,7 +97,7 @@ export async function POST(
   // A host hearting their own room still animates for the room (the
   // broadcast below) but never counts — self-hearting is not engagement.
   const selfHeart = stream.creatorId === me.id;
-  const gate = rateLimit(`stream-hearts:${me.id}`, {
+  const gate = await rateLimit(`stream-hearts:${me.id}`, {
     max: HEART_POSTS_PER_MINUTE,
     windowMs: 60_000,
   });

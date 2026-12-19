@@ -82,7 +82,7 @@ export async function POST() {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const gate = rateLimit(`affiliate-claim:${me.id}`, {
+  const gate = await rateLimit(`affiliate-claim:${me.id}`, {
     max: 3,
     windowMs: 60 * 60 * 1000,
   });

@@ -86,7 +86,7 @@ export async function POST(req: Request) {
   }
 
   // The post route's own bucket: a thesis is a post.
-  const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
+  const gate = await rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // ── The asset, and Entry ──

@@ -66,7 +66,7 @@ export async function PATCH(
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`frats:members:${user.id}`, {
+  const rl = await rateLimit(`frats:members:${user.id}`, {
     max: 30,
     windowMs: 10 * 60 * 1000,
   });
@@ -334,7 +334,7 @@ export async function DELETE(
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`frats:leave:${user.id}`, {
+  const rl = await rateLimit(`frats:leave:${user.id}`, {
     max: 30,
     windowMs: 10 * 60 * 1000,
   });

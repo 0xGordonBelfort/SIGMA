@@ -433,7 +433,7 @@ export async function GET(
     : `marketplace:holdings:ip:${
         req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
       }`;
-  const gate = rateLimit(bucket, HOLDINGS_LIMIT);
+  const gate = await rateLimit(bucket, HOLDINGS_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // ── A DEMO VIEWER NEVER TOUCHES THE CACHE ──

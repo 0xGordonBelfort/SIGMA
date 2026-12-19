@@ -35,7 +35,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
-  const limit = rateLimit(`collections:mint-quote:${user.id}`, { max: 120, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:mint-quote:${user.id}`, { max: 120, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const c = await prisma.collection.findUnique({

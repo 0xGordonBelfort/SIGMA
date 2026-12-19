@@ -304,7 +304,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ key: string }>
   // NOTE: rateLimit's Map is per-instance and Vercel scales out, so this
   // reduces the ceiling rather than enforcing a global one — the same caveat
   // the rooms route states about its own read limiter.
-  const limit = rateLimit(`marketplace:offer:${user.id}`, {
+  const limit = await rateLimit(`marketplace:offer:${user.id}`, {
     max: 20,
     windowMs: 10 * 60 * 1000,
   });
@@ -369,7 +369,7 @@ export async function DELETE(req: Request, ctx: { params: Promise<{ key: string 
     );
   }
 
-  const limit = rateLimit(`marketplace:offer-cancel:${user.id}`, {
+  const limit = await rateLimit(`marketplace:offer-cancel:${user.id}`, {
     max: 40,
     windowMs: 10 * 60 * 1000,
   });

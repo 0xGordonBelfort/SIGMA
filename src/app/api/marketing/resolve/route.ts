@@ -71,7 +71,7 @@ export async function POST(req: Request) {
   const me = await getCurrentUser();
   if (!me) return NextResponse.json({ error: "UNAUTHORIZED", message: "Sign in to resolve @handles." }, { status: 401 });
 
-  const limit = rateLimit(`marketing:resolve:${me.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`marketing:resolve:${me.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   let body: { handles?: unknown; wallets?: unknown };

@@ -37,7 +37,7 @@ export async function GET(req: Request) {
   }
   // Read on mount by the profile button and the board footer; generous, but
   // a client re-rendering in a loop should not become two queries per tick.
-  const gate = rateLimit(`x:me:${me.id}`, { max: 60, windowMs: 60_000 });
+  const gate = await rateLimit(`x:me:${me.id}`, { max: 60, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const chain = parseChain(new URL(req.url).searchParams.get("chain"));

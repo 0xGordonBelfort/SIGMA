@@ -124,7 +124,7 @@ export async function GET(
   if (hit) cache.delete(mint);
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`launchpad:holders:${ip}`, MISS_LIMIT);
+  const gate = await rateLimit(`launchpad:holders:${ip}`, MISS_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Only spend an RPC read on a mint we actually know about — otherwise anyone

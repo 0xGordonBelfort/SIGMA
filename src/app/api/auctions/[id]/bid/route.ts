@@ -58,7 +58,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   const { id } = await params;
 
-  const gate = rateLimit(`auctions:bid:${user.id}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`auctions:bid:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: z.infer<typeof BidSchema>;

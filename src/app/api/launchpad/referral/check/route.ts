@@ -309,7 +309,7 @@ export async function GET(req: Request) {
   // overwrites it, which is why the whitelist route pays into a second bucket
   // keyed on the mint). Sized for live typing — the form debounces and checks
   // one wallet at a time, and a creator names exactly one partner.
-  const gate = rateLimit(`launchpad:referral:check:${user.id}`, {
+  const gate = await rateLimit(`launchpad:referral:check:${user.id}`, {
     max: 60,
     windowMs: 60_000,
   });

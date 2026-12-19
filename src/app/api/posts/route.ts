@@ -226,7 +226,7 @@ export async function POST(req: Request) {
   // Rate limit AFTER auth (we need the userId for the key) + AFTER
   // cheap validation (malformed requests don't burn quota), BEFORE
   // the DB write. Bounds durable-post spam.
-  const gate = rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
+  const gate = await rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Post.quotedPostId is a real FK. Writing it blind meant a post deleted

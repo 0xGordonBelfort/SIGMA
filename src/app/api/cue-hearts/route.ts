@@ -85,7 +85,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const flood = rateLimit(`cue-heart:${user.id}`, HEART_FLOOD_LIMIT);
+  const flood = await rateLimit(`cue-heart:${user.id}`, HEART_FLOOD_LIMIT);
   if (!flood.ok) {
     // Carries `remainingMs` as well as the house `retryAfterMs`: useCardEngagement
     // re-aligns its local heart stamp from `remainingMs` on ANY 429, and would
@@ -116,7 +116,7 @@ export async function POST(req: Request) {
       );
     }
   }
-  const inflight = rateLimit(`cue-heart:${user.id}:${body.id}`, {
+  const inflight = await rateLimit(`cue-heart:${user.id}:${body.id}`, {
     max: 1,
     windowMs: HEART_RACE_WINDOW_MS,
   });

@@ -59,7 +59,7 @@ export async function POST(
   // NOT the ceiling: rateLimit's Map is per-process and resets on cold start,
   // so on a multi-instance deploy it multiplies by the instance count. The
   // authoritative ceiling is the durable row count inside the lock below.
-  const mintGate = rateLimit(`callout:heart:${user.id}`, {
+  const mintGate = await rateLimit(`callout:heart:${user.id}`, {
     max: MINT_MAX_PER_WINDOW,
     windowMs: MINT_WINDOW_MS,
   });

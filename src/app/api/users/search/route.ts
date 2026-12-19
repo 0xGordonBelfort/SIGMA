@@ -46,7 +46,7 @@ export async function GET(req: Request) {
   const bucketKey = me
     ? `users:search:user:${me.id}`
     : `users:search:ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"}`;
-  const gate = rateLimit(bucketKey, SEARCH_LIMIT);
+  const gate = await rateLimit(bucketKey, SEARCH_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Accounts in a Block relation with the viewer (either direction) are not

@@ -96,7 +96,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   const { id } = await params;
-  const limit = rateLimit(`collections:mint-submit:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:mint-submit:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   let body: z.infer<typeof BodySchema>;

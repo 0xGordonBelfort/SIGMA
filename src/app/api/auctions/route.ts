@@ -163,7 +163,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const limit = rateLimit(`auctions:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`auctions:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   // Always a DRAFT — /[id]/list takes it LIVE (platform publish). endsAt is provisional here and re-stamped from

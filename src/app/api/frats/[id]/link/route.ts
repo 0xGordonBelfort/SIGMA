@@ -30,7 +30,7 @@ export async function PATCH(
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`frats:link:${user.id}`, {
+  const rl = await rateLimit(`frats:link:${user.id}`, {
     max: 30,
     windowMs: 10 * 60 * 1000,
   });

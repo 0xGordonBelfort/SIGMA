@@ -110,7 +110,7 @@ export async function POST(
     );
   }
 
-  const gate = rateLimit(`market:engagement:${kind}:${user.id}`, KIND_LIMITS[kind]);
+  const gate = await rateLimit(`market:engagement:${kind}:${user.id}`, KIND_LIMITS[kind]);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const captionRaw = typeof body.caption === "string" ? body.caption : null;

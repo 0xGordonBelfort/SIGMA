@@ -34,7 +34,7 @@ export async function POST(
     return NextResponse.json({ error: "REASON_REQUIRED" }, { status: 400 });
   }
 
-  const gate = rateLimit(`bagwork:abandon:${user.id}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:abandon:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // ── On-chain approval guard ──

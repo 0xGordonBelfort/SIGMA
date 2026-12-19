@@ -117,7 +117,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     );
   }
 
-  const limit = rateLimit(`collections:evm-confirm:${user.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:evm-confirm:${user.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const treasury = expectedEvmTreasury();

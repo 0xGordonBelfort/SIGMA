@@ -60,7 +60,7 @@ export async function GET(req: Request) {
     : `magiceden:ip:${
         req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
       }`;
-  const gate = rateLimit(bucketKey, ME_LIMIT);
+  const gate = await rateLimit(bucketKey, ME_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   try {

@@ -79,7 +79,7 @@ export async function GET(req: Request) {
   const label = hashtag ? `#${hashtag}` : ticker;
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`marketing:proof:ip:${ip}`, { max: 120, windowMs: 60_000 });
+  const gate = await rateLimit(`marketing:proof:ip:${ip}`, { max: 120, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Before prisma/sql/2026-10-17-pre-launch-marketing.sql is applied no

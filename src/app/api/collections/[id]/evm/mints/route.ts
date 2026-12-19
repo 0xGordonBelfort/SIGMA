@@ -120,7 +120,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ ok: true, alreadyRecorded: true, tokenId: prior.tokenId, itemIndex: prior.itemIndex, minted: cur?.minted ?? 0, supply: cur?.supply ?? c.supply });
   }
 
-  const limit = rateLimit(`collections:evm-mints:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:evm-mints:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const client = evmNftPublicClient(c.chain);

@@ -40,7 +40,7 @@ export async function DELETE() {
   if (!me) {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
   }
-  const gate = rateLimit(`x:disconnect:${me.id}`, { max: 10, windowMs: 60_000 });
+  const gate = await rateLimit(`x:disconnect:${me.id}`, { max: 10, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // The soft release first — idempotent, and true whatever the token row says.

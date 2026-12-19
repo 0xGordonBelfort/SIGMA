@@ -35,7 +35,7 @@ export async function POST(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
-  const gate = rateLimit(`bagwork:approve:${user.id}`, { max: 60, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:approve:${user.id}`, { max: 60, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // ── On-chain gate (outside the DB transaction — it's a network read) ──

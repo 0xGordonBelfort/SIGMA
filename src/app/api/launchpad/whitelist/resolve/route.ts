@@ -34,7 +34,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 
-  const limit = rateLimit(`whitelist:resolve:${user.id}`, {
+  const limit = await rateLimit(`whitelist:resolve:${user.id}`, {
     max: 60,
     windowMs: 10 * 60 * 1000,
   });

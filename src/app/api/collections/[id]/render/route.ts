@@ -50,7 +50,7 @@ export async function POST(
   }
   const { id } = await params;
 
-  const limit = rateLimit(`collections:render:${user.id}`, {
+  const limit = await rateLimit(`collections:render:${user.id}`, {
     max: 20,
     windowMs: 10 * 60 * 1000,
   });

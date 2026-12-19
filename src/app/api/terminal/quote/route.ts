@@ -53,7 +53,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`terminal:quote:${ip}`, { max: 60, windowMs: 60_000 });
+  const gate = await rateLimit(`terminal:quote:${ip}`, { max: 60, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: unknown;

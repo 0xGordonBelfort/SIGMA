@@ -154,7 +154,7 @@ export async function POST(req: Request) {
   if (!subject) {
     return NextResponse.json({ error: "INVALID_SUBJECT" }, { status: 400 });
   }
-  const flood = rateLimit(`dex-rocket:${user.id}`, ROCKET_FLOOD_LIMIT);
+  const flood = await rateLimit(`dex-rocket:${user.id}`, ROCKET_FLOOD_LIMIT);
   if (!flood.ok) {
     return NextResponse.json(
       { error: "RATE_LIMITED", retryAfterMs: flood.retryAfterMs },

@@ -174,7 +174,7 @@ export async function POST(req: Request) {
     );
   }
 
-  const limitGate = rateLimit(`bagwork:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
+  const limitGate = await rateLimit(`bagwork:create:${user.id}`, { max: 15, windowMs: 10 * 60 * 1000 });
   if (!limitGate.ok) return rateLimited(limitGate.retryAfterMs);
 
   // Base-unit bounds: at least 1 base unit (sub-unit amounts round to 0),
