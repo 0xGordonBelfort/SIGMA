@@ -52,6 +52,13 @@ meets every engine range the lockfile declares for a Linux host. Node 20.18,
 which the watchers have run on so far, misses 31 of them, and `npm ci` only
 warns about that. So the first start is the proof on Node 22 as well.
 
+These steps are for an x86-64 host. On an ARM64 host, install build tools
+before the `npm ci` below: `apt-get install -y build-essential python3`. Two
+packages in the lockfile (`bufferutil` and `utf-8-validate`) ship a ready-made
+binary for x86-64 Linux and none for ARM64 Linux, so on ARM64 `npm ci` has to
+compile them and fails where there is no compiler. The ARM64 route has not
+been tried.
+
 ```bash
 useradd --system --create-home --shell /usr/sbin/nologin sigma
 install -d -o sigma -g sigma /opt/sigma

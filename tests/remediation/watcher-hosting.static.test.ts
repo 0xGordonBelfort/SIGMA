@@ -267,3 +267,15 @@ test("C2: the update steps stop both watchers before the install and start them 
     "the update steps restart nothing"
   );
 });
+
+test("C2: the install steps name the host architecture they are written for", () => {
+  const install = readmeSection("### 1. Install");
+  assert.match(install, /\bx86-64\b/, "the steps say which architecture they assume");
+  // Two lockfile packages have no ready-made binary for ARM64 Linux, so there
+  // `npm ci` compiles them and needs a toolchain first.
+  assert.match(
+    install,
+    /ARM64[\s\S]*apt-get install -y build-essential python3[\s\S]*```bash/,
+    "and what an ARM64 host needs, ahead of the commands"
+  );
+});
