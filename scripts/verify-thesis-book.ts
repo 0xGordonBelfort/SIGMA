@@ -17,7 +17,9 @@
 //   of R3's checks; the rake running per order (R5) and its split into legs;
 //   and both void rules. Each has the directed cases listed under §B, §C and
 //   §E below, whose expected figures are written here from the spec's rules
-//   (R1–R12 are its rule numbers) and never read from the file. A port that
+//   (R1–R12 are its rule numbers) and never read from the file; R2's table
+//   of kinds and book.rs's kind bytes are written here too, so an expected
+//   figure never leans on the port's own helpers for them. A port that
 //   breaks one of those items in a way those cases try fails here whatever
 //   the file and its pin say; a break of a shape they do not try is pinned
 //   by §A alone, like a rule off the list (see "Deliberately NOT policed").
@@ -47,43 +49,56 @@
 // BOM is part of any rule.
 //
 //   §A  the committed file replays through the port: every recorded figure,
-//       0 mismatches, R11 after every step
+//       0 mismatches, R11 after every step, nothing skipped, each table
+//       section replayed and the about block's counters recomputed (the
+//       replay assumes no config's legs: a scenario's rates need only come
+//       back unchanged through ratesForMarket's fold)
 //   §B  directed cases: R3's order for every kind, each adjacent pair it can
 //       reach failed together and each check failed alone, at R3.3's and
 //       R3.4's edges (0¢, 100¢, 255¢; q 0, half a lot, MAX_QTY + LOT), every
-//       case as a GTC and as an IOC; R4's cap on both sides, GTC and IOC, and
-//       its outcome names; R8's order for every kind of resting order (ids
-//       999 and 0 never resting); cancel_market's refusals and the void it
-//       leaves; R5's cumulative rake at 521 bps: MINT fills for a YES taker
-//       and a NO taker, NORMAL fills for a YES buy and a NO buy as taker (its
+//       case as a GTC and as an IOC; R4's cap on both sides: reached with
+//       nothing more crossing (the rest resting, or an IOC ending ioc with
+//       that fill alone pulled), a key's own next maker (fill_cap at the
+//       cap, SelfTrade before it) and a taker its last fill empties
+//       (filled), GTC and IOC; R8's order for every kind of resting order
+//       (ids 999 and 0 never resting); cancel_market's refusals and the void
+//       it leaves; R5's rake: fillRake at eight rate shapes, three probes
+//       each worked by hand (legs either way round, the author's over
+//       Sigma's, totals of 1, 300, 500 and 521 bps), each draw's lock too;
+//       through the engine at 521 bps, MINT fills for a YES taker and a NO
+//       taker, NORMAL fills for a YES buy and a NO buy as taker (its
 //       remainder resting with its V, then filled) and as a maker whose lock
 //       runs to exactly 0, and the seed filled in three odd pieces, each
 //       fill's maker and taker legs checked with unequal legs, the buyer a
-//       plain key, the author or the creator; R5's price rule and R7's money
+//       plain key, the author or the creator, and the legs every ending
+//       pays; at fill_cap 32 (521 and 299 bps), a taker's 32 fills and a
+//       maker's 32 pieces of odd sizes, drawn so that a V restarted at any
+//       one fill shows, and 8 equal pieces; R5's price rule and R7's money
 //       (a sell taker paid at once, an IOC remainder never pulled); R12's
 //       windows, what counts (every outcome and every key, cancels included)
-//       and what never does; no key carved out: the author's key, the
-//       creator's and a plain key plan alike with the seed cancelled, and
-//       with it resting (its owner on every order that cannot reach it), and
-//       their buys as takers pay the rake; the seed's checks, its size (at
-//       500 and 521 bps and at rakes under 500), and its life as any other
-//       order's (raked; cancellable, on a halted feed too; evictable, by its
-//       own owner's better bid too; after a partial fill too); R6 on both
-//       sides and at each side's outermost level; R9's crank order; both
+//       and what never does, a count to rate_max 1,000 past what a byte
+//       holds; no key carved out: the author's key, the creator's and a
+//       plain key plan alike with the seed cancelled, and with it resting
+//       (its owner on every order that cannot reach it), and their buys as
+//       takers pay the rake; the seed's checks, its size (at 500 and 521 bps
+//       and at rakes under 500), and its life as any other order's (raked;
+//       cancellable, on a halted feed too; evictable, by its own owner's
+//       better bid too; after a partial fill too); R6 on both sides and at
+//       each side's outermost level; R9's crank order, by absolute ids; both
 //       void rules (a refund after MINT fills only, after cancel_market, and
-//       after a halt with no sale; 50/50 after a NORMAL or MERGE fill, and
-//       after a sale made once halted); the worked example and its two
-//       continuations
+//       after a halt with no sale; 50/50 after a NORMAL or MERGE fill, each
+//       key's payout worked by hand, and after a sale made once halted); the
+//       worked example and its two continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
-//       (at their level, among the key's own orders, in any slot, behind
-//       another key's sell of the kind, priced above or below the exit),
-//       after a fill or an eviction takes one of two, resting after a partial
-//       fill as taker, beside the other side's sell, the key's buys or
-//       another key's sell of the kind (no block), as an IOC, on a halted
-//       feed, counted by R12, the free balance plus listed shares refused
-//       first by R3.6, before the price check, after the close, over MAX_QTY,
-//       and on a sells-off market
+//       (at their level, among the key's own orders, in any slot, the last
+//       of 128 too, behind another key's sell of the kind, priced above or
+//       below the exit), after a fill or an eviction takes one of two,
+//       resting after a partial fill as taker, beside the other side's sell,
+//       the key's buys or another key's sell of the kind (no block), as an
+//       IOC, on a halted feed, counted by R12, the free balance plus listed
+//       shares refused first by R3.6, before the price check, after the
+//       close, over MAX_QTY, and on a sells-off market
 //   §D  the shared file is this version's: no retired refusal, a lock
 //       section with no seed input, a seed section pulling value + rake, its
 //       constants section the port's, and the spec's printed cases (the
@@ -109,25 +124,42 @@
 //       lib.rs's declare_id!("…")), the four PDAs against the IDL's const
 //       seeds and recipes and under any program id given, the ids' bounds,
 //       the remaining accounts read from a placement's result against a
-//       model of book_parties, quote's close (now < closes_at), the
-//       stale-plan guard on every fill's slot and quantity and on the
-//       victim's, and the port's book shaped as the IDL's BookHead
+//       model of book_parties (up to nine parties: five makers; eight and
+//       another key's victim at fill_cap 8; nine makers at fill_cap 32), an
+//       owner naming no address (empty, not base58, padded) a typed error,
+//       quote's close (now < closes_at), the stale-plan guard on every
+//       fill's slot and quantity (the second of two, the third of three)
+//       and on the victim's, and the port's book shaped as the IDL's
+//       BookHead
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster, the config bounds and closesAt (directed), ratesForMarket
 //       with legs that differ, the figures the file holds at one value read
 //       from the market (a min_trade over $1 in R3.6, an R12 window over a
-//       minute, a closes_at off 86,400 s in Sim and quote), the crank's and
-//       settlement's refusals on an open market, an input outside its Rust
-//       type refused with a RangeError at every guarded parameter of the
-//       engine's and the math's entry points, book.rs's integer edges,
-//       and R11's checker on planted breaks of every rule, both directions and
-//       both sides (YES and NO off sets together, over and under), and on a
-//       book it cannot list, read by rule id; Sim.check's money too, before
-//       and after the close
-//   §J  the app's helpers: Position.from field by field at both ends of each
-//       Rust type and of the wrong JS type, and the headline price at its
-//       edges before and after a trade (sells at the top of the book, the
-//       seed's price always checked)
+//       minute, a closes_at off 86,400 s in Sim and quote), the crank's
+//       TradingOpen while trading runs (a halted feed and an asks-only book
+//       too) and its returns once it stops (closes_at; cancel_market, halted
+//       or not), a payout on an open market and a resolved market's
+//       refusals (resolving again, voiding, an order or a cancel), an input
+//       outside its Rust type refused with a RangeError at every guarded
+//       parameter of the engine's and the math's entry points, what quote
+//       is handed (assertMarket and assertPosition, by type and by the
+//       bounds every market is created within; the book's side_cap; now and
+//       closes_at) refused the same way before any rule, the six exported
+//       lists frozen with book.rs's kind bytes, book.rs's integer edges
+//       (checked_add at u64::MAX and its error's name, a part lot's value
+//       and a zero total's split among them), the library's own guards
+//       (kind bytes, isBookError, a misshaped book, a rest past level 99,
+//       the barrel without the Solana helper, Sim.clone, the order of
+//       Sim.create's checks), and R11's checker on planted breaks of every
+//       rule, both directions and both sides (YES and NO off sets together,
+//       over and under; the seed's lock; a lock moved with the vault left
+//       alone; the seed half a lot short), and on a book it cannot list,
+//       read by rule id; Sim.check's money too, before and after the close
+//   §J  the app's helpers: Position.from at both ends of each Rust type, each
+//       figure stored as given, and refused past either end or as the wrong
+//       JS type; and the headline price at its edges before and after a
+//       trade (sells at the top of the book, a midpoint far from the last
+//       trade, the seed's price always checked)
 //
 // Deliberately NOT policed here:
 // - CI and cargo configuration. program-tests runs cargo's byte-compare
