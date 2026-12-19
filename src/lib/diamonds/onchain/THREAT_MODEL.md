@@ -232,7 +232,7 @@ total protocol-control + fee capture.* **Fix:** pass `program_data` and
 > authority can initialize** — the front-run fails the constraint regardless of deploy/init timing.
 > TS `buildInitializeConfigIx` + `init-config.mjs` updated to pass the accounts. (Existing devnet
 > Config is already initialized; this protects the mainnet deploy / any fresh redeploy.) The
-> fee-pinning half (F5) is deferred to the next pass.
+> fee-pinning half is F5, fixed below.
 > *Verification:* the gate is present in the upgraded devnet bytecode, but can't be exercised live —
 > the singleton Config is already initialized, so any re-init fails on the `init` constraint before
 > reaching the authority check. (A true runtime test needs a fresh program id; structural only here.)
