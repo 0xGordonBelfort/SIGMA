@@ -61,14 +61,15 @@
 //       and what never does; no key carved out: the author's key, the
 //       creator's and a plain key plan alike with the seed cancelled, and
 //       with it resting (its owner on every order that cannot reach it), and
-//       their buys as takers pay the rake; the seed's checks, its size, and
-//       its life as any other order's (raked; cancellable, on a halted feed
-//       too; evictable, by its own owner's better bid too; after a partial
-//       fill too); R6 on both sides and at each side's outermost level; R9's
-//       crank order; both void rules (a refund after MINT fills only, after
-//       cancel_market, and after a halt with no sale; 50/50 after a NORMAL or
-//       MERGE fill, and after a sale made once halted); the worked example
-//       and its two continuations
+//       their buys as takers pay the rake; the seed's checks, its size (at
+//       500 and 521 bps and at rakes under 500), and its life as any other
+//       order's (raked; cancellable, on a halted feed too; evictable, by its
+//       own owner's better bid too; after a partial fill too); R6 on both
+//       sides and at each side's outermost level; R9's crank order; both
+//       void rules (a refund after MINT fills only, after cancel_market, and
+//       after a halt with no sale; 50/50 after a NORMAL or MERGE fill, and
+//       after a sale made once halted); the worked example and its two
+//       continuations
 //   §C  R3.6, directed, on the YES side and the NO side: a whole-balance exit
 //       under min_trade against the key's resting sells wherever they stand
 //       (at their level, among the key's own orders, in any slot, behind
@@ -108,7 +109,10 @@
 //       stale-plan guard on every fill's slot and quantity and on the
 //       victim's, and the port's book shaped as the IDL's BookHead
 //   §I  the port against book.rs where the file is silent: the BookError
-//       roster, the config bounds and closesAt (directed), the crank's and
+//       roster, the config bounds and closesAt (directed), ratesForMarket
+//       with legs that differ, the figures the file holds at one value read
+//       from the market (a min_trade over $1 in R3.6, an R12 window over a
+//       minute, a closes_at off 86,400 s in Sim and quote), the crank's and
 //       settlement's refusals on an open market, book.rs's integer edges,
 //       and R11's checker on planted breaks of every rule, both directions and
 //       both sides (YES and NO off sets together, over and under), and on a
@@ -477,12 +481,15 @@ interface Mk {
   fillCap?: number;
   rateMax?: number;
   rateWindow?: number;
+  minTrade?: bigint;
+  closesAt?: bigint;
   seed?: bigint;
   seedPrice?: number;
 }
 
 /** A market opened with the config's defaults unless told otherwise: the
- *  seed is $105 at 50¢ (200 shares), and R12 never binds (rate_max 1,000). */
+ *  seed is $105 at 50¢ (200 shares), R12 never binds (rate_max 1,000), and
+ *  trading closes at CLOSES_AT. */
 function mk(o: Mk = {}): B.Sim {
   const d = B.DEFAULTS;
   const author = o.author ?? "author";
@@ -495,7 +502,7 @@ function mk(o: Mk = {}): B.Sim {
       author,
       creator,
       rates,
-      minTrade: d.minTrade,
+      minTrade: o.minTrade ?? d.minTrade,
       sideCap: o.sideCap ?? d.sideCap,
       fillCap: o.fillCap ?? d.fillCap,
       sells: o.sells ?? true,
@@ -503,7 +510,7 @@ function mk(o: Mk = {}): B.Sim {
       maxSeed: d.maxSeed,
       rateMax: o.rateMax ?? B.RATE_MAX_MAX,
       rateWindow: o.rateWindow ?? d.rateWindow,
-      closesAt: CLOSES_AT,
+      closesAt: o.closesAt ?? CLOSES_AT,
     },
     o.seed ?? 105n * USD,
     o.seedPrice ?? 50,
@@ -1563,6 +1570,23 @@ function sectionB(): void {
       n += 1;
     }
     check(bad === "", `${fmt(n)} more sizes: at 500 bps exactly floor(amount ÷ 105p) lots, taking value + rake and leaving less than one lot's lock behind; at 521 bps the most lots whose lock fits`, bad);
+    // Below 500 bps the lots are estimated from the market's own rake, not
+    // from 500: an estimate made at 500 falls short there, and the step-down
+    // that corrects an estimate over the mark never raises one under it.
+    const low = B.seedSize(U("104"), 50, d.minSeed, d.maxSeed, { rakeBps: 400, authorBps: 200, creatorBps: 0 });
+    let under = low.qty === 200n * SH && low.pulled === U("104") ? "" : `$104 at 50¢ and 400 bps: ${low.qty}/${low.pulled}, want ${200n * SH}/${U("104")}`;
+    const h = new Mix(400n);
+    let m = 0;
+    for (let k = 0; k < 2_000 && !under; k++) {
+      const rake = 1 + Number(h.below(499n));
+      const p = 1 + Number(h.below(99n));
+      const amount = d.minSeed + h.below(d.maxSeed - d.minSeed);
+      const got = B.seedSize(amount, p, d.minSeed, d.maxSeed, { rakeBps: rake, authorBps: 0, creatorBps: 0 });
+      const lock = lockRef(got.qty, p, 0n, rake);
+      if (got.pulled !== lock || lock > amount || lockRef(got.qty + B.LOT, p, 0n, rake) <= amount) under = `${amount} at ${p}¢ and ${rake} bps: ${got.qty}/${got.pulled}`;
+      m += 1;
+    }
+    check(under === "", `under 500 bps as well: $104 at 50¢ and 400 bps is exactly 200 shares with all $104 taken, and ${fmt(m)} draws at rakes from 1 to 499 bps each take the most lots whose lock fits`, under);
   });
   guard("seed raked", () => {
     const s = mk({ seed: U("1050") });
@@ -3268,11 +3292,15 @@ function sectionI(): void {
       [attempt(() => B.ratesForMarket(9_801, 100, 100, false)), "BadConfig"],
       [json(B.ratesForMarket(300, 100, 100, true)), json({ rakeBps: 500, authorBps: 200, creatorBps: 0 })],
       [json(B.ratesForMarket(300, 100, 100, false)), json({ rakeBps: 500, authorBps: 100, creatorBps: 100 })],
+      // Legs that differ: the fold adds the creator's to the author's, once.
+      [json(B.ratesForMarket(300, 150, 50, true)), json({ rakeBps: 500, authorBps: 200, creatorBps: 0 })],
+      [json(B.ratesForMarket(300, 150, 50, false)), json({ rakeBps: 500, authorBps: 150, creatorBps: 50 })],
+      [json(B.ratesForMarket(250, 0, 70, true)), json({ rakeBps: 320, authorBps: 70, creatorBps: 0 })],
     ];
     const fm = forMarket.filter(([got, want]) => got !== want);
     check(
       off.length === 0 && fm.length === 0,
-      `newMarket at every Config bound, each edge in and one past it out (${rows.length} rows); ratesForMarket takes 10,000 bps in all and refuses 10,001, and a market its author creates gets Sigma's 300 and the author's 200`,
+      `newMarket at every Config bound, each edge in and one past it out (${rows.length} rows); ratesForMarket takes 10,000 bps in all and refuses 10,001, and a market its author creates gets Sigma's 300 and the author's 200; with legs that differ the author's own market adds the creator's leg to the author's (300/150/50 gives 500/200/0, 250/0/70 gives 320/70/0) and another key's keeps them apart (500/150/50)`,
       [...off.map(([w, g, x]) => `${w}: ${g}, want ${x}`), ...fm.map(([g, x]) => `ratesForMarket ${g}, want ${x}`)].join("\n"),
     );
   });
@@ -3306,6 +3334,56 @@ function sectionI(): void {
       off.length === 0,
       `closesAt as book.rs's closes_at (${rows.length} rows): none for an empty or a negative window or past i64; the lead window ÷ 10 rounded down (1,005 s closes at 905), held to 60 s–1 h at both edges`,
       off.join("\n"),
+    );
+  });
+  // The shared file holds min_trade at $1, R12's window at a minute or less
+  // and closes_at at 86,400 s in every scenario; the port must read each
+  // from the market, as book.rs does, not from those figures.
+  guard("min_trade over the floor", () => {
+    // min_trade $5. t1 holds 20 NO, minted against the seed at x 50.
+    const s = mk({ minTrade: 5n * USD });
+    must(s, "t1", "BUY_NO", 50, 20n * SH);
+    const got = [
+      put(s, "t1", "SELL_NO", 50, 5n * SH).code,
+      put(s, "t1", "SELL_NO", 20, 20n * SH).code,
+      put(s, "t2", "BUY_YES", 50, 9_990_000n).code,
+      put(s, "t2", "BUY_YES", 50, 10n * SH).code,
+    ];
+    check(
+      json(got) === json(["BelowMinimum", "ok", "BelowMinimum", "ok"]),
+      `R3.6 reads the market's min_trade: at $5, 5 of a key's 20 NO offered for $2.50 is BelowMinimum while all 20 for $4 is a full exit, and a buy of 9.99 YES at 50¢ ($4.995) is BelowMinimum while 10 ($5) is accepted (${got.join(", ")})`,
+    );
+  });
+  guard("a window over a minute", () => {
+    // rate_max 1: one counted action per window.
+    const hour = mk({ rateMax: 1, rateWindow: 3_600 });
+    const a = [0n, 61n, 3_599n, 3_600n].map((t) => {
+      hour.at(t);
+      return put(hour, "t1", "BUY_YES", 40, 10n * SH).code;
+    });
+    const w = hour.position("t1").window;
+    const short = mk({ rateMax: 1, rateWindow: 61 });
+    const b = [0n, 60n, 61n].map((t) => {
+      short.at(t);
+      return put(short, "t1", "BUY_YES", 40, 10n * SH).code;
+    });
+    check(
+      json(a) === json(["ok", "RateLimited", "RateLimited", "ok"]) && w.start === 3_600n && w.count === 1 && json(b) === json(["ok", "RateLimited", "ok"]),
+      `R12 reads the market's rate_window: at 3,600 s a key that acted at t 0 is RateLimited at t 61 and t 3,599 and acts again at t 3,600, its window then (3,600, 1); at 61 s it is RateLimited at t 60 and free at t 61 (${a.join(", ")}; window ${json(w)}; ${b.join(", ")})`,
+    );
+  });
+  guard("closes_at off 86,400", () => {
+    // A market that closes at 90,000 s.
+    const s = mk({ closesAt: 90_000n });
+    s.at(86_400n);
+    const placed = put(s, "t1", "BUY_YES", 40, 10n * SH).code;
+    const quoted = [89_999n, 90_000n].map((now) => attempt(() => B.quote({ ...quoteOf(s, "t2", ord("BUY_NO", 40, 10n * SH)), now, closesAt: 90_000n })));
+    const shut = mk({ closesAt: 90_000n });
+    shut.at(50_000n);
+    run(shut, { op: "close" });
+    check(
+      placed === "ok" && json(quoted) === json(["ok", "TradingClosed"]) && shut.now === 90_000n && shut.closed,
+      `Sim and quote read the market's closes_at: closing at 90,000 s, a placement at t 86,400 is accepted, quote accepts at now 89,999 and answers TradingClosed at 90,000, and the close step runs at 90,000 (${placed}; ${quoted.join(", ")}; closed at ${shut.now})`,
     );
   });
   guard("crank", () => {
