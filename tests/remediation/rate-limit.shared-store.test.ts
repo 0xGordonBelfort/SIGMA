@@ -13,6 +13,7 @@ import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 const storeUrl = "https://shared-store.invalid";
 const dayMs = 86_400_000; // one window this long: a test cannot straddle its edge
 const libraryDefaultTimeoutMs = 5_000; // what the limiter would wait without its own timeout
+const refusedBoundMs = 300; // a refused connection: one 50 ms pause and a second try, far under the 1 s timeout
 
 type Seen = { url: string; aborted: () => boolean };
 type Script = (commands: unknown[][]) => unknown[];
@@ -151,13 +152,21 @@ if (!underMocha) {
     });
   });
 
-  test("store unreachable: bounded by the same timeout, answered by the per-instance limiter", async () => {
-    await withStore("refuse", async (seen) => {
+  test("store unreachable: one retry, then the per-instance limiter answers and the refusal is what gets logged", async () => {
+    await withStore("refuse", async (seen, errors) => {
+      const key = `t:refuse:${Date.now()}`;
       const started = Date.now();
-      assert.deepEqual(await rateLimit(`t:refuse:${Date.now()}`, { max: 1, windowMs: 60_000 }), { ok: true });
+      assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
       const waited = Date.now() - started;
-      assert.ok(waited < libraryDefaultTimeoutMs / 2, `answered after ${waited} ms: retries ran past the timeout`);
-      assert.ok(seen.length >= 1, "the store was tried first");
+      assert.ok(waited < refusedBoundMs, `answered after ${waited} ms: the retries ran on towards the timeout`);
+      assert.equal(seen.length, 2, "the store was tried, then tried once more");
+      assert.equal(errors.length, 1, "the failure is logged");
+      assert.match(String(errors[0][1]), /fetch failed/, "the log line carries the store's own error, not the timeout");
+      // Still limited while the store is away.
+      assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
+      // Nothing is still retrying in the background once the call has answered.
+      await new Promise((r) => setTimeout(r, 300));
+      assert.equal(seen.length, 4, "two requests per call, and none after it");
     });
   });
 

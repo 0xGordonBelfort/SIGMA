@@ -100,6 +100,8 @@ type LimitResult = { ok: true } | { ok: false; retryAfterMs: number };
 
 /** The longest one call to the shared store may hold a request up. */
 const SHARED_STORE_TIMEOUT_MS = 1_000;
+/** The pause before the one second try at a request the store did not take. */
+const SHARED_STORE_RETRY_AFTER_MS = 50;
 /** At most one failure line per this long, per instance. */
 const FAILURE_LOG_EVERY_MS = 10_000;
 
@@ -131,6 +133,12 @@ function sharedRedis(): Redis | null {
       // Abort a request the store has not answered in time (retries included),
       // so a hung store cannot leave an open socket behind every limited call.
       signal: () => AbortSignal.timeout(SHARED_STORE_TIMEOUT_MS),
+      // One second try, then give up and report what went wrong. The client's
+      // default is five retries with a growing pause, which runs past
+      // SHARED_STORE_TIMEOUT_MS: a store that refused the connection at once
+      // still held the call for the whole timeout, and the log line named the
+      // timeout instead of the refusal.
+      retry: { retries: 1, backoff: () => SHARED_STORE_RETRY_AFTER_MS },
     });
   } catch {
     // The client throws on a URL that is not http(s). Without this, every
