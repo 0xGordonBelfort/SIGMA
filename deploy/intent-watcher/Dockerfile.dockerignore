@@ -1,0 +1,20 @@
+# Build context for deploy/intent-watcher/Dockerfile, as an allow-list:
+# everything is left out, then only what the Dockerfile copies is let back in.
+# BuildKit uses this file automatically for `docker build -f
+# deploy/intent-watcher/Dockerfile .`; other builders need it passed by path
+# (README.md).
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!prisma
+!src
+!scripts
+
+# Never part of an image, wherever they sit inside the folders above.
+**/.env
+**/.env.*
+**/*.env
+**/*keypair*.json
+**/*.pem
+**/*.log

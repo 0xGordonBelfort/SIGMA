@@ -1,0 +1,35 @@
+# Fly.io alternative for the intent watcher (C2). The chosen host is the VPS
+# with systemd; this file is kept as a fallback.
+#
+# NOT DEPLOYED, and no fly command has been run against this file. README.md
+# has the steps.
+#
+# Run fly from the repository ROOT and pass this file, the Dockerfile and the
+# ignore file by path, so the build context is the root:
+#   fly deploy . --ha=false \
+#     --config deploy/intent-watcher/fly.toml \
+#     --dockerfile deploy/intent-watcher/Dockerfile \
+#     --ignorefile deploy/intent-watcher/Dockerfile.dockerignore
+# There is no [build] section on purpose: the paths are passed on the command
+# line, where they are relative to the folder the command runs in.
+app = "sigma-intent-watcher"
+primary_region = "iad"
+
+# The lockfile's own tsx, by path (see the Dockerfile for why not `npx tsx`).
+[processes]
+  watcher = "/app/node_modules/.bin/tsx scripts/intent-watcher.ts"
+
+# A starting size. The watcher's memory use has not been measured.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["watcher"]
+
+# Worker only: no [http_service], no ports. Keep exactly one machine:
+#   fly scale count 1 --process-group watcher --app sigma-intent-watcher
+#
+# "always", not "on-failure": a watcher that loses the lease election exits 0,
+# and on-failure would leave the machine stopped for good after one loss.
+[[restart]]
+  policy = "always"
+  processes = ["watcher"]
