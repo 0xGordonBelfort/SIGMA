@@ -50,7 +50,7 @@ export async function POST(
 
   // Same limiter as creating a group: an add drops people into a thread they
   // never asked for, exactly like a create does.
-  const gate = rateLimit(`convo:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  const gate = await rateLimit(`convo:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let data: z.infer<typeof AddSchema>;

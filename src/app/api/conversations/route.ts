@@ -214,7 +214,7 @@ export async function POST(req: Request) {
   // 200 people into it — so without this cap one account can flood every
   // non-blocking user's inbox. Same limiter + 429 body as the other social
   // writes.
-  const gate = rateLimit(`convo:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  const gate = await rateLimit(`convo:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Malformed or invalid bodies are the client's fault — surface a 400

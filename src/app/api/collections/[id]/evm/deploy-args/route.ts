@@ -83,7 +83,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ error: "CHAIN_NOT_READY", message: ready.reason }, { status: 409 });
   }
 
-  const limit = rateLimit(`collections:evm-offer:${user.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:evm-offer:${user.id}`, { max: 30, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const creator = await resolveEvmCreator(user.id, body.creatorAddress ?? null);

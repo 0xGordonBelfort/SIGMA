@@ -123,7 +123,7 @@ export async function PUT(
   }
   const { id } = await params;
 
-  const limit = rateLimit(`traits:put:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`traits:put:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const owned = await ownedCollection(id, user.id);

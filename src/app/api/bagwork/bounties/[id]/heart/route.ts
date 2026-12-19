@@ -53,7 +53,7 @@ export async function POST(
   // durable BountyHeart count inside the locked transaction below (hearts are
   // persisted rows, so they can be counted — the same reason /api/clips uses
   // a DB count instead of the Map). Keep both.
-  const mintGate = rateLimit(`bagwork:heart:${user.id}`, {
+  const mintGate = await rateLimit(`bagwork:heart:${user.id}`, {
     max: MINT_MAX_PER_WINDOW,
     windowMs: MINT_WINDOW_MS,
   });

@@ -58,7 +58,7 @@ export async function GET(req: Request) {
   // Per-instance only — see src/lib/rateLimit.ts. User-specific data: no
   // public Cache-Control.
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`portfolio:holdings:${ip}`, { max: 60, windowMs: 60_000 });
+  const gate = await rateLimit(`portfolio:holdings:${ip}`, { max: 60, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // The subject is the signed-in ACCOUNT, not a client-supplied address — see

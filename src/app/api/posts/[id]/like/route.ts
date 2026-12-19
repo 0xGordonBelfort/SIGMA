@@ -98,7 +98,7 @@ export async function POST(
   // flip-flop shares this generous per-minute bucket with DELETE, so an
   // honest single toggle never 429s. After auth + cheap validation,
   // before the DB write.
-  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  const gate = await rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // The post must exist: Like.postId is a FK, so upserting against a
@@ -187,7 +187,7 @@ export async function DELETE(
   const { id } = await params;
 
   // Same action bucket as POST — unlike is the other half of the toggle.
-  const gate = rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
+  const gate = await rateLimit(`like:${me.id}`, SOCIAL_LIMITS.like);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.like

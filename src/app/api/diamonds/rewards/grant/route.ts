@@ -52,7 +52,7 @@ export async function POST(req: Request) {
   }
 
   // 3. Flood gate — a real operator issues a handful of grants in a sitting.
-  const gate = rateLimit(`diamonds:grant:${sender.id}`, {
+  const gate = await rateLimit(`diamonds:grant:${sender.id}`, {
     max: 20,
     windowMs: 60 * 60 * 1000,
   });

@@ -360,7 +360,7 @@ async function roomEntityExists(ref: RoomRef): Promise<boolean> {
  *  client's reading of a GET 429 (a signed-in user's read limiter) holds. */
 async function signedOutRead(req: Request, ref: RoomRef) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const rl = rateLimit(`rooms:read:anon:${ip}`, { max: 60, windowMs: 60 * 1000 });
+  const rl = await rateLimit(`rooms:read:anon:${ip}`, { max: 60, windowMs: 60 * 1000 });
   if (rl.ok) {
     try {
       if (!(await roomEntityExists(ref))) return bad("NOT_FOUND", 404);
@@ -476,7 +476,7 @@ export async function GET(
   // Same per-instance caveat as every other rateLimit() call in this repo:
   // on Vercel the counter is per lambda instance, so this reduces the ceiling
   // rather than enforcing a global one.
-  const rl = rateLimit(`rooms:read:${user.id}`, {
+  const rl = await rateLimit(`rooms:read:${user.id}`, {
     max: 40,
     windowMs: 60 * 1000,
   });
@@ -560,7 +560,7 @@ export async function POST(
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`rooms:send:${user.id}`, {
+  const rl = await rateLimit(`rooms:send:${user.id}`, {
     max: 20,
     windowMs: 60 * 1000,
   });
@@ -721,7 +721,7 @@ export async function PATCH(
   // {ok, notice}.
   // Rate limited apart from the message verbs, which stay as they were (an
   // owner clearing spam deletes many rows in a minute).
-  const rl = rateLimit(`rooms:moderate:${user.id}`, {
+  const rl = await rateLimit(`rooms:moderate:${user.id}`, {
     max: 30,
     windowMs: 60 * 1000,
   });

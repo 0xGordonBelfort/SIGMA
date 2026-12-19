@@ -28,7 +28,7 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   // The feed's like limiter: a reaction is a like-shaped write.
-  const gate = rateLimit(`dm:react:${user.id}`, SOCIAL_LIMITS.like);
+  const gate = await rateLimit(`dm:react:${user.id}`, SOCIAL_LIMITS.like);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { id, messageId } = await params;

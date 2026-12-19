@@ -127,7 +127,7 @@ export async function PATCH(
       // analog to postCreate. Distinct `post:edit:` prefix so it never
       // collides with the create bucket. Menu-toggle actions below
       // (pin/highlight/etc.) are idempotent state flips, not covered.
-      const gate = rateLimit(`post:edit:${user.id}`, SOCIAL_LIMITS.postEdit);
+      const gate = await rateLimit(`post:edit:${user.id}`, SOCIAL_LIMITS.postEdit);
       if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
       const age = Date.now() - post.createdAt.getTime();

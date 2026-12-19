@@ -158,7 +158,7 @@ export async function POST(
   // Notification row per recipient, and two realtime broadcasts, so the cap
   // has to sit ahead of the participant/block reads a flood would otherwise
   // fan out. Same limiter + 429 body as the other social writes.
-  const gate = rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
+  const gate = await rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { id } = await params;
@@ -292,7 +292,7 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const gate = rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
+  const gate = await rateLimit(`dm:${user.id}`, SOCIAL_LIMITS.dm);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { id } = await params;

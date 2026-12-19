@@ -28,7 +28,7 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   // A create is a create: the same cap as a group DM.
-  const gate = rateLimit(`community:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  const gate = await rateLimit(`community:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;

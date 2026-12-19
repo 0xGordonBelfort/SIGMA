@@ -66,7 +66,7 @@ export async function GET(req: Request) {
     : `points-search:ip:${
         req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
       }`;
-  const gate = rateLimit(bucketKey, SEARCH_LIMIT);
+  const gate = await rateLimit(bucketKey, SEARCH_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Find candidate users by username/displayName partial match

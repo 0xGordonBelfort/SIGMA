@@ -69,7 +69,7 @@ export async function POST(
   // Rate limit the follow ACTION (shared with DELETE) — bounds rapid
   // follow/unfollow flip-flop, never 429s an honest single toggle.
   // After auth + cheap validation (target exists, not self), before writes.
-  const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
+  const gate = await rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Blocks refuse follows in BOTH directions.
@@ -160,7 +160,7 @@ export async function DELETE(
   if (!target) return NextResponse.json({ error: "USER_NOT_FOUND" }, { status: 404 });
 
   // Same action bucket as POST — unfollow is the other half of the toggle.
-  const gate = rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
+  const gate = await rateLimit(`follow:${me.id}`, SOCIAL_LIMITS.follow);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // deleteMany, never delete().catch(): a missing edge is count 0 (already

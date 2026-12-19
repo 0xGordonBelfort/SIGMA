@@ -18,7 +18,7 @@ export async function POST() {
   } catch {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
-  const gate = rateLimit(`diamonds:market:revalidate:${me.id}`, {
+  const gate = await rateLimit(`diamonds:market:revalidate:${me.id}`, {
     max: 10,
     windowMs: 60 * 1000,
   });

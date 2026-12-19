@@ -278,7 +278,7 @@ export async function POST(req: Request) {
   // with fabricated coin cards, burying every genuine pending launch.
   // requireUser alone is NOT a rate limit (the header comment used to claim
   // it was). A real creator saves a draft a handful of times.
-  const gate = rateLimit(`launchpad:metadata:${user.id}`, {
+  const gate = await rateLimit(`launchpad:metadata:${user.id}`, {
     max: 30,
     windowMs: 10 * 60 * 1000,
   });

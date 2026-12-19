@@ -68,7 +68,7 @@ export async function POST(
   // In-memory pre-gate. Per-instance on Vercel, so it multiplies by the
   // instance count — the authoritative ceiling is the durable row count inside
   // the lock below. Same caveat the callout route documents.
-  const gate = rateLimit(`collection:heart:${user.id}`, {
+  const gate = await rateLimit(`collection:heart:${user.id}`, {
     max: HEART_MAX_PER_WINDOW,
     windowMs: HEART_WINDOW_MS,
   });

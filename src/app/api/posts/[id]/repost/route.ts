@@ -21,7 +21,7 @@ export async function POST(
 
   // Rate limit the repost ACTION (shared with DELETE) — bounds rapid
   // flip-flop, never 429s an honest single toggle.
-  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  const gate = await rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Repost.postId is a required FK. The lookup below used to run AFTER this
@@ -102,7 +102,7 @@ export async function DELETE(
   const { id } = await params;
 
   // Same action bucket as POST — un-repost is the other half of the toggle.
-  const gate = rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
+  const gate = await rateLimit(`repost:${me.id}`, SOCIAL_LIMITS.repost);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.repost

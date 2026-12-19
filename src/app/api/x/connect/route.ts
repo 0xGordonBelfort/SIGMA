@@ -39,7 +39,7 @@ export async function GET(req: Request) {
 
   // A human clicks "Continue to X" once; a loop of connect calls is a broken
   // client, and each one mints a fresh state the user never consumes.
-  const gate = rateLimit(`x:connect:${me.id}`, { max: 10, windowMs: 60_000 });
+  const gate = await rateLimit(`x:connect:${me.id}`, { max: 10, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const cfg = xOAuthConfig();

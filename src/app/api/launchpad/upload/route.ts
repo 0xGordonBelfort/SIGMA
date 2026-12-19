@@ -39,7 +39,7 @@ export async function POST(req: Request) {
   // loop S3 storage/bandwidth up indefinitely. A real launch uploads two
   // files — graphic + banner — so this is generous even across retries.
   // Matches the cap the post-media upload route already runs.
-  const gate = rateLimit(`upload:launchpad:${user.id}`, {
+  const gate = await rateLimit(`upload:launchpad:${user.id}`, {
     max: 40,
     windowMs: 10 * 60_000,
   });

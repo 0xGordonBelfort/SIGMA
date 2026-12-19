@@ -84,7 +84,7 @@ export async function GET(
   // fix is tracked as infra.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`pm:traders:${ip}`, { max: 120, windowMs: 60_000 });
+  const gate = await rateLimit(`pm:traders:${ip}`, { max: 120, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   try {

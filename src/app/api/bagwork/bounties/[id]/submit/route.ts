@@ -38,7 +38,7 @@ export async function POST(
     return NextResponse.json({ error: "EMPTY_SUBMISSION" }, { status: 400 });
   }
 
-  const gate = rateLimit(`bagwork:submit:${user.id}`, { max: 40, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:submit:${user.id}`, { max: 40, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const bounty = await prisma.bounty.findUnique({ where: { id }, select: { status: true } });

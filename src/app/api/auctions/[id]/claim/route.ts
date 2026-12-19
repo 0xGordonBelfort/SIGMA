@@ -27,7 +27,7 @@ export async function POST(_req: Request, { params }: { params: Promise<{ id: st
   }
   const { id } = await params;
 
-  const gate = rateLimit(`auctions:claim:${user.id}`, { max: 20, windowMs: 60_000 });
+  const gate = await rateLimit(`auctions:claim:${user.id}`, { max: 20, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const a = await prisma.auction.findUnique({

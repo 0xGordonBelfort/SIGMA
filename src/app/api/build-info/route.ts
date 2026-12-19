@@ -89,7 +89,7 @@ async function isAdminCaller(): Promise<boolean> {
 }
 
 export async function GET(req: Request) {
-  const gate = rateLimit(
+  const gate = await rateLimit(
     `build-info:ip:${
       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
     }`,

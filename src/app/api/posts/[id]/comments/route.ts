@@ -183,7 +183,7 @@ export async function POST(
   }
 
   // Rate limit after auth + cheap validation, before the DB writes.
-  const gate = rateLimit(`comment:${me.id}`, SOCIAL_LIMITS.comment);
+  const gate = await rateLimit(`comment:${me.id}`, SOCIAL_LIMITS.comment);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Enforce the parent post's replyAudience setting before creating the

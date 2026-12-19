@@ -57,7 +57,7 @@ export async function POST(
 
   // Generation is the most expensive thing a creator can ask for on this
   // surface, and it writes up to `supply` rows.
-  const limit = rateLimit(`collections:generate:${user.id}`, {
+  const limit = await rateLimit(`collections:generate:${user.id}`, {
     max: 10,
     windowMs: 10 * 60 * 1000,
   });

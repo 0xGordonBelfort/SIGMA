@@ -210,7 +210,7 @@ export async function POST(req: Request) {
   // per-user budget in max/respond.ts closes that directly; this closes the
   // multiplier. convoCreate's shape (20 / 10 min) fits: generous for anyone
   // genuinely hosting, closed to a loop.
-  const gate = rateLimit(`stream:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
+  const gate = await rateLimit(`stream:create:${user.id}`, SOCIAL_LIMITS.convoCreate);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Malformed or invalid bodies are the client's fault — surface a 400

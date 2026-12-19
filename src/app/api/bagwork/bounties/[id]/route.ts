@@ -22,7 +22,7 @@ export async function DELETE(
   }
   const { id } = await params;
 
-  const gate = rateLimit(`bagwork:discard:${user.id}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:discard:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Guarded delete: poster's own, still UNFUNDED, no claims ever attached.

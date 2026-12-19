@@ -67,7 +67,7 @@ export async function POST(req: Request) {
   }
   // Rate limit the bookmark ACTION (shared with DELETE) — bounds rapid
   // flip-flop, never 429s an honest single toggle.
-  const gate = rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
+  const gate = await rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Bookmark.postId is a required FK. If the post was deleted while the
@@ -114,7 +114,7 @@ export async function DELETE(req: Request) {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
   // Same action bucket as POST — un-bookmark is the other half of the toggle.
-  const gate = rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
+  const gate = await rateLimit(`bookmark:${user.id}`, SOCIAL_LIMITS.bookmark);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   await prisma.bookmark

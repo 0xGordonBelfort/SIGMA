@@ -72,7 +72,7 @@ export async function GET(req: Request) {
   // that a proof is not a secret, so there is nothing here worth stealing.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const ipGate = rateLimit(`whitelist:proof:ip:${ip}`, {
+  const ipGate = await rateLimit(`whitelist:proof:ip:${ip}`, {
     max: 120,
     windowMs: 60_000,
   });
