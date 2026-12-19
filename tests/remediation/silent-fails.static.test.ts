@@ -45,11 +45,28 @@ test("Create Thesis: a search source that fails is never read as no results", ()
   assert.match(get, /const body = await res\.json\(\);\s*if \(typeof body\?\.error === "string"\) \{\s*throw new Error\("READ_FAILED"\);\s*\}\s*return body;/);
   // A new query starts clean, and so does an empty one.
   assert.equal(s.split("setSearchFailed(NO_SEARCH_FAILURE)").length - 1, 2);
-  // Sighted readers: one toast for a search, once both sources have settled,
-  // and not again while the same failure stands.
-  const settled = from(s, "const settled = () => {", 420);
+  // Sighted readers: one toast for a search, once both sources have settled.
+  // It is not said again while that search is typed on with the same sentence
+  // standing; any other search that fails says it again. What a run of the
+  // modal shows is in silent-fails.thesis.test.ts.
+  const settled = from(s, "const settled = () => {", 760);
   assert.match(settled, /waiting -= 1;\s*if \(waiting > 0 \|\| ctl\.signal\.aborted\)\s*return;/);
-  assert.match(settled, /const text = searchFailureText\(failed\.meme, failed\.nft\);\s*if \(text && text !== toldFailure\.current\)\s*toast\(text\);\s*toldFailure\.current = text;/);
+  assert.match(
+    settled,
+    /const text = searchFailureText\(failed\.meme, failed\.nft\);\s*if \(!text\) \{\s*toldFailure\.current = NOTHING_TOLD;\s*return;\s*\}/,
+    "a search that answers ends the one that was said"
+  );
+  assert.match(
+    settled,
+    /const typingOn = told\.text === text && searched\.startsWith\(told\.query\);\s*toldFailure\.current = \{ query: searched, text \};\s*if \(!typingOn\)\s*toast\(text\);\s*\};/,
+    "told once for a search, never once for the modal's whole life"
+  );
+  assert.doesNotMatch(s, /toldFailure\.current = text;/, "the sentence alone is not what was told");
+  assert.match(
+    from(s, "if (!q) {", 240),
+    /setSearchFailed\(NO_SEARCH_FAILURE\);\s*toldFailure\.current = NOTHING_TOLD;\s*return;\s*\}/,
+    "an emptied box ends it too"
+  );
   assert.equal(s.split(".finally(settled)").length - 1, 2, "both sources report in");
   // Screen readers: the live region carries the failure after the count.
   assert.match(s, /const searchFailure = searchFailureText\(searchFailed\.meme, searchFailed\.nft\);/);

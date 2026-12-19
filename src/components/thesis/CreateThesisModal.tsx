@@ -113,6 +113,9 @@ const POST_FAILED = "The thesis was not posted. Try again.";
 
 /** M4: the two fetched sources, and whether each failed for the current query. */
 const NO_SEARCH_FAILURE: { meme: boolean; nft: boolean } = { meme: false, nft: false };
+/** M4: the last search that failed: what was searched, and the sentence said
+ *  for it. Empty when none is standing. */
+const NOTHING_TOLD: { query: string; text: string } = { query: "", text: "" };
 /** What is said when a fetched source did not answer. Perps and stocks are
  *  searched in memory and still list. */
 function searchFailureText(meme: boolean, nft: boolean): string {
@@ -332,9 +335,10 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const [memeRows, setMemeRows] = useState<SearchRow[]>([]);
   const [nftRows, setNftRows] = useState<SearchRow[]>([]);
   // M4: which fetched source failed for the current query (read by the live
-  // region), and the failure already toasted, so typing on does not repeat it.
+  // region), and the failed search already toasted, so typing on from it does
+  // not repeat it.
   const [searchFailed, setSearchFailed] = useState(NO_SEARCH_FAILURE);
-  const toldFailure = useRef("");
+  const toldFailure = useRef(NOTHING_TOLD);
   const [listMax, setListMax] = useState<number | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -368,6 +372,9 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
       setMemeRows([]);
       setNftRows([]);
       setSearchFailed(NO_SEARCH_FAILURE);
+      // The box is empty: whatever is typed next is a new search, and says
+      // its own failure.
+      toldFailure.current = NOTHING_TOLD;
       return;
     }
     const ctl = new AbortController();
@@ -387,16 +394,24 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     // Each source settles on its own; a newer search (or the close) aborts
     // this one, and an aborted search writes nothing. A source that fails
     // adds no rows and is marked failed. Once both have settled the failure
-    // is toasted: once, not again on every keystroke while the same source
-    // is still down.
+    // is toasted, once for a search: typing on from a search that was told,
+    // with the same source still down, is that search continued and says
+    // nothing new. Any other search that fails says so again.
     const failed = { meme: false, nft: false };
     let waiting = 2;
     const settled = () => {
       waiting -= 1;
       if (waiting > 0 || ctl.signal.aborted) return;
       const text = searchFailureText(failed.meme, failed.nft);
-      if (text && text !== toldFailure.current) toast(text);
-      toldFailure.current = text;
+      if (!text) {
+        toldFailure.current = NOTHING_TOLD;
+        return;
+      }
+      const told = toldFailure.current;
+      const searched = q.toLowerCase();
+      const typingOn = told.text === text && searched.startsWith(told.query);
+      toldFailure.current = { query: searched, text };
+      if (!typingOn) toast(text);
     };
     get(`/api/frats/tokens?q=${qs}`)
       .then(
