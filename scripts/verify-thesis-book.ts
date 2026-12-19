@@ -21,8 +21,11 @@
 //   of kinds and book.rs's kind bytes are written here too, so an expected
 //   figure never leans on the port's own helpers for them. A port that
 //   breaks one of those items in a way those cases try fails here whatever
-//   the file and its pin say; a break of a shape they do not try is pinned
-//   by §A alone, like a rule off the list (see "Deliberately NOT policed").
+//   the file and its pin say, and so does a break of a rule off the list in
+//   a shape §B or §I tries directly (R4's cap, R6's outcomes, R8, R9's
+//   crank order, R12 and the feed halt among them). A break of a shape no
+//   directed case tries is pinned by §A alone (see "Deliberately NOT
+//   policed").
 // - The file's completeness is cargo's to pin as well. A file regenerated
 //   with hand-written scenarios, a round, table entries or its about prose
 //   dropped or changed, and the pin moved, passes here as long as every read
@@ -45,9 +48,9 @@
 // §I split Rust into tokens with the gate's own lexer (nested block
 // comments, raw strings, chars and lifetimes as rustc has them); §E reads
 // every other code file, TypeScript, JavaScript or Solidity, through the
-// shared comment stripper. Records are compared with their keys
-// sorted, and JSON is read with any BOM forgiven: neither key order nor a
-// BOM is part of any rule.
+// shared comment stripper. Records are compared with their keys sorted,
+// and JSON is read with any BOM forgiven: neither key order nor a BOM is
+// part of any rule.
 //
 //   §A  the committed file replays through the port: every recorded figure,
 //       0 mismatches, R11 after every step, nothing skipped, each table
