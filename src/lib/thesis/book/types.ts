@@ -9,7 +9,10 @@
 // price in cents, the caps, a rate in bps, R12's limit and count) are JS
 // numbers, all far inside 2^53. Inputs outside those Rust types (a price of
 // 300, a negative or 2^64 quantity) cannot be built in Rust; here they throw a
-// RangeError, a caller's bug and never a BookError.
+// RangeError, a caller's bug and never a BookError. A market or position
+// handed in from outside (decoded from its account) is held to the same by
+// `assertMarket` and `assertPosition` (engine.ts), which `quote` runs first;
+// the market's terms must also sit inside the bounds `newMarket` enforces.
 
 /** An order's owner: a base58 address on chain, a key's name in the shared file. */
 export type Key = string;
@@ -120,7 +123,7 @@ export const I64_MIN = -(1n << 63n);
 /** Every variant of book.rs's BookError, in its order: R3's refusals in the
  *  order they are checked, then R4's, R8's and the seed's, then the engine's
  *  own (config, crank, settlement, arithmetic, a broken book). */
-export const BOOK_ERRORS = [
+export const BOOK_ERRORS = Object.freeze([
   "TradingClosed",
   "FeedHalted",
   "PriceOutOfRange",
@@ -141,7 +144,7 @@ export const BOOK_ERRORS = [
   "NotSettled",
   "Overflow",
   "Corrupt",
-] as const;
+] as const);
 
 export type BookErrorName = (typeof BOOK_ERRORS)[number];
 
@@ -170,7 +173,10 @@ export function isBookError(e: unknown): e is BookError {
 /* ── R2: kinds, sides, time in force ── */
 
 export type Kind = "BUY_YES" | "BUY_NO" | "SELL_YES" | "SELL_NO";
-export const KINDS: readonly Kind[] = ["BUY_YES", "BUY_NO", "SELL_YES", "SELL_NO"];
+/** Frozen, as every list this module exports: a kind's byte is its place
+ *  here (kindCode), so a caller sorting or filling this in place would
+ *  re-map every slot of every book. */
+export const KINDS: readonly Kind[] = Object.freeze(["BUY_YES", "BUY_NO", "SELL_YES", "SELL_NO"] as const);
 
 /** The byte a book slot stores for each kind; 0 marks an empty slot. */
 export function kindCode(k: Kind): number {
@@ -222,11 +228,11 @@ export function level(s: Side, rank: number): number {
 }
 
 export type Tif = "GTC" | "IOC";
-export const TIFS: readonly Tif[] = ["GTC", "IOC"];
+export const TIFS: readonly Tif[] = Object.freeze(["GTC", "IOC"] as const);
 
 /** R5: a fill's type, from the kinds of its bid and its ask. */
 export type FillType = "MINT" | "NORMAL_YES" | "NORMAL_NO" | "MERGE";
-export const FILL_TYPES: readonly FillType[] = ["MINT", "NORMAL_YES", "NORMAL_NO", "MERGE"];
+export const FILL_TYPES: readonly FillType[] = Object.freeze(["MINT", "NORMAL_YES", "NORMAL_NO", "MERGE"] as const);
 
 export function fillTypeOf(bid: Kind, ask: Kind): FillType {
   if (bid === "BUY_YES" && ask === "BUY_NO") return "MINT";
@@ -238,7 +244,7 @@ export function fillTypeOf(bid: Kind, ask: Kind): FillType {
 
 /** R6: how a placement ends. */
 export type Outcome = "filled" | "fill_cap" | "ioc" | "rest" | "book_full";
-export const OUTCOMES: readonly Outcome[] = ["filled", "fill_cap", "ioc", "rest", "book_full"];
+export const OUTCOMES: readonly Outcome[] = Object.freeze(["filled", "fill_cap", "ioc", "rest", "book_full"] as const);
 
 /** Why a resting order left the book. */
 export type EndReason = "filled" | "cancelled" | "closed" | "evicted";
