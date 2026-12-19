@@ -113,7 +113,9 @@
 //       with legs that differ, the figures the file holds at one value read
 //       from the market (a min_trade over $1 in R3.6, an R12 window over a
 //       minute, a closes_at off 86,400 s in Sim and quote), the crank's and
-//       settlement's refusals on an open market, book.rs's integer edges,
+//       settlement's refusals on an open market, an input outside its Rust
+//       type refused with a RangeError at every guarded parameter of the
+//       engine's and the math's entry points, book.rs's integer edges,
 //       and R11's checker on planted breaks of every rule, both directions and
 //       both sides (YES and NO off sets together, over and under), and on a
 //       book it cannot list, read by rule id; Sim.check's money too, before
@@ -3417,6 +3419,67 @@ function sectionI(): void {
     B.resolve(m, true);
     const paid = B.payout(m, s.position("t1"));
     check(open === "NotSettled" && paid === 10n * SH, `a payout on an open market is NotSettled (${open}); once YES wins it pays the 10 YES shares (${paid})`);
+  });
+  guard("input types", () => {
+    // types.ts's promise: an input outside the Rust type book.rs gives it is
+    // the caller's bug, thrown as a RangeError, never answered with a
+    // BookError or a result. One row per guarded parameter of each entry
+    // point, each such that dropping that one guard changes its answer.
+    const s = mk();
+    const at = (o: Partial<B.NewOrder>, now = 0n, closesAt = CLOSES_AT) => () => B.quote({ ...quoteOf(s, "t1", { ...ord("BUY_YES", 40, 10n * SH), ...o } as B.NewOrder), now, closesAt });
+    const t0: B.MarketTerms = { author: "a", creator: "c", rates: B.THREE_ONE_ONE, minTrade: B.DEFAULTS.minTrade, sideCap: 64, fillCap: 8, sells: true, rateMax: 30, rateWindow: 60 };
+    const nm = (o: Partial<B.MarketTerms>) => () => B.newMarket({ ...t0, ...o });
+    const wide = (o: Partial<B.Rates>): B.Rates => ({ ...B.THREE_ONE_ONE, ...o });
+    const cancelId = (id: bigint) => () => B.cancel(B.cloneMarket(s.m), s.book.clone(), "author", id, true, s.position("author"), 0n);
+    const two64 = 1n << 64n;
+    const rows: [string, () => unknown][] = [
+      ["order price 256", at({ price: 256 })],
+      ["order price 40.5", at({ price: 40.5 })],
+      ["order qty 2^64", at({ qty: two64 })],
+      ["order qty as a number", at({ qty: 10_000_000 as unknown as bigint })],
+      ["order kind 'buy_yes'", at({ kind: "buy_yes" as B.Kind })],
+      ["order tif 'ioc'", at({ tif: "ioc" as B.Tif })],
+      ["order tif missing", at({ tif: undefined as unknown as B.Tif })],
+      ["now 2^63, the close later", at({}, 1n << 63n, two64)],
+      ["rateNext now 2^63", () => B.rateNext(s.m, new B.Position(), B.I64_MAX + 1n)],
+      ["cancel id -1", cancelId(-1n)],
+      ["cancel id 2^64", cancelId(two64)],
+      ["value q -LOT", () => B.value(-B.LOT, 50)],
+      ["value p 256", () => B.value(B.LOT, 256)],
+      ["rk V -1", () => B.rk(-1n, 500)],
+      ["rk rake 65,536", () => B.rk(1n, 65_536)],
+      ["split r 2^64", () => B.split(two64, B.THREE_ONE_ONE)],
+      ["split rake 65,536", () => B.split(100n, wide({ rakeBps: 65_536 }))],
+      ["seedSize amount -1", () => B.seedSize(-1n, 50, 0n, 0n, B.THREE_ONE_ONE)],
+      ["seedSize amount 2^64", () => B.seedSize(two64, 50, B.DEFAULTS.minSeed, 0n, B.THREE_ONE_ONE)],
+      ["seedSize price 256", () => B.seedSize(105n * USD, 256, B.DEFAULTS.minSeed, 0n, B.THREE_ONE_ONE)],
+      ["seedSize min_seed -1", () => B.seedSize(105n * USD, 50, -1n, 0n, B.THREE_ONE_ONE)],
+      ["seedSize max_seed 2^64", () => B.seedSize(105n * USD, 50, B.DEFAULTS.minSeed, two64, B.THREE_ONE_ONE)],
+      ["newMarket side_cap 65,536", nm({ sideCap: 65_536 })],
+      ["newMarket fill_cap 256", nm({ fillCap: 256 })],
+      ["newMarket rate_max 65,536", nm({ rateMax: 65_536 })],
+      ["newMarket rate_window 2^32", nm({ rateWindow: 2 ** 32 })],
+      ["newMarket min_trade 2^64", nm({ minTrade: two64 })],
+      ["newMarket rake 65,536", nm({ rates: wide({ rakeBps: 65_536 }) })],
+      ["newMarket author_bps 65,536", nm({ rates: wide({ authorBps: 65_536 }) })],
+      ["newMarket creator_bps 65,536", nm({ rates: wide({ creatorBps: 65_536 }) })],
+      ["ratesForMarket sigma 65,536", () => B.ratesForMarket(65_536, 0, 0, false)],
+      ["ratesForMarket author 65,536", () => B.ratesForMarket(0, 65_536, 0, false)],
+      ["ratesForMarket creator 65,536", () => B.ratesForMarket(0, 0, 65_536, false)],
+      ["closesAt created_at below i64", () => B.closesAt(B.I64_MIN - 1n, -10n)],
+      ["closesAt resolves_at past i64", () => B.closesAt(B.I64_MAX - 100n, B.I64_MAX + 1_000n)],
+      ["closesAt both past i64", () => B.closesAt(B.I64_MAX + 1n, B.I64_MAX + 1_001n)],
+    ];
+    const off = rows.flatMap(([w, f]) => {
+      let r: unknown;
+      try {
+        r = f();
+      } catch (e) {
+        return e instanceof RangeError ? [] : [`${w}: ${e instanceof B.BookError ? `BookError ${e.code}` : String(e)}`];
+      }
+      return [`${w}: accepted (${(json(r) ?? String(r)).slice(0, 80)})`];
+    });
+    check(off.length === 0, `a value book.rs's types cannot hold is a RangeError, never a BookError or a result, at quote, rateNext, cancel, value, rk, split, seedSize, newMarket, ratesForMarket and closesAt (${rows.length} rows, one per guarded parameter)`, off.join("\n"));
   });
   guard("type edges", () => {
     // Where book.rs's integer types decide, on inputs no live market reaches:
