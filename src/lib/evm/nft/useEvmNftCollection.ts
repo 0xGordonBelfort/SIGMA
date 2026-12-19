@@ -123,6 +123,8 @@ const PERMANENT_MINT_REFUSALS = new Set([
   "NOT_YOUR_MINT",
   "TX_FAILED",
   "NO_MINTS",
+  // The route no longer answers this one: it records every token of a
+  // transaction (M3). Listed for an answer from a build that still does.
   "MULTI_MINT_UNRECORDABLE",
   "TX_TAKEN",
   "TOKEN_BEYOND_SUPPLY",
@@ -427,8 +429,9 @@ export function useEvmNftCollection() {
   /**
    * Mint ONE token: the price is read from the contract (exact payment —
    * mint() reverts on anything else), the buyer signs mint(1) with that value,
-   * and /evm/mints records it from the Minted event. One token per
-   * transaction because Mint.txHash is unique (see that route).
+   * and /evm/mints records it from the Minted event. This button sends one
+   * token per transaction; the route itself records every token a
+   * transaction minted (see that route).
    */
   const mint = useCallback(
     async (args: { collectionId: string; chainId: number; contract: `0x${string}`; quantity?: 1 }): Promise<MintResult> => {
