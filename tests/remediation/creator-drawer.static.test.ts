@@ -2,6 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
+import * as vm from "node:vm";
 import * as ts from "typescript";
 const ROUTE = "src/app/api/launchpad/[mint]/creator-holdings/route.ts";
 test("public creator-holdings route exists and is scoped to the launch row", () => {
@@ -62,6 +63,91 @@ test("drawer: an LP leg that cannot be read is unknown, and the total says so", 
   const lp = s.slice(at);
   assert.match(lp.slice(0, 900), /if \(!r\.ok\) return null;/, "a refused LP read is unknown, not 0");
   assert.match(lp.slice(0, 1600), /\}, null\),/, "and so is one that threw");
-  assert.match(s, /const totalUnknown = failed \|\| \(data != null && data\.lpUsd == null\);/);
+  assert.match(
+    s,
+    /const totalUnknown =\s*failed \|\| \(data != null && \(data\.lpUsd == null \|\| data\.holdings == null\)\);/,
+    "an unknown LP leg or an unknown holdings leg makes the total unknown"
+  );
   assert.match(s, /total == null\s*\?\s*totalUnknown\s*\?\s*"—"\s*:\s*"…"/, 'an unknown total renders "—", not a load that never ends');
+});
+
+// ── Added with the M1 fix pass: a holdings read that fails is not an empty wallet ──
+const DRAWER = "src/components/dock/DockSemiExpanded.tsx";
+
+/**
+ * The drawer's holdings leg, cut out of the component with the `safe` wrapper
+ * it runs in, and run here against a stand-in fetch. Nothing else of the
+ * component is loaded and no request leaves this process.
+ */
+function holdingsLeg(): (fetchStandIn: () => Promise<unknown>, walletOk?: boolean) => Promise<{ got: unknown; asked: string[] }> {
+  const s = readFileSync(DRAWER, "utf8");
+  const safeAt = s.indexOf("const safe = async <T,>(");
+  const safeEnd = s.indexOf("const launchesByMint", safeAt);
+  const legsAt = s.indexOf("await Promise.all([", s.indexOf("const [rawHoldings, lpUsd, liquid, markets, listings] ="));
+  const lpAt = s.indexOf("safe<number | null>(async () => {", legsAt);
+  assert.ok(safeAt > 0 && safeEnd > safeAt && legsAt > safeEnd && lpAt > legsAt, "the holdings leg was found in the drawer");
+  const leg = s.slice(legsAt + "await Promise.all([".length, lpAt).trim().replace(/,\s*$/, "");
+  assert.match(leg, /creator-holdings/, "the first leg of the load is the holdings read");
+  const js = ts.transpileModule(`${s.slice(safeAt, safeEnd)}\nreturn (${leg});`, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const body = vm.compileFunction(`return (async () => {\n${js}\n})();`, ["fetch", "walletOk", "l"]);
+  return async (fetchStandIn, walletOk = true) => {
+    const asked: string[] = [];
+    const got = await body((url: string) => (asked.push(url), fetchStandIn()), walletOk, { mint: "MintOfTheLaunch" });
+    return { got, asked };
+  };
+}
+
+test("drawer: a holdings read that cannot be answered is unknown, never an empty wallet", async () => {
+  const run = holdingsLeg();
+  const responds = (status: number, body?: unknown) => async () => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => {
+      if (body === undefined) throw new SyntaxError("not JSON");
+      return body;
+    },
+  });
+  const row = { mint: "MintOfTheLaunch", ticker: "TKR", valueUsd: 5 };
+
+  // Real answers stay what they are, and the read is the launch's own route.
+  const held = await run(responds(200, { creator: "C", tokens: [row] }));
+  assert.deepEqual(held.got, [row]);
+  assert.deepEqual(held.asked, ["/api/launchpad/MintOfTheLaunch/creator-holdings"]);
+  assert.deepEqual((await run(responds(200, { creator: "C", tokens: [] }))).got, [], "an empty wallet is a real answer");
+
+  // Everything else is unknown (null). An empty list here would print the
+  // empty-wallet sentence and a tokens figure of $0.
+  const unknown: [string, () => Promise<unknown>][] = [
+    ["400", responds(400, { error: "BAD_MINT" })],
+    ["404", responds(404, { error: "NOT_FOUND" })],
+    ["500", responds(500, { error: "QUERY_FAILED" })],
+    ["502", responds(502, { error: "RPC_FAILED" })],
+    ["a request that throws", async () => { throw new TypeError("Failed to fetch"); }],
+    ["a body that is not JSON", responds(200)],
+    ["a body with no tokens", responds(200, {})],
+    ["the route's creatorUnknown answer", responds(200, { creator: null, tokens: [], creatorUnknown: true })],
+    ["the route's evmHoldingsUnsupported answer", responds(200, { creator: "0x1", tokens: [], evmHoldingsUnsupported: true })],
+  ];
+  for (const [what, fetchStandIn] of unknown) assert.equal((await run(fetchStandIn)).got, null, `${what} is unknown`);
+
+  // No wallet on record: nothing is asked, and the section keeps its own sentence.
+  const noWallet = await run(async () => { throw new Error("no request is expected"); }, false);
+  assert.deepEqual(noWallet, { got: [], asked: [] });
+});
+
+test("drawer: an unknown holdings leg reads as a dash in the section, its count and the tokens figure", () => {
+  const s = readFileSync(DRAWER, "utf8");
+  assert.match(s, /holdings: DockAuditHolding\[\] \| null;/, "the data shape can say unknown");
+  assert.match(s, /holdings: rawHoldings && holdings,/, "the load stores null, not the empty rows built from it");
+  assert.match(s, /const tokensUsd = data\?\.holdings\s*\?\s*data\.holdings\.reduce\([^)]*\)[^:]*:\s*null;/, "no tokens figure without a holdings answer");
+  assert.match(s, /liquidUsd != null && tokensUsd != null && data\.lpUsd != null/, "and no total");
+  assert.match(s, /tokens \{noWallet \|\| tokensUsd == null \? "—" : formatCompactUsd\(tokensUsd\)\}/);
+  assert.match(s, /\{data \? \(data\.holdings \? data\.holdings\.length : "—"\) : "…"\}/);
+  assert.match(
+    s,
+    /data\.holdings == null\s*\?\s*"—"\s*:\s*walletOk \|\| fixture\s*\?\s*"No Sigma token holdings on this wallet\."/,
+    "the empty-wallet sentence is for a read that answered"
+  );
 });
