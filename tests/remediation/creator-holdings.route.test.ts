@@ -83,7 +83,16 @@ const poolOf = (mint: string) => derived("pool", mint);
 const lpMintOf = (mint: string) => derived("lp_mint", mint);
 const quoteOf = (mint: string) => derived("pool_quote", mint);
 /** What sits at an address on chain. */
-type OnChain = { pool: { solReserves: bigint; lpSupply: bigint } } | { garbage: true } | { quoteMarker: true };
+type OnChain =
+  | { pool: { solReserves: bigint; lpSupply: bigint } }
+  | { garbage: true }
+  | { quoteMarker: true }
+  /** An address that was only sent lamports: an account is there, with no data. */
+  | { lamportsOnly: true };
+/** An account's data as a read returns it: the stand-in itself, with the byte
+ *  count a marker is asked for. Only an account that was sent lamports and
+ *  nothing else holds no data. */
+const stored = (a: OnChain) => ({ ...a, length: "lamportsOnly" in a ? 0 : 1 });
 /** A pool of `sol` whole SOL with 1,000 LP tokens outstanding. */
 const pool = (sol: bigint, lpSupply = 1_000n): OnChain => ({ pool: { solReserves: sol * 1_000_000_000n, lpSupply } });
 
@@ -188,7 +197,7 @@ function harness() {
       calls.poolReads++;
       await pause();
       if (keys.some((k) => world.unreadable.includes(k.address))) throw new Error("fetch failed");
-      return keys.map((k) => (k.address in world.accounts ? { data: world.accounts[k.address] } : null));
+      return keys.map((k) => (k.address in world.accounts ? { data: stored(world.accounts[k.address]) } : null));
     },
   };
   class PublicKey {
@@ -699,6 +708,17 @@ test("M1 route: a quote-denominated pool's value is withheld by rule, so that an
   assert.deepEqual(cost(), ONE_READ_WITH_LP);
   await get(MINT_A);
   assert.deepEqual(cost(), NOTHING);
+});
+
+test("M1 route: an address that was only sent lamports is not a quote marker, so the pool is valued as the SOL pool it is", async () => {
+  // sigma-dex decides a quote pool by the marker account holding data. Sending
+  // lamports to the marker's address makes an account there with none.
+  const { world, get, cost } = seededWithLp();
+  world.accounts[quoteOf(GRAD_X)] = { lamportsOnly: true };
+  const answer = await get(MINT_A);
+  assert.deepEqual(lpOf(answer.body), BOTH_POSITIONS, "valued exactly as with nothing at that address");
+  assert.match(answer.cacheControl, CDN);
+  assert.deepEqual(cost(), ONE_READ_WITH_LP);
 });
 
 test("M1 route: one uncached request costs at most 3 queries and 2 + P chain calls, for P up to 20 pools", async () => {

@@ -269,7 +269,12 @@ export async function readLpPositions(wallets: LpWallets): Promise<LpPositionsRe
       if (!info) continue;
       const p = decodePoolAccount(info.data);
       if (!p || p.lpSupply === 0n) continue;
-      const isQuotePool = quoteInfo != null;
+      // The program's own test (`!pool_quote.data_is_empty()`), as
+      // src/lib/solana/dexPoolState.ts has it: a marker is an account that
+      // holds data. An address that was only sent lamports has an account and
+      // no data, and anyone can send lamports to an address, so the account
+      // being there is not the test.
+      const isQuotePool = quoteInfo != null && quoteInfo.data.length > 0;
 
       const share = Number(walletLp) / Number(p.lpSupply);
       const position: LpPositionVM = {

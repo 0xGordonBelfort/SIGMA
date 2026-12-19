@@ -80,7 +80,17 @@ const lpMintOf = (mint: string) => derived("lp_mint", mint);
 const quoteOf = (mint: string) => derived("pool_quote", mint);
 
 type PoolState = { solReserves: bigint; lpSupply: bigint };
-type OnChain = { pool: PoolState } | { garbage: true } | { decodeThrows: true } | { quoteMarker: true };
+type OnChain =
+  | { pool: PoolState }
+  | { garbage: true }
+  | { decodeThrows: true }
+  | { quoteMarker: true }
+  /** An address that was only sent lamports: an account is there, with no data. */
+  | { lamportsOnly: true };
+/** An account's data as a read returns it: the stand-in itself, with the byte
+ *  count a marker is asked for. Only an account that was sent lamports and
+ *  nothing else holds no data. */
+const stored = (a: OnChain) => ({ ...a, length: "lamportsOnly" in a ? 0 : 1 });
 type World = {
   limiter: "allow" | "refuse";
   session: { owners: string[] } | { refused: 401 | 403; error: string } | "throws";
@@ -158,7 +168,7 @@ function standIns(at: Scene): Record<string, unknown> {
       const { w, calls } = at;
       calls.push(`chain: accounts ${keys.map((k) => k.address).join(" + ")}`);
       if (keys.some((k) => w.unreadable.includes(k.address))) throw new Error("fetch failed");
-      return keys.map((k) => (k.address in w.accounts ? { data: w.accounts[k.address] } : null));
+      return keys.map((k) => (k.address in w.accounts ? { data: stored(w.accounts[k.address]) } : null));
     },
   };
   const json = (body: unknown, init?: { status?: number; headers?: Record<string, string> }) =>
@@ -542,6 +552,35 @@ test(
     assert.doesNotMatch(routeBefore, /portfolio\/lpPositions/, "and did not import the helper");
   }
 );
+
+// ── The one world where the answer is meant to differ ───────────────────────
+test("viewer's LP route: an address that was only sent lamports is not a quote marker, so the pool keeps its value", async () => {
+  // sigma-dex decides a quote pool by the marker account holding data
+  // (`!pool_quote.data_is_empty()`). Sending lamports to the marker's address
+  // makes an account there with no data: not a marker, so the pool is the SOL
+  // pool it always was. No other case above and no generated world below holds
+  // such an account, so everywhere else the two sources still answer the same.
+  const funded = world({ accounts: { [poolOf(MINT_A)]: pool(40n), [quoteOf(MINT_A)]: { lamportsOnly: true } } });
+  const now = await get(routeNow, funded, helperNow);
+  const untouched = await get(routeNow, world(), helperNow);
+  assert.deepEqual(now.outcome, untouched.outcome, "valued exactly as with nothing at that address");
+  assert.deepEqual(now.calls, untouched.calls);
+  assert.ok(!("threw" in now.outcome));
+  const { lpPositions } = JSON.parse((now.outcome as { body: string }).body) as {
+    lpPositions: { poolId: string; valueUsd: number | null; sharePct: number }[];
+  };
+  // A quarter of a 40 SOL pool at $100, both legs: 0.25 x 40 x 100 x 2.
+  assert.deepEqual(lpPositions.map((p) => [p.poolId, p.valueUsd, p.sharePct]), [[MINT_A, 2_000, 25]]);
+
+  // The route as it was read any account at that address as a marker and
+  // withheld the value. Same calls, one different figure.
+  if (routeBefore !== null) {
+    const before = await get(routeBefore, funded);
+    assert.deepEqual(before.calls, now.calls);
+    const was = JSON.parse((before.outcome as { body: string }).body) as { lpPositions: { valueUsd: number | null }[] };
+    assert.deepEqual(was.lpPositions.map((p) => p.valueUsd), [null]);
+  }
+});
 
 // ── And on worlds nobody wrote by hand ──────────────────────────────────────
 /** A world drawn from a seeded generator: the same worlds on every run. */
