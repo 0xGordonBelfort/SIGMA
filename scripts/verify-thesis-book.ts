@@ -23,10 +23,14 @@
 //   by §A alone, like a rule off the list (see "Deliberately NOT policed").
 // - The file's completeness is cargo's to pin as well. A file regenerated
 //   with hand-written scenarios, a round, table entries or its about prose
-//   dropped or changed, and the pin moved, passes here as long as what §D
-//   reads still holds (the about block's refusal roster, the lock and seed
-//   sections, the constants, the spec's printed cases); past that, the
-//   byte-compare against book.rs's output is what refuses it.
+//   dropped or changed, and the pin moved, passes here as long as every read
+//   the gate makes of it still holds: §A's (the scenarios and each table
+//   section non-empty, the step count and coverage counters in the about
+//   block recomputed), §D's (the about block's refusal roster, the lock and
+//   seed sections, the constants, the spec's printed cases), §E's (accepted
+//   orders and fills of every kind over 50¢ and over 95¢) and §H's (over a
+//   thousand accepted placements). Past those, the byte-compare against
+//   book.rs's output is what refuses it.
 //
 // Static checks, each narrow: the retired names (§E); the file's pin, and
 // cargo's test and lib.rs's `mod book_vectors;` found by name (§G); lib.rs's
@@ -467,6 +471,13 @@ const lots = (n: number) => BigInt(n) * B.LOT;
 /** book.rs's Kind::code: the byte a book slot keeps for each kind, 0 for an
  *  empty slot. Written here, not read from the port. */
 const KIND_CODE: Readonly<Record<B.Kind, number>> = { BUY_YES: 1, BUY_NO: 2, SELL_YES: 3, SELL_NO: 4 };
+/** R2's table, written here so that no expectation leans on the port's own
+ *  helpers: which kinds deal in YES, which buy, which rest as bids, and a
+ *  kind's place on the YES axis (its price for YES, 100 less it for NO). */
+const dealsYes = (k: B.Kind) => k === "BUY_YES" || k === "SELL_YES";
+const buys = (k: B.Kind) => k === "BUY_YES" || k === "BUY_NO";
+const restsAsBid = (k: B.Kind) => k === "BUY_YES" || k === "SELL_NO";
+const xOf = (k: B.Kind, p: number) => (dealsYes(k) ? p : 100 - p);
 
 /** A dollar figure as printed ("-2,509.50") in USDC units. */
 function U(s: string): bigint {
@@ -784,17 +795,17 @@ function sectionB(): void {
     run(s, { op: "cancel", key: "author", id: B.SEED_ID });
     let t = 0n;
     const tick = () => s.at((t += 60n));
-    if (!B.isBuy(kind)) {
+    if (!buys(kind)) {
       // t1 holds 3 shares of the side it sells, minted against t2 at x 60.
       tick();
-      must(s, B.isYes(kind) ? "t1" : "t2", "BUY_YES", 60, 3n * SH);
-      must(s, B.isYes(kind) ? "t2" : "t1", "BUY_NO", 40, 3n * SH);
+      must(s, dealsYes(kind) ? "t1" : "t2", "BUY_YES", 60, 3n * SH);
+      must(s, dealsYes(kind) ? "t2" : "t1", "BUY_NO", 40, 3n * SH);
     }
     if (f.has(9)) {
       // t1's own order is the first the new one crosses.
       tick();
-      must(s, "t1", B.sideOf(kind) === "bid" ? "BUY_NO" : "BUY_YES", 55, 2n * SH);
-    } else if (f.has(8) && B.isBuy(kind)) {
+      must(s, "t1", restsAsBid(kind) ? "BUY_NO" : "BUY_YES", 55, 2n * SH);
+    } else if (f.has(8) && buys(kind)) {
       tick();
       must(s, "t1", "BUY_YES", 10, 20n * SH, "IOC");
     }
@@ -816,7 +827,7 @@ function sectionB(): void {
   const edgeName = (e: Edge) => [e.price !== undefined ? `${e.price}¢` : "", e.qty !== undefined ? `q ${e.qty}` : "", e.tif === "IOC" ? "IOC" : ""].filter(Boolean).join(", ");
   for (const kind of B.KINDS) {
     guard(`R3 ${kind}`, () => {
-      const order = B.isBuy(kind) ? [1, 2, 3, 4, 6, 8, 9] : [1, 3, 4, 5, 6, 7, 8, 9];
+      const order = buys(kind) ? [1, 2, 3, 4, 6, 8, 9] : [1, 3, 4, 5, 6, 7, 8, 9];
       const off: string[] = [];
       let runs = 0;
       const want = (got: string, w: string, what: string) => {
@@ -826,7 +837,7 @@ function sectionB(): void {
       for (const tif of B.TIFS) {
         want(r3(kind, [], { tif }), "ok", `failing nothing (${tif})`);
         // R3.2 asks only buys, R3.5 and R3.7 only sells.
-        want(r3(kind, [B.isBuy(kind) ? 5 : 2], { tif }), "ok", `${B.isBuy(kind) ? "on a sells-off market" : "on a halted feed"} (${tif})`);
+        want(r3(kind, [buys(kind) ? 5 : 2], { tif }), "ok", `${buys(kind) ? "on a sells-off market" : "on a halted feed"} (${tif})`);
       }
       for (const e of edgesOf([order[0]])) want(r3(kind, [order[0]], e), R3_NAMES[order[0]], `failing R3.${order[0]} (${edgeName(e)})`);
       for (let i = 0; i + 1 < order.length; i++) {
@@ -836,7 +847,7 @@ function sectionB(): void {
       }
       check(
         off.length === 0,
-        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier and each check failed alone giving its own, at R3.3's edges 0¢, 100¢ and 255¢ and R3.4's q 0, half a lot and MAX_QTY + LOT, every case as a GTC and as an IOC (${runs} orders); ${B.isBuy(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
+        `${kind}: ${order.map((n) => R3_NAMES[n]).join(" < ")}, each adjacent pair failed together giving the earlier and each check failed alone giving its own, at R3.3's edges 0¢, 100¢ and 255¢ and R3.4's q 0, half a lot and MAX_QTY + LOT, every case as a GTC and as an IOC (${runs} orders); ${buys(kind) ? "a sells-off market takes it" : "a halted feed takes it"}`,
         off.join("\n"),
       );
     });
@@ -845,15 +856,21 @@ function sectionB(): void {
   console.log("  R4: the cap after the cross check and before SelfTrade, for a bid taker and an ask taker");
   guard("R4", () => {
     const off: string[] = [];
-    for (const [taker, maker, tp, mp, pulled] of [
-      ["BUY_YES", "BUY_NO", 55, 45, "115.50"],
-      ["BUY_NO", "BUY_YES", 45, 55, "94.50"],
+    for (const [taker, maker, tp, mp, pulled, iocPulled] of [
+      ["BUY_YES", "BUY_NO", 55, 45, "115.50", "57.75"],
+      ["BUY_NO", "BUY_YES", 45, 55, "94.50", "47.25"],
     ] as const) {
       // fill_cap 1 and one maker crossing: one fill, and the remainder rests.
       const s = mk({ fillCap: 1 });
       must(s, "t1", maker, mp, 100n * SH);
       const p = must(s, "t2", taker, tp, 200n * SH);
       if (p.fills.length !== 1 || p.outcome !== "rest" || p.rested !== 100n * SH || p.pulled !== U(pulled)) off.push(`${taker} at fill_cap 1: ${p.fills.length} fills, ${p.outcome}, rested ${p.rested}, pulled ${p.pulled}`);
+      // The same as an IOC: the cap is reached, but nothing more crosses, so
+      // it ends as an IOC (ioc, not fill_cap), pulling the one fill alone.
+      const si = mk({ fillCap: 1 });
+      must(si, "t1", maker, mp, 100n * SH);
+      const pi = must(si, "t2", taker, tp, 200n * SH, "IOC");
+      if (pi.fills.length !== 1 || pi.outcome !== "ioc" || pi.rested !== 0n || pi.lock !== 0n || pi.pulled !== U(iocPulled)) off.push(`${taker} IOC at fill_cap 1: ${pi.fills.length} fills, ${pi.outcome}, rested ${pi.rested}, pulled ${pi.pulled}`);
       // The taker's next maker is its own: fill_cap when the cap comes first,
       // GTC or IOC alike.
       const go = (cap: number, tif: B.Tif) => {
@@ -876,7 +893,7 @@ function sectionB(): void {
     }
     check(
       off.length === 0,
-      `a bid for YES and one for NO, each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50); a key's next maker its own is fill_cap at the cap and SelfTrade before it, GTC or IOC; a taker emptied by its one fill is filled, at fill_cap 1 too, GTC or IOC`,
+      `a bid for YES and one for NO, each: at fill_cap 1 with nothing more crossing, one fill and the rest rests (the spec's $115.50, and $94.50), or as an IOC ends ioc with that one fill pulled ($57.75, and $47.25); a key's next maker its own is fill_cap at the cap and SelfTrade before it, GTC or IOC; a taker emptied by its one fill is filled, at fill_cap 1 too, GTC or IOC`,
       off.join("\n"),
     );
   });
@@ -886,12 +903,12 @@ function sectionB(): void {
     guard(`R8 ${kind}`, () => {
       // t1's order of this kind rests; t2 has used its one action a minute.
       const s = mk({ rateMax: 1, rateWindow: 60 });
-      if (!B.isBuy(kind)) {
-        must(s, B.isYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
-        must(s, B.isYes(kind) ? "t3" : "t1", "BUY_NO", 40, 3n * SH);
+      if (!buys(kind)) {
+        must(s, dealsYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
+        must(s, dealsYes(kind) ? "t3" : "t1", "BUY_NO", 40, 3n * SH);
       }
       s.at(60n);
-      const id = must(s, "t1", kind, B.isBuy(kind) ? 40 : 70, B.isBuy(kind) ? 5n * SH : 2n * SH).id;
+      const id = must(s, "t1", kind, buys(kind) ? 40 : 70, buys(kind) ? 5n * SH : 2n * SH).id;
       const own = must(s, "t2", "BUY_YES", 30, 5n * SH).id;
       const got = [run(s, { op: "cancel", key: "t2", id }), run(s, { op: "cancel", key: "t2", id: own }), run(s, { op: "cancel", key: "t4", id })];
       s.at(120n);
@@ -1924,11 +1941,13 @@ function sectionB(): void {
     const windows = json(s.keys.map((k) => s.position(k).window));
     const done = s.run({ op: "close" });
     const order = done.done === "closed" ? done.returned.map((r) => r.id) : [];
-    const want = [B.SEED_ID, ids[1], ids[2], ids[0], ids[3], ids[4], ids[5], ids[6], ids[7]];
+    // The seed is order 1, t7's bid 2 and t8's crossing NO 3, so the eight
+    // above are orders 4 to 11 in turn.
+    const want = [1n, 5n, 6n, 4n, 7n, 8n, 9n, 10n, 11n];
     check(
-      json(order) === json(want) && json(s.keys.map((k) => s.position(k).window)) === windows,
+      json(ids) === json([4n, 5n, 6n, 7n, 8n, 9n, 10n, 11n]) && json(order) === json(want) && json(s.keys.map((k) => s.position(k).window)) === windows,
       `bids at x 50, 48 and 45 and asks at x 60 and 65, two at each but the seed's: returned ${order.join(", ")} (the bids best first, oldest first at a level, then the asks)`,
-      `want ${want.join(", ")}`,
+      `want ${want.join(", ")}; the orders were ${ids.join(", ")}`,
     );
   });
 
@@ -1961,15 +1980,26 @@ function sectionB(): void {
     const merge = build();
     must(merge, "t1", "SELL_YES", 55, 10n * SH);
     const n3 = must(merge, "t2", "SELL_NO", 45, 10n * SH).fills[0]?.fillType;
-    const rules = [normal, normalNo, merge].map((s) => {
+    // Each key's payout worked by hand: half of its YES and NO, plus credit
+    // (the author's untouched $105 seed comes back as credit at the close).
+    // NORMAL_YES: t1 keeps 6 YES and is owed $2.48, t2 holds 10 NO, t3 4 YES.
+    // NORMAL_NO: t1 holds 10 YES, t2 keeps 6 NO and is owed $1.64, t3 4 NO.
+    // MERGE: t1 is owed $5.50 for its YES, t2 was paid $4.50 at once.
+    const tables: Record<string, string>[] = [
+      { author: "105", t1: "5.48", t2: "5", t3: "2" },
+      { author: "105", t1: "5", t2: "4.64", t3: "2" },
+      { author: "105", t1: "5.50", t2: "0", t3: "0" },
+    ];
+    const rules = [normal, normalNo, merge].map((s, i) => {
       run(s, { op: "close" });
       const st = s.settle("VOID");
       const halfOf = (k: string) => (s.position(k).yes + s.position(k).no) / 2n + s.position(k).credit;
-      return st.rule === "half" && s.keys.every((k, j) => st.payouts[j] === halfOf(k)) && st.total === s.vault ? "half" : `${st.rule}?`;
+      const off = Object.entries(tables[i]).filter(([k, v]) => st.payouts[s.keys.indexOf(k)] !== U(v));
+      return st.rule === "half" && s.keys.every((k, j) => st.payouts[j] === halfOf(k)) && off.length === 0 && st.total === s.vault ? "half" : `${st.rule}? ${off.map(([k]) => `${k} ${st.payouts[s.keys.indexOf(k)]}`).join(" ")}`;
     });
     check(
       n1 === "NORMAL_YES" && n2 === "NORMAL_NO" && n3 === "MERGE" && rules.every((r) => r === "half"),
-      `after a NORMAL_YES, a NORMAL_NO or a MERGE fill the void pays 50¢ a share plus credit (${n1} ${rules[0]}, ${n2} ${rules[1]}, ${n3} ${rules[2]})`,
+      `after a NORMAL_YES, a NORMAL_NO or a MERGE fill the void pays 50¢ a share plus credit, each key's figure as worked here (t1 $5.48, $5, $5.50; t2 $5, $4.64, $0; t3 $2, $2, $0; the author its $105) (${n1} ${rules[0]}, ${n2} ${rules[1]}, ${n3} ${rules[2]})`,
     );
   });
   guard("void wash", () => {
@@ -2359,7 +2389,7 @@ function sectionC(): void {
       must(s, "t3", sellOf(side), 90, 2n * SH);
       if (side === "NO") must(s, "t5", "BUY_NO", 30, 10n * SH);
       must(s, "t1", sellOf(side), 80, 2n * SH);
-      const slots = [s.book.slots.findIndex((x) => x.owner === "t3" && x.kind === B.kindCode(sellOf(side))), s.book.slots.findIndex((x) => x.owner === "t1" && x.kind === B.kindCode(sellOf(side)))];
+      const slots = [s.book.slots.findIndex((x) => x.owner === "t3" && x.kind === KIND_CODE[sellOf(side)]), s.book.slots.findIndex((x) => x.owner === "t1" && x.kind === KIND_CODE[sellOf(side)])];
       return [...slots, put(s, "t1", sellOf(side), 40, freeOf(s, side)).code];
     });
     check(
@@ -2662,14 +2692,14 @@ function sectionE(): void {
           for (let p = 1; p <= 99 && !bad; p++) {
             const s = mk({ creator });
             run(s, { op: "cancel", key: creator, id: B.SEED_ID });
-            if (!B.isBuy(kind)) {
+            if (!buys(kind)) {
               // k holds 200 shares of the side it sells, minted against t3 at x 50.
-              must(s, B.isYes(kind) ? k : "t3", "BUY_YES", 50, 2n * Q);
-              must(s, B.isYes(kind) ? "t3" : k, "BUY_NO", 50, 2n * Q);
+              must(s, dealsYes(kind) ? k : "t3", "BUY_YES", 50, 2n * Q);
+              must(s, dealsYes(kind) ? "t3" : k, "BUY_NO", 50, 2n * Q);
             }
-            const x = B.axis(kind, p);
+            const x = xOf(kind, p);
             const o = other[kind];
-            const q = B.axis(o, x);
+            const q = xOf(o, x);
             must(s, "t2", o, q, Q);
             const taker = put(s, k, kind, p, Q, tif);
             const rested = put(s, k, kind, p, Q);
@@ -2695,12 +2725,12 @@ function sectionE(): void {
     for (const kind of B.KINDS) {
       for (const p of [60, 96, 98]) {
         const s = mk();
-        if (!B.isBuy(kind)) {
+        if (!buys(kind)) {
           // t1 holds 3 shares of the side it sells, minted against t3 at x 60.
-          must(s, B.isYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
-          must(s, B.isYes(kind) ? "t3" : "t1", "BUY_NO", 50, 3n * SH);
+          must(s, dealsYes(kind) ? "t1" : "t3", "BUY_YES", 60, 3n * SH);
+          must(s, dealsYes(kind) ? "t3" : "t1", "BUY_NO", 50, 3n * SH);
         }
-        if (B.sideOf(kind) === "ask") {
+        if (!restsAsBid(kind)) {
           // The bids: only a YES bid at 1¢ (x 1), the seed cancelled.
           run(s, { op: "cancel", key: "author", id: B.SEED_ID });
           must(s, "t2", "BUY_YES", 1, 100n * SH);
@@ -2740,7 +2770,7 @@ function sectionE(): void {
         if (Number(st.price) > 95) c[1] += 1;
         for (const f of st.fills) {
           for (const k of [st.kind, f.maker_kind] as B.Kind[]) {
-            const own = B.axis(k, Number(f.x));
+            const own = xOf(k, Number(f.x));
             const ck = n.get(k);
             if (ck && own > 50) ck[2] += 1;
             if (ck && own > 95) ck[3] += 1;
@@ -3834,22 +3864,22 @@ function sectionI(): void {
     // The sound market after the close step: the crank has returned every order.
     const shut = base.clone();
     run(shut, { op: "close" });
-    const slot = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slot(c.book.slots.findIndex((x) => x.owner === owner && x.kind === B.kindCode(kind)));
+    const slot = (c: B.Sim, owner: string, kind: B.Kind) => c.book.slot(c.book.slots.findIndex((x) => x.owner === owner && x.kind === KIND_CODE[kind]));
     const pay = (c: B.Sim, owner: string, amount: bigint) => {
       c.vault += amount;
       c.moneyIn.set(owner, (c.moneyIn.get(owner) ?? 0n) + amount);
     };
     const restRaw = (c: B.Sim, kind: B.Kind, price: number) => {
-      const lock = B.isBuy(kind) ? B.lockFor(2n * SH, price, 0n, c.m.rates) : 0n;
-      c.book.rest({ owner: "t6", id: c.m.nextId, left: 2n * SH, valueFilled: 0n, lock, next: 0, prev: 0, kind: B.kindCode(kind), price });
+      const lock = buys(kind) ? B.lockFor(2n * SH, price, 0n, c.m.rates) : 0n;
+      c.book.rest({ owner: "t6", id: c.m.nextId, left: 2n * SH, valueFilled: 0n, lock, next: 0, prev: 0, kind: KIND_CODE[kind], price });
       c.m.nextId += 1n;
       pay(c, "t6", lock);
     };
     /** A resting order's left set, its lock and the vault kept true. */
     const leave = (c: B.Sim, s: B.Slot, left: bigint) => {
-      if (s.kind === B.kindCode("SELL_NO")) c.position("t2").no += s.left - left;
+      if (s.kind === KIND_CODE.SELL_NO) c.position("t2").no += s.left - left;
       s.left = left;
-      if (B.isBuy(B.KINDS[s.kind - 1])) {
+      if (s.kind === KIND_CODE.BUY_YES || s.kind === KIND_CODE.BUY_NO) {
         const lock = B.lockFor(left, s.price, s.valueFilled, c.m.rates);
         pay(c, s.owner, lock - s.lock);
         s.lock = lock;
@@ -3894,7 +3924,7 @@ function sectionI(): void {
       ["a resting sell with 0 left", "lots", (c) => leave(c, slot(c, "t2", "SELL_NO"), 0n)],
       ["two bids at one level out of time priority", "priority", (c) => swapIds(slot(c, "t1", "BUY_YES"), slot(c, "t6", "BUY_YES"))],
       ["two asks at one level out of time priority", "priority", (c) => swapIds(slot(c, "t3", "BUY_NO"), slot(c, "t5", "BUY_NO"))],
-      ["a used slot on no list", "listed", (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: B.kindCode("SELL_YES"), price: 80 })],
+      ["a used slot on no list", "listed", (c) => Object.assign(c.book.slots[c.book.slots.findIndex((x) => x.kind === 0)], { owner: "t6", id: 999n, left: B.LOT, kind: KIND_CODE.SELL_YES, price: 80 })],
       // t1's two bids at x 55 linked into a loop: the bids cannot be listed.
       ["a level whose list runs in a circle", "unreadable", (c) => (slot(c, "t6", "BUY_YES").next = c.book.slots.indexOf(slot(c, "t1", "BUY_YES")) + 1)],
       ["USDC pulled one unit over the vault", "money", (c) => c.moneyIn.set("t1", (c.moneyIn.get("t1") ?? 0n) + 1n)],
