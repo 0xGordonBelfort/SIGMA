@@ -148,7 +148,9 @@
 //       quote's close (now < closes_at), the stale-plan guard on every
 //       fill's slot and quantity (the second of two, the third of three)
 //       and on the victim's, and the port's book shaped as the IDL's
-//       BookHead
+//       BookHead. The helper, which imports the copy, loads only when §H
+//       runs: a copy that is missing or does not parse fails §F and §H, and
+//       every other section still runs
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster, the config bounds and closesAt (directed), ratesForMarket
 //       with legs that differ, the figures the file holds at one value read
@@ -223,9 +225,23 @@ import { PublicKey, type AccountMeta } from "@solana/web3.js";
 import { stripComments } from "./lib/strip-comments.mjs";
 import { DEFAULT_FILE, formatMismatch, replayDocument } from "./thesis-book-replay";
 import * as B from "../src/lib/thesis/book";
-import * as A from "../src/lib/thesis/book/accounts";
 
 const ROOT = join(__dirname, "..");
+
+/** The Solana account helper's exports. accounts.ts imports the app's IDL
+ *  copy, so a copy that does not parse would throw while this gate loads,
+ *  before any section runs. It is required when §H is about to run instead:
+ *  a failure there is §H's to report, and every other section still runs. */
+type Accounts = typeof import("../src/lib/thesis/book/accounts");
+
+function loadAccounts(): { helper: Accounts | null; error: string } {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports -- a late load on purpose, so a broken IDL copy fails §H rather than the whole gate (see Accounts)
+    return { helper: require("../src/lib/thesis/book/accounts") as Accounts, error: "" };
+  } catch (e) {
+    return { helper: null, error: e instanceof Error ? e.message : String(e) };
+  }
+}
 
 /* ── the check helpers ── */
 
@@ -3294,13 +3310,6 @@ interface Idl {
   types: { name: string; type: { kind: string; fields?: IdlField[] } }[];
 }
 
-const SEEDS = {
-  market: A.THESIS_MARKET_SEED,
-  book: A.THESIS_BOOK_SEED,
-  position: A.THESIS_POSITION_SEED,
-  feed: A.THESIS_FEED_SEED,
-} as const;
-
 /** Encode a seed value as Anchor does for its declared IDL type, by the gate's
  *  own hand (a u64 is 8 bytes, least significant first), never the helper's. */
 function encodeSeed(type: unknown, v: bigint | Uint8Array | PublicKey): Uint8Array {
@@ -3369,8 +3378,9 @@ function bookPartiesLands(rem: AccountMeta[], positions: Map<string, string>, ta
 /** A key name as a base58 address, the same every run. */
 const addressOf = (name: string) => new PublicKey(createHash("sha256").update(`verify-thesis-book/${name}`).digest()).toBase58();
 
-/** Each key's position address in one market, mapped to the key. */
-function positionsOf(market: PublicKey, keys: readonly string[]): Map<string, string> {
+/** Each key's position address in one market, by the helper's PDA, mapped
+ *  to the key. */
+function positionsOf(A: Accounts, market: PublicKey, keys: readonly string[]): Map<string, string> {
   return new Map(keys.map((k) => [A.thesisPositionPda(market, new PublicKey(k))[0].toBase58(), k]));
 }
 
@@ -3390,8 +3400,14 @@ function judgeList(rem: AccountMeta[], positions: Map<string, string>, taker: st
   return "";
 }
 
-function sectionH(idl: Idl): void {
+function sectionH(idl: Idl, A: Accounts): void {
   head("H", "place_order's accounts: the program, the PDAs, the remaining accounts");
+  const SEEDS = {
+    market: A.THESIS_MARKET_SEED,
+    book: A.THESIS_BOOK_SEED,
+    position: A.THESIS_POSITION_SEED,
+    feed: A.THESIS_FEED_SEED,
+  } as const;
   guard("IDL copy", () => {
     // The account helper and this gate read the app's copy, which is kept by
     // hand; anchor writes target/idl from the program, and no other gate
@@ -3529,7 +3545,7 @@ function sectionH(idl: Idl): void {
     const rem = q.remainingAccounts;
     const placed = s.place(keys[3], o);
     const want = [keys[1], keys[2]].map((x) => A.thesisPositionPda(market, new PublicKey(x))[0].toBase58());
-    const verdict = judgeList(rem, positionsOf(market, keys), keys[3], placed);
+    const verdict = judgeList(rem, positionsOf(A, market, keys), keys[3], placed);
     const after = A.remainingAccountsFor(market, placed, keys[3]).map((m) => m.pubkey.toBase58());
     check(
       json(rem.map((m) => m.pubkey.toBase58())) === json(want) && json(after) === json(want) && json(q.placed) === json(placed) && placed.fills.length === 3 && placed.evicted?.owner === keys[1] && verdict === "",
@@ -3633,7 +3649,7 @@ function sectionH(idl: Idl): void {
       const list = q2.remainingAccounts;
       const placed2 = m.place(taker, order);
       const expect = c.want.map((x) => A.thesisPositionPda(mkt, new PublicKey(k(x)))[0].toBase58());
-      const v = judgeList(list, positionsOf(mkt, m.keys), taker, placed2);
+      const v = judgeList(list, positionsOf(A, mkt, m.keys), taker, placed2);
       const after2 = A.remainingAccountsFor(mkt, placed2, taker).map((x) => x.pubkey.toBase58());
       check(json(list.map((x) => x.pubkey.toBase58())) === json(expect) && json(after2) === json(expect) && json(q2.placed) === json(placed2) && v === "", c.label, `${list.length} accounts, want ${expect.length}; after ${after2.length}; ${v}`);
     }
@@ -3816,14 +3832,14 @@ function sectionH(idl: Idl): void {
         Number(st0.price),
       ).sim;
       const market = A.thesisMarketPda(BigInt(si))[0];
-      const positions = positionsOf(market, keys);
+      const positions = positionsOf(A, market, keys);
       for (const st of sc.steps.slice(1)) {
         if (st.op !== "close") sim.at(BigInt(st.t));
         if (st.op === "place") {
           const owner = name(st.key);
           const o = ord(st.kind as B.Kind, Number(st.price), BigInt(st.qty), st.tif as B.Tif);
           const was = stateKey(sim);
-          let q: A.PlaceOrderQuote;
+          let q: ReturnType<Accounts["quotePlaceOrder"]>;
           try {
             q = A.quotePlaceOrder(market, quoteOf(sim, owner, o));
           } catch (e) {
@@ -4621,10 +4637,15 @@ function main(): number {
     check(false, `${IDL_COPY} is missing or does not parse as JSON`);
   } else sectionF(idl);
   sectionG();
-  if (idl === null) {
+  const accounts = loadAccounts();
+  if (idl === null || accounts.helper === null) {
     head("H", "place_order's accounts");
-    check(false, `${IDL_COPY} is missing or does not parse as JSON`);
-  } else sectionH(idl);
+    check(
+      false,
+      idl === null ? `${IDL_COPY} is missing or does not parse as JSON, so §H cannot read it and the account helper, which imports it, cannot load` : "the account helper (src/lib/thesis/book/accounts.ts) did not load",
+      accounts.error || undefined,
+    );
+  } else sectionH(idl, accounts.helper);
   sectionI();
   sectionJ();
 
