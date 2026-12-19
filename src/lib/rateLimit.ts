@@ -92,9 +92,16 @@ const MAX_KEYS = 50_000;
 // routes down nor hold each of them up: one call to it gets
 // SHARED_STORE_TIMEOUT_MS, and on a timeout or an error that call is answered
 // by the in-memory limiter instead. That is the per-instance cap this file
-// had before the shared store, never no cap at all. Failures are logged, at
-// most one line per FAILURE_LOG_EVERY_MS. The DB-state guards remain the hard
-// double-spend gates.
+// had before the shared store, never no cap at all. Once
+// SKIP_STORE_AFTER_UNANSWERED calls have gone unanswered (timed out, or failed
+// on the network) since the store last answered one, the store is not asked
+// at all for SKIP_STORE_MS, so an outage costs a few calls the timeout rather
+// than every call; after that it is asked again, and one more unanswered call
+// starts the next pause. An error the store answers with comes back at once,
+// so it never starts a pause: the in-memory limiter answers that one call and
+// the next call asks the store again. Failures are logged, at most one line
+// per FAILURE_LOG_EVERY_MS. The DB-state guards remain the hard double-spend
+// gates.
 
 type LimitResult = { ok: true } | { ok: false; retryAfterMs: number };
 
@@ -104,11 +111,17 @@ const SHARED_STORE_TIMEOUT_MS = 1_000;
 const SHARED_STORE_RETRY_AFTER_MS = 50;
 /** At most one failure line per this long, per instance. */
 const FAILURE_LOG_EVERY_MS = 10_000;
+/** After this many calls in a row that the shared store left unanswered, stop asking it. */
+const SKIP_STORE_AFTER_UNANSWERED = 3;
+/** How long the shared store then goes unasked, per instance. */
+const SKIP_STORE_MS = 10_000;
 
 let redis: Redis | null | undefined;
 let warned = false;
 let failuresSinceLog = 0;
 let lastFailureLogAt = 0;
+let unansweredInARow = 0;
+let skipStoreUntil = 0;
 const limiters = new Map<string, Ratelimit>();
 
 function sharedRedis(): Redis | null {
@@ -171,10 +184,29 @@ function limiterFor(r: Redis, max: number, windowMs: number): Ratelimit {
   return l;
 }
 
-/** Count a failed call to the shared store; log at most once per interval. */
-function sharedStoreFailed(why: unknown): void {
+/**
+ * Whether a failed call means the shared store did not answer at all: the
+ * request failed on the network (fetch throws a TypeError) or was cut off by
+ * SHARED_STORE_TIMEOUT_MS. Anything else is an error the store answered with.
+ */
+function storeDidNotAnswer(why: unknown): boolean {
+  if (why instanceof TypeError) return true;
+  const name = typeof why === "object" && why !== null ? (why as { name?: unknown }).name : undefined;
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+/**
+ * Count a failed call to the shared store and log it, at most once per
+ * interval. A call the store left unanswered also counts towards the pause,
+ * which starts (or is renewed) once enough of them have come in a row.
+ */
+function sharedStoreFailed(why: unknown, unanswered: boolean): void {
   failuresSinceLog += 1;
   const now = Date.now();
+  if (unanswered) {
+    unansweredInARow += 1;
+    if (unansweredInARow >= SKIP_STORE_AFTER_UNANSWERED) skipStoreUntil = now + SKIP_STORE_MS;
+  }
   if (now - lastFailureLogAt < FAILURE_LOG_EVERY_MS) return;
   console.error(
     `[rateLimit] Upstash call failed (${failuresSinceLog} since the last line); ` +
@@ -196,15 +228,20 @@ export async function rateLimit(
 ): Promise<LimitResult> {
   const r = sharedRedis();
   if (!r) return rateLimitInMemory(key, opts);
+  // The store has just left several calls in a row unanswered: leave it alone for now.
+  if (Date.now() < skipStoreUntil) return rateLimitInMemory(key, opts);
   try {
     const res = await limiterFor(r, opts.max, opts.windowMs).limit(key);
     if (res.reason !== "timeout") {
+      // The store answered. ("cacheBlock" is the library repeating a denial
+      // from its own memory without asking the store, so it proves nothing.)
+      if (res.reason !== "cacheBlock") unansweredInARow = 0;
       if (res.success) return { ok: true };
       return { ok: false, retryAfterMs: Math.max(0, res.reset - Date.now()) };
     }
-    sharedStoreFailed(`no answer within ${SHARED_STORE_TIMEOUT_MS} ms`);
+    sharedStoreFailed(`no answer within ${SHARED_STORE_TIMEOUT_MS} ms`, true);
   } catch (e) {
-    sharedStoreFailed(e);
+    sharedStoreFailed(e, storeDidNotAnswer(e));
   }
   return rateLimitInMemory(key, opts);
 }
@@ -215,13 +252,16 @@ export function __resetRateLimitForTests(): void {
   warned = false;
   failuresSinceLog = 0;
   lastFailureLogAt = 0;
+  unansweredInARow = 0;
+  skipStoreUntil = 0;
   limiters.clear();
   buckets.clear();
 }
 
 /**
  * The previous in-memory sliding window, kept as the fallback: used when the
- * Upstash env is missing, and for any call the shared store fails to answer.
+ * Upstash env is missing, for any call the shared store fails to answer, and
+ * for every call while the store is being left alone after going unanswered.
  * `{ ok: true }` records the event; a denial records nothing.
  */
 export function rateLimitInMemory(

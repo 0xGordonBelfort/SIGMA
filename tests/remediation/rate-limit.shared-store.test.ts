@@ -14,6 +14,8 @@ const storeUrl = "https://shared-store.invalid";
 const dayMs = 86_400_000; // one window this long: a test cannot straddle its edge
 const libraryDefaultTimeoutMs = 5_000; // what the limiter would wait without its own timeout
 const refusedBoundMs = 300; // a refused connection: one 50 ms pause and a second try, far under the 1 s timeout
+const skipAfterUnanswered = 3; // the limiter's SKIP_STORE_AFTER_UNANSWERED
+const skipStoreMs = 10_000; // the limiter's SKIP_STORE_MS
 
 type Seen = { url: string; aborted: () => boolean };
 type Script = (commands: unknown[][]) => unknown[];
@@ -83,6 +85,18 @@ async function withStore(next: Store, run: (seen: Seen[], errors: unknown[][]) =
   }
 }
 
+/** Run with Date.now() movable: `advance` puts the limiter's clock forward without waiting. */
+async function withClock(run: (advance: (ms: number) => void) => Promise<void>): Promise<void> {
+  const realNow = Date.now;
+  let ahead = 0;
+  Date.now = () => realNow.call(Date) + ahead;
+  try {
+    await run((ms) => void (ahead += ms));
+  } finally {
+    Date.now = realNow;
+  }
+}
+
 // This file replaces globalThis.fetch. The Anchor suite's mocha glob
 // (tests/**/*.ts) loads every file under tests/ into its own process, where
 // that would reach the validator client, so under mocha this file replaces
@@ -149,6 +163,13 @@ if (!underMocha) {
       assert.equal(errors.length, 1, "the timeout is logged");
       // Still limited while the store is away.
       assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
+      // A third call left unanswered, and the store is left alone: the fourth does not wait.
+      await rateLimit(key, { max: 1, windowMs: 60_000 });
+      assert.equal(seen.length, skipAfterUnanswered, "three calls have asked the store");
+      const before = Date.now();
+      await rateLimit(key, { max: 1, windowMs: 60_000 });
+      assert.equal(seen.length, skipAfterUnanswered, "the fourth call made no request");
+      assert.ok(Date.now() - before < 500, "and did not wait for the timeout");
     });
   });
 
@@ -167,6 +188,94 @@ if (!underMocha) {
       // Nothing is still retrying in the background once the call has answered.
       await new Promise((r) => setTimeout(r, 300));
       assert.equal(seen.length, 4, "two requests per call, and none after it");
+    });
+  });
+
+  test("store stays unreachable: after three unanswered calls in a row it is left alone, then asked again", async () => {
+    await withStore("refuse", async (seen) => {
+      await withClock(async (advance) => {
+        const key = `t:skip:${Date.now()}`;
+        const opts = { max: skipAfterUnanswered + 1, windowMs: dayMs };
+        for (let i = 0; i < skipAfterUnanswered; i++) assert.deepEqual(await rateLimit(key, opts), { ok: true });
+        assert.equal(seen.length, 2 * skipAfterUnanswered, "each of the three calls tried the store, twice");
+        // The pause: answered without a request, and still limited.
+        assert.deepEqual(await rateLimit(key, opts), { ok: true });
+        assert.equal((await rateLimit(key, opts)).ok, false, "the per-instance limit holds during the pause");
+        assert.equal(seen.length, 2 * skipAfterUnanswered, "no request during the pause");
+        advance(skipStoreMs - 1_000);
+        await rateLimit(`${key}:other`, opts);
+        assert.equal(seen.length, 2 * skipAfterUnanswered, "still none just before the pause ends");
+        // After the pause the store is asked again, and one more unanswered call starts the next pause.
+        advance(1_001);
+        await rateLimit(`${key}:other`, opts);
+        assert.equal(seen.length, 2 * skipAfterUnanswered + 2, "asked again once the pause is over");
+        await rateLimit(`${key}:other`, opts);
+        assert.equal(seen.length, 2 * skipAfterUnanswered + 2, "that unanswered call started the next pause");
+      });
+    });
+  });
+
+  test("store answers again after a pause: it is back in use, and one unanswered call later does not start a pause", async () => {
+    await withStore("refuse", async (seen) => {
+      await withClock(async (advance) => {
+        const key = `t:back:${Date.now()}`;
+        const opts = { max: 2, windowMs: dayMs };
+        for (let i = 0; i < skipAfterUnanswered; i++) await rateLimit(`${key}:down:${i}`, opts);
+        const asked = seen.length;
+        advance(skipStoreMs + 1);
+        store = slidingWindowStore(); // the store is back
+        assert.deepEqual(await rateLimit(key, opts), { ok: true });
+        assert.deepEqual(await rateLimit(key, opts), { ok: true });
+        assert.equal(seen.length, asked + 2, "both calls asked the store");
+        assert.equal((await rateLimit(key, opts)).ok, false, "and the store's count is what refuses the third");
+        // The run is over: a single unanswered call later is just that call's.
+        store = "refuse";
+        await rateLimit(`${key}:blip`, opts);
+        store = slidingWindowStore();
+        const before = seen.length;
+        await rateLimit(`${key}:after`, opts);
+        assert.equal(seen.length, before + 1, "the next call asks the store: no pause after one unanswered call");
+      });
+    });
+  });
+
+  test("an error the store answers with never starts a pause, and does not end a run of unanswered calls", async () => {
+    const wrongToken: Store = { status: 401, body: { error: "WRONGPASS invalid or missing auth token" } };
+    await withStore(wrongToken, async (seen) => {
+      const key = `t:answered:${Date.now()}`;
+      const opts = { max: 100, windowMs: dayMs };
+      for (let i = 0; i < 2 * skipAfterUnanswered; i++) await rateLimit(key, opts);
+      assert.equal(seen.length, 2 * skipAfterUnanswered, "every call asked the store, once: an answered error is not retried and starts no pause");
+      // Two unanswered calls, an answered error, a third unanswered call: the pause starts.
+      store = "refuse";
+      await rateLimit(key, opts);
+      await rateLimit(key, opts);
+      store = wrongToken;
+      await rateLimit(key, opts);
+      store = "refuse";
+      await rateLimit(key, opts);
+      const afterThird = seen.length;
+      await rateLimit(key, opts);
+      assert.equal(seen.length, afterThird, "the error in between did not end the run");
+    });
+  });
+
+  test("a denial repeated from the library's own memory does not end a run of unanswered calls", async () => {
+    await withStore(slidingWindowStore(), async (seen) => {
+      const key = `t:run:${Date.now()}`;
+      const opts = { max: 1, windowMs: dayMs };
+      assert.deepEqual(await rateLimit(key, opts), { ok: true });
+      assert.equal((await rateLimit(key, opts)).ok, false, "denied by the store, and remembered on this instance");
+      store = "refuse";
+      await rateLimit(`${key}:a`, opts);
+      await rateLimit(`${key}:b`, opts);
+      const asked = seen.length;
+      assert.equal((await rateLimit(key, opts)).ok, false, "the remembered denial");
+      assert.equal(seen.length, asked, "it was answered without asking the store");
+      await rateLimit(`${key}:c`, opts); // the third unanswered call in a row
+      const afterThird = seen.length;
+      await rateLimit(`${key}:d`, opts);
+      assert.equal(seen.length, afterThird, "so the pause has started");
     });
   });
 
