@@ -154,12 +154,15 @@ export function ExpandedMarketModal({
           text: `Trading "${market.question}" on Sigma`,
           ...(url ? { url } : {}),
         })
-        .catch(() => {});
+        .catch(() => {
+          // The share sheet was dismissed: nothing to report.
+        });
     } else if (url && typeof navigator !== "undefined" && navigator.clipboard) {
       navigator.clipboard
         .writeText(url)
         .then(() => flashFor("Share link copied"))
-        .catch(() => {});
+        // M4: a copy that did not land is said in the same flash.
+        .catch(() => flashFor("Couldn't copy the link"));
     }
   }
   function handleDirectRepost() {

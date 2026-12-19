@@ -520,7 +520,10 @@ export function NewStreamPage() {
       .then((data: { enabled?: boolean } | null) => {
         if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Read as disabled: the "Subscribers only" choice stays hidden
+        // (see the note above).
+      });
     return () => {
       cancelled = true;
     };
@@ -624,7 +627,10 @@ export function NewStreamPage() {
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unanswered: both wallets stay unknown here, and the wallet SDK's
+        // own address can still fill the picker in.
+      });
   }, []);
 
   // Pre-fill from the launchpad "+" (?tagMint/tagHandle/tagTicker/creatorWallet).
@@ -677,7 +683,9 @@ export function NewStreamPage() {
               : prev
           );
         })
-        .catch(() => {});
+        .catch(() => {
+          // A miss leaves the URL's values in place (see the note above).
+        });
     }
   }, []);
 

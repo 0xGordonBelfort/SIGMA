@@ -319,7 +319,10 @@ export function ConversationThread({
                 })
               );
             })
-            .catch(() => {});
+            .catch(() => {
+              // A missed update tick: the message arrives in its final state
+              // when its page next loads.
+            });
           return;
         }
         if (sig?.type === "members_changed") {
@@ -332,7 +335,10 @@ export function ConversationThread({
             .then((d: { conversation?: { others?: Other[] } } | null) => {
               if (Array.isArray(d?.conversation?.others)) setMembers(d.conversation.others);
             })
-            .catch(() => {});
+            .catch(() => {
+              // A missed roster tick: the members list catches up on the next
+              // one, or on reload.
+            });
           return;
         }
         if (sig?.type !== "new_message" || typeof sig.messageId !== "string") {
@@ -363,7 +369,10 @@ export function ConversationThread({
               fetched.sender.id !== currentUserId &&
               document.visibilityState === "visible"
             ) {
-              fetch(`/api/conversations/${conversationId}`).catch(() => {});
+              fetch(`/api/conversations/${conversationId}`).catch(() => {
+                // Best-effort read receipt: opening the thread again advances
+                // the cursor.
+              });
             }
 
             setMessages((prev) => {

@@ -36,7 +36,9 @@ export function HlsVideo({ src, ...videoProps }: Props) {
       // Kick playback explicitly: for an MSE/hls.js source the autoPlay attribute
       // alone doesn't reliably start it (hls.js also plays on MANIFEST_PARSED; a
       // native source happily play()s again). Muted autoplay is policy-allowed.
-      void video.play().catch(() => {});
+      void video.play().catch(() => {
+        // Autoplay refused by the browser: nothing to report.
+      });
     });
     return () => {
       cancelled = true;

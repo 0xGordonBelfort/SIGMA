@@ -3242,7 +3242,9 @@ export function NewLiveRoomPreview({
           )
         )
       )
-      .catch(() => {})
+      // M4: no answer is said like a refusal. The read below then shows
+      // whether the request is still standing.
+      .catch(() => sayBolt("Couldn't cancel your request."))
       .finally(() => {
         if (gen === speakGen.current && ownSpeakPending.current === "cancel")
           ownSpeakPending.current = null;
@@ -3543,6 +3545,9 @@ export function NewLiveRoomPreview({
      deletes the row and then projects the revoke onto the running room — it
      simply was never called from here. */
   const removeFromStage = (userId: string) => {
+    // Where they stood, in case the request never reaches the server.
+    const at = stage.findIndex((p) => p.host.userId === userId);
+    const removed = at >= 0 ? stage[at] : null;
     setStage((prev) => prev.filter((p) => p.host.userId !== userId));
     if (!moderationLive || !roomId) return;
     // A read already in flight saw them on stage; don't let it put them back.
@@ -3568,7 +3573,21 @@ export function NewLiveRoomPreview({
         invalidateHydrates();
         void hydrateStage();
       })
-      .catch(() => {});
+      .catch(() => {
+        // M4: no answer, so nothing says the demotion happened. They go back
+        // on the roster where they stood, as they do after a refusal, and the
+        // roster is read again: that read is what settles it.
+        if (removed) {
+          setStage((prev) => {
+            if (prev.some((p) => p.host.userId === userId)) return prev;
+            const next = [...prev];
+            next.splice(Math.min(at, next.length), 0, removed);
+            return next;
+          });
+        }
+        invalidateHydrates();
+        void hydrateStage();
+      });
   };
 
   /* KICK — eject the connection. They may rejoin; that is the documented
@@ -3794,7 +3813,9 @@ export function NewLiveRoomPreview({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ count: Math.min(batch, 50) }),
         keepalive: true,
-      }).catch(() => {});
+      }).catch(() => {
+        // Best-effort flush on leave: the optimistic counter already moved.
+      });
     };
   }, [reactionsPersist, roomId]);
 

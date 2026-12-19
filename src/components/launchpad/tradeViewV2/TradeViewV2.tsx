@@ -720,10 +720,21 @@ function TokenHeader() {
     if (navigator.share) {
       navigator
         .share({ title: TOKEN.name, text: `$${launch.ticker} on Sigma`, url })
-        .catch(() => {});
+        .catch(() => {
+          // The share sheet was dismissed: nothing to report.
+        });
     } else {
-      navigator.clipboard?.writeText(url).catch(() => {});
-      flashItemToast("Link copied");
+      // M4: "Link copied" is said once the copy has landed, and a copy
+      // that did not land is said too. It used to be said either way.
+      const copy = navigator.clipboard?.writeText(url);
+      if (!copy) {
+        flashItemToast("Couldn't copy the link.");
+        return;
+      }
+      copy.then(
+        () => flashItemToast("Link copied"),
+        () => flashItemToast("Couldn't copy the link.")
+      );
     }
   }
   // Address chip → copies the FULL mint (the chip only displays the
@@ -2141,7 +2152,9 @@ function RowHeartDiamond({
     try {
       const t = Number(window.localStorage.getItem(cueHeartKey(id)));
       if (Number.isFinite(t) && Date.now() - t < HEART_COOLDOWN_MS) setHearted(true);
-    } catch {}
+    } catch {
+      // localStorage unavailable: the heart starts unlit.
+    }
   }, [id]);
 
   return (
@@ -2184,7 +2197,9 @@ function RowHeartDiamond({
           setD((n) => n + 1);
           try {
             window.localStorage.setItem(cueHeartKey(id), String(Date.now()));
-          } catch {}
+          } catch {
+            // localStorage unavailable: the heart is kept in memory only.
+          }
           rewards?.rewardFromHeart({
             heartRect: e.currentTarget.getBoundingClientRect(),
             diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
@@ -2246,7 +2261,9 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
       .then((d) => {
         if (alive && d && typeof d.badges === "object" && d.badges) setMap(d.badges);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A failed read keeps each row's fallback badges.
+      });
     return () => {
       alive = false;
     };
@@ -2311,7 +2328,10 @@ function HoldersPanel() {
       .then((d: { holder?: boolean } | null) => {
         if (!cancelled && d && typeof d.holder === "boolean") setViewerHolder(d.holder);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unanswered: the holders sample decides whether the composer is
+        // offered (see viewerIsHolder below).
+      });
     return () => {
       cancelled = true;
     };

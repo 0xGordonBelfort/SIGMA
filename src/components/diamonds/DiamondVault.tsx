@@ -999,7 +999,10 @@ export function DiamondVault({
       const p = navigator.share
         ? navigator.share({ title: "Sigma Diamonds", text })
         : navigator.clipboard?.writeText(text);
-      if (p && typeof p.catch === "function") p.catch(() => {});
+      if (p && typeof p.catch === "function") p.catch(() => {
+        // The sheet was dismissed or the clipboard refused: nothing to
+        // undo (see the note above).
+      });
     } catch {
       /* unsupported context — no-op */
     }

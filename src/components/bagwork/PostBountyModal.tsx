@@ -481,7 +481,10 @@ export function PostBountyModal({
     try {
       if (bountyId) {
         // Stale unfunded draft from a previous visit to step 3 — discard it.
-        await fetch(`/api/bagwork/bounties/${bountyId}`, { method: "DELETE" }).catch(() => {});
+        await fetch(`/api/bagwork/bounties/${bountyId}`, { method: "DELETE" }).catch(() => {
+          // Best-effort: the stale draft is unfunded, so it stays unlisted,
+          // and the create below reports its own failure.
+        });
         setBountyId(null);
       }
       const res = await fetch("/api/bagwork/bounties", {

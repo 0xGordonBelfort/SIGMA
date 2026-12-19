@@ -152,7 +152,10 @@ export function BidModal({
       .then((d) => {
         if (alive) setLadder(d.bids ?? []);
       })
-      .catch(() => {})
+      .catch(() => {
+        // A failed read leaves the ladder empty. Bids placed from now on
+        // still arrive on the live channel below.
+      })
       .finally(() => alive && setLadderLoading(false));
     return () => {
       alive = false;

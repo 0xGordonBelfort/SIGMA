@@ -388,7 +388,10 @@ export function CreateAuctionModal({
     try {
       if (auctionId) {
         // The payload changed — discard the stale draft and its pending sig.
-        await fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {});
+        await fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {
+          // Best-effort: a draft that could not be removed is never listed,
+          // and the create below reports its own failure.
+        });
         setAuctionId(null);
         setSentSig(null);
         writePending(null);
@@ -434,7 +437,10 @@ export function CreateAuctionModal({
    *  — the escape hatch when a landed signature can no longer confirm. */
   function discardPending() {
     if (busy) return;
-    if (auctionId) void fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {});
+    if (auctionId) void fetch(`/api/auctions/${auctionId}`, { method: "DELETE" }).catch(() => {
+      // Best-effort: the form restarts either way, and a draft left
+      // behind is never listed.
+    });
     writePending(null);
     setSentSig(null);
     setAuctionId(null);
