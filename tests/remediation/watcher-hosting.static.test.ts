@@ -177,6 +177,27 @@ test("C2: the image copies everything the watchers load, and the build context l
   assert.equal(ignore[0], "*");
   for (const source of copied) assert.ok(ignore.includes(`!${source}`), `the ignore file lets ${source} back in`);
   for (const rule of ["**/.env", "**/.env.*"]) assert.ok(ignore.includes(rule), `the ignore file has ${rule}`);
+  // Build output and installed packages stay out too. A program's target/
+  // sits under src/ in a working checkout, and "!src" alone lets it in.
+  for (const rule of ["**/target", "**/node_modules"]) assert.ok(ignore.includes(rule), `the ignore file has ${rule}`);
+  // Every other rule leaves something out again, at any depth: the last
+  // matching rule wins, so they come after the allow-list. None of them may
+  // drop a file a watcher loads.
+  const allowed = ignore.filter((rule) => rule.startsWith("!"));
+  const leftOut = ignore.slice(1 + allowed.length);
+  assert.deepEqual(ignore.slice(1, 1 + allowed.length), allowed, "the allow-list comes first");
+  const anySegment = leftOut.map((rule) => {
+    assert.match(rule, /^\*\*\/[^/]+$/, `${rule}: an exclusion is "**/" and one file or folder name`);
+    const name = rule.slice(3).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*");
+    return { rule, name: new RegExp(`^${name}$`) };
+  });
+  for (const { script } of WATCHERS) {
+    for (const file of runtimeGraph(script).files.keys()) {
+      for (const { rule, name } of anySegment) {
+        assert.ok(!file.split("/").some((part) => name.test(part)), `${script} loads ${file}, which ${rule} leaves out of the image`);
+      }
+    }
+  }
 });
 
 for (const { unit, script } of WATCHERS) {

@@ -18,3 +18,8 @@
 **/*keypair*.json
 **/*.pem
 **/*.log
+
+# Build output and installed packages inside the folders above. A fresh clone
+# has none. A working checkout can: a program's target/ sits under src/.
+**/target
+**/node_modules
