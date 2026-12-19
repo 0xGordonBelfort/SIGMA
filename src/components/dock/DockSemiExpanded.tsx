@@ -3203,9 +3203,9 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * inside the same drawer with ← Back.
  *
  * REAL reads: /api/launchpad/[mint]/creator-holdings (public: the launch's
- * own creator, taken from the launch row), /api/portfolio/lp?owner= (the
- * viewer's own wallets only — for any other creator the LP leg is UNKNOWN,
- * which makes the total "—"), and, for any wallet with no auth,
+ * own creator, taken from the launch row), asked once for the holdings AND
+ * the creator's LP positions (lpPositions: null there = the LP leg is
+ * UNKNOWN, which makes the total "—"), and, for any wallet with no auth,
  * fetchSigmaWalletBalances × SOL/USD, /api/launchpad/[mint]/chart for each
  * holding's 24h series (the hero line = holdings-weighted sum — no portfolio
  * value history exists), /api/launchpad/live filtered by creatorAddress (⚠️
@@ -3257,8 +3257,9 @@ type DockAuditData = {
    *  re-run was resetting the drawer's detail view every ~60s). */
   liquidSol: number;
   liquidUsdc: number;
-  /** null = LP positions exist but could not be priced (oracle down). Makes the
-   *  dock total "—" and hides the LP chip, rather than under-reporting. */
+  /** null = the LP leg is unknown: the read failed, or positions exist but
+   *  could not be priced (oracle down, a quote pool). Makes the dock total "—"
+   *  and hides the LP chip, rather than under-reporting. */
   lpUsd: number | null;
   launched: DockAuditLaunched[];
   markets: LivePredictionCardData[];
@@ -3623,46 +3624,50 @@ function DockDevAuditBody({
         return j.launches ?? [];
       }, [] as LaunchCardData[]);
       for (const row of liveRows) launchesByMint.set(row.mint, row);
+      // M1: the viewer's own portfolio routes answer for nobody else's wallet,
+      // so every other creator read as zeros (holdings) or unknown (LP). This
+      // public route answers both money legs for the launch's own creator
+      // (taken from the TokenLaunch row server-side). It is asked ONCE and
+      // both legs below wait for the same answer. null = the request was
+      // refused or failed: both legs are then "unknown".
+      type CreatorRead = {
+        tokens?: TokenHoldingVM[];
+        lpPositions?: { valueUsd?: number | null }[] | null;
+        creatorUnknown?: boolean;
+        evmHoldingsUnsupported?: boolean;
+      };
+      const creatorRead = safe<CreatorRead | null>(async () => {
+        if (!walletOk) return null;
+        const r = await fetch(
+          `/api/launchpad/${encodeURIComponent(l.mint)}/creator-holdings`
+        );
+        if (!r.ok) throw new Error(`creator-holdings HTTP_${r.status}`);
+        return (await r.json()) as CreatorRead;
+      }, null);
       const [rawHoldings, lpUsd, liquid, markets, listings] =
         await Promise.all([
           safe<TokenHoldingVM[] | null>(async () => {
             if (!walletOk) return [];
-            // M1: /api/portfolio/holdings is the VIEWER's own portfolio and
-            // answers for nobody else's wallet, so every other creator read as
-            // zeros. This public route answers for the launch's own creator
-            // (taken from the TokenLaunch row server-side).
-            const r = await fetch(
-              `/api/launchpad/${encodeURIComponent(l.mint)}/creator-holdings`
-            );
-            // A refused or failed read lands in the fallback below: null,
-            // which is "unknown". An empty list would read as an empty wallet.
-            if (!r.ok) throw new Error(`creator-holdings HTTP_${r.status}`);
-            const j = (await r.json()) as {
-              tokens?: TokenHoldingVM[];
-              creatorUnknown?: boolean;
-              evmHoldingsUnsupported?: boolean;
-            };
-            // The route's own "cannot say" answers are unknown too.
-            if (j.creatorUnknown || j.evmHoldingsUnsupported) return null;
+            const j = await creatorRead;
+            // No answer is null, which is "unknown": an empty list would read
+            // as an empty wallet. The route's own "cannot say" answers are
+            // unknown too.
+            if (!j || j.creatorUnknown || j.evmHoldingsUnsupported) return null;
             return j.tokens ?? null;
           }, null),
           safe<number | null>(async () => {
             if (!walletOk) return 0;
-            const r = await fetch(
-              `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
-            );
-            // M1: this route is the viewer's own portfolio too and refuses
-            // another creator's wallet. Unknown, not a confident $0 — the
-            // fallback below says the same when the request itself fails.
-            // TODO(remediation): a public creator-LP read like creator-holdings.
-            if (!r.ok) return null;
-            const j = (await r.json()) as {
-              lpPositions?: { valueUsd?: number | null }[];
-            };
-            const rows = j.lpPositions ?? [];
-            // The route sends valueUsd: null when the SOL/USD oracle is down.
-            // `?? 0` swallowed that into a zero that BOTH hid the LP chip and
-            // silently shortened the net-worth total. null keeps it unknown.
+            const j = await creatorRead;
+            // The LP leg is a figure only when the route sent a LIST. No
+            // answer, `lpPositions: null` (the route could not read the
+            // creator's LP) and an answer without the field are all unknown,
+            // not a confident $0. An empty list is a real "no LP".
+            const rows = j?.lpPositions;
+            if (!Array.isArray(rows)) return null;
+            // A position's valueUsd is null when the SOL/USD oracle is down or
+            // the pool is quote-denominated. `?? 0` swallowed that into a zero
+            // that BOTH hid the LP chip and silently shortened the net-worth
+            // total. null keeps it unknown.
             return rows.some((p) => p.valueUsd == null)
               ? null
               : rows.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
