@@ -482,8 +482,9 @@ export function PostBountyModal({
       if (bountyId) {
         // Stale unfunded draft from a previous visit to step 3 — discard it.
         await fetch(`/api/bagwork/bounties/${bountyId}`, { method: "DELETE" }).catch(() => {
-          // Best-effort: the stale draft is unfunded, so it stays unlisted,
-          // and the create below reports its own failure.
+          // Best-effort: the stale draft is unfunded, so it never reaches
+          // the public board (its poster still sees it among their own), and
+          // the create below reports its own failure.
         });
         setBountyId(null);
       }
