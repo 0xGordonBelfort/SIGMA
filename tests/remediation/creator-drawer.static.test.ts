@@ -153,3 +153,22 @@ test("drawer: an unknown holdings leg reads as a dash in the section, its count 
     "the empty-wallet sentence is for a read that answered"
   );
 });
+
+// ── M4: the dock component swallows no failure without saying why ───────────
+test("M4: the dock component has no empty catch, and its two best-effort writes say why", () => {
+  const s = readFileSync(DRAWER, "utf8");
+  // The pattern the finding is listed by. A match is reported by its line.
+  assert.deepEqual(
+    [...s.matchAll(/\.catch\(\(\) => \{\}\)|catch \{\s*\}/g)].map((m) => s.slice(0, m.index).split("\n").length),
+    [],
+    "an empty catch hides a failure without a word"
+  );
+  // The two it found remember a community join on this device. A storage
+  // failure there is still swallowed, and each catch says why that is right.
+  const remembered = [
+    ...s.matchAll(
+      /window\.localStorage\.setItem\(`sigma:community-joined:\$\{l\.mint\}`, "1"\);\s*\} catch \{\s*\/\* localStorage unavailable\. [^*]+\*\/\s*\}/g
+    ),
+  ];
+  assert.equal(remembered.length, 2, "both writes of the remembered join keep their catch and its reason");
+});

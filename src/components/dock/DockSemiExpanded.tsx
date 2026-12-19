@@ -6865,7 +6865,10 @@ function DockTokenSemiRedesign({
         setChatJoined(true);
         try {
           window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
-        } catch {}
+        } catch {
+          /* localStorage unavailable. The join itself is saved on the server;
+             only this device's memory of it is lost. */
+        }
         return true;
       }
       if (res.status === 403) {
@@ -6877,7 +6880,10 @@ function DockTokenSemiRedesign({
         setChatJoined(true);
         try {
           window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
-        } catch {}
+        } catch {
+          /* localStorage unavailable. A demo join is local only: it then
+             lasts for this view and is not remembered. */
+        }
         return true;
       }
       return false;
