@@ -111,7 +111,19 @@ systemctl daemon-reload
 
 ### 4. Cut over, in this order
 
-1. **Start the hosted units while the Mac jobs are still running.**
+1. **Start the hosted units while the Mac jobs are still running.** Check the
+   host's clock first:
+
+   ```bash
+   timedatectl
+   ```
+
+   Go on only when it prints `System clock synchronized: yes`. If it prints
+   `no`, switch time synchronisation on (`timedatectl set-ntp true`), wait a
+   minute and look again. Each watcher's lease is a time stored in the
+   database, and every host compares it with its own clock. A host whose clock
+   is off by more than a minute can take the lease from a watcher that is
+   still working, or lose its own lease while it is the one working.
 
    ```bash
    systemctl enable --now sigma-deposit-watcher sigma-intent-watcher

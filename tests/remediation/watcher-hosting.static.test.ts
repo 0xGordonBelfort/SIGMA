@@ -300,3 +300,14 @@ test("C2: the install steps name the host architecture they are written for", ()
     "and what an ARM64 host needs, ahead of the commands"
   );
 });
+
+test("C2: the cutover checks the host's clock before the hosted watchers start", () => {
+  // The lease is a time in the database that each host compares with its own
+  // clock, and the cutover runs two hosts side by side.
+  const cutover = readmeSection("### 4. Cut over, in this order");
+  const steps = commands(cutover);
+  const clock = steps.findIndex((line) => /^timedatectl\b/.test(line));
+  const enable = steps.findIndex((line) => /^systemctl enable --now\b/.test(line));
+  assert.ok(clock >= 0 && enable > clock, `timedatectl comes before systemctl enable --now; found: ${steps.join(" | ")}`);
+  assert.match(cutover, /System clock synchronized: yes/, "and the README says which line to look for");
+});
