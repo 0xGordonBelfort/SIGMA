@@ -6,7 +6,13 @@ import type { Book } from "./book";
 import { apply, assertMarket, assertPosition, cloneMarket, plan, type Market, type Position } from "./engine";
 import { assertI64, assertUint, PRICE_MAX, PRICE_MIN, type Key, type NewOrder, type Placed } from "./types";
 
-/** What the app knows when it previews an order: the accounts it read. */
+/** What the app knows when it previews an order: the accounts it read.
+ *
+ *  ThesisConfig's pause switch is not part of it, and `quote` never looks
+ *  for one: on chain, place_order turns a paused config away (Paused) before
+ *  its book is read, so a quote made while the config is paused still shows
+ *  a placement the program would refuse. The app reads ThesisConfig.paused
+ *  on its own and stops there. */
 export interface QuoteRequest {
   /** The market's terms and state, `halted` set from its feed's registry entry. */
   market: Market;
@@ -90,6 +96,13 @@ function assertPrice(p: number, what: string): void {
  * once the seed has left the book. `lastTrade` is the most recent fill's axis
  * price x (its YES price), or null before the market's first fill;
  * `seedPrice` is the price the market was created with.
+ *
+ * Both are the app's to supply, and no account keeps either: once the seed
+ * has been cancelled, evicted or filled, nothing on chain remembers its
+ * price. Read `seedPrice` from the market's ThesisMarketCreated event and
+ * `lastTrade` from its newest fill event, or take both from the app's
+ * indexer; never fill one in with a guess such as 50¢, since a market made
+ * by calling the program directly may open anywhere from 1¢ to 99¢.
  */
 export function headlinePrice(book: Book, lastTrade: number | null, seedPrice: number): Headline {
   if (lastTrade !== null) assertPrice(lastTrade, "last trade");

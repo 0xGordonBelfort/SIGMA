@@ -112,6 +112,14 @@ export function thesisFeedPda(feedId: Uint8Array, programId: PublicKey = THESIS_
  * unless that is the taker or is already listed. Each is writable, as
  * book_parties requires, and signs nothing. `taker` is the placing key; every
  * key is a base58 address (ThesisAccountError otherwise).
+ *
+ * Its length follows the market's fill_cap: one position for each maker
+ * filled and one for an evicted owner, so up to 33 at fill_cap's compiled
+ * most of 32. Added to place_order's own accounts, that many keys overrun
+ * the 1,232 bytes a legacy transaction may hold. So when a market's
+ * fill_cap is over 8 (the config's default), the app sends place_order in a
+ * versioned (v0) transaction that reads these positions from an address
+ * lookup table.
  */
 export function remainingAccountsFor(market: PublicKey, placed: Placed, taker: Key, programId: PublicKey = THESIS_PROGRAM_ID): AccountMeta[] {
   ownerAddress(taker);
