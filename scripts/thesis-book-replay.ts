@@ -2,20 +2,23 @@
 // test/vectors/thesis-book.json through the TypeScript port of the thesis
 // order book (src/lib/thesis/book) and compares every figure the file records.
 //
-// Each scenario's market is rebuilt from its terms; each step's inputs (op, t,
-// key, kind, price, qty, tif, amount, target) go through the port, and the
-// port's answer is compared with the step's record field by field: result or
-// refusal name, order id, each fill (maker id and key, maker kind, type, x,
-// qty, maker and taker value and rake, maker_left), pulled, paid, rested, lock,
-// outcome, ended orders, and the state after it — status, sets, each leg, both
-// flags, vault, next_id, the bids and asks in priority order, and every
-// position tuple including R12's stored window. After every step the port's
-// market must pass R11, and a refused step must leave it untouched; an
-// accepted placement must equal `quote` run on the state before it, and the
-// keys that quote names must be the ones the placement booked. Then the
-// settlements (payouts, legs, rule, total, and the total against the vault),
-// the file's value/rake/lock/seed tables, its constants, and the coverage
-// counters in its about block, recomputed.
+// Each scenario's market is rebuilt from its own terms, whatever rates and
+// config they hold: no default is assumed, and the recorded rates need only
+// come back unchanged through ratesForMarket's fold for their author and
+// creator. Each step's inputs (op, t, key, kind, price, qty, tif, amount,
+// target) go through the port, and the port's answer is compared with the
+// step's record field by field: result or refusal name, order id, each fill
+// (maker id and key, maker kind, type, x, qty, maker and taker value and rake,
+// maker_left), pulled, paid, rested, lock, outcome, ended orders, and the
+// state after it — status, sets, each leg, both flags, vault, next_id, the
+// bids and asks in priority order, and every position tuple including R12's
+// stored window. After every step the port's market must pass R11, and a
+// refused step must leave it untouched; an accepted placement must equal
+// `quote` run on the state before it, and the keys that quote names must be
+// the ones the placement booked. Then the settlements (payouts, legs, rule,
+// total, and the total against the vault), the file's value/rake/lock/seed
+// tables, its constants, and the coverage counters in its about block,
+// recomputed.
 //
 // A malformed figure, an unknown name or a missing field is a mismatch, never
 // a crash: an input the port cannot run ends that scenario's replay there.
@@ -149,6 +152,21 @@ function ratesName(r: B.Rates): string {
     if (set.rakeBps === r.rakeBps && set.authorBps === r.authorBps && set.creatorBps === r.creatorBps) return name;
   }
   return "other";
+}
+
+/** A market's rates as ratesForMarket gives them back from their own legs
+ *  (Sigma's being the total less the two others) for this author and
+ *  creator, as "total/author/creator"; or why it cannot. */
+function refolded(r: B.Rates, authorCreates: boolean): string {
+  const sigma = r.rakeBps - r.authorBps - r.creatorBps;
+  if (sigma < 0) return "legs over their total";
+  try {
+    const f = B.ratesForMarket(sigma, r.authorBps, r.creatorBps, authorCreates);
+    return `${f.rakeBps}/${f.authorBps}/${f.creatorBps}`;
+  } catch (e) {
+    if (e instanceof B.BookError) return e.code;
+    throw e;
+  }
 }
 
 /* ── the port's records, in the file's shape ── */
@@ -371,12 +389,13 @@ function replayScenario(c: Checker, raw: unknown, index: number, tally: Tally | 
     return;
   }
   const rates: B.Rates = { rakeBps: Number(rakeBps), authorBps: Number(authorBps), creatorBps: Number(creatorBps) };
-  // The rates' name, and the default legs' rates for this author and creator
-  // (book.rs folds the creator's leg into the author's when they are one key).
+  // The rates' name, and their fold: the scenario's own legs, run back
+  // through ratesForMarket for this author and creator, come back unchanged
+  // (book.rs folds the creator's leg into the author's when one key is both,
+  // so such a market has no creator leg). No config's legs are assumed: a
+  // file whose markets use other rates replays as recorded.
   c.diff(terms, "rates", ratesName(rates), field(sc, "rates"));
-  const d = B.DEFAULTS;
-  const rule = B.ratesForMarket(d.sigmaBps, d.authorBps, d.creatorBps, author === creator);
-  c.diff(terms, "rake_bps/author_bps/creator_bps", `${rule.rakeBps}/${rule.authorBps}/${rule.creatorBps}`, `${rakeBps}/${authorBps}/${creatorBps}`);
+  c.diff(terms, "rake_bps/author_bps/creator_bps", refolded(rates, author === creator), `${rakeBps}/${authorBps}/${creatorBps}`);
   if (tally !== null && name.startsWith("random") && author !== creator) tally.creatorsNotAuthor += 1;
 
   // Step 0: the create, which posts the seed.
