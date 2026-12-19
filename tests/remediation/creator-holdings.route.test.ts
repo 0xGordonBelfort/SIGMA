@@ -124,6 +124,8 @@ function harness() {
     unreadable: [] as string[],
     solUsd: 100 as number | "down",
     limiter: "allow" as "allow" | "refuse",
+    /** Addresses with the shape of a wallet that are not a key. */
+    notKeys: [] as string[],
     /** A limiter answer that is slow for one key: it waits for this first. */
     limiterWaits: {} as Record<string, Promise<void>>,
     clock: 1_000_000,
@@ -264,6 +266,11 @@ function harness() {
       "@/lib/launchpad/mintParam": load(MINT_PARAM, {}, () => world.clock),
       "@/lib/stocks/spotEquities": { isSpotEquityMint: () => false },
       "@/lib/rateLimit": { rateLimit, rateLimited },
+      // The app's wallet test asks for the right shape and a real key. The ids
+      // here are readable, not real keys, so the stand-in is told which are not.
+      "@/lib/wallets": {
+        isValidSolana: (address: string) => /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address) && !world.notKeys.includes(address),
+      },
     },
     () => world.clock,
     log
@@ -843,14 +850,23 @@ test("M1 route: when the holdings cannot be answered, nothing is spent on the LP
 test("M1 route: an EVM creator and an unknown creator keep the answers they had", async () => {
   const { world, get, cost } = seededWithLp();
   const evmCreator = "0x1111111111111111111111111111111111111111";
-  const [EVM_MADE, NOBODY, ODD] = [id("EvmMade"), id("Nobody"), id("WeirdMaker")];
+  const [EVM_MADE, NOBODY, ODD, NEAR] = [id("EvmMade"), id("Nobody"), id("WeirdMaker"), id("NearMaker")];
+  // The right alphabet and length, and still not a key.
+  const notAKey = id("NotAKey");
+  world.notKeys.push(notAKey);
   world.rows.push(
     { mint: EVM_MADE, creatorAddress: evmCreator },
     { mint: NOBODY, creatorAddress: null },
-    { mint: ODD, creatorAddress: "not a wallet" }
+    { mint: ODD, creatorAddress: "not a wallet" },
+    { mint: NEAR, creatorAddress: notAKey }
   );
   assert.deepEqual((await get(EVM_MADE)).body, { creator: evmCreator, chain: "evm", tokens: [], evmHoldingsUnsupported: true });
   assert.deepEqual((await get(NOBODY)).body, { creator: null, tokens: [], creatorUnknown: true });
   assert.deepEqual((await get(ODD)).body, { creator: "not a wallet", tokens: [], creatorUnknown: true });
-  assert.deepEqual(cost(), spent({ lookups: 3 }), "none of them reaches the chain or the LP leg");
+  // The wallet test is the app's shared one, so an address that only looks like
+  // a key is unknown too, and is not sent to the chain to fail there.
+  const near = await get(NEAR);
+  assert.equal(near.status, 200);
+  assert.deepEqual(near.body, { creator: notAKey, tokens: [], creatorUnknown: true });
+  assert.deepEqual(cost(), spent({ lookups: 4 }), "none of them reaches the chain or the LP leg");
 });

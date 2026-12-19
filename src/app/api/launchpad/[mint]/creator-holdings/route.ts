@@ -54,13 +54,13 @@ import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { isValidMintParam, normalizeMintParam } from "@/lib/launchpad/mintParam";
 import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { isValidSolana } from "@/lib/wallets";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ mint: string }> };
 
-const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const EVM = /^0x[0-9a-fA-F]{40}$/;
 // Public, identical for every viewer: let the CDN absorb repeat reads so the
 // RPC isn't hit per drawer open.
@@ -200,7 +200,10 @@ async function readCreatorHoldings(mint: string): Promise<Answer> {
       { headers: CACHE }
     );
   }
-  if (!B58.test(creator)) {
+  // The app's one test of a Solana wallet address (it also decodes it), so a
+  // by-mint route carries no base58 pattern of its own. A creator address that
+  // is not a key is unknown: there is nothing on chain to read for it.
+  if (!isValidSolana(creator)) {
     return answer({ creator, tokens: [], creatorUnknown: true }, { headers: CACHE });
   }
 

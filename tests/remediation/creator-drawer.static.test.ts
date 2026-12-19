@@ -10,6 +10,10 @@ test("public creator-holdings route exists and is scoped to the launch row", () 
   const s = readFileSync(ROUTE, "utf8");
   assert.match(s, /creatorAddress/); assert.doesNotMatch(s, /searchParams\.get\("owner"\)/);
   assert.doesNotMatch(s, /resolvePortfolioOwners|getCurrentUser/); assert.match(s, /evmHoldingsUnsupported/);
+  // A by-mint route keeps no address pattern of its own: the path param goes
+  // through the shared guard and the creator's wallet through the shared test.
+  assert.match(s, /isValidMintParam\(mint\)/); assert.match(s, /isValidSolana\(creator\)/);
+  assert.doesNotMatch(s, /1-9A-HJ-NP-Za-km-z/, "a base58 pattern of the route's own");
 });
 test("private portfolio protection unchanged", () => {
   assert.match(readFileSync("src/lib/portfolio/owners.ts", "utf8"), /OWNER_NOT_YOURS/);
