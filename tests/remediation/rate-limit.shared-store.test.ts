@@ -63,22 +63,29 @@ const standInFetch = (async (input: unknown, init?: RequestInit) => {
 }) as typeof fetch;
 
 /** Point the limiter at the stand-in store for the length of `run`. */
-async function withStore(next: Store, run: (seen: Seen[], errors: unknown[][]) => Promise<void>): Promise<void> {
+async function withStore(
+  next: Store,
+  run: (seen: Seen[], errors: unknown[][], infos: unknown[][]) => Promise<void>
+): Promise<void> {
   const errors: unknown[][] = [];
+  const infos: unknown[][] = [];
   const realError = console.error;
   const realWarn = console.warn;
+  const realInfo = console.info;
   store = next;
   seen = [];
   console.error = (...args: unknown[]) => void errors.push(args);
   console.warn = () => {};
+  console.info = (...args: unknown[]) => void infos.push(args);
   process.env.UPSTASH_REDIS_REST_URL = storeUrl;
   process.env.UPSTASH_REDIS_REST_TOKEN = "__UPSTASH_TEST_TOKEN__";
   __resetRateLimitForTests();
   try {
-    await run(seen, errors);
+    await run(seen, errors, infos);
   } finally {
     console.error = realError;
     console.warn = realWarn;
+    console.info = realInfo;
     delete process.env.UPSTASH_REDIS_REST_URL;
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
     __resetRateLimitForTests();
@@ -132,6 +139,26 @@ if (!underMocha) {
       const asked = seen.length;
       assert.equal((await rateLimit(key, opts)).ok, false);
       assert.equal(seen.length, asked, "the repeat denial was answered without a request");
+    });
+  });
+
+  test("the first answer from the store is logged once per instance, and never while it fails", async () => {
+    const opts = { max: 5, windowMs: dayMs };
+    await withStore(slidingWindowStore(), async (_seen, _errors, infos) => {
+      const key = `t:said:${Date.now()}`;
+      await rateLimit(key, opts);
+      await rateLimit(key, opts);
+      await rateLimit(`${key}:other`, opts);
+      assert.equal(infos.length, 1, "three answers on one instance make one line");
+      assert.match(String(infos[0][0]), /shared store answered/);
+      __resetRateLimitForTests(); // another instance
+      await rateLimit(key, opts);
+      assert.equal(infos.length, 2, "and one line on the next instance");
+    });
+    await withStore("refuse", async (seen, _errors, infos) => {
+      await rateLimit(`t:said:down:${Date.now()}`, opts);
+      assert.ok(seen.length > 0, "the store was tried");
+      assert.equal(infos.length, 0, "a store that did not answer is not announced");
     });
   });
 

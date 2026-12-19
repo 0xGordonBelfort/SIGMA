@@ -78,7 +78,9 @@ const MAX_KEYS = 50_000;
 // When UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN are set, every
 // instance counts in one store (Upstash Redis), so a cap no longer multiplies
 // with the instance count. When they are missing, the in-memory limiter below
-// is used (dev / tests) and a warning is logged ONCE.
+// is used (dev / tests) and a warning is logged ONCE. Which of the two an
+// instance is doing shows in its log: that warning, or one line the first
+// time the store answers.
 //
 // The shared window is the library's, and differs from the in-memory one in
 // two ways:
@@ -122,6 +124,7 @@ let failuresSinceLog = 0;
 let lastFailureLogAt = 0;
 let unansweredInARow = 0;
 let skipStoreUntil = 0;
+let answerLogged = false;
 const limiters = new Map<string, Ratelimit>();
 
 function sharedRedis(): Redis | null {
@@ -218,6 +221,18 @@ function sharedStoreFailed(why: unknown, unanswered: boolean): void {
 }
 
 /**
+ * The shared store answered a call: the run of unanswered calls is over. The first
+ * answer on an instance is logged, once, as the sign that its limits are
+ * being counted in the store.
+ */
+function sharedStoreAnswered(): void {
+  unansweredInARow = 0;
+  if (answerLogged) return;
+  answerLogged = true;
+  console.info("[rateLimit] the shared store answered: limits are counted across instances.");
+}
+
+/**
  * Record one event against `key` and report whether it is allowed.
  * ASYNC since the Upstash swap — callers `await rateLimit(...)`. Same result
  * shape as before: `{ ok: true }` or `{ ok: false, retryAfterMs }`.
@@ -235,7 +250,7 @@ export async function rateLimit(
     if (res.reason !== "timeout") {
       // The store answered. ("cacheBlock" is the library repeating a denial
       // from its own memory without asking the store, so it proves nothing.)
-      if (res.reason !== "cacheBlock") unansweredInARow = 0;
+      if (res.reason !== "cacheBlock") sharedStoreAnswered();
       if (res.success) return { ok: true };
       return { ok: false, retryAfterMs: Math.max(0, res.reset - Date.now()) };
     }
@@ -254,6 +269,7 @@ export function __resetRateLimitForTests(): void {
   lastFailureLogAt = 0;
   unansweredInARow = 0;
   skipStoreUntil = 0;
+  answerLogged = false;
   limiters.clear();
   buckets.clear();
 }
