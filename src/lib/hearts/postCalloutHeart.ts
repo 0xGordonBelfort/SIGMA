@@ -12,7 +12,8 @@
 //                  hour's cooldown or a limit): not recorded. The +1 comes off
 //                  the numbers so they do not lie; the heart stays lit, because
 //                  it is a like and un-lighting it under the finger reads as a
-//                  bug.
+//                  bug. The local stamp stays as well: it is the popover's one
+//                  tap gate, and it holds the reward to once an hour.
 //   5xx, or no answer: not recorded, and worth another try. The heart, the
 //                  numbers and the local stamp are all undone and the reader
 //                  is told.
@@ -85,9 +86,9 @@ export function calloutHeartVerdict(answer: CalloutHeartAnswer): CalloutHeartVer
     return { undo: true, hearted: true, clearStamp: false, message: OWN_CALLOUT_HEART };
   }
   if (answer.status === 401) {
-    // The stamp goes too: it would otherwise hold the heart back for an hour
-    // after the reader has signed in.
-    return { undo: true, hearted: true, clearStamp: true, message: SIGN_IN_TO_HEART };
+    // The stamp stays, as after every other refusal: it is the popover's one
+    // tap gate, so a heart and its reward are given once an hour.
+    return { undo: true, hearted: true, clearStamp: false, message: SIGN_IN_TO_HEART };
   }
   // Cooldown, a limit, or a callout that is gone: a like that stays lit.
   return { undo: true, hearted: true, clearStamp: false, message: null };

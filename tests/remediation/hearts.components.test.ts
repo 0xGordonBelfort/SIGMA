@@ -351,8 +351,8 @@ const SHOWN = { hearts: 140, diamonds: 100 };
 const calloutWith = (id: string) => ({ id, name: "Caller", handle: "caller", avatarUrl: "", at: 0.5, hasPosition: false, positionUsd: 0, pnlUsd: 0, pnlPct: 0, diamonds: SHOWN.diamonds, calledAtMc: 1, atSec: 1, anchorX: 0, anchorY: 0 });
 const calloutStamp = (id: string) => `sigma:callout-heart:${id}`;
 
-function mountPopover() {
-  const world = makeWorld();
+/** A fresh mount, as the callers make on every open. Given a world, it re-opens in it: same storage, same clock. */
+function mountPopover(world: World = makeWorld()) {
   const react = makeReact();
   const exportsOf = load(
     POPOVER,
@@ -423,7 +423,7 @@ test("popover: a real callout's heart goes to its own route and stands", async (
 
 for (const [name, reply, said, stampStays] of [
   ["their own callout", { status: 403, body: { error: "OWN_CALLOUT" } }, ["You can't heart your own thesis."], true],
-  ["signed out", { status: 401, body: { error: "UNAUTHORIZED" } }, ["Sign in to heart a thesis."], false],
+  ["signed out", { status: 401, body: { error: "UNAUTHORIZED" } }, ["Sign in to heart a thesis."], true],
   ["inside the hour", { status: 429, body: { error: "HEART_COOLDOWN", retryAfterMs: MINUTE } }, [], true],
   ["a callout that is gone", { status: 404, body: { error: "NOT_FOUND" } }, [], true],
 ] as const) {
@@ -435,6 +435,36 @@ for (const [name, reply, said, stampStays] of [
     assert.deepEqual(p.look(), LIT_BUT_NOT_COUNTED);
     assert.deepEqual(p.world.said, [...said]);
     assert.equal(p.world.stamps.has(calloutStamp("realcallout1")), stampStays);
+  });
+
+  test(`popover, refused (${name}): it is asked once: more taps inside the hour send nothing, reward nothing and say nothing more`, async () => {
+    const p = mountPopover();
+    p.show("realcallout1", true);
+    p.world.reply = reply;
+    await p.tap();
+    await p.tap();
+    await p.tap();
+    assert.equal(p.world.sent.length, 1, "one request");
+    assert.equal(p.world.rewards, 1, "one reward animation");
+    assert.deepEqual(p.world.said, [...said], "said once");
+    assert.deepEqual(p.look(), LIT_BUT_NOT_COUNTED);
+    // Closed and opened again inside the hour: the heart is still lit, and a tap is still not a new one.
+    const again = mountPopover(p.world);
+    again.show("realcallout1", true);
+    assert.deepEqual(again.look(), LIT_BUT_NOT_COUNTED);
+    await again.tap();
+    assert.equal(p.world.sent.length, 1);
+    assert.equal(p.world.rewards, 1);
+    assert.deepEqual(p.world.said, [...said]);
+    // The hour over, the heart can be given again.
+    p.world.now += HOUR + MINUTE;
+    const later = mountPopover(p.world);
+    later.show("realcallout1", true);
+    assert.deepEqual(later.look(), UNDONE);
+    p.world.reply = { status: 200, body: { ok: true } };
+    await later.tap();
+    assert.equal(p.world.sent.length, 2);
+    assert.deepEqual(later.look(), GIVEN);
   });
 }
 

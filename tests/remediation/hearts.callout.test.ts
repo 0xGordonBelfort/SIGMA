@@ -72,14 +72,39 @@ test("own callout: not recorded, so the +1 comes off; the heart stays lit and th
   });
 });
 
-test("signed out: the +1 comes off, the reader is told, and no stamp holds the heart back after sign-in", async () => {
+test("signed out: the +1 comes off and the reader is told; the heart stays lit and the stamp stays, as after any refusal", async () => {
   const answer = await postCalloutHeart(REAL_ID, answering(401, { error: "UNAUTHORIZED" }).fetchImpl);
+  assert.deepEqual(answer, { outcome: "refused", status: 401, error: "UNAUTHORIZED" });
   assert.deepEqual(calloutHeartVerdict(answer), {
     undo: true,
     hearted: true,
-    clearStamp: true,
+    clearStamp: false,
     message: SIGN_IN_TO_HEART,
   });
+});
+
+test("only a save that can be retried gives the stamp back: no refusal does", async () => {
+  // The stamp is the popover's one tap gate for the hour, so it goes only
+  // when the heart itself is undone. A heart that stays lit keeps its stamp.
+  const refusals: [number, unknown][] = [
+    [400, { error: "BAD_REQUEST" }],
+    [401, { error: "UNAUTHORIZED" }],
+    [403, { error: "OWN_CALLOUT" }],
+    [403, { error: "FORBIDDEN" }],
+    [404, { error: "NOT_FOUND" }],
+    [429, { error: "HEART_COOLDOWN", retryAfterMs: 60_000 }],
+    [429, { error: "RATE_LIMITED", retryAfterMs: 60_000 }],
+  ];
+  for (const [status, body] of refusals) {
+    const verdict = calloutHeartVerdict(await postCalloutHeart(REAL_ID, answering(status, body).fetchImpl));
+    assert.equal(verdict.hearted, true, `${status}: the heart stays lit`);
+    assert.equal(verdict.clearStamp, false, `${status}: so its stamp stays`);
+  }
+  for (const answer of [await postCalloutHeart(REAL_ID, answering(500).fetchImpl), await postCalloutHeart(REAL_ID, offline)]) {
+    const verdict = calloutHeartVerdict(answer);
+    assert.equal(verdict.hearted, false);
+    assert.equal(verdict.clearStamp, true, "the stamp goes only together with the heart");
+  }
 });
 
 for (const [name, status, body] of [
