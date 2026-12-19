@@ -224,3 +224,46 @@ for (const { env, script } of WATCHERS) {
     );
   });
 }
+
+/* ─────────────────────── the runbook (README.md) ─────────────────────── */
+
+/** One section of the README, from its heading to the next heading. */
+function readmeSection(heading: string): string {
+  const text = read(`${DIR}/README.md`);
+  const at = text.indexOf(`\n${heading}\n`);
+  assert.ok(at >= 0, `README.md has the section "${heading}"`);
+  const rest = text.slice(at + heading.length + 2);
+  const next = rest.search(/^#{2,3} /m);
+  return next < 0 ? rest : rest.slice(0, next);
+}
+
+/** The command lines of a section's bash blocks, in the order they are given. */
+const commands = (section: string) =>
+  [...section.matchAll(/```bash\n([\s\S]*?)```/g)]
+    .flatMap((block) => block[1].split("\n"))
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+test("C2: the update steps stop both watchers before the install and start them after it", () => {
+  const steps = commands(readmeSection("### Updating"));
+  const at = (step: RegExp) => steps.findIndex((line) => step.test(line));
+  const stop = at(/^systemctl stop\b/);
+  const pull = at(/\bgit pull\b/);
+  const install = at(/\bnpm ci\b/);
+  const start = at(/^systemctl start\b/);
+  assert.ok(
+    stop >= 0 && pull > stop && install > pull && start > install,
+    `the order is stop, pull, install, start; found: ${steps.join(" | ")}`
+  );
+  for (const { unit } of WATCHERS) {
+    const name = `sigma-${unit.replace(/\.service$/, "")}`;
+    assert.ok(steps[stop].includes(name), `${name} is stopped before the install`);
+    assert.ok(steps[start].includes(name), `${name} is started after it`);
+  }
+  // `npm ci` removes node_modules before it installs: nothing may start or
+  // restart a watcher on that tree.
+  assert.ok(
+    !steps.some((line) => /\bsystemctl (restart|reload|try-restart)\b/.test(line)),
+    "the update steps restart nothing"
+  );
+});

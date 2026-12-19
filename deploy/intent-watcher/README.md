@@ -163,11 +163,21 @@ change touches the watcher scripts, the modules they import (`src/lib/ledger`,
 `prisma/schema.prisma`:
 
 ```bash
+systemctl stop sigma-intent-watcher sigma-deposit-watcher
 cd /opt/sigma
 sudo -H -u sigma git pull --ff-only
 sudo -H -u sigma npm ci
-systemctl restart sigma-deposit-watcher sigma-intent-watcher
+systemctl start sigma-deposit-watcher sigma-intent-watcher
 ```
+
+Stop the units first. `npm ci` removes `node_modules` before it installs,
+so a watcher left running would work from a tree that is being deleted and
+rewritten, and a restart in that window would start on a half-installed one.
+While the units are stopped, deposits and settlements wait for those few
+minutes: the deposit watcher resumes from its stored cursor, and the intent
+watcher works through the intents that are still open. Each watcher gives its
+lease back when it is stopped, so nothing else has to be done. If `npm ci`
+fails, run it again, and start the units only once it has finished.
 
 ### Watching it
 
