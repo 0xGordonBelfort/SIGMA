@@ -102,9 +102,11 @@ program/
 
 | ix | what it does |
 |---|---|
-| `initialize_config(treasury, fee_bps)` | one-time global `Config` PDA `[b"config"]`; `fee_bps` capped at `MAX_FEE_BPS` (20%). |
-| `update_config(new_treasury)` | change the fee recipient. Callable by the **current treasury OR the authority** (so a lost treasury key can't lock the config); rejects the zero pubkey. |
-| `list_diamond(asset_id, price)` | creates `Listing` PDA `[b"listing", asset_id]` (seller, price). The seller separately delegates the leaf to this PDA (client-side `delegateV2`). |
+| `initialize_config(treasury, fee_bps)` | one-time global `Config` PDA `[b"config"]`. Only the program's **upgrade authority** can call it (the context carries `program` + `program_data` and requires the signer to be that authority), and `fee_bps` must equal `DIAMOND_PLATFORM_FEE_BPS` (10%). |
+| `update_config(new_treasury)` | change the fee recipient. **Authority-only**; rejects the zero pubkey. |
+| `update_authority(new_authority)` | rotate the config authority. Authority-only; rejects the zero pubkey. |
+| `set_paused(paused)` | pause or unpause `list_diamond` and `buy_diamond`. Authority-only; `cancel_listing` stays open. |
+| `list_diamond(asset_id, price, args)` | creates `Listing` PDA `[b"listing", asset_id]` (seller, price) and, in the same instruction, delegates the leaf to it through a Bubblegum `delegateV2` CPI, which only the leaf's owner can sign. |
 | `buy_diamond(asset_id, max_price, args)` | atomic: assert `price <= max_price` (slippage guard), buyer→seller 90% + buyer→treasury 10% (`system_program::transfer`), then Bubblegum `transferV2` to the buyer (Listing PDA signs as leaf delegate; proof in `remaining_accounts`), then closes the listing. |
 | `cancel_listing(asset_id)` | seller closes the `Listing` PDA (rent back). A later transfer auto-resets the delegate, so a stale delegate is harmless. |
 
@@ -143,28 +145,26 @@ the "Verified buy on devnet" tx above, plus `scripts/verify-audit-fixes.mjs` /
 
 ## Hardening before mainnet (from the scaffold review)
 
-An adversarial review of this scaffold confirmed three items. One is fixed in
-code; two are tracked here for the devnet-integration / audit pass:
+An adversarial review of this scaffold confirmed three items. All three are now
+fixed in code. [`../THREAT_MODEL.md`](../THREAT_MODEL.md) §7 holds the later
+audit and the state of each of its findings (F1–F10).
 
 1. **Slippage guard — FIXED.** `buy_diamond` takes `max_price_lamports` and
    rejects with `PriceExceedsMax` if the listing price is higher, so a seller
    can't cancel + re-list at a worse price between the buyer building the tx and
    it landing.
-2. **No on-chain ownership/delegation check at `list_diamond`.** Anyone can
-   create a `Listing` PDA for an `asset_id` they don't own. This is **not** a
-   funds-theft vector: `buy` is atomic and Bubblegum rejects the transfer unless
-   the Listing PDA is the real leaf delegate, so the whole tx (incl. the SOL
-   moves) reverts — the buyer can't lose funds on a fake listing. It does allow
-   junk listings. Harden during devnet integration by verifying delegation at
-   list time (e.g. require a proof that the Listing PDA is the leaf delegate),
-   and have the client filter listings against DAS ownership.
-3. **`initialize_config` is open (first-caller-wins).** There is no hardcoded
-   admin, so whoever calls it first becomes the authority and sets treasury +
-   fee. This matches Fable 5's model and is a deployment-phase concern only
-   (Anchor's `init` blocks re-init; the config has no mutator). **Mitigation:**
-   the deploy runbook MUST call `initialize_config` from the deployer in the same
-   step as `anchor deploy`, before anyone else can. Optionally pin an
-   `EXPECTED_ADMIN` pubkey before mainnet.
+2. **Ownership check at `list_diamond` — FIXED (F2).** `list_diamond` runs the
+   Bubblegum `delegateV2` CPI itself, which Bubblegum accepts only from the
+   leaf's owner, and binds `asset_id` to that leaf. A wallet that does not own a
+   diamond cannot create a listing for it.
+3. **`initialize_config` is gated — FIXED (F1, F5).** It was first-caller-wins.
+   It now requires the signer to be the program's upgrade authority, so the
+   order and timing of deploy and init no longer matter, and it accepts only the
+   canonical 10% fee, which no other instruction can change. Runbook: run
+   `scripts/init-config.mjs` from the upgrade-authority wallet after the deploy
+   and read the Config it prints before going further. The script compares the
+   treasury and the fee itself; the authority line is for the operator to
+   compare with the deploy wallet.
 
 ## Build & deploy (devnet)
 

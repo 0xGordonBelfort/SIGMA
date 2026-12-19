@@ -1,0 +1,30 @@
+# Sigma stablecoin deposit watcher (C2). Install as
+#   /etc/systemd/system/sigma-deposit-watcher.service
+# The steps and the cutover order are in README.md, same folder. Mirrors
+# ops/launchd/com.sigma.deposits.plist.template: the same script, restarted
+# whatever its exit status.
+[Unit]
+Description=Sigma stablecoin deposit watcher (single instance)
+After=network-online.target
+Wants=network-online.target
+# Never stop retrying, like the launchd job's KeepAlive. A [Unit] setting:
+# systemd documents it here, not under [Service].
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=sigma
+WorkingDirectory=/opt/sigma
+# Owned by root, mode 600, OUTSIDE the checkout. Start it from
+# deposit-watcher.env.example.
+EnvironmentFile=/etc/sigma/deposit-watcher.env
+# The lockfile's own tsx, by path. Not `npx tsx`: npx downloads a package that
+# is missing instead of failing.
+ExecStart=/opt/sigma/node_modules/.bin/tsx scripts/usdc-deposit-watcher.ts
+# "always", not "on-failure": losing the lease election is a clean exit 0 and
+# has to be retried, or the first loss would be permanent.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

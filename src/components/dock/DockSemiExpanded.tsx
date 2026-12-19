@@ -3202,7 +3202,10 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * tapping a diamond opens the drawer's tier-floor chart + Buy — every detail
  * inside the same drawer with ← Back.
  *
- * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner=,
+ * REAL reads: /api/launchpad/[mint]/creator-holdings (public: the launch's
+ * own creator, taken from the launch row), /api/portfolio/lp?owner= (the
+ * viewer's own wallets only — for any other creator the LP leg is UNKNOWN,
+ * which makes the total "—"), and, for any wallet with no auth,
  * fetchSigmaWalletBalances × SOL/USD, /api/launchpad/[mint]/chart for each
  * holding's 24h series (the hero line = holdings-weighted sum — no portfolio
  * value history exists), /api/launchpad/live filtered by creatorAddress (⚠️
@@ -3210,7 +3213,9 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * (full rows; description = the thesis), /api/launchpad/[mint]/trades
  * filtered to the creator's wallet for the fills overlay, on-chain diamond
  * Listing PDAs by seller (MyListings' recipe, DIAMONDS_ONCHAIN-gated). A
- * failed leg is an empty section, never an invented figure.
+ * failed leg is an empty section, never an invented figure — except the two
+ * money legs: a holdings or LP read that failed is UNKNOWN ("—"), never an
+ * empty wallet or a $0.
  *
  * DEMO cohort (fixture mint under DEMO_MODE): the creator's wallet isn't a
  * real address, so the real reads are skipped and every section is SEEDED
@@ -3243,7 +3248,10 @@ type DockAuditFill = {
   simulated?: boolean;
 };
 type DockAuditData = {
-  holdings: DockAuditHolding[];
+  /** null = the holdings read failed, or the route could not say whose wallet
+   *  to read (M1). The section, its count and the tokens figure then read "—"
+   *  and the total is unknown. Never the empty-wallet sentence. */
+  holdings: DockAuditHolding[] | null;
   /** Liquid legs kept as balances — USD is derived at render off the live
    *  SOL/USD price, so a price tick never re-runs the load (round 29: that
    *  re-run was resetting the drawer's detail view every ~60s). */
@@ -3578,7 +3586,8 @@ function DockDevAuditBody({
           setData({ holdings, liquidSol, liquidUsdc, lpUsd: 0, launched, markets, listings });
         return;
       }
-      // REAL — every leg guarded; a failed leg is an empty section.
+      // REAL — every leg guarded; a failed leg is an empty section (holdings
+      // and LP: unknown, see DockAuditData).
       const safe = async <T,>(fn: () => Promise<T>, fallback: T) => {
         try {
           return await fn();
@@ -3596,21 +3605,37 @@ function DockDevAuditBody({
       for (const row of liveRows) launchesByMint.set(row.mint, row);
       const [rawHoldings, lpUsd, liquid, markets, listings] =
         await Promise.all([
-          safe(async () => {
-            if (!walletOk) return [] as TokenHoldingVM[];
+          safe<TokenHoldingVM[] | null>(async () => {
+            if (!walletOk) return [];
+            // M1: /api/portfolio/holdings is the VIEWER's own portfolio and
+            // answers for nobody else's wallet, so every other creator read as
+            // zeros. This public route answers for the launch's own creator
+            // (taken from the TokenLaunch row server-side).
             const r = await fetch(
-              `/api/portfolio/holdings?owner=${encodeURIComponent(c.wallet)}`
+              `/api/launchpad/${encodeURIComponent(l.mint)}/creator-holdings`
             );
-            if (!r.ok) return [];
-            const j = (await r.json()) as { tokens?: TokenHoldingVM[] };
-            return j.tokens ?? [];
-          }, [] as TokenHoldingVM[]),
+            // A refused or failed read lands in the fallback below: null,
+            // which is "unknown". An empty list would read as an empty wallet.
+            if (!r.ok) throw new Error(`creator-holdings HTTP_${r.status}`);
+            const j = (await r.json()) as {
+              tokens?: TokenHoldingVM[];
+              creatorUnknown?: boolean;
+              evmHoldingsUnsupported?: boolean;
+            };
+            // The route's own "cannot say" answers are unknown too.
+            if (j.creatorUnknown || j.evmHoldingsUnsupported) return null;
+            return j.tokens ?? null;
+          }, null),
           safe<number | null>(async () => {
             if (!walletOk) return 0;
             const r = await fetch(
               `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
             );
-            if (!r.ok) return 0;
+            // M1: this route is the viewer's own portfolio too and refuses
+            // another creator's wallet. Unknown, not a confident $0 — the
+            // fallback below says the same when the request itself fails.
+            // TODO(remediation): a public creator-LP read like creator-holdings.
+            if (!r.ok) return null;
             const j = (await r.json()) as {
               lpPositions?: { valueUsd?: number | null }[];
             };
@@ -3621,7 +3646,7 @@ function DockDevAuditBody({
             return rows.some((p) => p.valueUsd == null)
               ? null
               : rows.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
-          }, 0),
+          }, null),
           safe(async () => {
             if (!walletOk) return { sol: 0, usdc: 0 };
             const b = await fetchSigmaWalletBalances(c.wallet);
@@ -3674,7 +3699,7 @@ function DockDevAuditBody({
           }, [] as DiamondBundleVM[]),
         ]);
       // This token first, then largest → smallest (founder).
-      const ordered = [...rawHoldings].sort((a, b) => {
+      const ordered = [...(rawHoldings ?? [])].sort((a, b) => {
         if (a.mint === l.mint) return -1;
         if (b.mint === l.mint) return 1;
         return b.valueUsd - a.valueUsd;
@@ -3710,7 +3735,8 @@ function DockDevAuditBody({
         }));
       if (!cancelled)
         setData({
-          holdings,
+          // null stays null: a holdings read that failed is unknown, not empty.
+          holdings: rawHoldings && holdings,
           liquidSol: liquid.sol,
           liquidUsdc: liquid.usdc,
           lpUsd,
@@ -3728,7 +3754,12 @@ function DockDevAuditBody({
     // ticking every ~60s used to re-run this whole load and blank the view.
   }, [fixture, demo, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
-  const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
+  // M1: null while the load runs and when the holdings read failed. Unknown,
+  // which the "tokens" figure and the total carry as "—": never the $0 of an
+  // empty wallet.
+  const tokensUsd = data?.holdings
+    ? data.holdings.reduce((s, h) => s + h.vm.valueUsd, 0)
+    : null;
   // ── NULL-PROPAGATE, NEVER VALUE SOL AT ZERO ──
   // `solUsd ?? 0` priced the entire SOL leg at nothing whenever the oracle was
   // unavailable, and `total` stayed a number — so a creator holding 40 SOL who
@@ -3743,13 +3774,19 @@ function DockDevAuditBody({
   const liquidUsd =
     data ? (solUsd != null ? data.liquidSol * solUsd + data.liquidUsdc : null) : null;
   const total =
-    data && liquidUsd != null && data.lpUsd != null
+    data && liquidUsd != null && tokensUsd != null && data.lpUsd != null
       ? liquidUsd + tokensUsd + data.lpUsd
       : null;
+  // M1: a null LP leg (the read was refused, failed, or could not be priced)
+  // or a null holdings leg (the read failed) will not arrive later on this
+  // load. The total is then UNKNOWN — "—" — and not the "…" of a load or a
+  // SOL price that is still on its way; "…" there never resolved.
+  const totalUnknown =
+    failed || (data != null && (data.lpUsd == null || data.holdings == null));
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
-    const withSeries = data.holdings.filter(
+    const withSeries = (data.holdings ?? []).filter(
       (h) => h.series && h.series.length > 1 && h.vm.priceUsd > 0
     );
     if (withSeries.length === 0) return null;
@@ -4210,7 +4247,7 @@ function DockDevAuditBody({
               {noWallet
                 ? "—"
                 : total == null
-                  ? failed
+                  ? totalUnknown
                     ? "—"
                     : "…"
                   : formatUsd2(total)}
@@ -4223,7 +4260,7 @@ function DockDevAuditBody({
                       dollar figure we cannot support. */}
                   <span>liquid {noWallet || liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
-                  <span>tokens {noWallet ? "—" : formatCompactUsd(tokensUsd)}</span>
+                  <span>tokens {noWallet || tokensUsd == null ? "—" : formatCompactUsd(tokensUsd)}</span>
                   {data.lpUsd != null && data.lpUsd > 0 && (
                     <>
                       <span className="text-ink-700">·</span>
@@ -4260,13 +4297,13 @@ function DockDevAuditBody({
           <DockSectionLabel
             right={
               <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
-                {data ? data.holdings.length : "…"}
+                {data ? (data.holdings ? data.holdings.length : "—") : "…"}
               </span>
             }
           >
             Holdings
           </DockSectionLabel>
-          {data && data.holdings.length > 0 ? (
+          {data?.holdings && data.holdings.length > 0 ? (
             <div className={cn("mt-1.5", CARD)}>
               {data.holdings.map((h) => {
                 const held = h.launch;
@@ -4390,9 +4427,11 @@ function DockDevAuditBody({
           ) : (
             <div className={cn("mt-1.5", EMPTY)}>
               {data
-                ? walletOk || fixture
-                  ? "No Sigma token holdings on this wallet."
-                  : "No wallet on record for this creator."
+                ? data.holdings == null
+                  ? "—"
+                  : walletOk || fixture
+                    ? "No Sigma token holdings on this wallet."
+                    : "No wallet on record for this creator."
                 : "Reading wallet…"}
             </div>
           )}
