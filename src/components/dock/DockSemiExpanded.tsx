@@ -3202,7 +3202,10 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * tapping a diamond opens the drawer's tier-floor chart + Buy — every detail
  * inside the same drawer with ← Back.
  *
- * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner=,
+ * REAL reads: /api/launchpad/[mint]/creator-holdings (public: the launch's
+ * own creator, taken from the launch row), /api/portfolio/lp?owner= (the
+ * viewer's own wallets only — for any other creator the LP leg is UNKNOWN,
+ * which makes the total "—"), and, for any wallet with no auth,
  * fetchSigmaWalletBalances × SOL/USD, /api/launchpad/[mint]/chart for each
  * holding's 24h series (the hero line = holdings-weighted sum — no portfolio
  * value history exists), /api/launchpad/live filtered by creatorAddress (⚠️
@@ -3598,10 +3601,14 @@ function DockDevAuditBody({
         await Promise.all([
           safe(async () => {
             if (!walletOk) return [] as TokenHoldingVM[];
+            // M1: /api/portfolio/holdings is the VIEWER's own portfolio and
+            // answers for nobody else's wallet, so every other creator read as
+            // zeros. This public route answers for the launch's own creator
+            // (taken from the TokenLaunch row server-side).
             const r = await fetch(
-              `/api/portfolio/holdings?owner=${encodeURIComponent(c.wallet)}`
+              `/api/launchpad/${encodeURIComponent(l.mint)}/creator-holdings`
             );
-            if (!r.ok) return [];
+            if (!r.ok) throw new Error(`creator-holdings HTTP_${r.status}`);
             const j = (await r.json()) as { tokens?: TokenHoldingVM[] };
             return j.tokens ?? [];
           }, [] as TokenHoldingVM[]),
@@ -3610,7 +3617,11 @@ function DockDevAuditBody({
             const r = await fetch(
               `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
             );
-            if (!r.ok) return 0;
+            // M1: this route is the viewer's own portfolio too and refuses
+            // another creator's wallet. Unknown, not a confident $0 — the
+            // fallback below says the same when the request itself fails.
+            // TODO(remediation): a public creator-LP read like creator-holdings.
+            if (!r.ok) return null;
             const j = (await r.json()) as {
               lpPositions?: { valueUsd?: number | null }[];
             };
@@ -3621,7 +3632,7 @@ function DockDevAuditBody({
             return rows.some((p) => p.valueUsd == null)
               ? null
               : rows.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
-          }, 0),
+          }, null),
           safe(async () => {
             if (!walletOk) return { sol: 0, usdc: 0 };
             const b = await fetchSigmaWalletBalances(c.wallet);
@@ -3746,6 +3757,11 @@ function DockDevAuditBody({
     data && liquidUsd != null && data.lpUsd != null
       ? liquidUsd + tokensUsd + data.lpUsd
       : null;
+  // M1: a null LP leg (the read was refused, failed, or could not be priced)
+  // will not arrive later on this load. The total is then UNKNOWN — "—" — and
+  // not the "…" of a load or a SOL price that is still on its way; "…" there
+  // never resolved.
+  const totalUnknown = failed || (data != null && data.lpUsd == null);
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
@@ -4210,7 +4226,7 @@ function DockDevAuditBody({
               {noWallet
                 ? "—"
                 : total == null
-                  ? failed
+                  ? totalUnknown
                     ? "—"
                     : "…"
                   : formatUsd2(total)}
