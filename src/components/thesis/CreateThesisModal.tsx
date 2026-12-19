@@ -29,10 +29,12 @@
 // rankResults (math.ts): the perps universe (main-venue coins), the stock
 // registries (in memory), Sigma's launches (/api/frats/tokens) and NFT
 // collections (/api/marketplace/collections). A source that fails adds no
-// rows. Arrow keys move the active row, Enter picks it, the first Escape
-// closes the list and a second closes the modal; a press outside the list
-// closes it. Picked, the bar shows the ticker and a green check; clicking the
-// bar (or typing in it) clears the pick and searches again.
+// rows and says so, in a toast and in the live region, so a failed search is
+// never read as "no results". Arrow keys move the active row, Enter picks
+// it, the first Escape closes the list and a second closes the modal; a press
+// outside the list closes it. Picked, the bar shows the ticker and a green
+// check; clicking the bar (or typing in it) clears the pick and searches
+// again.
 //
 // OPENED FROM A FILL (PerpsTicket → useThesisCompose().openFromFill): the
 // fill's perp is already picked and the bar is read-only; the bubble shows
@@ -108,6 +110,17 @@ const ERROR_COPY: Record<string, string> = {
   RATE_LIMITED: "You're posting quickly. Try again in a moment.",
 };
 const POST_FAILED = "The thesis was not posted. Try again.";
+
+/** M4: the two fetched sources, and whether each failed for the current query. */
+const NO_SEARCH_FAILURE: { meme: boolean; nft: boolean } = { meme: false, nft: false };
+/** What is said when a fetched source did not answer. Perps and stocks are
+ *  searched in memory and still list. */
+function searchFailureText(meme: boolean, nft: boolean): string {
+  if (meme && nft) return "Meme and NFT search are unavailable right now.";
+  if (meme) return "Meme search is unavailable right now.";
+  if (nft) return "NFT search is unavailable right now.";
+  return "";
+}
 
 /** A keyboard focus ring for the modal's buttons (none of the board's states
  *  is focused, so it adds nothing to them). */
@@ -318,6 +331,10 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   const [armed, setArmed] = useState(!fromFill);
   const [memeRows, setMemeRows] = useState<SearchRow[]>([]);
   const [nftRows, setNftRows] = useState<SearchRow[]>([]);
+  // M4: which fetched source failed for the current query (read by the live
+  // region), and the failure already toasted, so typing on does not repeat it.
+  const [searchFailed, setSearchFailed] = useState(NO_SEARCH_FAILURE);
+  const toldFailure = useRef("");
   const [listMax, setListMax] = useState<number | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -350,33 +367,63 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     if (!q) {
       setMemeRows([]);
       setNftRows([]);
+      setSearchFailed(NO_SEARCH_FAILURE);
       return;
     }
     const ctl = new AbortController();
     const get = async (url: string): Promise<unknown> => {
       const res = await fetch(url, { signal: ctl.signal });
       if (!res.ok) throw new Error(`HTTP_${res.status}`);
-      return res.json();
+      const body: unknown = await res.json();
+      // The collections route degrades inside a 200: `error` beside empty
+      // data is a read that failed, not a search that matched nothing.
+      if (typeof (body as { error?: unknown } | null)?.error === "string") {
+        throw new Error("READ_FAILED");
+      }
+      return body;
     };
     const qs = encodeURIComponent(q);
+    setSearchFailed(NO_SEARCH_FAILURE);
     // Each source settles on its own; a newer search (or the close) aborts
-    // this one, and an aborted search writes nothing.
-    get(`/api/frats/tokens?q=${qs}`).then(
-      (body) => {
-        if (!ctl.signal.aborted) setMemeRows(memeRowsFrom(body));
-      },
-      () => {
-        if (!ctl.signal.aborted) setMemeRows([]);
-      }
-    );
-    get(`/api/marketplace/collections?q=${qs}&take=${NFT_TAKE}`).then(
-      (body) => {
-        if (!ctl.signal.aborted) setNftRows(nftRowsFrom(body));
-      },
-      () => {
-        if (!ctl.signal.aborted) setNftRows([]);
-      }
-    );
+    // this one, and an aborted search writes nothing. A source that fails
+    // adds no rows and is marked failed. Once both have settled the failure
+    // is toasted: once, not again on every keystroke while the same source
+    // is still down.
+    const failed = { meme: false, nft: false };
+    let waiting = 2;
+    const settled = () => {
+      waiting -= 1;
+      if (waiting > 0 || ctl.signal.aborted) return;
+      const text = searchFailureText(failed.meme, failed.nft);
+      if (text && text !== toldFailure.current) toast(text);
+      toldFailure.current = text;
+    };
+    get(`/api/frats/tokens?q=${qs}`)
+      .then(
+        (body) => {
+          if (!ctl.signal.aborted) setMemeRows(memeRowsFrom(body));
+        },
+        () => {
+          if (ctl.signal.aborted) return;
+          setMemeRows([]);
+          failed.meme = true;
+          setSearchFailed((f) => ({ ...f, meme: true }));
+        }
+      )
+      .finally(settled);
+    get(`/api/marketplace/collections?q=${qs}&take=${NFT_TAKE}`)
+      .then(
+        (body) => {
+          if (!ctl.signal.aborted) setNftRows(nftRowsFrom(body));
+        },
+        () => {
+          if (ctl.signal.aborted) return;
+          setNftRows([]);
+          failed.nft = true;
+          setSearchFailed((f) => ({ ...f, nft: true }));
+        }
+      )
+      .finally(settled);
     return () => ctl.abort();
   }, [debounced, fromFill]);
 
@@ -646,9 +693,13 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
     onClose();
   };
 
+  // The live region's count, and after it the source that is missing from it.
+  const searchFailure = searchFailureText(searchFailed.meme, searchFailed.nft);
   const liveText =
     !fromFill && picked == null && debounced
-      ? `${rows.length} ${rows.length === 1 ? "result" : "results"} for ${debounced}`
+      ? `${rows.length} ${rows.length === 1 ? "result" : "results"} for ${debounced}${
+          searchFailure ? `. ${searchFailure}` : ""
+        }`
       : "";
 
   return createPortal(
