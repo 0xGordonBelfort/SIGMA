@@ -54,10 +54,10 @@ import {
  * commit the higher count and then the lower one; the counter under-reported
  * and the reveal gate hid the newest minted piece. raiseMinted() writes the
  * chain's figure only where it is greater than the stored one. A multi-token
- * post that is refused after the chain has shown its tokens raises it too,
- * before it answers: nothing is catalogued, but the tokens exist, and the
- * counter is what counts them and reveals them. (A refused single-token post
- * leaves it alone.)
+ * post that is refused after the chain has shown its tokens, or whose write
+ * fails, raises it too, before it answers: nothing is catalogued, but the
+ * tokens exist, and the counter is what counts them and reveals them. (A
+ * single-token post that is refused, or cannot be saved, leaves it alone.)
  *
  * Mint rows honour the table's CHECKs (prisma/sql/2026-08-30-multichain-mint.sql):
  * an EVM row carries tokenId and no mintAddress; priceMicroUsdAtMint >= 0.
@@ -212,9 +212,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   const rest = mints.slice(1);
 
-  /** Before a multi-token post is refused. Nothing is catalogued, but the
-   *  tokens exist: bring the counter up to the chain first so they are
-   *  counted and their metadata is revealed. */
+  /** Before a multi-token post is refused, or answered that it could not be
+   *  saved. Nothing is catalogued, but the tokens exist: bring the counter up
+   *  to the chain first so they are counted and their metadata is revealed. */
   const raiseBeforeRefusal = async () => {
     if (rest.length === 0 || totalMinted === null) return;
     await raiseMinted(prisma, c.id, totalMinted, c.supply).catch((e) =>
@@ -321,6 +321,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       return NextResponse.json({ error: "ALREADY_RECORDED", message: "That token is already recorded." }, { status: 409 });
     }
     console.error("[collections/evm/mints] write failed:", err instanceof Error ? err.message : err);
+    // Nothing of the transaction remains, its own counter write included.
+    await raiseBeforeRefusal();
     return NextResponse.json(
       { error: "RECORD_FAILED", message: "Your mint landed but couldn't be saved just now — press the button again to record it." },
       { status: 500 }

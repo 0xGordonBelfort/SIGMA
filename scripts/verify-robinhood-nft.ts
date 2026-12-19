@@ -366,7 +366,9 @@ function loggedFor(chain: "ROBINHOOD" | "ETHEREUM" | "SOLANA", r: Parameters<typ
     // hash (Mint.txHash is unique; the other rows hold null). No size of
     // transaction is turned away. What the old check promised still holds for
     // the refusals that remain: a multi-token post that is turned away has the
-    // counter raised first.
+    // counter raised first. So has one whose write fails (M3 fix): its rows
+    // and its own counter write are rolled back together, and the tokens are
+    // on chain all the same.
     check(
       !mints.includes("MULTI_MINT_UNRECORDABLE") && !/\b(?:mints|rest)\.length\s*(?:[<>]=?|[!=]==?)\s*[1-9]/.test(mints),
       "/evm/mints refuses no transaction for how many tokens it minted"
@@ -386,8 +388,9 @@ function loggedFor(chain: "ROBINHOOD" | "ETHEREUM" | "SOLANA", r: Parameters<typ
     check(
       /if \(rest\.length === 0 \|\| totalMinted === null\) return;\s*await raiseMinted\(prisma, c\.id, totalMinted, c\.supply\)/.test(mints) &&
         /if \(notMine \|\| beyondSupply\) \{\s*await raiseBeforeRefusal\(\);/.test(mints) &&
-        /await raiseBeforeRefusal\(\);\s*return NextResponse\.json\(\{ error: "ALREADY_RECORDED"/.test(mints),
-      "and a multi-token post that is refused still has the counter raised first"
+        /await raiseBeforeRefusal\(\);\s*return NextResponse\.json\(\{ error: "ALREADY_RECORDED"/.test(mints) &&
+        /write failed:"[^\n]*\n\s*await raiseBeforeRefusal\(\);\s*return NextResponse\.json\(\s*\{ error: "RECORD_FAILED"/.test(mints),
+      "and a multi-token post that is refused, or whose write fails, still has the counter raised first"
     );
     const p2002 = mints.slice(mints.indexOf('if (code === "P2002")'));
     check(

@@ -875,7 +875,7 @@ test("M3: a token of the transaction that is already in the catalog under anothe
   assert.equal(h.collection().minted, 7, "the tokens exist on chain, so the counter still follows the chain");
 });
 
-test("M3: a database failure at any statement of the write leaves zero rows and the counter where it was", async () => {
+test("M3: a database failure at any statement of the write leaves zero rows, and the counter is then raised to the chain's count", async () => {
   // 2,500 tokens: the hashed row, three inserts of the rest, the counter, the read-back.
   const N = 2_500;
   const ids = Array.from({ length: N }, (_, i) => i + 1);
@@ -897,14 +897,80 @@ test("M3: a database failure at any statement of the write leaves zero rows and 
     const { h, answer } = await run(failAt);
     assert.deepEqual(answer, RECORD_FAILED, `statement ${failAt} (${statements[failAt - 1]}) fails`);
     assert.deepEqual(h.db.mints, [], `statement ${failAt} fails: zero rows remain`);
-    assert.equal(h.collection().minted, 0, `statement ${failAt} fails: the counter is where it was`);
     assert.deepEqual(h.db.transactions.map((t) => t.committed), [false]);
     assert.ok(h.logged.some((line) => line.includes("write failed") && line.includes("connection reset by peer")), "the database's own message goes to the server log");
+    // The transaction's own counter write went with its rows. The tokens are
+    // on chain all the same, so once the transaction is over the counter is
+    // brought up to the chain's count, outside it: what every multi-token
+    // post did before this change.
+    assert.deepEqual(
+      h.trace.slice(ops(h).indexOf("$transaction") + 1 + failAt),
+      [
+        ["collection.updateMany", { where: { id: COLLECTION, minted: { lt: N } }, data: { minted: N } }, false],
+        ["collection.findUnique", { where: { id: COLLECTION }, select: { minted: true, supply: true } }, false],
+      ],
+      `statement ${failAt} fails: the counter is raised after the transaction, not inside it`
+    );
+    assert.equal(h.collection().minted, N, `statement ${failAt} fails: the counter is the chain's count`);
     // Nothing is left in the way: the same post then records all of it.
     h.db.before = null;
     assert.equal((await h.post(h.mintOnChain(1, ids))).body.tokenCount, N);
     assert.equal(h.db.mints.length, N);
+    assert.equal(h.collection().minted, N);
   }
+});
+
+test("M3: a multi-token post whose write fails still raises the counter to the chain's count; a single-token one leaves it alone, as before", async () => {
+  // Rows the database keeps refusing, try after try.
+  const refused = threeTokens();
+  refused.h.db.before = (statement) => {
+    if (statement.inTransaction && statement.op === "mint.createMany") throw checkViolation("a_rule_this_test_does_not_know");
+  };
+  for (const attempt of ["first", "second"]) {
+    assert.deepEqual(await refused.h.post(refused.tx), RECORD_FAILED, `${attempt} try`);
+    assert.deepEqual(refused.h.db.mints, [], `${attempt} try: zero rows`);
+    assert.equal(refused.h.collection().minted, 7, `${attempt} try: 4 counted before, 7 on chain`);
+  }
+  assert.deepEqual(refused.h.db.transactions.map((t) => t.committed), [false, false]);
+
+  // The write runs past its time limit.
+  const slow = threeTokens();
+  slow.h.db.statementMs = 30_000;
+  assert.deepEqual(await slow.h.post(slow.tx), RECORD_FAILED);
+  assert.ok(slow.h.logged.some((line) => line.includes("write failed") && line.includes("60000 ms")), "cut off at the limit a multi-token write is given");
+  assert.deepEqual(slow.h.db.mints, []);
+  assert.equal(slow.h.collection().minted, 7);
+
+  // The database goes away once the transaction has written its rows and its
+  // counter. That counter write is taken back with the rows, and the raise
+  // after it fails as well. The caller is still answered, and both failures
+  // are in the server log.
+  const gone = threeTokens();
+  let down = false;
+  gone.h.db.before = (statement) => {
+    if (statement.inTransaction && statement.op === "collection.findUnique") down = true;
+    if (down) throw new Error("connection reset by peer");
+  };
+  assert.deepEqual(await gone.h.post(gone.tx), RECORD_FAILED);
+  assert.deepEqual(
+    ops(gone.h).slice(ops(gone.h).indexOf("$transaction") + 1),
+    ["mint.create", "mint.createMany", "collection.updateMany", "collection.findUnique", "collection.updateMany"],
+    "the counter was written inside the transaction, the read-back failed, the raise after it was tried"
+  );
+  assert.deepEqual(gone.h.db.mints, []);
+  assert.equal(gone.h.collection().minted, 4, "the counter write made inside the transaction went with its rows");
+  assert.deepEqual(gone.h.logged, [
+    "error: [collections/evm/mints] write failed: connection reset by peer",
+    "error: [collections/evm/mints] counter update failed: connection reset by peer",
+  ]);
+
+  // One token: the counter is not touched when the write fails, as before.
+  const one = harness(NOW);
+  one.collection().minted = 4;
+  failOn(one, "mint.create");
+  assert.deepEqual(await one.post(one.mintOnChain(1, [5])), RECORD_FAILED);
+  assert.equal(one.collection().minted, 4, "one token: the counter is where it was");
+  assert.deepEqual(ops(one).filter((op) => op.startsWith("collection.update")), [], "one token: no write to the collection");
 });
 
 test("M3: 500 tokens in one transaction: 500 rows, one hash, the same two inserts", async () => {
