@@ -3289,6 +3289,26 @@ export const auditCompact = (n: number) =>
     notation: "compact",
     maximumFractionDigits: 2,
   }).format(n);
+/** M1: what the drawer may state about one holding. A row flagged `unpriced`
+ *  carries placeholder zeros for its price, its value and its 24h move, and a
+ *  priced row flagged `change24hUnknown` carries one for the move alone
+ *  (TokenHoldingVM). Those read "—": never $0.00, never +0.0%. */
+const auditHoldingKnown = (vm: Pick<TokenHoldingVM, "unpriced" | "change24hUnknown">) => {
+  const value = !vm.unpriced;
+  return { value, move: value && !vm.change24hUnknown };
+};
+/** M1: the drawer's "tokens" figure. Unpriced rows stay out of the sum. null =
+ *  no figure can be stated: the holdings read is unknown, or tokens are held
+ *  and not one of them is priced. That reads "—", never $0. An empty wallet is
+ *  a real 0. */
+const auditTokensUsd = (
+  holdings: { vm: Pick<TokenHoldingVM, "unpriced" | "valueUsd"> }[] | null
+): number | null => {
+  if (!holdings) return null;
+  const priced = holdings.filter((h) => !h.vm.unpriced);
+  if (holdings.length > 0 && priced.length === 0) return null;
+  return priced.reduce((s, h) => s + h.vm.valueUsd, 0);
+};
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** The DEX drawer's bubble grammar (DECK_BUBBLE == the callout card). */
 const DECK_BUBBLE =
@@ -3754,12 +3774,11 @@ function DockDevAuditBody({
     // ticking every ~60s used to re-run this whole load and blank the view.
   }, [fixture, demo, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
-  // M1: null while the load runs and when the holdings read failed. Unknown,
-  // which the "tokens" figure and the total carry as "—": never the $0 of an
-  // empty wallet.
-  const tokensUsd = data?.holdings
-    ? data.holdings.reduce((s, h) => s + h.vm.valueUsd, 0)
-    : null;
+  // M1: null while the load runs, when the holdings read failed, and when
+  // tokens are held but none of them is priced (auditTokensUsd). Unknown, which
+  // the "tokens" figure and the total carry as "—": never the $0 of an empty
+  // wallet.
+  const tokensUsd = data ? auditTokensUsd(data.holdings) : null;
   // ── NULL-PROPAGATE, NEVER VALUE SOL AT ZERO ──
   // `solUsd ?? 0` priced the entire SOL leg at nothing whenever the oracle was
   // unavailable, and `total` stayed a number — so a creator holding 40 SOL who
@@ -3778,11 +3797,12 @@ function DockDevAuditBody({
       ? liquidUsd + tokensUsd + data.lpUsd
       : null;
   // M1: a null LP leg (the read was refused, failed, or could not be priced)
-  // or a null holdings leg (the read failed) will not arrive later on this
-  // load. The total is then UNKNOWN — "—" — and not the "…" of a load or a
-  // SOL price that is still on its way; "…" there never resolved.
+  // or a null tokens figure (the holdings read failed, or nothing held is
+  // priced) will not arrive later on this load. The total is then UNKNOWN —
+  // "—" — and not the "…" of a load or a SOL price that is still on its way;
+  // "…" there never resolved.
   const totalUnknown =
-    failed || (data != null && (data.lpUsd == null || data.holdings == null));
+    failed || (data != null && (data.lpUsd == null || tokensUsd == null));
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
@@ -3917,12 +3937,16 @@ function DockDevAuditBody({
   /* ── DETAIL VIEWS ─────────────────────────────────────────────────── */
   if (detail?.kind === "token") {
     const h = detail.h;
+    // M1: the row's rule, here too. A holding with no price states no price
+    // and no 24h move; absent is what the chart surface prints as "—"
+    // (ChartToken), where a placeholder 0 printed "0" and "+0.0%".
+    const known = auditHoldingKnown(h.vm);
     const chartToken: ChartToken = {
       seed: h.vm.mint,
       up: h.vm.change24hPct >= 0,
-      priceUsd: h.vm.priceUsd,
+      priceUsd: known.value ? h.vm.priceUsd : undefined,
       ticker: h.vm.ticker,
-      change24h: h.vm.change24hPct,
+      change24h: known.move ? h.vm.change24hPct : undefined,
       mint: h.vm.mint,
       hostWallet: c.wallet ?? null,
     };
@@ -3980,10 +4004,14 @@ function DockDevAuditBody({
                 <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
                   24H
                 </span>
-                <span className={up ? "text-green-300" : "text-rose-300"}>
-                  {up ? "+" : ""}
-                  {h.vm.change24hPct.toFixed(1)}%
-                </span>
+                {known.move ? (
+                  <span className={up ? "text-green-300" : "text-rose-300"}>
+                    {up ? "+" : ""}
+                    {h.vm.change24hPct.toFixed(1)}%
+                  </span>
+                ) : (
+                  <span className="text-white">—</span>
+                )}
               </span>
             </div>
           </div>
@@ -4309,6 +4337,9 @@ function DockDevAuditBody({
                 const held = h.launch;
                 const isThis = h.vm.mint === l.mint;
                 const up = h.vm.change24hPct >= 0;
+                // M1: an unpriced value and an unknown 24h move read "—",
+                // untinted (auditHoldingKnown).
+                const known = auditHoldingKnown(h.vm);
                 return (
                   <div
                     key={h.vm.mint}
@@ -4368,18 +4399,24 @@ function DockDevAuditBody({
                       </span>
                       <span className="shrink-0 text-right">
                         <span className="block font-mono text-[14px] font-extrabold tabular-nums text-white">
-                          {formatUsd2(h.vm.valueUsd)}
+                          {known.value ? formatUsd2(h.vm.valueUsd) : "—"}
                         </span>
-                        <span
-                          className={cn(
-                            "mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums",
-                            up ? "text-green-300" : "text-rose-300"
-                          )}
-                          style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
-                        >
-                          {up ? "+" : ""}
-                          {h.vm.change24hPct.toFixed(1)}% 24h
-                        </span>
+                        {known.move ? (
+                          <span
+                            className={cn(
+                              "mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums",
+                              up ? "text-green-300" : "text-rose-300"
+                            )}
+                            style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
+                          >
+                            {up ? "+" : ""}
+                            {h.vm.change24hPct.toFixed(1)}% 24h
+                          </span>
+                        ) : (
+                          <span className="mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums text-ink-400">
+                            — 24h
+                          </span>
+                        )}
                       </span>
                     </div>
                     <ItemActionsMenu
@@ -4396,9 +4433,9 @@ function DockDevAuditBody({
                         onSendDM: () =>
                           shareViaDM({
                             title: `$${h.vm.ticker}`,
-                            subtitle: `${h.vm.name} · ${formatUsd2(h.vm.valueUsd)} held`,
+                            subtitle: `${h.vm.name}${known.value ? ` · ${formatUsd2(h.vm.valueUsd)} held` : ""}`,
                             avatarUrl: h.vm.logoUrl ?? undefined,
-                            message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
+                            message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker}${known.value ? ` (${formatUsd2(h.vm.valueUsd)})` : ""}`,
                           }),
                         // Pin only where a live room can take it; otherwise the
                         // item is OMITTED (standardItemActions drops a missing

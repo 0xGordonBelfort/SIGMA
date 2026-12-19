@@ -65,8 +65,8 @@ test("drawer: an LP leg that cannot be read is unknown, and the total says so", 
   assert.match(lp.slice(0, 1600), /\}, null\),/, "and so is one that threw");
   assert.match(
     s,
-    /const totalUnknown =\s*failed \|\| \(data != null && \(data\.lpUsd == null \|\| data\.holdings == null\)\);/,
-    "an unknown LP leg or an unknown holdings leg makes the total unknown"
+    /const totalUnknown =\s*failed \|\| \(data != null && \(data\.lpUsd == null \|\| tokensUsd == null\)\);/,
+    "an unknown LP leg or an unknown tokens figure makes the total unknown"
   );
   assert.match(s, /total == null\s*\?\s*totalUnknown\s*\?\s*"—"\s*:\s*"…"/, 'an unknown total renders "—", not a load that never ends');
 });
@@ -141,7 +141,9 @@ test("drawer: an unknown holdings leg reads as a dash in the section, its count 
   const s = readFileSync(DRAWER, "utf8");
   assert.match(s, /holdings: DockAuditHolding\[\] \| null;/, "the data shape can say unknown");
   assert.match(s, /holdings: rawHoldings && holdings,/, "the load stores null, not the empty rows built from it");
-  assert.match(s, /const tokensUsd = data\?\.holdings\s*\?\s*data\.holdings\.reduce\([^)]*\)[^:]*:\s*null;/, "no tokens figure without a holdings answer");
+  // The figure is the drawer's rule (auditTokensUsd), which answers null for a
+  // null holdings leg. creator-drawer.holdings.test.ts runs it.
+  assert.match(s, /const tokensUsd = data \? auditTokensUsd\(data\.holdings\) : null;/, "no tokens figure without a holdings answer");
   assert.match(s, /liquidUsd != null && tokensUsd != null && data\.lpUsd != null/, "and no total");
   assert.match(s, /tokens \{noWallet \|\| tokensUsd == null \? "—" : formatCompactUsd\(tokensUsd\)\}/);
   assert.match(s, /\{data \? \(data\.holdings \? data\.holdings\.length : "—"\) : "…"\}/);
