@@ -19,6 +19,11 @@
 // may sit at the CDN briefly, and is kept in memory here for as long: a mint is
 // read once, whoever asks and however often. Errors are never kept, here or at
 // the CDN.
+//
+// A call that has to go to the database and the chain is first counted against
+// a per-IP limit, in the sibling holders route's order: mint guard, kept
+// answer, limit, read. A kept answer costs nothing and is not counted. A
+// refused call is answered 429 and reads nothing.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
@@ -28,6 +33,7 @@ import type { TokenHoldingVM } from "@/lib/portfolio/types";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { isValidMintParam, normalizeMintParam } from "@/lib/launchpad/mintParam";
 import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -41,6 +47,10 @@ const EVM = /^0x[0-9a-fA-F]{40}$/;
 const CACHE = { "cache-control": "public, s-maxage=30, stale-while-revalidate=60" };
 // A refused or failed read must never be the answer the next caller gets.
 const NO_STORE = { "cache-control": "no-store" };
+// Per-IP ceiling on the calls that can spend database and chain reads: the
+// sibling holders route's figure. Where the count is kept (one shared store,
+// or this instance's memory) is src/lib/rateLimit.ts's to say.
+const MISS_LIMIT = { max: 120, windowMs: 60_000 };
 
 /** One answer as data, so each caller of a shared read gets a Response of its own. */
 type Answer = { body: unknown; init: { status?: number; headers: Record<string, string> } };
@@ -66,6 +76,15 @@ function putCache(mint: string, body: unknown) {
   cache.set(mint, { at: Date.now(), body });
 }
 
+/** The kept answer for a mint while it is fresh. One that has aged out is dropped. */
+function freshAnswer(mint: string): { body: unknown } | null {
+  const hit = cache.get(mint);
+  if (!hit) return null;
+  if (Date.now() - hit.at < CACHE_TTL_MS) return hit;
+  cache.delete(mint);
+  return null;
+}
+
 function compact(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
@@ -81,7 +100,7 @@ function tintFor(mint: string): string {
   return `${40 + ((h >>> 0) % 180)},${40 + ((h >>> 8) % 180)},${40 + ((h >>> 16) % 180)}`;
 }
 
-export async function GET(_req: Request, ctx: Ctx) {
+export async function GET(req: Request, ctx: Ctx) {
   // The same guard the sibling by-mint routes use: a base58 mint or a 0x
   // address, with a checksummed 0x lowercased to the stored form.
   const { mint: rawMint } = await ctx.params;
@@ -93,11 +112,24 @@ export async function GET(_req: Request, ctx: Ctx) {
     );
   }
 
-  const hit = cache.get(mint);
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-    return NextResponse.json(hit.body, { headers: CACHE });
+  const kept = freshAnswer(mint);
+  if (kept) return NextResponse.json(kept.body, { headers: CACHE });
+
+  // M1: from here a call may go to the database and the chain, so it is
+  // counted first. The IP is read the way the sibling holders route reads it.
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = await rateLimit(`launchpad:creator-holdings:${ip}`, MISS_LIMIT);
+  if (!gate.ok) {
+    // The house 429. Nothing was read for it, it is not kept here, and it says
+    // no-store like every other refusal of this route.
+    const refused = rateLimited(gate.retryAfterMs);
+    refused.headers.set("cache-control", NO_STORE["cache-control"]);
+    return refused;
   }
-  if (hit) cache.delete(mint);
+  // The limiter can take a moment (it may ask a shared store). A read that was
+  // running when this caller arrived may have finished and been kept since.
+  const landed = freshAnswer(mint);
+  if (landed) return NextResponse.json(landed.body, { headers: CACHE });
 
   let job = inflight.get(mint);
   if (!job) {
