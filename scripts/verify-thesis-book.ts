@@ -41,10 +41,11 @@
 // of Rust: the IDL (the app's copy under src/lib/escrow, which §H first
 // holds to target/idl's content; then §F's ThesisConfigArgs keys, §H's
 // place_order seeds and recipes and BookHead's shape) and the file's
-// constants section, which book.rs's generator writes (§D). §G, §H and §I
-// split Rust into tokens with the gate's own lexer (nested block comments,
-// raw strings, chars and lifetimes as rustc has them); §E alone reads
-// through the shared comment stripper. Records are compared with their keys
+// constants section, which book.rs's generator writes (§D). §E, §G, §H and
+// §I split Rust into tokens with the gate's own lexer (nested block
+// comments, raw strings, chars and lifetimes as rustc has them); §E reads
+// every other code file, TypeScript, JavaScript or Solidity, through the
+// shared comment stripper. Records are compared with their keys
 // sorted, and JSON is read with any BOM forgiven: neither key order nor a
 // BOM is part of any rule.
 //
@@ -105,7 +106,9 @@
 //       worked example, its sells continuation, the fill cap reached, R12's
 //       windows) present, found by their orders
 //   §E  the retired names, in code or in a string literal, in any file
-//       below test/, contracts/evm or programs/prediction-escrow (static);
+//       below test/, contracts/evm or programs/prediction-escrow (static;
+//       Rust read by the gate's lexer, a name in a comment passed over
+//       whatever its shape, and the search first run on planted names);
 //       no price cap (behaviour): every kind at every price from 1¢ to 99¢,
 //       taking and then resting, for a plain key, the toast author, an author
 //       who did not open the market and its creator, the takers GTC and IOC;
@@ -187,12 +190,11 @@
 //   (the LiteSVM replay names every party, the taker's own victim too), so a
 //   change to it the account helper does not follow is review's to see. No
 //   export name is banned: the account lists are judged by what they hold.
-// - Source written to defeat the comment stripper (scripts/lib/
-//   strip-comments.mjs), through which the retired-name search reads. Its
-//   Rust mode also takes a few valid comment shapes for code (a block
-//   comment nested in another, one after a raw string that ends in a
-//   backslash, one after a `}` and a `/`), so a retired name inside one of
-//   those fails §E: an error toward failing, which the failure line marks.
+// - Source written to defeat either reader of the retired-name search: the
+//   shared comment stripper (scripts/lib/strip-comments.mjs), which it reads
+//   TypeScript, JavaScript and Solidity through, and the gate's Rust lexer,
+//   which it reads Rust through. Each runs an unclosed comment or string to
+//   the end of its file (Rust that rustc would refuse).
 //
 // No network, no chain, no keys.
 //
@@ -325,10 +327,17 @@ function walk(rel: string): string[] {
   return out;
 }
 
-/** A file as the static checks read it: code without comments, anything else as is. */
+/** Source as the retired-name search reads it: comments gone, strings kept.
+ *  Rust goes through the gate's own lexer (below), as rustc reads it; other
+ *  code through the shared stripper; anything else is taken as it is. */
+function scanText(src: string, path: string): string {
+  if (path.endsWith(".rs")) return rustStrip(src);
+  return CODE_FILE.test(path) ? stripComments(src, path) : src;
+}
+
+/** A file of the tree as the retired-name search reads it (scanText). */
 function readForScan(abs: string): string {
-  const s = readFileSync(abs, "utf8");
-  return CODE_FILE.test(abs) ? stripComments(s, abs) : s;
+  return scanText(readFileSync(abs, "utf8"), abs);
 }
 
 function lineOf(text: string, index: number): number {
@@ -339,12 +348,14 @@ function lineOf(text: string, index: number): number {
 
 /* ── Rust, read with the gate's own lexer ── */
 
-// lib.rs, book.rs and book_vectors.rs are read for a few names and one enum.
-// They are split into tokens here, as rustc does, rather than through the
-// shared comment stripper: block comments nest, a raw string has no escapes,
-// '"' is a char and 'a a lifetime, and a `/` is only ever an operator. The
-// names are then matched as tokens, so text inside a comment or a string
-// literal never stands in for code.
+// lib.rs, book.rs and book_vectors.rs are read for a few names and one enum,
+// and §E's retired-name search reads every Rust file below its roots. They
+// are split into tokens here, as rustc does, rather than through the shared
+// comment stripper: block comments nest, a raw string has no escapes, '"' is
+// a char and 'a a lifetime, and a `/` is only ever an operator. The names
+// are then matched as tokens, so text inside a comment or a string literal
+// never stands in for code; §E searches rustStrip's text, in which only the
+// comments are blanked and every string stays.
 
 interface RustToken {
   kind: "comment" | "string" | "char" | "lifetime" | "ident" | "number" | "punct";
@@ -2676,23 +2687,38 @@ function sectionE(): void {
   guard("retired names", () => {
     const re = new RegExp(RETIRED.join("|"), "g");
     const found = (text: string) => [...text.matchAll(re)].map((m) => lineOf(text, m.index ?? 0));
-    // The search proves itself first: a name in code or a string is found; one in a comment is not.
-    const control = found(stripComments("const a = AuthorNoSide;\n// SeedLocked\nconst b = 'SeedLocked';\n", "x.ts"));
-    check(json(control) === json([1, 3]), `the search finds a planted name in code and in a string, and not in a comment (lines ${control})`);
+    // The search proves itself first, through the reader it uses below. In
+    // TypeScript a planted name in code or a string is found, one in a
+    // comment is not. In Rust (one shape a line) the first four lines hold
+    // one in code, a plain string, a raw string with quotes inside and a
+    // byte string, each found; the rest hold one only in a comment that
+    // rustc reads as one, each passed over: nested block comments, outer and
+    // inner doc comments, and a line comment after a lifetime, after the
+    // char '"', after a raw string ending in a backslash and after a block
+    // that is divided.
+    const control = found(scanText("const a = AuthorNoSide;\n// SeedLocked\nconst b = 'SeedLocked';\n", "x.ts"));
+    const rustProbe = [
+      "pub const A: u8 = SeedLocked;",
+      'pub const B: &str = "AuthorNoSide";',
+      'pub const C: &str = r#"say "SeedLocked" twice"#;',
+      'pub const D: &[u8] = b"AuthorNoSide";',
+      "/* outer /* inner */ still a comment: SeedLocked */",
+      "/// AuthorNoSide, gone",
+      "//! SeedLocked, gone",
+      "fn e<'a>(x: &'a u8) -> &'a u8 { x } // AuthorNoSide",
+      "pub const F: char = '\"'; // SeedLocked",
+      'pub const G: &str = r"\\"; // AuthorNoSide',
+      "fn h(x: u64) -> u64 { { x } / 2 } // SeedLocked",
+    ].join("\n");
+    const rustFound = found(scanText(rustProbe, "x.rs"));
+    check(
+      json(control) === json([1, 3]) && json(rustFound) === json([1, 2, 3, 4]),
+      `the search finds a planted name in code and in a string and not in a comment: in TypeScript (lines ${control}), and in Rust as rustc reads it, in code, a plain, raw or byte string, but never in a nested block comment, a doc comment, or a comment after a lifetime, a '"' char, a raw string ending in a backslash or a divided block (lines ${rustFound})`,
+    );
     const hits: string[] = [];
     const files = RETIRED_ROOTS.map((r) => {
       const all = walk(r);
-      for (const p of all) {
-        const lines = found(readForScan(p));
-        if (lines.length === 0) continue;
-        // A hit the gate's Rust lexer puts inside a comment still counts, as
-        // this search reads through the shared stripper; the line says so.
-        const coded = p.endsWith(".rs") ? new Set(found(rustStrip(readFileSync(p, "utf8")))) : null;
-        for (const line of lines) {
-          const note = coded !== null && !coded.has(line) ? " (inside a comment as rustc reads it, but code to the shared stripper this search reads through, so it counts)" : "";
-          hits.push(`${relPath(p)}:${line}${note}`);
-        }
-      }
+      for (const p of all) for (const line of found(readForScan(p))) hits.push(`${relPath(p)}:${line}`);
       return all.length;
     });
     check(
