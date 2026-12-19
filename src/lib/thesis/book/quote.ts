@@ -3,8 +3,8 @@
 // ported from book.rs (the chain needs none of them); built on the engine.
 
 import type { Book } from "./book";
-import { apply, cloneMarket, plan, type Market, type Position } from "./engine";
-import { assertUint, PRICE_MAX, PRICE_MIN, type Key, type NewOrder, type Placed } from "./types";
+import { apply, assertMarket, assertPosition, cloneMarket, plan, type Market, type Position } from "./engine";
+import { assertI64, assertUint, PRICE_MAX, PRICE_MIN, type Key, type NewOrder, type Placed } from "./types";
 
 /** What the app knows when it previews an order: the accounts it read. */
 export interface QuoteRequest {
@@ -37,9 +37,18 @@ export interface Quote {
 /**
  * R3–R7 on copies of the market and the book: the preview and the parties
  * come from one placement, so neither can drift from the other, and nothing
- * passed in changes. A refusal throws its BookError, as `plan` does.
+ * passed in changes. A refusal throws its BookError, as `plan` does. Before
+ * any rule, the request itself is checked: the market (`assertMarket`), the
+ * book its own (its side_cap the market's), the position (`assertPosition`),
+ * and now and closesAt as i64 figures. One that fails is the caller's bug, a
+ * RangeError, so a misread account never comes back as a market refusal.
  */
 export function quote(r: QuoteRequest): Quote {
+  assertMarket(r.market);
+  if (r.book.sideCap !== r.market.sideCap) throw new RangeError(`book: side_cap ${String(r.book.sideCap)}, the market's ${r.market.sideCap}; it is another market's book`);
+  assertPosition(r.position);
+  assertI64(r.now, "now");
+  assertI64(r.closesAt, "closes_at");
   const m = cloneMarket(r.market);
   const book = r.book.clone();
   const placed = apply(m, book, plan(m, book, r.taker, r.position, r.order, r.now < r.closesAt, r.now));

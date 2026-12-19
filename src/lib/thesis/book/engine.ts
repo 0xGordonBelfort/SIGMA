@@ -172,6 +172,51 @@ export function cloneMarket(m: Market): Market {
   return { ...m, rates: { ...m.rates }, legs: { ...m.legs } };
 }
 
+const STATUSES: readonly Status[] = Object.freeze(["open", "resolved_yes", "resolved_no", "voided"] as const);
+
+function assertFlag(b: boolean, what: string): void {
+  if (typeof b !== "boolean") throw new RangeError(`${what}: ${String(b)} is not true or false`);
+}
+
+/**
+ * A market handed in from outside the engine (decoded from a ThesisMarket
+ * account, say), held to what book.rs's Market holds: the status one of its
+ * four (an Anchor enum object is not), each flag a boolean, each figure of
+ * its Rust type, and every term inside the bounds `newMarket` enforces, as
+ * on any market the chain created. Anything else is the caller's bug, a
+ * RangeError, never a refusal. `quote` runs this before it plans.
+ */
+export function assertMarket(m: Market): void {
+  if (typeof m !== "object" || m === null) throw new RangeError("market: not an object");
+  if (!STATUSES.includes(m.status)) throw new RangeError(`status: ${String(m.status)} is not one of ${STATUSES.join(", ")}`);
+  assertFlag(m.sells, "sells");
+  assertFlag(m.halted, "halted");
+  assertFlag(m.anyFill, "any_fill");
+  assertFlag(m.anyTransfer, "any_transfer");
+  assertU64(m.minTrade, "min_trade");
+  assertUint(m.sideCap, 0xffff, "side_cap");
+  assertUint(m.fillCap, 0xff, "fill_cap");
+  assertUint(m.rateMax, 0xffff, "rate_max");
+  assertUint(m.rateWindow, 0xffff_ffff, "rate_window");
+  assertU64(m.nextId, "next_id");
+  assertU64(m.sets, "sets");
+  if (typeof m.legs !== "object" || m.legs === null) throw new RangeError("legs: not an object");
+  assertU64(m.legs.sigma, "leg_sigma");
+  assertU64(m.legs.author, "leg_author");
+  assertU64(m.legs.creator, "leg_creator");
+  if (typeof m.rates !== "object" || m.rates === null) throw new RangeError("rates: not an object");
+  assertUint(m.rates.rakeBps, 0xffff, "rake_bps");
+  assertUint(m.rates.authorBps, 0xffff, "author_bps");
+  assertUint(m.rates.creatorBps, 0xffff, "creator_bps");
+  const outside = (what: string, v: string | number | bigint) => new RangeError(`${what}: ${v} is outside the bounds every market is created within`);
+  if (m.sideCap < SIDE_CAP_MIN || m.sideCap > SIDE_CAP_MAX) throw outside("side_cap", m.sideCap);
+  if (m.fillCap < FILL_CAP_MIN || m.fillCap > FILL_CAP_MAX) throw outside("fill_cap", m.fillCap);
+  if (m.rateMax < RATE_MAX_MIN || m.rateMax > RATE_MAX_MAX) throw outside("rate_max", m.rateMax);
+  if (m.rateWindow < RATE_WINDOW_MIN || m.rateWindow > RATE_WINDOW_MAX) throw outside("rate_window", m.rateWindow);
+  if (m.minTrade < MIN_TRADE_FLOOR) throw outside("min_trade", m.minTrade);
+  if (!ratesValid(m.rates)) throw outside("rates", `${m.rates.rakeBps}/${m.rates.authorBps}/${m.rates.creatorBps}`);
+}
+
 /** Trading is open while the market is open and the close has not come. */
 export function trading(m: Market, beforeClose: boolean): boolean {
   return m.status === "open" && beforeClose;
@@ -296,6 +341,21 @@ export class Position {
   counted(w: Window): void {
     this.window = { ...w };
   }
+}
+
+/** A position handed in from outside the engine, held to the Rust types of
+ *  its figures (u64; the window's i64 start and u16 count): a RangeError
+ *  otherwise. `Position.from` checks the same when it builds one; `quote`
+ *  runs this on the position it is given. */
+export function assertPosition(p: Position): void {
+  if (typeof p !== "object" || p === null || typeof p.window !== "object" || p.window === null) throw new RangeError("position: not a Position");
+  assertU64(p.yes, "yes");
+  assertU64(p.no, "no");
+  assertU64(p.paidValue, "paid_value");
+  assertU64(p.rakePaid, "rake_paid");
+  assertU64(p.credit, "credit");
+  assertI64(p.window.start, "window_start");
+  assertUint(p.window.count, 0xffff, "window_count");
 }
 
 /* ── the seed ── */

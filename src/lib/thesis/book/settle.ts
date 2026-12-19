@@ -8,7 +8,7 @@ import { add } from "./math";
 import { BookError, type Legs } from "./types";
 
 export type Ending = "YES" | "NO" | "VOID";
-export const ENDINGS: readonly Ending[] = ["YES", "NO", "VOID"];
+export const ENDINGS: readonly Ending[] = Object.freeze(["YES", "NO", "VOID"] as const);
 
 /** R10: resolve an open market for a winner. */
 export function resolve(m: Market, yesWins: boolean): void {

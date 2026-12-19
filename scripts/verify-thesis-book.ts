@@ -3765,6 +3765,109 @@ function sectionI(): void {
     });
     check(off.length === 0, `a value book.rs's types cannot hold is a RangeError, never a BookError or a result, at quote, rateNext, cancel, value, rk, split, seedSize, newMarket, ratesForMarket and closesAt (${rows.length} rows, one per guarded parameter)`, off.join("\n"));
   });
+  guard("what quote is handed", () => {
+    // The app hands quote a market and a position it decoded itself. A field
+    // of the wrong JS type, an Anchor enum left as an object, or a term no
+    // created market can hold is the caller's bug: a RangeError, before any
+    // rule, never a refusal or a preview (a fill_cap of 2n once dropped the
+    // cap from the preview). One row per guard, each such that removing that
+    // guard alone changes its answer.
+    const s = mk();
+    const two64 = 1n << 64n;
+    const market = (o: Record<string, unknown>) => ({ ...s.m, ...o }) as unknown as B.Market;
+    const am = (o: Record<string, unknown>) => () => B.assertMarket(market(o));
+    const ap = (f: (p: B.Position) => void) => () => {
+      const p = s.position("t1").clone();
+      f(p);
+      return B.assertPosition(p);
+    };
+    const req = (o: Partial<B.QuoteRequest>, order: Partial<B.NewOrder> = {}) => () => B.quote({ ...quoteOf(s, "t1", { ...ord("BUY_YES", 40, 10n * SH), ...order } as B.NewOrder), ...o });
+    const badPosition = new B.Position();
+    badPosition.yes = -1n;
+    const rows: [string, () => unknown][] = [
+      ["status as Anchor decodes it", am({ status: { open: {} } })],
+      ["sells 'true'", am({ sells: "true" })],
+      ["halted 'false'", am({ halted: "false" })],
+      ["any_fill 0", am({ anyFill: 0 })],
+      ["any_transfer missing", am({ anyTransfer: undefined })],
+      ["min_trade as a number", am({ minTrade: 1_000_000 })],
+      ["side_cap as a bigint", am({ sideCap: 64n })],
+      ["fill_cap as a bigint", am({ fillCap: 2n })],
+      ["rate_max as a bigint", am({ rateMax: 30n })],
+      ["rate_window as a bigint", am({ rateWindow: 60n })],
+      ["next_id −1", am({ nextId: -1n })],
+      ["sets −1", am({ sets: -1n })],
+      ["no legs", am({ legs: undefined })],
+      ["Sigma's leg 2^64", am({ legs: { ...s.m.legs, sigma: two64 } })],
+      ["the author's leg −1", am({ legs: { ...s.m.legs, author: -1n } })],
+      ["the creator's leg as a number", am({ legs: { ...s.m.legs, creator: 0 } })],
+      ["no rates", am({ rates: undefined })],
+      ["rake_bps as a bigint", am({ rates: { ...s.m.rates, rakeBps: 500n } })],
+      ["author_bps as a bigint", am({ rates: { ...s.m.rates, authorBps: 200n } })],
+      ["creator_bps as a bigint", am({ rates: { ...s.m.rates, creatorBps: 0n } })],
+      ["side_cap 65", am({ sideCap: 65 })],
+      ["fill_cap 0", am({ fillCap: 0 })],
+      ["rate_max 1,001", am({ rateMax: 1_001 })],
+      ["rate_window 0", am({ rateWindow: 0 })],
+      ["min_trade $1 less a unit", am({ minTrade: 999_999n })],
+      ["legs one over the total (500/300/201)", am({ rates: { rakeBps: 500, authorBps: 300, creatorBps: 201 } })],
+      ["a position's yes 2^64", ap((p) => (p.yes = two64))],
+      ["a position's no −1", ap((p) => (p.no = -1n))],
+      ["a position's paid_value as a number", ap((p) => (p.paidValue = 5 as unknown as bigint))],
+      ["a position's rake_paid 2^64", ap((p) => (p.rakePaid = two64))],
+      ["a position's credit −1", ap((p) => (p.credit = -1n))],
+      ["a position's window start 2^63", ap((p) => (p.window = { start: B.I64_MAX + 1n, count: 0 }))],
+      ["a position's window count 65,536", ap((p) => (p.window = { start: 0n, count: 65_536 }))],
+      ["a position with no window", ap((p) => (p.window = undefined as unknown as B.Window))],
+      ["quote: a market whose fill_cap is 2n", req({ market: market({ fillCap: 2n }) })],
+      ["quote: a book of another side_cap", req({ book: B.Book.empty(2) })],
+      ["quote: a position whose yes is −1", req({ position: badPosition })],
+      ["quote: now under i64, a refusal next", req({ now: B.I64_MIN - 1n }, { price: 0 })],
+      ["quote: closes_at 2^63, a refusal next", req({ closesAt: B.I64_MAX + 1n }, { price: 0 })],
+    ];
+    const off = rows.flatMap(([w, f]) => {
+      let r: unknown;
+      try {
+        r = f();
+      } catch (e) {
+        return e instanceof RangeError ? [] : [`${w}: ${e instanceof B.BookError ? `BookError ${e.code}` : String(e)}`];
+      }
+      return [`${w}: accepted (${(json(r) ?? String(r)).slice(0, 80)})`];
+    });
+    // And a request that is sound still quotes.
+    const fine = attempt(() => B.quote(quoteOf(s, "t1", ord("BUY_YES", 40, 10n * SH))));
+    check(
+      off.length === 0 && fine === "ok",
+      `assertMarket, assertPosition and quote refuse a market or position no chain account could hold, a book of another side_cap, and a now or closes_at outside i64, each with a RangeError before any rule (${rows.length} rows, one per guard), and a sound request still quotes (${fine})`,
+      off.join("\n"),
+    );
+    // The lists the engine reads its codes from are frozen: a caller's sort
+    // of KINDS throws, and every kind keeps book.rs's byte.
+    const lists: [string, readonly unknown[]][] = [
+      ["KINDS", B.KINDS],
+      ["TIFS", B.TIFS],
+      ["FILL_TYPES", B.FILL_TYPES],
+      ["OUTCOMES", B.OUTCOMES],
+      ["BOOK_ERRORS", B.BOOK_ERRORS],
+      ["ENDINGS", B.ENDINGS],
+    ];
+    const loose = lists.filter(([, l]) => !Object.isFrozen(l)).map(([n]) => n);
+    let sorted = "not tried: a list is not frozen";
+    if (loose.length === 0) {
+      try {
+        Array.prototype.sort.call(B.KINDS, (a: B.Kind, b: B.Kind) => (a < b ? 1 : -1));
+        sorted = "sorted in place";
+      } catch (e) {
+        sorted = e instanceof TypeError ? "TypeError" : String(e);
+      }
+    }
+    const bytes = B.KINDS.map((k) => B.kindCode(k));
+    check(
+      loose.length === 0 && sorted === "TypeError" && json(bytes) === json(B.KINDS.map((k) => KIND_CODE[k])) && json(B.KINDS) === json(["BUY_YES", "BUY_NO", "SELL_YES", "SELL_NO"]),
+      `KINDS, TIFS, FILL_TYPES, OUTCOMES, BOOK_ERRORS and ENDINGS are frozen: sorting KINDS in place throws a TypeError (${sorted}), and the kinds keep their order and book.rs's bytes (${bytes.join(", ")})`,
+      `not frozen: ${loose.join(", ")}`,
+    );
+  });
   guard("type edges", () => {
     // Where book.rs's integer types decide, on inputs no live market reaches:
     // value's u64::try_from (Overflow), rk's `as u64` after div_ceil, R12's
