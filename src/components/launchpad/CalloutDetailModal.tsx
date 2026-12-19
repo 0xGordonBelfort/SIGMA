@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { calloutHeartVerdict, postCalloutHeart } from "@/lib/hearts/postCalloutHeart";
+import { toast } from "@/lib/ui/toast";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
@@ -78,11 +80,16 @@ export function CalloutPopover({
   callout,
   token,
   onClose,
+  canPersist = false,
 }: {
   callout: SelectedCallout | null;
   /** Token context for deriving since-call %, token amount, cost basis. */
   token: { ticker: string; priceUsd: number; marketCapUsd: number };
   onClose: () => void;
+  /** True only when `callout.id` is a real Callout row. The procedural chart
+   *  bubbles and the demo cohort match no row, so their heart animates here
+   *  and is never posted. Off unless the caller says so. */
+  canPersist?: boolean;
 }) {
   const router = useRouter();
   const rewards = useDiamondRewards();
@@ -125,6 +132,9 @@ export function CalloutPopover({
   );
 
   const heartKey = callout ? `sigma:callout-heart:${callout.id}` : "";
+  // The callout on screen, for a heart's answer that arrives after the popover
+  // has moved on to another one (or closed).
+  const shownId = useRef<string | null>(null);
 
   // Close on outside pointerdown + Escape.
   useEffect(() => {
@@ -164,6 +174,10 @@ export function CalloutPopover({
       /* ignore */
     }
     setHearted(within);
+    shownId.current = callout?.id ?? null;
+    return () => {
+      shownId.current = null;
+    };
   }, [callout?.id, heartKey]);
 
   // Close the repost menu on a click elsewhere (the popup's own outside-click
@@ -224,6 +238,33 @@ export function CalloutPopover({
       callerAvatarRef.current?.getBoundingClientRect() ?? null;
     if (heartRect)
       rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
+    // M2: a real callout's heart is written through its own route, the one
+    // that awards the diamond to both people (src/lib/hearts/postCalloutHeart.ts).
+    // A seeded callout stops here: its heart is local and is never posted.
+    if (!canPersist) return;
+    const id = callout.id;
+    const stampKey = heartKey;
+    void postCalloutHeart(id).then((answer) => {
+      const v = calloutHeartVerdict(answer);
+      if (!v.undo) return;
+      if (v.clearStamp) {
+        try {
+          window.localStorage.removeItem(stampKey);
+        } catch {
+          /* storage unavailable: nothing was stamped either */
+        }
+      }
+      if (v.message) toast(v.message);
+      // The popover may show another callout by now; its numbers and its heart
+      // are not this answer's to change.
+      if (shownId.current !== id) return;
+      // Not recorded, so the +1 comes off the numbers. The heart itself stays
+      // lit after a refusal (it is a like) and is undone only when the save
+      // can be retried.
+      setHeartBump((b) => Math.max(0, b - 1));
+      setDiamondBump((b) => Math.max(0, b - 1));
+      if (!v.hearted) setHearted(false);
+    });
   };
 
   const doRepost = () => {

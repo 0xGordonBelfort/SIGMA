@@ -36,6 +36,8 @@ import {
 } from "@/lib/launchpad/bondingProgress";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { cueHeartKey, saveCueHeart } from "@/lib/hearts/postCueHeart";
+import { toast } from "@/lib/ui/toast";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -98,7 +100,7 @@ export function CreatorTokenCard({
   // Bumped on each heart tap to replay the green "+1" pop over the diamond chip.
   const [rewardPulse, setRewardPulse] = useState(0);
   const HEART_COOLDOWN_MS = 60 * 60 * 1000;
-  const heartKey = `sigma:heart:${launch.mint}`;
+  const heartKey = cueHeartKey(launch.mint);
   const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
 
   // Hydrate the persisted last-heart time on mount (filled heart if hearted
@@ -139,6 +141,20 @@ export function CreatorTokenCard({
     const creatorRect = creatorRef.current?.getBoundingClientRect() ?? null;
     if (heartRect)
       rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
+    // M2: the heart is written to the CueHeart ledger, by useCardEngagement's
+    // rules (src/lib/hearts/postCueHeart.ts). A saved heart, and a signed-out
+    // one, stand as tapped; the count stays this card's own (seed plus taps),
+    // never the ledger's raw total. A heart the ledger did not take comes off
+    // the numbers: inside the hour it stays lit and the stamp moves to the
+    // server's window; any other failure clears both so the tap can be retried.
+    void saveCueHeart(launch.mint).then((v) => {
+      if (!v.undo) return;
+      setHeartCount((c) => Math.max(0, c - 1));
+      setDiamondCount((c) => Math.max(0, c - 1));
+      setHearted(v.hearted);
+      setLastHeartAt(v.stampAt ?? null);
+      if (v.message) toast(v.message);
+    });
   };
 
   // Bonding-curve progress toward the $69K graduation (shared with the
