@@ -12,9 +12,10 @@
 //                                         braces say why swallowing is right.
 //
 // The first kind is pinned below, one check per press, read from the code as
-// it compiles (comments stripped, so prose cannot satisfy a check). The second
-// kind is held by the last check: in the files this pass went through, a catch
-// that swallows says why.
+// it compiles (comments stripped, so prose cannot satisfy a check). One press
+// of that kind is run instead of read: the vault's Share, in
+// silent-fails.vault-share.test.ts. The second kind is held by the last check:
+// in the files this pass went through, a catch that swallows says why.
 //
 //   npx tsx --test tests/remediation/*.test.ts
 import { test } from "node:test";
