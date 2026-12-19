@@ -23,20 +23,24 @@
 //   by §A alone, like a rule off the list (see "Deliberately NOT policed").
 // - The file's completeness is cargo's to pin as well. A file regenerated
 //   with hand-written scenarios, a round, table entries or its about prose
-//   dropped or changed, and the pin moved, passes here; the byte-compare
-//   against book.rs's output is what refuses it.
+//   dropped or changed, and the pin moved, passes here as long as what §D
+//   reads still holds (the about block's refusal roster, the lock and seed
+//   sections, the constants, the spec's printed cases); past that, the
+//   byte-compare against book.rs's output is what refuses it.
 //
 // Static checks, each narrow: the retired names (§E); the file's pin, and
 // cargo's test and lib.rs's `mod book_vectors;` found by name (§G); lib.rs's
 // declare_id!, in the one form `anchor keys sync` reads (§H); book.rs's enum
 // BookError, read tolerantly (§I); and reads of generated artifacts in place
-// of Rust: the IDL (§F's ThesisConfigArgs keys, §H's place_order seeds and
-// recipes and BookHead's shape) and the file's constants section, which
-// book.rs's generator writes (§D). §G, §H and §I split Rust into tokens with
-// the gate's own lexer (nested block comments, raw strings, chars and
-// lifetimes as rustc has them); §E alone reads through the shared comment
-// stripper. Records are compared with their keys sorted, and JSON is read
-// with any BOM forgiven: neither key order nor a BOM is part of any rule.
+// of Rust: the IDL (the app's copy under src/lib/escrow, which §H first
+// holds to target/idl's content; then §F's ThesisConfigArgs keys, §H's
+// place_order seeds and recipes and BookHead's shape) and the file's
+// constants section, which book.rs's generator writes (§D). §G, §H and §I
+// split Rust into tokens with the gate's own lexer (nested block comments,
+// raw strings, chars and lifetimes as rustc has them); §E alone reads
+// through the shared comment stripper. Records are compared with their keys
+// sorted, and JSON is read with any BOM forgiven: neither key order nor a
+// BOM is part of any rule.
 //
 //   §A  the committed file replays through the port: every recorded figure,
 //       0 mismatches, R11 after every step
@@ -95,13 +99,14 @@
 //       byte (a copy written out again in another layout fails, and the
 //       failure says cargo's byte-compare decides), and cargo's test that
 //       compares it with book.rs's output exists by name
-//   §H  place_order's accounts: the program address (the IDL's, lib.rs's
-//       declare_id!("…")), the four PDAs against the IDL's const seeds and
-//       recipes and under any program id given, the ids' bounds, the remaining
-//       accounts read from a placement's result against a model of
-//       book_parties, quote's close (now < closes_at), the stale-plan guard
-//       on every fill's slot and quantity and on the victim's, and the
-//       port's book shaped as the IDL's BookHead
+//   §H  place_order's accounts: the app's IDL copy holding what target/idl
+//       holds (no other gate ties the two), the program address (the IDL's,
+//       lib.rs's declare_id!("…")), the four PDAs against the IDL's const
+//       seeds and recipes and under any program id given, the ids' bounds,
+//       the remaining accounts read from a placement's result against a
+//       model of book_parties, quote's close (now < closes_at), the
+//       stale-plan guard on every fill's slot and quantity and on the
+//       victim's, and the port's book shaped as the IDL's BookHead
 //   §I  the port against book.rs where the file is silent: the BookError
 //       roster, the config bounds and closesAt (directed), the crank's and
 //       settlement's refusals on an open market, book.rs's integer edges,
@@ -237,6 +242,26 @@ function readJson<T>(rel: string): T | null {
   } catch {
     return null;
   }
+}
+
+/** The app's IDL copy, which the account helper imports, and the IDL anchor
+ *  generates from the program. */
+const IDL_COPY = "src/lib/escrow/prediction_escrow.json";
+const IDL_GENERATED = "target/idl/prediction_escrow.json";
+
+/** Up to `max` paths where two parsed JSON values differ, key order aside:
+ *  "path: this vs that". */
+function jsonDiffs(a: unknown, b: unknown, path = "", out: string[] = [], max = 3): string[] {
+  if (out.length >= max || json(a) === json(b)) return out;
+  if (a !== null && b !== null && typeof a === "object" && typeof b === "object" && Array.isArray(a) === Array.isArray(b)) {
+    const ra = a as Record<string, unknown>;
+    const rb = b as Record<string, unknown>;
+    for (const k of [...new Set([...Object.keys(ra), ...Object.keys(rb)])].sort()) jsonDiffs(ra[k], rb[k], `${path}/${k}`, out, max);
+    return out;
+  }
+  const show = (x: unknown) => (x === undefined ? "nothing" : (json(x) ?? "").slice(0, 80));
+  out.push(`${path || "/"}: ${show(a)} vs ${show(b)}`);
+  return out;
 }
 
 /** Every regular file under `rel`, symlinks and build or package folders left out. */
@@ -567,6 +592,23 @@ function splitRef(r: bigint, rates: B.Rates): B.Legs {
   const creator = (r * BigInt(rates.creatorBps)) / BigInt(rates.rakeBps);
   return { sigma: r - author - creator, author, creator };
 }
+/** The market's legs: each rake split alone by splitRef, summed here. */
+function sumSplits(placed: B.Placed[], rates: B.Rates): B.Legs {
+  let sigma = 0n;
+  let author = 0n;
+  let creator = 0n;
+  for (const p of placed) {
+    for (const f of p.fills) {
+      for (const r of [f.makerRake, f.takerRake]) {
+        const l = splitRef(r, rates);
+        sigma += l.sigma;
+        author += l.author;
+        creator += l.creator;
+      }
+    }
+  }
+  return { sigma, author, creator };
+}
 const lockRef = (left: bigint, p: number, vBefore: bigint, rakeBps: number) => {
   const v = (left * BigInt(p)) / 100n;
   return v + RkRef(vBefore + v, rakeBps) - RkRef(vBefore, rakeBps);
@@ -774,6 +816,7 @@ function sectionB(): void {
         // R3.2 asks only buys, R3.5 and R3.7 only sells.
         want(r3(kind, [B.isBuy(kind) ? 5 : 2], { tif }), "ok", `${B.isBuy(kind) ? "on a sells-off market" : "on a halted feed"} (${tif})`);
       }
+      for (const e of edgesOf([order[0]])) want(r3(kind, [order[0]], e), R3_NAMES[order[0]], `failing R3.${order[0]} (${edgeName(e)})`);
       for (let i = 0; i + 1 < order.length; i++) {
         const [a, b] = [order[i], order[i + 1]];
         for (const e of edgesOf([a, b])) want(r3(kind, [a, b], e), R3_NAMES[a], `failing R3.${a} and R3.${b} (${edgeName(e)})`);
@@ -988,8 +1031,7 @@ function sectionB(): void {
         const takerRakes = taker.fills.map((f) => f.takerRake);
         const takerPulled = 3n * vt + wantTaker.reduce((a, b) => a + b, 0n) + takerLock;
         // Each fill's two rakes are split on their own by the market's rates.
-        const legs = B.zeroLegs();
-        for (const p of placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
+        const legs = sumSplits(placed, rates);
         const discriminating = json(wantTaker) !== json(perFill(vt)) && json(wantMaker) !== json(perFill(vm)) && takerLock !== restValue + RkRef(restValue, rates.rakeBps);
         const fillLegs = legsOff(placed, rates);
         check(
@@ -1046,8 +1088,7 @@ function sectionB(): void {
     };
     // The market's legs: each fill's two rakes, each split alone, summed.
     const legsHold = (c: Run, what: string) => {
-      const legs = B.zeroLegs();
-      for (const p of c.placed) for (const f of p.fills) for (const r of [f.makerRake, f.takerRake]) B.addLegs(legs, splitRef(r, rates));
+      const legs = sumSplits(c.placed, rates);
       want(`${what}, the market's legs`, c.s.m.legs, legs);
       const each = legsOff(c.placed, rates);
       if (each !== "") off.push(`${what}: ${each}`);
@@ -2026,7 +2067,7 @@ function sectionC(): void {
     // A whole balance at a price out of range: the price check comes first.
     const no = holding("NO", 2n * SH);
     const yes = holding("YES", 2n * SH);
-    const a = [100, 0].map((p) => put(no, "t1", "SELL_NO", p, 2n * SH).code);
+    const a = [100, 0, 255].map((p) => put(no, "t1", "SELL_NO", p, 2n * SH).code);
     const b = [100, 0, 255].map((p) => put(yes, "t1", "SELL_YES", p, 2n * SH).code);
     const okNo = put(no, "t1", "SELL_NO", 40, 2n * SH).code;
     const okYes = put(yes, "t1", "SELL_YES", 45, 2n * SH).code;
@@ -2036,21 +2077,37 @@ function sectionC(): void {
     );
   });
   guard("C4", () => {
-    const s = holding("NO", 2n * SH);
-    run(s, { op: "close" });
-    const a = put(s, "t1", "SELL_NO", 40, s.position("t1").no).code;
-    const b = put(s, "t1", "SELL_NO", 60, s.position("t1").no).code;
-    check(a === "TradingClosed" && b === "TradingClosed", `a whole balance offered after the close is TradingClosed, under $1 or not (${a}, ${b})`);
+    // Both sides: a whole balance offered after the close, under $1 or not.
+    const got = (["YES", "NO"] as const).flatMap((side) =>
+      [40, 60].map((p) => {
+        const s = holding(side, 2n * SH);
+        run(s, { op: "close" });
+        const whole = s.position("t1")[side === "YES" ? "yes" : "no"];
+        return put(s, "t1", side === "YES" ? "SELL_YES" : "SELL_NO", p, whole).code;
+      }),
+    );
+    check(got.every((c) => c === "TradingClosed"), `a whole balance of YES, or of NO, offered after the close is TradingClosed, under $1 or not (${got})`);
   });
   guard("C5", () => {
-    const s = mk();
-    must(s, "t1", "BUY_YES", 1, B.MAX_QTY);
-    must(s, "t2", "BUY_NO", 99, B.MAX_QTY);
-    must(s, "t1", "BUY_YES", 1, B.MAX_QTY);
-    must(s, "t2", "BUY_NO", 99, B.MAX_QTY);
-    const free = s.position("t1").yes;
-    const a = put(s, "t1", "SELL_YES", 50, free).code;
-    check(free > B.MAX_QTY && a === "BadQuantity", `a whole balance over MAX_QTY (${fmt(free / SH)} shares) is BadQuantity (${a})`);
+    // Both sides: t1 buys MAX_QTY of a side twice, t2 the other side.
+    const got = (["YES", "NO"] as const).map((side) => {
+      const s = mk();
+      for (let i = 0; i < 2; i++) {
+        if (side === "YES") {
+          must(s, "t1", "BUY_YES", 1, B.MAX_QTY);
+          must(s, "t2", "BUY_NO", 99, B.MAX_QTY);
+        } else {
+          must(s, "t2", "BUY_YES", 99, B.MAX_QTY);
+          must(s, "t1", "BUY_NO", 1, B.MAX_QTY);
+        }
+      }
+      const free = s.position("t1")[side === "YES" ? "yes" : "no"];
+      return { free, code: put(s, "t1", side === "YES" ? "SELL_YES" : "SELL_NO", 50, free).code };
+    });
+    check(
+      got.every((g) => g.free > B.MAX_QTY && g.code === "BadQuantity"),
+      `a whole balance of YES, or of NO, over MAX_QTY is BadQuantity (${got.map((g) => `${fmt(g.free / SH)} shares ${g.code}`).join("; ")})`,
+    );
   });
   const sellOf = (side: "YES" | "NO"): B.Kind => (side === "YES" ? "SELL_YES" : "SELL_NO");
   const freeOf = (s: B.Sim, side: "YES" | "NO") => s.position("t1")[side === "YES" ? "yes" : "no"];
@@ -2735,8 +2792,22 @@ function judgeList(rem: AccountMeta[], positions: Map<string, string>, taker: st
 
 function sectionH(idl: Idl): void {
   head("H", "place_order's accounts: the program, the PDAs, the remaining accounts");
-  // The IDL is generated from the program, so place_order's const seeds are
-  // thesis.rs's four prefixes; no Rust is parsed for them.
+  guard("IDL copy", () => {
+    // The account helper and this gate read the app's copy, which is kept by
+    // hand; anchor writes target/idl from the program, and no other gate
+    // ties the two. The copy must hold what the generated file holds, read
+    // parsed: its layout, its key order and a BOM are no difference.
+    const copy = readJson<unknown>(IDL_COPY);
+    const gen = readJson<unknown>(IDL_GENERATED);
+    const same = copy !== null && gen !== null && json(copy) === json(gen);
+    check(
+      same,
+      `the app's IDL copy holds what ${IDL_GENERATED} holds, layout, key order and a BOM aside`,
+      copy === null || gen === null ? `${copy === null ? IDL_COPY : IDL_GENERATED} is missing or does not parse as JSON` : `where they differ (the copy's value vs target/idl's):\n${jsonDiffs(copy, gen).join("\n")}`,
+    );
+  });
+  // The copy holds the generated IDL's content (above), so place_order's
+  // const seeds are thesis.rs's four prefixes; no Rust is parsed for them.
   const idlSeed = (account: string): string | undefined => {
     const s0 = idl.instructions.find((i) => i.name === "place_order")?.accounts.find((a) => a.name === account)?.pda?.seeds[0];
     return s0?.kind === "const" && s0.value !== undefined ? Buffer.from(s0.value).toString("utf8") : undefined;
@@ -3556,7 +3627,7 @@ function sectionJ(): void {
 
 function main(): number {
   console.log("verify-thesis-book: the thesis order book's TypeScript port, its shared file and its Solana accounts");
-  const idl = readJson<Idl>("src/lib/escrow/prediction_escrow.json");
+  const idl = readJson<Idl>(IDL_COPY);
   sectionA();
   sectionB();
   sectionC();
@@ -3564,12 +3635,12 @@ function main(): number {
   sectionE();
   if (idl === null) {
     head("F", "THESIS_DEPLOY_LIMITS");
-    check(false, "src/lib/escrow/prediction_escrow.json is missing or does not parse as JSON");
+    check(false, `${IDL_COPY} is missing or does not parse as JSON`);
   } else sectionF(idl);
   sectionG();
   if (idl === null) {
     head("H", "place_order's accounts");
-    check(false, "src/lib/escrow/prediction_escrow.json is missing or does not parse as JSON");
+    check(false, `${IDL_COPY} is missing or does not parse as JSON`);
   } else sectionH(idl);
   sectionI();
   sectionJ();
