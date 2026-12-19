@@ -464,6 +464,9 @@ const USD = 1_000_000n;
 const SH = 1_000_000n; // one share, in share units
 const CLOSES_AT = 86_400n;
 const lots = (n: number) => BigInt(n) * B.LOT;
+/** book.rs's Kind::code: the byte a book slot keeps for each kind, 0 for an
+ *  empty slot. Written here, not read from the port. */
+const KIND_CODE: Readonly<Record<B.Kind, number>> = { BUY_YES: 1, BUY_NO: 2, SELL_YES: 3, SELL_NO: 4 };
 
 /** A dollar figure as printed ("-2,509.50") in USDC units. */
 function U(s: string): bigint {
@@ -944,22 +947,30 @@ function sectionB(): void {
   });
 
   console.log("  R5: the rake is cumulative per order, split per fill by the market's rates");
-  // Three rate shapes: the author creating (3/2/0), someone else creating
-  // (3/1/1), and unequal non-zero legs (Sigma 300, author 150, creator 50),
-  // where an author's rate used for the creator's leg shows.
-  for (const [name, rates, seed, legs1000] of [
-    ["creator_is_author", B.CREATOR_IS_AUTHOR, 32n, [600n, 400n, 0n]],
-    ["three_one_one", B.THREE_ONE_ONE, 311n, [600n, 200n, 200n]],
-    ["unequal legs 300/150/50", { rakeBps: 500, authorBps: 150, creatorBps: 50 }, 315n, [600n, 300n, 100n]],
-  ] as const) {
+  // Rate shapes: the author creating (3/2/0), someone else creating (3/1/1),
+  // unequal legs each way round (the creator's over the author's, and the
+  // author's over Sigma's, where a leg capped by another's rate shows), and
+  // totals under 500 bps and off the 100-bps grid, where rounding differs
+  // from the file's 500. Each shape's three probes are worked by hand here:
+  // [V, v, r, Sigma's leg, the author's, the creator's].
+  type Probe = readonly [bigint, bigint, bigint, bigint, bigint, bigint];
+  const shapes: readonly (readonly [string, B.Rates, bigint, readonly Probe[]])[] = [
+    ["creator_is_author", B.CREATOR_IS_AUTHOR, 32n, [[0n, 1n, 1n, 1n, 0n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 1_000n, 600n, 400n, 0n]]],
+    ["three_one_one", B.THREE_ONE_ONE, 311n, [[0n, 1n, 1n, 1n, 0n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 1_000n, 600n, 200n, 200n]]],
+    ["legs 150/50 of 500", { rakeBps: 500, authorBps: 150, creatorBps: 50 }, 315n, [[0n, 1n, 1n, 1n, 0n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 1_000n, 600n, 300n, 100n]]],
+    ["legs 50/150 of 500, the creator's the larger", { rakeBps: 500, authorBps: 50, creatorBps: 150 }, 515n, [[0n, 1n, 1n, 1n, 0n, 0n], [0n, 20_000n, 1_000n, 600n, 100n, 300n], [0n, 7_000n, 350n, 210n, 35n, 105n]]],
+    ["legs 300/100 of 500, the author's over Sigma's", { rakeBps: 500, authorBps: 300, creatorBps: 100 }, 531n, [[0n, 1n, 1n, 1n, 0n, 0n], [0n, 20_000n, 1_000n, 200n, 600n, 200n], [0n, 7_000n, 350n, 70n, 210n, 70n]]],
+    ["legs 150/50 of 300", { rakeBps: 300, authorBps: 150, creatorBps: 50 }, 303n, [[0n, 1n, 1n, 1n, 0n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 600n, 200n, 300n, 100n]]],
+    ["a 1 bps total, all of it the author's", { rakeBps: 1, authorBps: 1, creatorBps: 0 }, 1n, [[0n, 1n, 1n, 0n, 1n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 2n, 0n, 2n, 0n]]],
+    ["legs 150/50 of 521", { rakeBps: 521, authorBps: 150, creatorBps: 50 }, 521n, [[0n, 1n, 1n, 1n, 0n, 0n], [1n, 1n, 0n, 0n, 0n, 0n], [0n, 20_000n, 1_042n, 642n, 300n, 100n]]],
+  ];
+  for (const [name, rates, seed, probes] of shapes) {
     guard(`R5 ${name}`, () => {
-      const a = B.fillRake(0n, 1n, rates);
-      const b = B.fillRake(1n, 1n, rates);
-      const c = B.fillRake(0n, 20_000n, rates);
-      check(
-        a.r === 1n && a.legs.sigma === 1n && a.legs.author === 0n && a.legs.creator === 0n && b.r === 0n && c.r === 1_000n && json([c.legs.sigma, c.legs.author, c.legs.creator]) === json(legs1000),
-        `${name}: raw inputs round up: (V 0, v 1) owes 1 unit, Sigma's alone; (V 1, v 1) owes 0; a rake of 1,000 splits ${legs1000.join("/")} (${a.r} ${json(a.legs)}, ${b.r}, ${c.r} ${json(c.legs)})`,
-      );
+      const got = probes.map(([V, v]) => {
+        const f = B.fillRake(V, v, rates);
+        return [V, v, f.r, f.legs.sigma, f.legs.author, f.legs.creator];
+      });
+      check(json(got) === json(probes), `${name}: by hand, [V, v, r, Sigma, author, creator] is ${probes.map((p) => p.join("/")).join("; ")}`, `got ${got.map((p) => p.join("/")).join("; ")}`);
       const g = new Mix(seed);
       let fills = 0;
       let bad = "";
@@ -967,7 +978,7 @@ function sectionB(): void {
         let v = 0n;
         let sum = 0n;
         const n = 1 + Number(g.below(10n));
-        for (let k = 0; k < n; k++) {
+        for (let k = 0; k < n && !bad; k++) {
           // Raw values, lot-grid values and large ones.
           const pick = g.below(3n);
           const x = pick === 0n ? 1n + g.below(10_000n) : pick === 1n ? 100n * (1n + g.below(100_000n)) : 1n + g.below(10n ** 14n);
@@ -975,13 +986,18 @@ function sectionB(): void {
           const r = RkRef(v + x, rates.rakeBps) - RkRef(v, rates.rakeBps);
           const legs = splitRef(r, rates);
           if (got.r !== r || json(got.legs) !== json(legs) || got.legs.sigma + got.legs.author + got.legs.creator !== got.r) bad = `V ${v}, v ${x}: ${got.r} ${json(got.legs)}, want ${r} ${json(legs)}`;
+          // A resting buy's lock for a remainder after this much has filled.
+          const left = B.LOT * (1n + g.below(100_000n));
+          const p = 1 + Number(g.below(99n));
+          const lock = B.lockFor(left, p, v, rates);
+          if (!bad && lock !== lockRef(left, p, v, rates.rakeBps)) bad = `the lock of ${left} at ${p}¢ after V ${v}: ${lock}, want ${lockRef(left, p, v, rates.rakeBps)}`;
           sum += got.r;
           v += x;
           fills += 1;
         }
         if (!bad && sum !== RkRef(v, rates.rakeBps)) bad = `an order's fills sum to ${sum}, Rk(${v}) is ${RkRef(v, rates.rakeBps)}`;
       }
-      check(bad === "", `${name}: ${fmt(fills)} fills in 400 orders: each r = Rk(V + v) − Rk(V), its legs floor the author's share and the creator's, Sigma keeping the remainder, and each order's pieces sum to Rk(its total)`, bad);
+      check(bad === "", `${name}: ${fmt(fills)} fills in 400 orders: each r = Rk(V + v) − Rk(V), its legs floor the author's share and the creator's, Sigma keeping the remainder, each order's pieces sum to Rk(its total), and a resting buy's lock after each is value + Rk(V + value) − Rk(V)`, bad);
     });
   }
   guard("R5 engine", () => {
@@ -1095,10 +1111,13 @@ function sectionB(): void {
       const i = s.book.find(id);
       return i === null ? null : s.book.slot(i);
     };
-    // The market's legs: each fill's two rakes, each split alone, summed.
+    // The market's legs: each fill's two rakes, each split alone, summed;
+    // and what every ending pays each payee (the author is not the creator
+    // here, so a payee swap shows).
     const legsHold = (c: Run, what: string) => {
       const legs = sumSplits(c.placed, rates);
       want(`${what}, the market's legs`, c.s.m.legs, legs);
+      want(`${what}, the legs each ending pays`, B.ENDINGS.map((e) => c.s.settle(e).legs), B.ENDINGS.map(() => legs));
       const each = legsOff(c.placed, rates);
       if (each !== "") off.push(`${what}: ${each}`);
     };
@@ -1177,6 +1196,103 @@ function sectionB(): void {
       off.length === 0 && discriminating,
       `NORMAL fills at 521 bps, legs 150/50, the author not the creator: a YES buy and a NO buy as taker across three sells and as a resting maker under three sells, by t4, the author and the creator in turn: every fill's rake runs on its order's V, the taker's 391-lot remainder rests with that V in its lock and a MINT then fills it from there, the maker's lock runs down to exactly 0, pulls and proceeds as R5 and R7 give; the seed's 19,960 lots raked the same way under NO buys of 6,651, 6,651 and 6,658 lots; each fill's legs its own rake split alone, the market's legs their sum; R11 and the money after each of ${placements} placements (a per-fill rake gives other figures here)`,
       `${off.join("\n")}${discriminating ? "" : "\nthe figures no longer tell a running rake from a per-fill one"}`,
+    );
+  });
+
+  guard("R5 engine, fill_cap fills", () => {
+    // fill_cap 32, the compiled most, twice: 521 bps with the creator's leg
+    // over the author's, and 299 bps (under 500) with the author's over
+    // Sigma's. Taker side: t5's YES bid at 55¢ crosses NO bids from t1–t4 at
+    // 45¢, one fill each. Maker side: t5's YES bid rests at 51¢ and NO bids
+    // at 49¢ fill it a piece at a time. Each runs twice: 32 pieces of odd lot
+    // sizes, drawn so that restarting V at any one fill moves some rake (the
+    // case proves that of itself), and 8 equal pieces, where a V reset only
+    // when it is a whole number of pieces shows. Each of the order's rakes is
+    // R5's running figure from RkRef; the maker's lock after each piece is
+    // R7's, each fill's legs its own rake's split, the market's legs their
+    // sum, and R11 holds after every placement.
+    const off: string[] = [];
+    let placements = 0;
+    const restartsShow = (vs: bigint[], rake: number) => {
+      const whole = json(running(vs, rake));
+      for (let k = 1; k < vs.length; k++) if (json([...running(vs.slice(0, k), rake), ...running(vs.slice(k), rake)]) === whole) return false;
+      return true;
+    };
+    const makers = ["t1", "t2", "t3", "t4"];
+    // The draws' seeds were picked for that: most draws leave some fill
+    // where V's running rake lands on a whole unit, and a restart there
+    // changes nothing.
+    for (const [rates, seed] of [
+      [{ rakeBps: 521, authorBps: 50, creatorBps: 150 }, 889n],
+      [{ rakeBps: 299, authorBps: 200, creatorBps: 50 }, 377n],
+    ] as const) {
+      const rake = rates.rakeBps;
+      const g = new Mix(seed);
+      // 250 to 749 lots: every piece is worth over $1 at 45¢ and at 49¢.
+      const odd = Array.from({ length: 32 }, () => lots(250 + Number(g.below(500n))));
+      const even = Array.from({ length: 8 }, () => lots(250));
+      for (const [shape, sizes] of [
+        ["32 odd pieces", odd],
+        ["8 equal pieces", even],
+      ] as const) {
+        const tag = `${rake} bps, legs ${rates.authorBps}/${rates.creatorBps}, ${shape}`;
+        const total = sizes.reduce((a, b) => a + b, 0n);
+        const placedOn = (s: B.Sim, placed: B.Placed[], k: string, kind: B.Kind, price: number, qty: bigint) => {
+          const p = must(s, k, kind, price, qty);
+          placed.push(p);
+          placements += 1;
+          const found = s.check();
+          if (found.length > 0) off.push(`${tag}, after ${k}'s ${kind}: ${found.join("; ")}`);
+          return p;
+        };
+        const legsHold = (s: B.Sim, placed: B.Placed[], what: string) => {
+          const legs = sumSplits(placed, rates);
+          if (json(s.m.legs) !== json(legs)) off.push(`${tag}, ${what}: the market's legs ${json(s.m.legs)}, want ${json(legs)}`);
+          const each = legsOff(placed, rates);
+          if (each !== "") off.push(`${tag}, ${what}: ${each}`);
+        };
+        // Taker side.
+        const a = mk({ rates, author: "author", creator: "creator", fillCap: 32 });
+        const aPlaced: B.Placed[] = [];
+        sizes.forEach((q, j) => placedOn(a, aPlaced, makers[j % 4], "BUY_NO", 45, q));
+        const t = placedOn(a, aPlaced, "t5", "BUY_YES", 55, total);
+        const tv = sizes.map((q) => value(q, 55));
+        const tSum = tv.reduce((x, y) => x + y, 0n);
+        const tWant = running(tv, rake);
+        if (t.outcome !== "filled" || t.fills.length !== sizes.length) off.push(`${tag}, the taker: ${t.outcome} after ${t.fills.length} fills`);
+        if (json(t.fills.map((f) => f.takerRake)) !== json(tWant)) off.push(`${tag}, the taker's rakes ${t.fills.map((f) => f.takerRake).join(",")}, want ${tWant.join(",")}`);
+        if (json(t.fills.map((f) => f.makerRake)) !== json(sizes.map((q) => RkRef(value(q, 45), rake)))) off.push(`${tag}, a maker's one rake is not Rk of its own value`);
+        if (t.pulled !== tSum + RkRef(tSum, rake)) off.push(`${tag}, the taker pulled ${t.pulled}, want ${tSum + RkRef(tSum, rake)}`);
+        legsHold(a, aPlaced, "taker side");
+        // Maker side.
+        const b = mk({ rates, author: "author", creator: "creator", fillCap: 32 });
+        const bPlaced: B.Placed[] = [];
+        const r = placedOn(b, bPlaced, "t5", "BUY_YES", 51, total);
+        const bv = sizes.map((q) => value(q, 51));
+        const bWant = running(bv, rake);
+        const bGot: bigint[] = [];
+        let left = total;
+        let v = 0n;
+        sizes.forEach((q, j) => {
+          const p = placedOn(b, bPlaced, makers[j % 4], "BUY_NO", 49, q);
+          bGot.push(p.fills.length === 1 && p.fills[0].makerId === r.id ? p.fills[0].makerRake : -1n);
+          left -= q;
+          v += bv[j];
+          const i = b.book.find(r.id);
+          const lock = i === null ? null : b.book.slot(i).lock;
+          const want = left > 0n ? lockRef(left, 51, v, rake) : null;
+          if (lock !== want) off.push(`${tag}, the maker's lock after piece ${j + 1}: ${lock}, want ${want}`);
+        });
+        if (json(bGot) !== json(bWant)) off.push(`${tag}, the maker's rakes ${bGot.join(",")}, want ${bWant.join(",")}`);
+        legsHold(b, bPlaced, "maker side");
+        if (sizes === odd && (!restartsShow(tv, rake) || !restartsShow(bv, rake))) off.push(`${tag}: the drawn sizes no longer show a V restarted at every fill`);
+        if (sizes === even && json(bWant) === json([...running(bv.slice(0, 3), rake), ...running(bv.slice(3), rake)])) off.push(`${tag}: equal pieces no longer show a V reset after the third`);
+      }
+    }
+    check(
+      off.length === 0,
+      `fill_cap 32 at 521 bps (the creator's leg over the author's) and at 299 bps (the author's over Sigma's), 32 odd pieces and 8 equal ones: a taker's fills and a resting maker's pieces each pay Rk of the order's running V (a V restarted at any one fill would move a rake), the maker's lock tracks R7 down to exactly 0, each fill's legs are its own rake split alone, the market's legs their sum, and R11 holds after each of ${placements} placements`,
+      off.join("\n"),
     );
   });
 
@@ -1352,6 +1468,25 @@ function sectionB(): void {
     const w2 = json({ start: 0n, count: 2 });
     const want = [`ok ${w2} RateLimited`, "RateLimited", `ok ${w2} RateLimited`, "RateLimited", `ok ${w2} RateLimited`, "RateLimited"];
     check(json(seqs) === json(want), `the author's key (opening the market or not) and the creator's: a cancel is counted, and refused at the limit, as any key's (${seqs.join("; ")})`);
+  });
+  guard("R12 at rate_max 1,000", () => {
+    // The compiled most: a key's thousand actions in one window are each
+    // accepted and counted, its stored count reaching 1,000 (past what a
+    // byte holds), and the next one is RateLimited.
+    const s = mk({ rateMax: 1_000, rateWindow: 3_600 });
+    let accepted = 0;
+    let first = "";
+    const counts: number[] = [];
+    for (let i = 0; i < 1_001; i++) {
+      const r = put(s, "t1", "BUY_YES", 10, 20n * SH, "IOC");
+      if (r.code === "ok") accepted += 1;
+      else if (first === "") first = `action ${i + 1}: ${r.code}`;
+      if (i === 254 || i === 255 || i === 299 || i === 999) counts.push(s.position("t1").window.count);
+    }
+    check(
+      accepted === 1_000 && first === "action 1001: RateLimited" && json(counts) === json([255, 256, 300, 1_000]) && s.position("t1").window.start === 0n,
+      `at rate_max 1,000 a key's 1,000 actions in one window are accepted, its stored count passing 255, 256 and 300 on its way to 1,000, and its 1,001st is RateLimited (${accepted} accepted; ${first}; counts ${counts.join(", ")})`,
+    );
   });
 
   console.log("  no key carved out of R3");
@@ -2232,6 +2367,32 @@ function sectionC(): void {
       `the key's resting sell, past the first side_cap slots and behind another key's sell of that kind in a lower slot, still blocks its whole-balance exit under $1, on both sides (slots and results ${json(got)})`,
     );
   });
+  guard("C11, the last slot", () => {
+    // side_cap 64: 128 slots, filled by t5's bids and t6's asks, then t3's
+    // sell of the kind in slot 126 and t1's in slot 127, the very last. A
+    // read of R3.6 that stops short of any slot misses t1's.
+    const got = (["YES", "NO"] as const).map((side) => {
+      const s = mk({ sideCap: 64 });
+      for (const [k, partner] of [["t1", "t2"], ["t3", "t4"]]) {
+        must(s, side === "YES" ? k : partner, "BUY_YES", 60, 3n * SH);
+        must(s, side === "YES" ? partner : k, "BUY_NO", 50, 3n * SH);
+      }
+      // The bids hold the seed and these, the asks these; the two sells
+      // then take the last two slots of their side.
+      const [bids, asks] = side === "YES" ? [63, 62] : [61, 64];
+      for (let i = 0; i < bids; i++) must(s, "t5", "BUY_YES", 10, 10n * SH);
+      for (let i = 0; i < asks; i++) must(s, "t6", "BUY_NO", 10, 10n * SH);
+      must(s, "t3", sellOf(side), 90, 2n * SH);
+      must(s, "t1", sellOf(side), 80, 2n * SH);
+      const code = KIND_CODE[sellOf(side)];
+      const slots = [s.book.slots.findIndex((x) => x.owner === "t3" && x.kind === code), s.book.slots.findIndex((x) => x.owner === "t1" && x.kind === code)];
+      return [...slots, s.book.slots.length, put(s, "t1", sellOf(side), 40, freeOf(s, side)).code];
+    });
+    check(
+      json(got) === json([[126, 127, 128, "BelowMinimum"], [126, 127, 128, "BelowMinimum"]]),
+      `the key's resting sell in the last of 128 slots, another key's sell of the kind in the slot before it, blocks its whole-balance exit under $1, on both sides (slots and results ${json(got)})`,
+    );
+  });
   guard("C12", () => {
     // A sell that fills in part as a taker and rests the rest blocks the
     // whole-balance exit under $1 while it rests, and once cancelled no
@@ -3018,6 +3179,39 @@ function sectionH(idl: Idl): void {
         },
         want: ["t2"],
       },
+      {
+        label: "five makers at the default fill_cap 8, each named once, in fill order",
+        build: () => {
+          const names = ["m1", "m2", "m3", "m4", "m5"];
+          const m = mk({ keys: ["author", "t1", ...names].map(k), author: k("author") });
+          names.forEach((n, j) => must(m, k(n), "BUY_NO", 45 - j, 10n * SH));
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 60, 50n * SH) };
+        },
+        want: ["m1", "m2", "m3", "m4", "m5"],
+      },
+      {
+        // side_cap 8: eight asks, one a maker; eight bids, v's at 1¢ the worst.
+        label: "eight makers filled at fill_cap 8, then another key's bid evicted: nine positions, the makers in fill order, then the victim",
+        build: () => {
+          const names = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8"];
+          const m = mk({ keys: ["author", "t1", "v", ...names].map(k), author: k("author"), sideCap: 8 });
+          names.forEach((n, j) => must(m, k(n), "BUY_NO", 45 - j, 10n * SH));
+          must(m, k("v"), "BUY_YES", 1, 100n * SH);
+          for (let j = 0; j < 6; j++) must(m, k(names[j]), "BUY_YES", 10 + j, 10n * SH);
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 70, 90n * SH) };
+        },
+        want: ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "v"],
+      },
+      {
+        label: "nine makers at fill_cap 32, each named once, in fill order",
+        build: () => {
+          const names = ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"];
+          const m = mk({ keys: ["author", "t1", ...names].map(k), author: k("author"), fillCap: 32 });
+          names.forEach((n, j) => must(m, k(n), "BUY_NO", 45 - j, 10n * SH));
+          return { s: m, taker: k("t1"), o: ord("BUY_YES", 70, 90n * SH) };
+        },
+        want: ["m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9"],
+      },
     ];
     for (const c of cases) {
       const { s: m, taker, o: order } = c.build();
@@ -3099,9 +3293,11 @@ function sectionH(idl: Idl): void {
     const empty = codeOf(() => A.remainingAccountsFor(market, fill(""), t));
     const bad = codeOf(() => A.remainingAccountsFor(market, fill("t1"), t));
     const noTaker = codeOf(() => A.remainingAccountsFor(market, fill(addressOf("typed/maker")), ""));
+    // A key with spaces around it is not the address it contains.
+    const padded = [codeOf(() => A.remainingAccountsFor(market, fill(` ${addressOf("typed/maker")} `), t)), codeOf(() => A.ownerAddress(`${t}\n`))];
     check(
-      empty === "EmptyOwner" && bad === "BadOwner" && noTaker === "EmptyOwner",
-      `an owner that names no account is a ThesisAccountError (a RangeError), never @solana/web3.js's plain Error: an empty maker (${empty}), a maker that is not an address (${bad}), an empty taker (${noTaker})`,
+      empty === "EmptyOwner" && bad === "BadOwner" && noTaker === "EmptyOwner" && json(padded) === json(["BadOwner", "BadOwner"]),
+      `an owner that names no account is a ThesisAccountError (a RangeError), never @solana/web3.js's plain Error: an empty maker (${empty}), a maker that is not an address (${bad}), an empty taker (${noTaker}), an address with spaces or a line break around it (${padded.join(", ")})`,
     );
   });
   guard("stale plan", () => {
@@ -3136,6 +3332,20 @@ function sectionH(idl: Idl): void {
       change(s);
       return { s, plan };
     };
+    // Three makers, t4's order 4 the third fill, in slot 3.
+    const threeMakers = (t4: bigint) => {
+      const s = mk();
+      must(s, "t2", "BUY_NO", 45, 10n * SH);
+      must(s, "t3", "BUY_NO", 44, 10n * SH);
+      must(s, "t4", "BUY_NO", 43, t4);
+      return s;
+    };
+    const three = (change: (s: B.Sim) => void) => {
+      const s = threeMakers(10n * SH);
+      const plan = B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 58, 30n * SH), true, 0n);
+      change(s);
+      return { s, plan };
+    };
     const stale: [string, { s: B.Sim; plan: B.Plan }][] = [
       ["the maker cancelled", maker((s) => run(s, { op: "cancel", key: "t2", id: 2n }))],
       ["another order in the maker's slot", maker((s) => (run(s, { op: "cancel", key: "t2", id: 2n }), must(s, "t3", "BUY_NO", 40, 10n * SH)))],
@@ -3145,6 +3355,9 @@ function sectionH(idl: Idl): void {
       ["the second of two makers cancelled", two((s) => run(s, { op: "cancel", key: "t3", id: 3n }))],
       ["another order in the second maker's slot", two((s) => (run(s, { op: "cancel", key: "t3", id: 3n }), must(s, "t4", "BUY_NO", 43, 10n * SH)))],
       ["the second maker, same id and slot on another book, holding 4 of its 10 shares", { s: makers(4n * SH), plan: two(() => undefined).plan }],
+      ["the third of three makers cancelled", three((s) => run(s, { op: "cancel", key: "t4", id: 4n }))],
+      ["another order in the third maker's slot", three((s) => (run(s, { op: "cancel", key: "t4", id: 4n }), must(s, "t5", "BUY_NO", 30, 10n * SH)))],
+      ["the third maker, same id and slot on another book, holding 4 of its 10 shares", { s: threeMakers(4n * SH), plan: three(() => undefined).plan }],
     ];
     const off = stale.flatMap(([what, { s, plan }]) => {
       const before = snap({ m: s.m, book: s.book });
@@ -3154,7 +3367,7 @@ function sectionH(idl: Idl): void {
     const fresh = maker(() => undefined);
     check(
       off.length === 0 && fresh.plan.victim === null && B.apply(fresh.s.m, fresh.s.book, fresh.plan).fills.length === 1,
-      `apply refuses a plan whose maker was cancelled, replaced in its slot or partly filled since, or whose victim was cancelled or replaced, before anything changes, whichever of its fills is stale (the second of two makers gone, replaced, or holding less on another book); a plan still true applies`,
+      `apply refuses a plan whose maker was cancelled, replaced in its slot or partly filled since, or whose victim was cancelled or replaced, before anything changes, whichever of its fills is stale (the second of two makers, or the third of three, gone, replaced, or holding less on another book); a plan still true applies`,
       off.join("\n"),
     );
   });
@@ -3400,9 +3613,23 @@ function sectionI(): void {
     const v = mk({ creator: "creator" });
     B.cancelMarket(v.m, "creator");
     const cancelled = B.closeNext(v.m, v.book, true)?.id;
+    // Before closes_at, whatever the feed or the book holds: an open market on
+    // a halted feed, and one whose only resting order is an ask, still trade;
+    // a cancelled market on a halted feed gives its orders back at once.
+    const h = mk();
+    run(h, { op: "halt" });
+    const halted = attempt(() => B.closeNext(h.m, h.book.clone(), true));
+    const a = mk();
+    run(a, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(a, "t1", "BUY_NO", 40, 10n * SH);
+    const asksOnly = attempt(() => B.closeNext(a.m, a.book.clone(), true));
+    const hv = mk({ creator: "creator" });
+    B.cancelMarket(hv.m, "creator");
+    run(hv, { op: "halt" });
+    const haltedVoid = B.closeNext(hv.m, hv.book, true)?.id;
     check(
-      open === "TradingOpen" && atClose === B.SEED_ID && cancelled === B.SEED_ID,
-      `the close crank answers TradingOpen while the market trades (${open}); it gives orders back once closes_at comes, and straight away after cancel_market (order ${atClose}, order ${cancelled})`,
+      open === "TradingOpen" && atClose === B.SEED_ID && cancelled === B.SEED_ID && halted === "TradingOpen" && asksOnly === "TradingOpen" && haltedVoid === B.SEED_ID,
+      `the close crank answers TradingOpen while the market trades (${open}), on a halted feed too (${halted}) and with only an ask resting (${asksOnly}); it gives orders back once closes_at comes, and straight away after cancel_market, halted or not (order ${atClose}, order ${cancelled}, order ${haltedVoid})`,
     );
   });
   guard("payout", () => {
@@ -3419,6 +3646,33 @@ function sectionI(): void {
     B.resolve(m, true);
     const paid = B.payout(m, s.position("t1"));
     check(open === "NotSettled" && paid === 10n * SH, `a payout on an open market is NotSettled (${open}); once YES wins it pays the 10 YES shares (${paid})`);
+  });
+  guard("settled markets", () => {
+    // Once resolved, a market is no longer open: it resolves no second time,
+    // cannot be voided, and takes no order or cancel even before closes_at.
+    const resolved = () => {
+      const s = mk();
+      B.resolve(s.m, true);
+      return s;
+    };
+    const a = resolved();
+    const got = [
+      attempt(() => B.resolve(a.m, false)),
+      a.m.status,
+      attempt(() => B.voidMarket(resolved().m)),
+      attempt(() => {
+        const s = resolved();
+        return B.plan(s.m, s.book, "t1", s.position("t1"), ord("BUY_YES", 40, 10n * SH), true, 0n);
+      }),
+      attempt(() => {
+        const s = resolved();
+        return B.cancel(s.m, s.book, "author", B.SEED_ID, true, s.position("author"), 0n);
+      }),
+    ];
+    check(
+      json(got) === json(["MarketNotOpen", "resolved_yes", "MarketNotOpen", "TradingClosed", "TradingClosed"]),
+      `a market resolved for YES refuses a second resolution (MarketNotOpen, staying resolved_yes) and a void (MarketNotOpen), and before closes_at answers an order and a cancel with TradingClosed (${got.join(", ")})`,
+    );
   });
   guard("input types", () => {
     // types.ts's promise: an input outside the Rust type book.rs gives it is
@@ -3511,6 +3765,52 @@ function sectionI(): void {
       overflow === "Overflow" && exact && rkWide && fresh.start === B.I64_MAX && fresh.count === 1 && held === "RateLimited" && json(odd) === json([0n, 1n]),
       `book.rs's integer edges: value past u64 is Overflow (${overflow}) and exactly u64::MAX is not; Rk past u64 wraps as Rust's \`as u64\`; a window running past i64::MAX saturates, so a key is free again at i64::MAX itself and not a second before (${held}); a half void of 1 and 3 units pays ${json(odd)}`,
     );
+    // checked_add's edge and its error's name, a part lot's value floored, and
+    // a zero total's split (Sigma takes all of it: book.rs's arm for it).
+    const sums = [attempt(() => B.add(B.U64_MAX - 1n, 1n)), B.add(B.U64_MAX - 1n, 1n) === B.U64_MAX, attempt(() => B.add(B.U64_MAX, 1n)), attempt(() => B.fillRake(B.U64_MAX, 1n, B.THREE_ONE_ONE))];
+    const part = [B.value(1n, 50), B.value(1n, 99), B.value(B.LOT / 2n + 1n, 1)];
+    const zero = B.split(7n, { rakeBps: 0, authorBps: 0, creatorBps: 0 });
+    check(
+      json(sums) === json(["ok", true, "Overflow", "Overflow"]) && json(part) === json([0n, 0n, 50n]) && json(zero) === json({ sigma: 7n, author: 0n, creator: 0n }),
+      `add reaches exactly u64::MAX and past it is Overflow, as is a fill's V past u64 (${sums.join(", ")}); a value under a unit rounds down (1 unit at 50¢ and 99¢ is 0; 5,001 at 1¢ is 50); a split of 7 at a 0 bps total is all Sigma's (${json(zero)})`,
+    );
+  });
+  guard("the library's own guards", () => {
+    const off: string[] = [];
+    const want = (what: string, got: unknown, w: unknown) => {
+      if (json(got) !== json(w)) off.push(`${what}: ${json(got)}, want ${json(w)}`);
+    };
+    // Kind bytes as book.rs's Kind::code and from_code: 1–4, nothing else.
+    want("kindCode", B.KINDS.map((k) => B.kindCode(k)), B.KINDS.map((k) => KIND_CODE[k]));
+    // (String(), so that undefined is not read as null.)
+    want("kindFromCode", [0, 1, 2, 3, 4, 5, 1.5, -1, 255].map((c) => String(B.kindFromCode(c))), ["null", "BUY_YES", "BUY_NO", "SELL_YES", "SELL_NO", "null", "null", "null", "null"]);
+    // Only a BookError is one.
+    want("isBookError", [B.isBookError(new B.BookError("Corrupt")), B.isBookError(new RangeError("x")), B.isBookError(new Error("Corrupt"))], [true, false, false]);
+    // A decoded book of the wrong shape, and a rest at a level past 99.
+    const levels = () => new Array<number>(B.LEVELS).fill(0);
+    want("a book of 3 slots at side_cap 2", attempt(() => new B.Book(2, [0, 0], [levels(), levels()], [levels(), levels()], [B.emptySlot(), B.emptySlot(), B.emptySlot()])), "Corrupt");
+    const bk = B.Book.empty(2);
+    const was = snap(bk);
+    want("a NO bid at 0¢ (level 100) rested", [attempt(() => bk.rest({ ...B.emptySlot(), owner: "x", id: 2n, left: B.LOT, kind: KIND_CODE.BUY_NO, price: 0 })), snap(bk) === was], ["Corrupt", true]);
+    // The engine's barrel leaves the Solana helper out (no web3.js in it).
+    want("the barrel's Solana names", ["quotePlaceOrder", "remainingAccountsFor", "THESIS_PROGRAM_ID", "thesisMarketPda"].filter((n) => n in B), []);
+    // A Sim's copy shares nothing with it.
+    const s = mk();
+    must(s, "t1", "BUY_YES", 60, 10n * SH);
+    must(s, "t2", "BUY_NO", 40, 10n * SH);
+    const before = snap({ m: s.m, pos: [...s.pos].map(([k, p]) => [k, p]), book: s.book.slots });
+    const c = s.clone();
+    c.m.legs.sigma += 1n;
+    c.position("t1").yes += 1n;
+    c.book.slots[0].left += 1n;
+    run(c, { op: "close" });
+    want("a Sim's copy, changed, leaves the original", snap({ m: s.m, pos: [...s.pos].map(([k, p]) => [k, p]), book: s.book.slots }) === before, true);
+    // Sim.create checks the config before the seed, as book.rs's Market::new
+    // runs before seed_size.
+    const d = B.DEFAULTS;
+    const terms = { keys: ["a"], author: "a", creator: "a", rates: B.CREATOR_IS_AUTHOR, minTrade: d.minTrade, sideCap: 0, fillCap: 8, sells: true, minSeed: d.minSeed, maxSeed: d.maxSeed, rateMax: 30, rateWindow: 60, closesAt: CLOSES_AT };
+    want("a bad config and a bad seed", attempt(() => B.Sim.create(terms, 1n, 0)), "BadConfig");
+    check(off.length === 0, `kind bytes as book.rs's (1–4 only), isBookError for a BookError alone, a book of the wrong slot count and a rest past level 99 refused as Corrupt with the book unchanged, the barrel free of the Solana helper, a Sim's copy sharing nothing, and Sim.create checking the config before the seed`, off.join("\n"));
   });
   guard("R11 checker", () => {
     // A sound market: a full bid side (side_cap 4) with two bids at one level
@@ -3575,6 +3875,12 @@ function sectionI(): void {
       ["a YES bid's lock one unit under", "R11.4", (c) => relock(c, "t1", "BUY_YES", -1n)],
       ["a NO bid's lock one unit over", "R11.4", (c) => relock(c, "t3", "BUY_NO", 1n)],
       ["a NO bid's lock one unit under", "R11.4", (c) => relock(c, "t3", "BUY_NO", -1n)],
+      ["the seed's lock one unit over", "R11.4", (c) => relock(c, "author", "BUY_YES", 1n)],
+      ["the seed's lock one unit under", "R11.4", (c) => relock(c, "author", "BUY_YES", -1n)],
+      // The vault left as it was: the locks the checker sums are the ones held.
+      ["a YES bid's lock one unit over, the vault not", "R11.2", (c) => (slot(c, "t1", "BUY_YES").lock += 1n)],
+      ["a NO bid's lock one unit under, the vault not", "R11.2", (c) => (slot(c, "t3", "BUY_NO").lock -= 1n)],
+      ["the seed's remainder half a lot short", "lots", (c) => leave(c, slot(c, "author", "BUY_YES"), 200n * SH - B.LOT / 2n)],
       ["a fifth bid over side_cap 4", "R11.5", (c) => restRaw(c, "BUY_YES", 40)],
       ["a fifth ask over side_cap 4", "R11.5", (c) => restRaw(c, "BUY_NO", 30), asks],
       ["the bids' count one over their list", "R11.5", (c) => (c.book.count[0] += 1)],
@@ -3612,7 +3918,7 @@ function sectionI(): void {
     }
     check(
       clean && wrong.length === 0,
-      `R11's checker and Sim.check pass three sound markets (one after its close) and flag each of ${plants.length} planted broken ones under its rule's id: YES and NO each over and under sets and both over, and both under, together; the vault over and under, a crossed and a locked book, a YES bid's and a NO bid's lock over and under, a fifth bid and a fifth ask, either side's count over and under its list, a count over rate_max, part lots on both sides, a buy and a sell resting with 0, priority broken on either side, an unlisted slot, a level's list looping back on itself (unreadable), and money in less out over and under the vault, before the close and after it`,
+      `R11's checker and Sim.check pass three sound markets (one after its close) and flag each of ${plants.length} planted broken ones under its rule's id: YES and NO each over and under sets and both over, and both under, together; the vault over and under, a crossed and a locked book, a YES bid's, a NO bid's and the seed's lock over and under (and a lock off with the vault left as it was, which R11.2 sees), a fifth bid and a fifth ask, either side's count over and under its list, a count over rate_max, part lots on both sides (a unit short, and the seed half a lot short), a buy and a sell resting with 0, priority broken on either side, an unlisted slot, a level's list looping back on itself (unreadable), and money in less out over and under the vault, before the close and after it`,
       `${clean ? "" : `the sound markets: ${json(view(base))} ${json(base.violations())} ${json(view(asks))} ${json(shut.violations())}\n`}${wrong.join("\n")}`,
     );
   });
@@ -3662,13 +3968,24 @@ function sectionJ(): void {
       ["windowStart as a number", { windowStart: 5 as unknown as bigint }, false],
       ["windowCount as a bigint", { windowCount: 5n as unknown as number }, false],
       ["windowCount 0", { windowCount: 0 }, true],
+      ["windowCount 300", { windowCount: 300 }, true],
       ["windowCount 65,535", { windowCount: 65_535 }, true],
       ["windowCount −1", { windowCount: -1 }, false],
       ["windowCount 65,536", { windowCount: 65_536 }, false],
       ["windowCount 1.5", { windowCount: 1.5 }, false],
     ];
     const off = edges.filter(([, f, ok]) => rangeError(() => B.Position.from({ ...fields, ...f })) === ok).map(([w, , ok]) => `${w} ${ok ? "refused" : "accepted"}`);
-    check(off.length === 0, `each of its seven fields is taken at both ends of its Rust type (u64, i64, u16) and refused, with a RangeError, one past either end or as the wrong JS type (${edges.length} cases)`, off.join(", "));
+    // Each figure taken is the figure stored, to the unit.
+    const stored = (p: B.Position): B.PositionFields => ({ yes: p.yes, no: p.no, paidValue: p.paidValue, rakePaid: p.rakePaid, credit: p.credit, windowStart: p.window.start, windowCount: p.window.count });
+    for (const [w, f, ok] of edges) {
+      if (!ok) continue;
+      const input = { ...fields, ...f };
+      const got = stored(B.Position.from(input));
+      // json writes a bigint as a string and a number as a number, so a
+      // figure stored as the other JS type differs here too.
+      if (json(got) !== json(input)) off.push(`${w} stored as ${json(got)}`);
+    }
+    check(off.length === 0, `each of its seven fields is taken at both ends of its Rust type (u64, i64, u16), and stored as given to the unit, and refused, with a RangeError, one past either end or as the wrong JS type (${edges.length} cases)`, off.join(", "));
   });
   guard("headline", () => {
     const h = (s: B.Sim, last: number | null, seed = 50) => {
@@ -3707,10 +4024,19 @@ function sectionJ(): void {
     const y = must(empty, "t1", "BUY_YES", 58, 10n * SH).fills[0]?.x ?? 0;
     run(empty, { op: "cancel", key: "author", id: B.SEED_ID });
     const none = h(empty, y);
-    const after = [oneSide, wideAfter, tightAfter, none];
+    // Far from the last trade: the seed cancelled, a 30¢ YES bid and a 65¢
+    // NO bid (x 35) give a midpoint of 32.5¢, 25.5¢ under the trade.
+    const far = mk();
+    must(far, "t2", "BUY_NO", 42, 10n * SH);
+    const z = must(far, "t1", "BUY_YES", 58, 10n * SH).fills[0]?.x ?? 0;
+    run(far, { op: "cancel", key: "author", id: B.SEED_ID });
+    must(far, "t3", "BUY_YES", 30, 10n * SH);
+    must(far, "t4", "BUY_NO", 65, 10n * SH);
+    const farMid = h(far, z);
+    const after = [oneSide, wideAfter, tightAfter, none, farMid];
     check(
-      x === 58 && json(after) === json(["58 last_trade", "58 last_trade", "52.5 midpoint", "58 last_trade"]),
-      `after a trade at 58¢: the last trade with one side only, at a 20¢ spread and on an empty book; the midpoint once the spread is 5¢ (${after.join("; ")})`,
+      x === 58 && z === 58 && json(after) === json(["58 last_trade", "58 last_trade", "52.5 midpoint", "58 last_trade", "32.5 midpoint"]),
+      `after a trade at 58¢: the last trade with one side only, at a 20¢ spread and on an empty book; the midpoint once the spread is 5¢, however far it sits from the trade (${after.join("; ")})`,
     );
     // After that trade, the seed's 50¢ bid against one NO bid: a spread of
     // 11¢ shows the last trade; 10¢, 8¢ and 6¢ the midpoint.
@@ -3802,4 +4128,6 @@ function main(): number {
   return 0;
 }
 
-if (require.main === module) process.exit(main());
+// exitCode rather than exit(): stdout into a pipe is written asynchronously on
+// macOS, and exit() would drop a long failure report's tail, summary included.
+if (require.main === module) process.exitCode = main();
