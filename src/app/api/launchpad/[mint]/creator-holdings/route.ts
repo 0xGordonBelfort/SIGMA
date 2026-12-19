@@ -16,7 +16,9 @@
 // caller can render "—" rather than a confident $0.
 //
 // The answer is the same for every viewer (no session is read), so a success
-// may sit at the CDN briefly. Errors are never cached.
+// may sit at the CDN briefly, and is kept in memory here for as long: a mint is
+// read once, whoever asks and however often. Errors are never kept, here or at
+// the CDN.
 import { NextResponse } from "next/server";
 import { PublicKey } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID } from "@solana/spl-token";
@@ -39,6 +41,30 @@ const EVM = /^0x[0-9a-fA-F]{40}$/;
 const CACHE = { "cache-control": "public, s-maxage=30, stale-while-revalidate=60" };
 // A refused or failed read must never be the answer the next caller gets.
 const NO_STORE = { "cache-control": "no-store" };
+
+/** One answer as data, so each caller of a shared read gets a Response of its own. */
+type Answer = { body: unknown; init: { status?: number; headers: Record<string, string> } };
+const answer = (body: unknown, init: Answer["init"]): Answer => ({ body, init });
+
+// Recent successes and the reads that are running now, both keyed by the
+// normalised mint from the path (nothing else in the URL is read). A mint goes
+// to the database and the chain once: later callers get the kept answer, and
+// callers that arrive while the read is running wait for it. So a busy token
+// costs one chain read, not one per request. The store is bounded, because the
+// key comes from the caller. Per instance, like the sibling holders route.
+const CACHE_TTL_MS = 30_000;
+const MAX_CACHE_ENTRIES = 500;
+const cache = new Map<string, { at: number; body: unknown }>();
+const inflight = new Map<string, Promise<Answer>>();
+
+function putCache(mint: string, body: unknown) {
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    // Drop the oldest insertion (Map preserves insertion order).
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+  cache.set(mint, { at: Date.now(), body });
+}
 
 function compact(n: number): string {
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(2)}B`;
@@ -67,6 +93,31 @@ export async function GET(_req: Request, ctx: Ctx) {
     );
   }
 
+  const hit = cache.get(mint);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+    return NextResponse.json(hit.body, { headers: CACHE });
+  }
+  if (hit) cache.delete(mint);
+
+  let job = inflight.get(mint);
+  if (!job) {
+    job = readCreatorHoldings(mint)
+      .then((a) => {
+        // Kept here only when the CDN may keep it too. A refusal or a failure
+        // is read again for the next caller.
+        if (a.init.headers === CACHE) putCache(mint, a.body);
+        return a;
+      })
+      .finally(() => inflight.delete(mint));
+    inflight.set(mint, job);
+  }
+  const a = await job;
+  return NextResponse.json(a.body, a.init);
+}
+
+/** The read itself: the launch row, the creator's token accounts, the launch
+ *  rows of what they hold. Every outcome comes back as data. */
+async function readCreatorHoldings(mint: string): Promise<Answer> {
   let launch: { creatorAddress: string | null; chain: string } | null;
   try {
     launch = await prisma.tokenLaunch.findUnique({
@@ -76,24 +127,24 @@ export async function GET(_req: Request, ctx: Ctx) {
   } catch (e) {
     console.error("[launchpad/creator-holdings] launch lookup failed:", e);
     // Generic text only: the raw database message is internal detail.
-    return NextResponse.json({ error: "QUERY_FAILED" }, { status: 500, headers: NO_STORE });
+    return answer({ error: "QUERY_FAILED" }, { status: 500, headers: NO_STORE });
   }
-  if (!launch) return NextResponse.json({ error: "NOT_FOUND" }, { status: 404, headers: NO_STORE });
+  if (!launch) return answer({ error: "NOT_FOUND" }, { status: 404, headers: NO_STORE });
 
   const creator = launch.creatorAddress?.trim() ?? "";
   if (!creator) {
-    return NextResponse.json({ creator: null, tokens: [], creatorUnknown: true }, { headers: CACHE });
+    return answer({ creator: null, tokens: [], creatorUnknown: true }, { headers: CACHE });
   }
   if (EVM.test(creator)) {
     // TODO(remediation): read ERC-20 balances of Sigma EVM launches for this
     // creator (viem multicall over the active Robinhood network's launches).
-    return NextResponse.json(
+    return answer(
       { creator, chain: "evm", tokens: [], evmHoldingsUnsupported: true },
       { headers: CACHE }
     );
   }
   if (!B58.test(creator)) {
-    return NextResponse.json({ creator, tokens: [], creatorUnknown: true }, { headers: CACHE });
+    return answer({ creator, tokens: [], creatorUnknown: true }, { headers: CACHE });
   }
 
   const held = new Map<string, number>();
@@ -118,10 +169,10 @@ export async function GET(_req: Request, ctx: Ctx) {
     }
   } catch (e) {
     console.error("[launchpad/creator-holdings] RPC failed:", e);
-    return NextResponse.json({ error: "RPC_FAILED" }, { status: 502, headers: NO_STORE });
+    return answer({ error: "RPC_FAILED" }, { status: 502, headers: NO_STORE });
   }
   if (held.size === 0) {
-    return NextResponse.json({ creator, tokens: [] }, { headers: CACHE });
+    return answer({ creator, tokens: [] }, { headers: CACHE });
   }
 
   let launches: {
@@ -140,7 +191,7 @@ export async function GET(_req: Request, ctx: Ctx) {
     });
   } catch (e) {
     console.error("[launchpad/creator-holdings] holdings lookup failed:", e);
-    return NextResponse.json({ error: "QUERY_FAILED" }, { status: 500, headers: NO_STORE });
+    return answer({ error: "QUERY_FAILED" }, { status: 500, headers: NO_STORE });
   }
   const tokens: TokenHoldingVM[] = launches
     .map((l) => {
@@ -173,5 +224,5 @@ export async function GET(_req: Request, ctx: Ctx) {
       };
     })
     .sort((a, b) => b.valueUsd - a.valueUsd);
-  return NextResponse.json({ creator, tokens }, { headers: CACHE });
+  return answer({ creator, tokens }, { headers: CACHE });
 }
