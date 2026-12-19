@@ -6891,12 +6891,17 @@ function DockTokenSemiRedesign({
         }
         return true;
       }
+      // A join the server did not take, for a reason other than the gate. The
+      // button would otherwise do nothing at all, so the press says so.
+      flashItemToast("Couldn't join. Try again.");
       return false;
     } catch {
       if (DEMO_MODE && demo && (chatIsFixture || isFixtureMint(l.mint))) {
         setChatJoined(true);
         return true;
       }
+      // No answer at all: the same word as a join that was not taken.
+      flashItemToast("Couldn't join. Try again.");
       return false;
     } finally {
       setJoinBusy(false);

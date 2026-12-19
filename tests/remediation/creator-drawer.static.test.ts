@@ -255,3 +255,25 @@ test("M4: the dock component has no empty catch, and its two best-effort writes 
   ];
   assert.equal(remembered.length, 2, "both writes of the remembered join keep their catch and its reason");
 });
+
+// ── The community chat's Join: a press that failed says so ──────────────────
+test("the dock's Join says so when the join was not taken, and shows the gate when it was refused by it", () => {
+  const code = ts.transpileModule(readFileSync(DRAWER, "utf8"), {
+    fileName: DRAWER,
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.Preserve, removeComments: true },
+  }).outputText;
+  const from = code.indexOf("const joinCommunity = useCallback(async () => {");
+  assert.ok(from >= 0, "the join handler is where it was");
+  const join = code.slice(from, code.indexOf("}, [l.mint, joinBusy, chatIsFixture, demo]);", from));
+  // A 403 is the gate: the wall is shown, and no toast is needed on top of it.
+  assert.match(join, /if \(res\.status === 403\) \{\s*setRealGateBlocked\(true\);\s*return false;\s*\}/);
+  // Every other way out that is not a join tells the reader, in the sentence
+  // the community page already uses.
+  const said = 'flashItemToast("Couldn\'t join. Try again.");';
+  assert.equal(join.split(said).length - 1, 2, "once for an answer that was not a join, once for no answer");
+  const silent = [...join.matchAll(/return false;/g)].filter((m) => {
+    const before = join.slice(0, m.index).trimEnd();
+    return !before.endsWith(said) && !before.endsWith("setRealGateBlocked(true);") && !before.endsWith("if (joinBusy)");
+  });
+  assert.deepEqual(silent.map((m) => join.slice(0, m.index).split("\n").length), [], "a way out of the join that says nothing");
+});
