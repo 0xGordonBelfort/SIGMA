@@ -850,6 +850,9 @@ export function MarketEngagementRow({
     }
     return `${origin}/prediction-markets#${market.slug}`;
   }
+  // M4: a copy that did not land is said in the row's own notice.
+  const copyFailed = () =>
+    setCallNotice({ tone: "cooldown", text: "Couldn't copy the link." });
   function handleShareNative() {
     const url = buildShareUrl();
     if (typeof navigator !== "undefined" && navigator.share) {
@@ -859,10 +862,12 @@ export function MarketEngagementRow({
           text: `Trading "${market.question}" on Sigma`,
           ...(url ? { url } : {}),
         })
-        .catch(() => {});
+        .catch(() => {
+          // The share sheet was dismissed: nothing to report.
+        });
     } else if (url && typeof navigator !== "undefined" && navigator.clipboard) {
       // Fallback when there's no native share sheet (desktop).
-      navigator.clipboard.writeText(url).catch(() => {});
+      navigator.clipboard.writeText(url).catch(copyFailed);
     }
     setShareMenuOpen(false);
     postEngagement("SHARE");
@@ -870,7 +875,7 @@ export function MarketEngagementRow({
   function handleCopyLink() {
     const url = buildShareUrl();
     if (url && typeof navigator !== "undefined" && navigator.clipboard) {
-      navigator.clipboard.writeText(url).catch(() => {});
+      navigator.clipboard.writeText(url).catch(copyFailed);
     }
     setShareMenuOpen(false);
     postEngagement("SHARE");

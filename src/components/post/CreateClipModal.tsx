@@ -736,7 +736,10 @@ export function CreateClipModal({
     }
     const ctx = audioCtxRef.current!;
     const source = audioSourceRef.current!;
-    if (ctx.state === "suspended") ctx.resume().catch(() => {});
+    if (ctx.state === "suspended") ctx.resume().catch(() => {
+      // Resume refused: the preview stays silent, and the next tap on an
+      // effect tries again.
+    });
 
     // Tear down the previous chain so the new one starts from the
     // bare source node. `disconnect()` with no args is a no-op when

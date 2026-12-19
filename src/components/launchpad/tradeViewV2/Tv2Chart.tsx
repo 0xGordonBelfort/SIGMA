@@ -31,6 +31,7 @@ import {
   CalloutPopover,
   type SelectedCallout,
 } from "@/components/launchpad/CalloutDetailModal";
+import { isDemoCalloutId } from "@/lib/hearts/postCalloutHeart";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import {
   INDICATORS,
@@ -789,6 +790,11 @@ export default function Tv2Chart({
             marketCapUsd: CLOSE,
           }}
           onClose={() => setSelected(null)}
+          // M2: only a real Callout row's heart is posted. A bubble read from
+          // /api/callouts/by-mint carries its real call time; the procedural
+          // fixture's bubbles carry none, and the demo cohort's ids
+          // (`demo-callout-…`) match no row.
+          canPersist={selected.calledAtIso != null && !isDemoCalloutId(selected.id)}
         />
       )}
     </div>

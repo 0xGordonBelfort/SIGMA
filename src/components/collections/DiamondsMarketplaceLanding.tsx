@@ -515,6 +515,9 @@ export function DiamondsMarketplaceLanding({
   // True while the rail is showing the demo seed rather than rows that
   // came back from /api/auctions — drives the "sample data" hint below.
   const [aRowsAreDemo, setARowsAreDemo] = useState(demo);
+  // M4: true when the /api/auctions read failed. The section's hint says so;
+  // the rail used to keep its seed (or stay empty) without a word.
+  const [aRowsError, setARowsError] = useState(false);
   // Same derivation for collections. Real rows carry demo:false from the
   // loader; the DEMO_MODE cohort carries demo:true. Deriving from the rows
   // themselves (rather than a separate flag) means the label cannot drift
@@ -601,9 +604,17 @@ export function DiamondsMarketplaceLanding({
   useEffect(() => {
     let cancelled = false;
     fetch("/api/auctions")
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP_${r.status}`);
+        return r.json();
+      })
       .then((d: { auctions?: AuctionVM[] } | null) => {
-        if (cancelled || !d?.auctions) return;
+        if (cancelled) return;
+        if (!d?.auctions) {
+          setARowsError(true);
+          return;
+        }
+        setARowsError(false);
         if (d.auctions.length > 0) {
           setARows(d.auctions);
           setARowsAreDemo(false);
@@ -612,7 +623,11 @@ export function DiamondsMarketplaceLanding({
           setARowsAreDemo(false);
         }
       })
-      .catch(() => {});
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        console.error("[DiamondsMarketplaceLanding] /api/auctions failed:", e);
+        setARowsError(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -839,7 +854,19 @@ export function DiamondsMarketplaceLanding({
           fetches REAL /api/auctions rows with real money on them (demo rows
           only appear as the demo-switch seed when the API returns none) — so it
           told users a live auction they could bid on was fake. Derived now. */}
-      <SectionHead title="Auctions" hint={aRowsAreDemo ? "live bidding · sample data" : "live bidding"} onLeft={scroll(auctionRail, -368)} onRight={scroll(auctionRail, 368)} />
+      {/* M4: a failed read is said here too, in the same hint slot. The
+          "sample data" mark stays whenever the seed is what is on the rail. */}
+      <SectionHead
+        title="Auctions"
+        hint={[
+          aRowsError ? "couldn't load live auctions — refresh to retry" : "live bidding",
+          aRowsAreDemo ? "sample data" : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+        onLeft={scroll(auctionRail, -368)}
+        onRight={scroll(auctionRail, 368)}
+      />
       <div ref={auctionRail} className="flex gap-3.5 overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         {[...auctions, ...auctions, ...auctions, ...auctions].map((a, i) => (
           <AuctionCueCard key={`${a.id}-${Math.floor(i / Math.max(auctions.length, 1))}`} auction={a} onOpenAuctions={onOpenAuctions} />

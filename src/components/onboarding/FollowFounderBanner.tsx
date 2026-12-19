@@ -38,7 +38,9 @@ export function FollowFounderBanner() {
           setDismissed(false);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // An optional banner: without the founder's row it stays hidden.
+      });
   }, []);
 
   if (dismissed || following || !founder) return null;

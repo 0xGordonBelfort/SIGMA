@@ -120,6 +120,8 @@ import {
   CalloutPopover,
   type SelectedCallout,
 } from "@/components/launchpad/CalloutDetailModal";
+import { cueHeartKey, saveCueHeart } from "@/lib/hearts/postCueHeart";
+import { isDemoCalloutId } from "@/lib/hearts/postCalloutHeart";
 import {
   Activity,
   ArrowLeftRight,
@@ -718,10 +720,21 @@ function TokenHeader() {
     if (navigator.share) {
       navigator
         .share({ title: TOKEN.name, text: `$${launch.ticker} on Sigma`, url })
-        .catch(() => {});
+        .catch(() => {
+          // The share sheet was dismissed: nothing to report.
+        });
     } else {
-      navigator.clipboard?.writeText(url).catch(() => {});
-      flashItemToast("Link copied");
+      // M4: "Link copied" is said once the copy has landed, and a copy
+      // that did not land is said too. It used to be said either way.
+      const copy = navigator.clipboard?.writeText(url);
+      if (!copy) {
+        flashItemToast("Couldn't copy the link.");
+        return;
+      }
+      copy.then(
+        () => flashItemToast("Link copied"),
+        () => flashItemToast("Couldn't copy the link.")
+      );
     }
   }
   // Address chip → copies the FULL mint (the chip only displays the
@@ -2100,7 +2113,14 @@ const fmtCount = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}K` : Strin
    chip, and flies a diamond DOWN-AND-LEFT to the footer PTS counter. Null-safe
    (no-ops without the provider); one heart per asset per hour (localStorage) so
    diamonds can't be farmed. Stops its own click/keypress so it never triggers a
-   parent row's click (modal). */
+   parent row's click (modal).
+
+   M2: the heart is also written to the CueHeart ledger under `id`, by
+   useCardEngagement's rules (src/lib/hearts/postCueHeart.ts). Nothing mounts
+   this component at present. Whatever mounts it next must pass an `id` that
+   names one subject for good (a mint, never a row index): the ledger and its
+   hour are keyed on it. A callout's heart is not this one; it has its own
+   route (see CalloutPopover). */
 function RowHeartDiamond({
   id,
   hearts,
@@ -2130,9 +2150,11 @@ function RowHeartDiamond({
 
   useEffect(() => {
     try {
-      const t = Number(window.localStorage.getItem(`sigma:heart:${id}`));
+      const t = Number(window.localStorage.getItem(cueHeartKey(id)));
       if (Number.isFinite(t) && Date.now() - t < HEART_COOLDOWN_MS) setHearted(true);
-    } catch {}
+    } catch {
+      // localStorage unavailable: the heart starts unlit.
+    }
   }, [id]);
 
   return (
@@ -2174,12 +2196,26 @@ function RowHeartDiamond({
           setH((n) => n + 1);
           setD((n) => n + 1);
           try {
-            window.localStorage.setItem(`sigma:heart:${id}`, String(Date.now()));
-          } catch {}
+            window.localStorage.setItem(cueHeartKey(id), String(Date.now()));
+          } catch {
+            // localStorage unavailable: the heart is kept in memory only.
+          }
           rewards?.rewardFromHeart({
             heartRect: e.currentTarget.getBoundingClientRect(),
             diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
             amount: 1,
+          });
+          // A saved heart, and a signed-out one, stand as tapped; the count
+          // stays this row's own, never the ledger's raw total. A heart the
+          // ledger did not take comes off the numbers: inside the hour it
+          // stays lit and the stamp moves to the server's window; any other
+          // failure clears both so the tap can be retried.
+          void saveCueHeart(id).then((v) => {
+            if (!v.undo) return;
+            setH((n) => Math.max(0, n - 1));
+            setD((n) => Math.max(0, n - 1));
+            setHearted(v.hearted);
+            if (v.message) flashItemToast(v.message);
           });
         }}
         className={cx(
@@ -2225,7 +2261,9 @@ function useHandleBadges(handles: string[]): Record<string, UserBadge[]> {
       .then((d) => {
         if (alive && d && typeof d.badges === "object" && d.badges) setMap(d.badges);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A failed read keeps each row's fallback badges.
+      });
     return () => {
       alive = false;
     };
@@ -2290,7 +2328,10 @@ function HoldersPanel() {
       .then((d: { holder?: boolean } | null) => {
         if (!cancelled && d && typeof d.holder === "boolean") setViewerHolder(d.holder);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unanswered: the holders sample decides whether the composer is
+        // offered (see viewerIsHolder below).
+      });
     return () => {
       cancelled = true;
     };
@@ -4876,6 +4917,11 @@ function CalloutsCard() {
             marketCapUsd,
           }}
           onClose={() => setSelected(null)}
+          // M2: these rows are read from /api/callouts/by-mint, so each is a
+          // real Callout row unless it is the demo cohort's (a
+          // `demo-callout-…` id that matches none). Only a real row's heart
+          // is posted.
+          canPersist={!isDemoCalloutId(selected.id)}
         />
       )}
       {/* Quote composer + share-via-DM modal — body portals (null when

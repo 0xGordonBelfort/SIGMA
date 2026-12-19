@@ -387,7 +387,10 @@ export function BadgesModal({
           });
         }
       )
-      .catch(() => {});
+      .catch(() => {
+        // Degrades to the idle storefront; the checkout's own 409 still
+        // catches an active subscription (see the note above).
+      });
     return () => {
       cancelled = true;
     };
@@ -407,7 +410,9 @@ export function BadgesModal({
           setPrefillReferrer(data.default.username);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // An optional prefill: the referral field starts empty.
+      });
     return () => {
       cancelled = true;
     };

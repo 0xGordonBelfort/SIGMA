@@ -110,7 +110,10 @@ export function useCardEngagement(items: EngagementBaseline[]) {
             }
           }
         )
-        .catch(() => {});
+        .catch(() => {
+          // Hydration only: the cards keep their baselines, and a tap still
+          // asks the ledger.
+        });
     }
     return () => {
       cancelled = true;

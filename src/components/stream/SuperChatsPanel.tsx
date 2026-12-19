@@ -36,7 +36,10 @@ export function SuperChatsPanel({ streamId }: { streamId: string }) {
     fetch(`/api/streams/${streamId}/super-chats`)
       .then((r) => r.json())
       .then((d) => setItems((d.superChats ?? []).slice(0, MAX_PINNED)))
-      .catch(() => {});
+      .catch(() => {
+        // Hydration only: the panel stays empty until a new super chat
+        // arrives on the channel below.
+      });
   }, [streamId]);
 
   // Realtime — listen for newly paid super chats. The route broadcasts on

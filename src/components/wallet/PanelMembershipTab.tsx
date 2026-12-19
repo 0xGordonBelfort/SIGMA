@@ -404,7 +404,10 @@ function GoldCard({
       .then((data: { members?: MemberLite[] } | null) => {
         if (!cancelled && data?.members) setMembers(data.members);
       })
-      .catch(() => {});
+      .catch(() => {
+        // The list stays out. The team count falls back to the seat count,
+        // and the dashboard link still opens the full list.
+      });
     return () => {
       cancelled = true;
     };

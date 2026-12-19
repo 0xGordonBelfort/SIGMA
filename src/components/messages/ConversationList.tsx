@@ -219,7 +219,9 @@ export function ConversationList({
         .then((d: { conversations?: Conversation[] } | null) => {
           if (!cancelled) setSearchHits(d?.conversations ?? []);
         })
-        .catch(() => {});
+        .catch(() => {
+          // A failed search changes nothing: the local matches still list.
+        });
     }, 250);
     return () => {
       cancelled = true;

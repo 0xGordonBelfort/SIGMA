@@ -122,7 +122,10 @@ export function TokenProfileChart({ mint, ticker }: { mint: string; ticker: stri
       .then((b: { launch?: FakeSigmaLaunch } | null) => {
         if (!cancelled && b?.launch) setLaunch(b.launch);
       })
-      .catch(() => {});
+      .catch(() => {
+        // A prefetch for the chart's tap. Without the launch card the tap
+        // opens nothing, and the next mount asks again.
+      });
     return () => {
       cancelled = true;
     };

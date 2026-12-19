@@ -275,7 +275,10 @@ export function CreatePostModal({
       .then((data: { enabled?: boolean } | null) => {
         if (!cancelled) setCreatorSubsEnabled(!!data?.enabled);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Read as disabled: the "Subscribers only" audience stays hidden
+        // (see the note above).
+      });
     return () => {
       cancelled = true;
     };

@@ -2466,7 +2466,10 @@ function flushHandoverQueue() {
         if (typeof v === "boolean") rememberHandover(m, v);
       }
     })
-    .catch(() => {})
+    .catch(() => {
+      // An unanswered mint stays unknown and is asked again on the next
+      // mount or hover.
+    })
     .finally(() => mints.forEach((m) => handoverInflight.delete(m)));
 }
 
@@ -2498,7 +2501,9 @@ function refreshHandoverFromChain(mint: string) {
       const state = payload?.view?.state;
       if (state) rememberHandover(mint, state.handedOver === true);
     })
-    .catch(() => {})
+    .catch(() => {
+      // No answer changes nothing: the next hover asks again.
+    })
     .finally(() => handoverChainInflight.delete(mint));
 }
 

@@ -77,7 +77,9 @@ function FratChatGate({ frat }: { frat: FratVM }) {
     setSubscribed(true);
     try {
       localStorage.setItem(`sigma:frat-sub:${frat.id}`, "1");
-    } catch {}
+    } catch {
+      // localStorage unavailable: the grant lasts for this visit.
+    }
     flashItemToast(`Subscribed to @${founder.handle} — demo, nothing charged.`);
   }, [frat.id, founder.handle]);
   const join = useCallback(() => {
@@ -88,7 +90,9 @@ function FratChatGate({ frat }: { frat: FratVM }) {
     setJoined(true);
     try {
       localStorage.setItem(`sigma:frat-joined:${frat.id}`, "1");
-    } catch {}
+    } catch {
+      // localStorage unavailable: the join lasts for this visit.
+    }
     flashItemToast(`Joined ${frat.name}`);
     return true;
   }, [frat.id, frat.name, gated, subscribed, founder.handle]);

@@ -623,7 +623,9 @@ export function LaunchDetailModal({
           });
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // Signed out or unreachable: the viewer stays a guest in this modal.
+      });
     return () => {
       cancelled = true;
     };

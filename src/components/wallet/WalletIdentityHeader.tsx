@@ -85,7 +85,10 @@ export function useWalletMe(enabled: boolean): WalletMe | null {
       })
       // 401 (signed out) is a normal answer here, not an error: `me` stays
       // null and the header simply does not render.
-      .catch(() => {});
+      .catch(() => {
+        // Unreachable: `me` stays null and the header does not render,
+        // as it does for a signed-out viewer.
+      });
     return () => {
       cancelled = true;
     };

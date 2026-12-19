@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { toast } from "@/lib/ui/toast";
 import type { AgentDashboard } from "@/lib/launchpad/agent";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -248,7 +249,9 @@ export function AgentDashboardModal({
                           setCopied(true);
                           window.setTimeout(() => setCopied(false), 1500);
                         })
-                        .catch(() => {});
+                        // M4: a copy that did not land is said. This is an
+                        // address people paste into a send field.
+                        .catch(() => toast("Couldn't copy — clipboard blocked."));
                     }}
                     className="w-full flex items-center justify-between gap-2 text-left group"
                   >

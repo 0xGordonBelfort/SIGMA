@@ -35,6 +35,7 @@ import {
 const useIsoLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
 import { useRouter, useSearchParams } from "next/navigation";
+import { toast } from "@/lib/ui/toast";
 import { useDockUx } from "@/components/dock/DockUxContext";
 import { Gem, Search } from "lucide-react";
 import { DiamondBundleCard } from "./DiamondBundleCard";
@@ -284,8 +285,17 @@ export function DiamondsView({
   const [listingsVersion, setListingsVersion] = useState(0);
   const refreshMarket = useCallback(() => {
     setListingsVersion((n) => n + 1);
+    // M4: when the cache could not be dropped, the grid may show the old
+    // market for up to its 30 seconds. That is said, and the refresh below
+    // still runs either way.
     void fetch("/api/diamonds/market/revalidate", { method: "POST" })
-      .catch(() => {})
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP_${r.status}`);
+      })
+      .catch((e: unknown) => {
+        console.error("[DiamondsView] market revalidate failed:", e);
+        toast("The market may take up to 30 seconds to show your change.");
+      })
       .finally(() => router.refresh());
   }, [router]);
   // Browse controls (front-end only): tier filter, seller search, sort order.
