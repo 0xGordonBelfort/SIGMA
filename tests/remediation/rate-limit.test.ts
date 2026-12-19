@@ -1,5 +1,5 @@
 // Rate limiter (H5). The fallback path runs offline; the real-store path runs
-// only when the store's two variables are set, and then it asks that store.
+// only when the store's URL and token are set, and then it asks that store.
 // Run: npx tsx --test tests/remediation/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -8,9 +8,11 @@ import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 // The store's variables as they were when this file loaded. The first test
 // takes them away to reach the fallback and has to put them back: the second
 // test is the one meant for the real store.
-const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"] as const;
+// (The limiter reads each value under two names; all four are handled here.)
+const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"] as const;
 const atLoad = storeVars.map((name) => process.env[name]);
-const storeIsSet = atLoad.every(Boolean);
+const [url, token, otherUrl, otherToken] = atLoad.map((value) => Boolean(value?.trim()));
+const storeIsSet = (url || otherUrl) && (token || otherToken);
 function setStoreVars(values: readonly (string | undefined)[]): void {
   storeVars.forEach((name, i) => {
     if (values[i] === undefined) delete process.env[name];
@@ -38,7 +40,7 @@ test("in-memory fallback when Upstash env missing: async, same shape", async () 
 
 const skipRealStore = underMocha
   ? "not from inside the Anchor suite"
-  : !storeIsSet && `needs ${storeVars.join(" and ")}`;
+  : !storeIsSet && `needs ${storeVars[0]} and ${storeVars[1]}`;
 test("shared store enforces across 'instances'", { skip: skipRealStore }, async () => {
   setStoreVars(atLoad);
   // One window a day long: the two calls cannot fall either side of its edge.

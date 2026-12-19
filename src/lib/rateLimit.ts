@@ -80,7 +80,9 @@ const MAX_KEYS = 50_000;
 // with the instance count. When they are missing, the in-memory limiter below
 // is used (dev / tests) and a warning is logged ONCE. Which of the two an
 // instance is doing shows in its log: that warning, or one line the first
-// time the store answers.
+// time the store answers. Either value may instead come under the name the
+// client's own loader also accepts (KV_REST_API_URL, KV_REST_API_TOKEN), for
+// a host that provides the store under those.
 //
 // The shared window is the library's, and differs from the in-memory one in
 // two ways:
@@ -129,13 +131,17 @@ const limiters = new Map<string, Ratelimit>();
 
 function sharedRedis(): Redis | null {
   if (redis !== undefined) return redis;
-  const url = process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  // Trimmed, like the other secrets this app reads: a space or a line break
+  // pasted with a value is not part of it. Left in, it made the URL unusable
+  // and went out with the token.
+  const url = process.env.UPSTASH_REDIS_REST_URL?.trim() || process.env.KV_REST_API_URL?.trim();
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN?.trim() || process.env.KV_REST_API_TOKEN?.trim();
   if (!url || !token) {
     if (!warned) {
       warned = true;
       console.warn(
-        "[rateLimit] UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN not set — " +
+        "[rateLimit] UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN not set " +
+          "(nor KV_REST_API_URL / KV_REST_API_TOKEN) — " +
           "falling back to the per-instance in-memory limiter (NOT a shared cap)."
       );
     }
@@ -161,7 +167,9 @@ function sharedRedis(): Redis | null {
     // limited route would answer 500 for as long as the value stayed wrong.
     // Logged once per instance; neither value is printed.
     console.error(
-      "[rateLimit] UPSTASH_REDIS_REST_URL is not a usable REST URL (it must start with https://) — " +
+      "[rateLimit] the store's REST URL (UPSTASH_REDIS_REST_URL, or KV_REST_API_URL) is not a usable " +
+        "https:// URL: check it for quotes around the value, for a space inside it, and that it is the " +
+        "REST URL, not the rediss:// one — " +
         "falling back to the per-instance in-memory limiter (NOT a shared cap)."
     );
     redis = null;

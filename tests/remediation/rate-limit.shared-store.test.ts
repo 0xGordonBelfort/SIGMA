@@ -11,13 +11,16 @@ import assert from "node:assert/strict";
 import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 
 const storeUrl = "https://shared-store.invalid";
+const storeToken = "__UPSTASH_TEST_TOKEN__";
+// Every name the limiter reads a store value from.
+const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"] as const;
 const dayMs = 86_400_000; // one window this long: a test cannot straddle its edge
 const libraryDefaultTimeoutMs = 5_000; // what the limiter would wait without its own timeout
 const refusedBoundMs = 300; // a refused connection: one 50 ms pause and a second try, far under the 1 s timeout
 const skipAfterUnanswered = 3; // the limiter's SKIP_STORE_AFTER_UNANSWERED
 const skipStoreMs = 10_000; // the limiter's SKIP_STORE_MS
 
-type Seen = { url: string; aborted: () => boolean };
+type Seen = { url: string; authorization: string | null; aborted: () => boolean };
 type Script = (commands: unknown[][]) => unknown[];
 type Store = Script | "hang" | "refuse" | { status: number; body: unknown };
 
@@ -45,8 +48,10 @@ const standInFetch = (async (input: unknown, init?: RequestInit) => {
   const signal = init?.signal;
   if (signal?.aborted) throw signal.reason; // as fetch does: nothing is sent
   const url = String(input);
-  assert.ok(url.startsWith(storeUrl), `unexpected request to ${url}`);
-  seen.push({ url, aborted: () => signal?.aborted === true });
+  assert.ok(url.startsWith(`${storeUrl}/`), `unexpected request to ${url}`);
+  // As fetch does: a header value with a line break in it is refused here.
+  const authorization = new Headers(init?.headers).get("authorization");
+  seen.push({ url, authorization, aborted: () => signal?.aborted === true });
   if (store === "refuse") throw new TypeError("fetch failed");
   if (store === "hang") {
     return new Promise<Response>((_, reject) => {
@@ -65,31 +70,38 @@ const standInFetch = (async (input: unknown, init?: RequestInit) => {
 /** Point the limiter at the stand-in store for the length of `run`. */
 async function withStore(
   next: Store,
-  run: (seen: Seen[], errors: unknown[][], infos: unknown[][]) => Promise<void>
+  run: (seen: Seen[], errors: unknown[][], infos: unknown[][], warns: unknown[][]) => Promise<void>
 ): Promise<void> {
   const errors: unknown[][] = [];
   const infos: unknown[][] = [];
+  const warns: unknown[][] = [];
   const realError = console.error;
   const realWarn = console.warn;
   const realInfo = console.info;
   store = next;
   seen = [];
   console.error = (...args: unknown[]) => void errors.push(args);
-  console.warn = () => {};
+  console.warn = (...args: unknown[]) => void warns.push(args);
   console.info = (...args: unknown[]) => void infos.push(args);
-  process.env.UPSTASH_REDIS_REST_URL = storeUrl;
-  process.env.UPSTASH_REDIS_REST_TOKEN = "__UPSTASH_TEST_TOKEN__";
-  __resetRateLimitForTests();
+  setStoreVars({ UPSTASH_REDIS_REST_URL: storeUrl, UPSTASH_REDIS_REST_TOKEN: storeToken });
   try {
-    await run(seen, errors, infos);
+    await run(seen, errors, infos, warns);
   } finally {
     console.error = realError;
     console.warn = realWarn;
     console.info = realInfo;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
-    __resetRateLimitForTests();
+    setStoreVars({});
   }
+}
+
+/** Set exactly these store variables, clear the others, and start a fresh instance. */
+function setStoreVars(values: Partial<Record<(typeof storeVars)[number], string>>): void {
+  for (const name of storeVars) {
+    const value = values[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+  __resetRateLimitForTests();
 }
 
 /** Run with Date.now() movable: `advance` puts the limiter's clock forward without waiting. */
@@ -306,16 +318,68 @@ if (!underMocha) {
     });
   });
 
-  test("a URL the client refuses does not throw: one log line, per-instance limiter", async () => {
-    await withStore(slidingWindowStore(), async (seen, errors) => {
-      process.env.UPSTASH_REDIS_REST_URL = '"https://quoted.invalid"';
-      __resetRateLimitForTests();
-      const key = `t:badurl:${Date.now()}`;
-      assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
-      assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
-      assert.equal(seen.length, 0, "no request was made");
-      assert.equal(errors.length, 1, "logged once, not per call");
-      assert.doesNotMatch(String(errors[0][0]), /quoted\.invalid/, "the value is not printed");
+  test("a URL the client refuses does not throw: one log line that says what to check, per-instance limiter", async () => {
+    for (const refused of ['"https://quoted.invalid"', "rediss://default:secret@quoted.invalid:6379", "quoted.invalid"]) {
+      await withStore(slidingWindowStore(), async (seen, errors) => {
+        setStoreVars({ UPSTASH_REDIS_REST_URL: refused, UPSTASH_REDIS_REST_TOKEN: storeToken });
+        const key = `t:badurl:${Date.now()}`;
+        assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+        assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
+        assert.equal(seen.length, 0, "no request was made");
+        assert.equal(errors.length, 1, "logged once, not per call");
+        const line = String(errors[0][0]);
+        assert.match(line, /quotes/, "the line names the quotes to look for");
+        assert.match(line, /rediss:\/\//, "and the other URL the store has");
+        assert.doesNotMatch(line, /quoted\.invalid|secret/, "the value is not printed");
+      });
+    }
+  });
+
+  test("a space or a line break pasted with a value is not part of it", async () => {
+    await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+      setStoreVars({ UPSTASH_REDIS_REST_URL: ` ${storeUrl}\n`, UPSTASH_REDIS_REST_TOKEN: `\t${storeToken} \r\n` });
+      const key = `t:pasted:${Date.now()}`;
+      const opts = { max: 1, windowMs: dayMs };
+      assert.deepEqual(await rateLimit(key, opts), { ok: true });
+      __resetRateLimitForTests(); // a second instance, same store
+      assert.equal((await rateLimit(key, opts)).ok, false, "the store counted the first event");
+      assert.equal(seen.length, 2, "both calls reached the store");
+      assert.equal(seen[0].url, `${storeUrl}/pipeline`, "the URL went out without the stray characters");
+      assert.equal(seen[0].authorization, `Bearer ${storeToken}`, "and so did the token");
+      assert.deepEqual([errors.length, warns.length], [0, 0], "nothing to complain about");
     });
+  });
+
+  test("the client's other two names are read when the first two are not set, and the first two win", async () => {
+    await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+      const opts = { max: 5, windowMs: dayMs };
+      setStoreVars({ KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: "__KV_TEST_TOKEN__" });
+      await rateLimit(`t:names:${Date.now()}`, opts);
+      assert.equal(seen.length, 1, "the store was asked");
+      assert.equal(seen[0].authorization, "Bearer __KV_TEST_TOKEN__");
+      setStoreVars({
+        UPSTASH_REDIS_REST_URL: storeUrl,
+        UPSTASH_REDIS_REST_TOKEN: storeToken,
+        KV_REST_API_URL: "https://another-store.invalid",
+        KV_REST_API_TOKEN: "__KV_TEST_TOKEN__",
+      });
+      await rateLimit(`t:names:${Date.now()}`, opts);
+      assert.equal(seen.length, 2, "asked at the first pair's URL (the stand-in refuses any other host)");
+      assert.equal(seen[1].authorization, `Bearer ${storeToken}`);
+      assert.deepEqual([errors.length, warns.length], [0, 0]);
+    });
+  });
+
+  test("values that are missing or only spaces: one warning, per-instance limiter, no request", async () => {
+    for (const values of [{}, { UPSTASH_REDIS_REST_URL: storeUrl }, { UPSTASH_REDIS_REST_URL: "  ", UPSTASH_REDIS_REST_TOKEN: " \n" }]) {
+      await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+        setStoreVars(values);
+        const key = `t:unset:${Date.now()}`;
+        assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+        assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
+        assert.equal(seen.length, 0, "no request was made");
+        assert.deepEqual([warns.length, errors.length, infos.length], [1, 0, 0], "warned once, and only warned");
+      });
+    }
   });
 }
