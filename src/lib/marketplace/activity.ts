@@ -557,7 +557,9 @@ export async function getMarketActivity(
       agoMin: minutesAgo(m.mintedAt, now),
       atIso: m.mintedAt.toISOString(),
       // The receipt. Null for a row whose tx hash was never recorded — which
-      // is possible on older mints, and is why the column is nullable.
+      // is possible on older mints, and is why the column is nullable. Also
+      // null on every row but the lowest token's of a multi-token EVM mint:
+      // the hash is unique, so one row of the transaction carries it.
       txHash: m.txHash ?? null,
     };
   });

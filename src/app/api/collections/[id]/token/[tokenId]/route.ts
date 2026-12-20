@@ -23,8 +23,8 @@ import { adapterFor } from "@/lib/mint/adapter";
  * snipe, not a race. The gate is in the shared builder. This route adds one
  * thing the Solana route does not need: when the database says a token is
  * unminted, it asks the CONTRACT how many exist, because on EVM a mint sent
- * straight to the contract (or several in one transaction) is never recorded
- * and would otherwise show the placeholder for good. That read can only
+ * straight to the contract is recorded only once someone posts its
+ * transaction, and until then would show the placeholder. That read can only
  * reveal a token the chain has already issued.
  */
 export const dynamic = "force-dynamic";
