@@ -359,15 +359,12 @@ body {
   animation: sigma-boost-name-pulse 2s ease-in-out infinite;
 }
 
-/* 3D Sigma cube — breaking-news-room style branding overlay
-   pinned to the bottom-right of the Live Trading modal. Six
-   faces, each carrying the Sigma rounded-square mark; the cube
-   itself spins slowly on the Y axis with a fixed X tilt so the
-   top/bottom faces peek through and the rotation reads as
-   genuine 3D. The slow 12s loop keeps it from competing with
-   chart / chat activity. The parent must set `perspective` for
-   the rotation to render in 3D (we apply it inline on the cube
-   scene wrapper). */
+/* The Sigma watermark's spin (the name is from when it was a cube):
+   the bare four-block mark, front and back faces, turning slowly on
+   the Y axis with a fixed X tilt. The slow 12s loop keeps it from
+   competing with chart / chat activity. The parent must set
+   `perspective` for the rotation to render in 3D (applied inline on
+   the scene wrapper). */
 @keyframes sigma-cube-spin {
   from {
     transform: rotateX(-18deg) rotateY(0deg);

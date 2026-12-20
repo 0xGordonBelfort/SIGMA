@@ -338,7 +338,7 @@ export function ProfileSetupForm({
   // ink scale is repainted on (app) routes.
 
   const fieldCls =
-    "h-14 w-full rounded-[16px] border bg-[#141416] px-4 text-[17px] text-white placeholder:text-[#71717a] transition focus:outline-none";
+    "h-14 w-full rounded-[16px] border bg-[#141416] px-4 text-[17px] text-white placeholder:text-[#8b8b94] transition focus:outline-none";
   const labelCls = "text-[14px] font-semibold text-[#d4d4d8]";
   const handleShown = trimmedHandle || "yourhandle";
   const nameShown = displayName.trim() || "Your name";
@@ -374,7 +374,7 @@ export function ProfileSetupForm({
             type="button"
             onClick={() => bannerInputRef.current?.click()}
             disabled={uploading !== null || saving}
-            className="absolute right-3 top-3 inline-flex h-9 items-center gap-2 rounded-full border border-white/10 bg-black/55 px-3.5 text-[13px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 active:scale-[0.98] disabled:opacity-60"
+            className="absolute right-3 top-3 inline-flex h-9 items-center gap-2 rounded-full border border-white/10 bg-black/55 px-3.5 text-[13px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-[0.98] disabled:opacity-60"
           >
             {uploading === "banner" ? (
               <Loader2 size={14} className="animate-spin" />
@@ -417,7 +417,7 @@ export function ProfileSetupForm({
                 aria-label={
                   avatarUrl ? "Change profile picture" : "Add a profile picture"
                 }
-                className="absolute inset-0 grid place-items-center bg-black/35 text-white transition hover:bg-black/55 disabled:opacity-60"
+                className="absolute inset-0 grid place-items-center bg-black/35 text-white transition hover:bg-black/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white disabled:opacity-60"
               >
                 {uploading === "avatar" ? (
                   <Loader2 size={16} className="animate-spin" />
@@ -477,7 +477,7 @@ export function ProfileSetupForm({
                   ? "border-red-500/70 focus:border-red-500"
                   : handleStatus.state === "AVAILABLE"
                     ? "border-[#4ade80]/70 focus:border-[#4ade80]"
-                    : "border-[#2c2c31] focus:border-[#52525b]")
+                    : "border-[#2c2c31] focus:border-white")
               }
             />
             <span className="absolute right-4 top-1/2 inline-flex -translate-y-1/2">
@@ -534,7 +534,9 @@ export function ProfileSetupForm({
             <label htmlFor="onboarding-name" className={labelCls}>
               Name
             </label>
-            <span className="text-[13px] text-[#a1a1aa]">Optional</span>
+            <span id="onboarding-name-optional" className="text-[13px] text-[#a1a1aa]">
+              Optional
+            </span>
           </div>
           <input
             id="onboarding-name"
@@ -543,7 +545,8 @@ export function ProfileSetupForm({
             maxLength={80}
             autoComplete="name"
             placeholder="Your name"
-            className={fieldCls + " border-[#2c2c31] focus:border-[#52525b]"}
+            aria-describedby="onboarding-name-optional"
+            className={fieldCls + " border-[#2c2c31] focus:border-white"}
           />
         </div>
 
@@ -560,9 +563,13 @@ export function ProfileSetupForm({
               maxLength={BIO_MAX}
               required
               placeholder="What do you trade, and why?"
-              className="block h-[150px] w-full resize-none rounded-[18px] border border-[#2c2c31] bg-[#141416] px-4 pb-[30px] pt-3.5 text-[17px] leading-6 text-white placeholder:text-[#71717a] transition focus:border-[#52525b] focus:outline-none"
+              aria-describedby="onboarding-bio-count"
+              className="block h-[150px] w-full resize-none rounded-[18px] border border-[#2c2c31] bg-[#141416] px-4 pb-[30px] pt-3.5 text-[17px] leading-6 text-white placeholder:text-[#8b8b94] transition focus:border-white focus:outline-none"
             />
-            <span className="pointer-events-none absolute bottom-3 right-4 text-[13px] tabular-nums text-[#a1a1aa]">
+            <span
+              id="onboarding-bio-count"
+              className="pointer-events-none absolute bottom-3 right-4 text-[13px] tabular-nums text-[#a1a1aa]"
+            >
               {bio.length} / {BIO_MAX}
             </span>
           </div>
@@ -580,7 +587,7 @@ export function ProfileSetupForm({
           type="submit"
           disabled={!canSubmit}
           className={
-            "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] text-[17px] font-bold transition " +
+            "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] text-[17px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black " +
             (canSubmit
               ? "bg-[#4ade80] text-[#052e16] hover:bg-[#5ee38f] active:scale-[0.99]"
               : "cursor-not-allowed bg-[#232723] text-[#8b938b]")

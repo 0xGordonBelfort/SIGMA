@@ -1,11 +1,12 @@
 import Link from "next/link";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ActivityBubbles } from "@/components/landing/ActivityBubbles";
 import styles from "@/components/landing/landing.module.css";
 
 // Public landing page — "The Social Σxchange". A single charcoal hero on a
 // faint green grid: the wordmark tagline, a subtitle, a Vault-style signup
-// card, and floating social-proof bubbles. The logo sits top-right (hollow, so
-// the grid shows through). No auth here, so this renders as a static server
+// card, and floating social-proof bubbles. The logo lockup (the four-block mark
+// and the wordmark) sits top-right. No auth here, so this renders as a static server
 // component; the buttons route into the real /signup + /login flows (which
 // provision the Privy embedded wallet).
 //
@@ -42,15 +43,13 @@ export default function LandingPage() {
             <path d="M40 44 L40 86" />
           </g>
         </svg>
-        {/* Header: hollow logo, top-right */}
+        {/* Header: the logo lockup, top-right. The four-block mark, then the
+            wordmark, as in the logo file (founder, 2026-12-20). */}
         <header className="flex items-center justify-end gap-2.5 px-[26px] py-[18px]">
-          <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
-          <span
-            aria-label="Sigma"
-            className="flex h-10 w-10 items-center justify-center rounded-[7px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
-          >
-            Σ
+          <span aria-hidden="true" className="flex">
+            <SigmaMark size={40} title="" />
           </span>
+          <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
         </header>
 
         {/* Hero */}

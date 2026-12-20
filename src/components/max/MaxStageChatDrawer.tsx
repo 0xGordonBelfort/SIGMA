@@ -1036,22 +1036,15 @@ export function MaxStageChatDrawer({
             onPointerCancel={onDragEnd}
           >
             {altView && view === "alt" ? (
-              // DEX tab — the proper Sigma brand mark (rounded-square
-              // frame + centered Σ), green-accented to match SIGMA DEX.
+              // DEX tab: the Sigma mark, bare, with its own cyan glow.
               <span
                 className="inline-flex items-center justify-center shrink-0"
                 aria-hidden
                 style={{
-                  filter: "drop-shadow(0 0 6px rgba(74,222,128,0.6))",
+                  filter: "drop-shadow(0 0 6px rgba(0,212,243,0.45))",
                 }}
               >
-                <SigmaMark
-                  size={32}
-                  fill="#000"
-                  stroke="rgba(74,222,128,0.85)"
-                  glyphFill="rgb(134,239,172)"
-                  title="Sigma DEX"
-                />
+                <SigmaMark size={32} title="Sigma DEX" />
               </span>
             ) : (
               <span

@@ -11,7 +11,7 @@
 //   · the shell (dark base + green grid + radial) is not re-implemented at all
 //     — both screens render <LandingShell>, the component `/` and the landing
 //     already share, so the grid keeps coming from landing.module.css.
-//   · the hollow logo lockup, the bracketed panel, the mono section label, the
+//   · the logo lockup, the bracketed panel, the mono section label, the
 //     green CTA and the ghost button are the landing's exact values.
 //
 // It lives under `(auth)/_components/` — the leading underscore makes it a
@@ -25,6 +25,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 
 /* ── Class recipes ──────────────────────────────────────────────────────
    Exported as constants (not wrapper components) so the pages keep using the
@@ -68,9 +69,9 @@ export const AUTH_MUTED_CLASS = "text-[#9aa6b2]";
 
 /* ── Pieces ─────────────────────────────────────────────────────────── */
 
-/** The landing's hollow logo lockup: "Sigma" + a transparent 40px square with
- *  a big Σ, so the grid shows through it. Wrapped in the link home that both
- *  auth screens already had on their logo. */
+/** The logo lockup: the four-block mark, then the "Sigma" wordmark, as in the
+ *  logo file (founder, 2026-12-20). Wrapped in the link home that both auth
+ *  screens already had on their logo. */
 export function AuthLockup({ className }: { className?: string }) {
   return (
     <Link
@@ -81,13 +82,10 @@ export function AuthLockup({ className }: { className?: string }) {
         className
       )}
     >
-      <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
-      <span
-        aria-hidden="true"
-        className="flex h-10 w-10 items-center justify-center rounded-[7px] border-[2.5px] border-white bg-transparent text-[22px] font-extrabold leading-none shadow-[0_0_9px_rgba(74,222,128,0.5)]"
-      >
-        Σ
+      <span aria-hidden="true" className="flex">
+        <SigmaMark size={40} title="" />
       </span>
+      <span className="text-[20px] font-bold tracking-[-0.02em]">Sigma</span>
     </Link>
   );
 }

@@ -4431,30 +4431,27 @@ function LayoutMenu({
   );
 }
 
-/* ── Sigma 3D cube watermark ───────────────────────────────────
+/* ── Sigma watermark ─────────────────────────────────────────────
  *
  * Broadcast-room style branding overlay pinned to the bottom-right
- * of the Live Trading modal. Six absolutely-positioned faces form
- * the cube, each carrying the rounded-square `SigmaMark`. The cube
- * rotates slowly on its Y axis with a fixed X tilt so the top +
- * bottom faces peek through as it spins — gives the rotation real
- * 3D depth instead of flat coin-flip.
+ * of the Live Trading modal: the four-block mark, bare, turning
+ * slowly on its Y axis with a fixed X tilt. Front and back faces each
+ * hide when they face away, so the spin never shows the mark
+ * mirrored. Until 2026-12-20 this was a six-faced cube of framed Σ
+ * tiles; the founder ruled out frames, tiles and outlines around the
+ * mark, and a cube needs solid faces.
  *
  * Sizing
  * ------
- * Cube faces are 56px square; each face is translated 28px (half
- * the size) along the relevant axis to land on the cube wall.
- * Scene wrapper is 80px so the diagonal of the spinning cube
- * (~79px) stays inside the bounding box and never gets clipped by
- * the modal frame's `overflow-hidden`.
+ * The mark fills a 54px × `scale` box, the scene the cube used to
+ * fill, so it never gets clipped by the modal frame's
+ * `overflow-hidden`.
  *
  * Visibility
  * ----------
- * 70% opacity reads as a clear brand mark without dominating the
- * chart / video underneath. A soft green glow `drop-shadow` gives
- * the cube the same broadcast-y glow the LIVE pill carries
- * elsewhere in the modal so it feels like part of the same chrome
- * family.
+ * 85% opacity reads as a clear brand mark without dominating the
+ * chart / video underneath. The logo's own cyan glow sits on the
+ * wrapper, outside the 3D scene.
  *
  * Stacking
  * --------
@@ -4476,22 +4473,21 @@ function SigmaCubeWatermark({
 }) {
   // Base sizing (1-person video). `scale` shrinks proportionally
   // when LiveVideoPreview splits into 2+ tiles.
-  const SIZE = Math.round(38 * scale); // px — cube face dimension
-  const HALF = SIZE / 2;
   const SCENE = Math.round(54 * scale); // px — scene wrapper
-  // Sigma-green frame + Σ glyph, both pulled from the same
-  // `#4ade80` (Tailwind green-400) palette the Super-Chat Σ button
-  // uses, with the matching multi-layer glow so the cube reads as
-  // part of the same brand mark family.
+  // The mark fills the scene the cube used to fill.
+  const SIZE = SCENE;
+  // Once a six-faced cube of framed Σ tiles. The founder ruled out
+  // frames, tiles and outlines around the mark (2026-12-20), and a
+  // cube needs solid faces, so it is now the bare mark turning on the
+  // same spin, with the logo's own cyan glow.
   const FACE_STYLE: CSSProperties = {
     position: "absolute",
-    top: (SCENE - SIZE) / 2,
-    left: (SCENE - SIZE) / 2,
+    top: 0,
+    left: 0,
     width: SIZE,
     height: SIZE,
-    backfaceVisibility: "visible",
-    filter:
-      "drop-shadow(0 0 6px rgba(74, 222, 128, 0.55)) drop-shadow(0 0 12px rgba(74, 222, 128, 0.3))",
+    backfaceVisibility: "hidden",
+    WebkitBackfaceVisibility: "hidden",
   };
   return (
     <div
@@ -4504,6 +4500,10 @@ function SigmaCubeWatermark({
         // consistent across cube sizes.
         perspective: `${Math.round(600 * scale)}px`,
         opacity: 0.85,
+        // The glow sits here, outside the 3D scene: a filter on a 3D face
+        // can flatten it in Safari and show the hidden back face.
+        filter:
+          "drop-shadow(0 0 6px rgba(0, 212, 243, 0.45)) drop-shadow(0 0 12px rgba(0, 212, 243, 0.22))",
       }}
     >
       <div
@@ -4515,59 +4515,13 @@ function SigmaCubeWatermark({
           transformStyle: "preserve-3d",
         }}
       >
-        {/* Front */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateY(0deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        {/* Front and back: the same mark both ways round, each hidden
+            when it faces away, so the spin never shows it mirrored. */}
+        <div style={{ ...FACE_STYLE, transform: "rotateY(0deg)" }}>
+          <SigmaMark size={SIZE} title="" />
         </div>
-        {/* Back */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateY(180deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
-        </div>
-        {/* Right */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateY(90deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
-        </div>
-        {/* Left */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateY(-90deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
-        </div>
-        {/* Top */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateX(90deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
-        </div>
-        {/* Bottom */}
-        <div
-          style={{
-            ...FACE_STYLE,
-            transform: `rotateX(-90deg) translateZ(${HALF}px)`,
-          }}
-        >
-          <SigmaMark size={SIZE} stroke="#4ade80" glyphFill="#4ade80" />
+        <div style={{ ...FACE_STYLE, transform: "rotateY(180deg)" }}>
+          <SigmaMark size={SIZE} title="" />
         </div>
       </div>
     </div>
