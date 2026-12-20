@@ -72,6 +72,9 @@ for (const { file, component } of CUE_SURFACES) {
     assert.match(save, /setHearted\(v\.hearted\)/);
     // Only the verdict's own sentence is shown, and only when there is one.
     assert.match(save, /if \(v\.message\)\s*(toast|flashItemToast)\(v\.message\)/);
+    // The reward's +1 on the footer is taken back with the tap's own, and only then.
+    assert.match(save, /if \(!v\.undo\)\s*return;\s*(if \(\w+\)\s*)?rewards\?\.revokeBonus\(1\);/, "an undone heart gives the footer's +1 back");
+    assert.equal(save.split("revokeBonus(").length - 1, 1, "once");
   });
 }
 
@@ -110,6 +113,9 @@ test("callout popover: a refusal leaves the heart lit and takes the +1 off; a fa
   assert.match(post, /if \(v\.message\)\s*toast\(v\.message\)/);
   // An answer for a callout the popover no longer shows changes no state.
   assert.match(post, /if \(shownId\.current !== id\)\s*return;[\s\S]*setHeartBump/);
+  // The footer is not the shown callout's: its +1 comes back off before that check, once.
+  assert.match(post, /if \(!v\.undo\)\s*return;\s*if \(heartRect\)\s*rewards\?\.revokeBonus\(1\);[\s\S]*if \(shownId\.current !== id\)\s*return;/);
+  assert.equal(post.split("revokeBonus(").length - 1, 1);
 });
 
 test("callout popover's callers: a demo callout and a procedural bubble are never marked as rows", () => {

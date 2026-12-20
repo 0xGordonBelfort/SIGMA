@@ -33,8 +33,10 @@ function makeWorld() {
     stamps,
     sent,
     said,
-    /** Times the reward animation was started. */
+    /** Times the reward animation was started. Each one puts +1 on the footer's counter. */
     rewards: 0,
+    /** What the footer's counter was told to give back. */
+    revoked: 0,
     now: 1_800_000_000_000,
     /** What the next request is answered with; a promise holds the answer back. */
     reply: { status: 200, body: { ok: true } } as Reply | Promise<Reply>,
@@ -210,7 +212,9 @@ function shared(world: World, react: ReturnType<typeof makeReact>): Record<strin
     "react/jsx-runtime": JSX_RUNTIME,
     "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
     "@/lib/ui/toast": { toast: (text: string) => void world.said.push(text) },
-    "@/components/rewards/DiamondRewards": { useDiamondRewards: () => ({ rewardFromHeart: () => void world.rewards++ }) },
+    "@/components/rewards/DiamondRewards": {
+      useDiamondRewards: () => ({ rewardFromHeart: () => void world.rewards++, revokeBonus: (amount: number) => void (world.revoked += amount) }),
+    },
   };
 }
 const PRESS = { stopPropagation() {}, preventDefault() {} };
@@ -294,6 +298,7 @@ for (const surface of CUE) {
     assert.equal(s.world.stamps.get(CUE_STAMP), String(s.world.now));
     assert.deepEqual(s.world.said, []);
     assert.equal(s.world.rewards, 1, "the reward animation still plays");
+    assert.equal(s.world.revoked, 0, "and the footer keeps its +1");
     await s.tap();
     assert.equal(s.world.sent.length, 1, "a second tap inside the hour is not sent");
   });
@@ -305,6 +310,7 @@ for (const surface of CUE) {
     assert.deepEqual(s.look(), { lit: true, hearts: SEED_HEARTS + 1, diamonds: SEED_DIAMONDS + 1 });
     assert.equal(s.world.stamps.get(CUE_STAMP), String(s.world.now));
     assert.deepEqual(s.world.said, []);
+    assert.deepEqual([s.world.rewards, s.world.revoked], [1, 0], "the reward stands with the local heart");
   });
 
   it("429 takes the +1 off, keeps the heart lit and moves the stamp to the server's window", async () => {
@@ -314,6 +320,7 @@ for (const surface of CUE) {
     assert.deepEqual(s.look(), { lit: true, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS });
     assert.equal(s.world.stamps.get(CUE_STAMP), String(s.world.now - (HOUR - 10 * MINUTE)));
     assert.deepEqual(s.world.said, ["One heart per hour — come back soon. 10m"]);
+    assert.deepEqual([s.world.rewards, s.world.revoked], [1, 1], "the footer gives back the +1 of a heart that was not added");
     // The local gate now agrees with the server: shut for ten minutes, open after.
     s.world.now += 9 * MINUTE;
     await s.tap();
@@ -322,6 +329,7 @@ for (const surface of CUE) {
     s.world.reply = { status: 200, body: { ok: true } };
     await s.tap();
     assert.equal(s.world.sent.length, 2, "the window has passed");
+    assert.deepEqual([s.world.rewards, s.world.revoked], [2, 1], "one +1 is left on the footer, for the one heart the ledger took");
   });
 
   for (const [name, reply] of [
@@ -335,10 +343,24 @@ for (const surface of CUE) {
       assert.deepEqual(s.look(), { lit: false, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS });
       assert.equal(s.world.stamps.has(CUE_STAMP), false);
       assert.deepEqual(s.world.said, [NOT_SAVED]);
+      assert.deepEqual([s.world.rewards, s.world.revoked], [1, 1], "the footer gives back the +1 of a heart that was not saved");
       s.world.reply = { status: 200, body: { ok: true } };
       await s.tap();
       assert.equal(s.world.sent.length, 2);
       assert.deepEqual(s.look(), { lit: true, hearts: SEED_HEARTS + 1, diamonds: SEED_DIAMONDS + 1 });
+      assert.deepEqual([s.world.rewards, s.world.revoked], [2, 1], "one +1 is left on the footer, for the heart that was saved");
+    });
+
+    it(`${name}, tapped again and again: every retry's +1 comes back off the footer`, async () => {
+      const s = mount();
+      s.world.reply = reply;
+      for (let press = 0; press < 6; press++) {
+        await s.tap();
+        s.world.now += 5_000;
+      }
+      assert.equal(s.world.sent.length, 6, "each press was a new try");
+      assert.deepEqual([s.world.rewards, s.world.revoked], [6, 6], "nothing is left on the footer for hearts that were never saved");
+      assert.deepEqual(s.look(), { lit: false, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS });
     });
   }
 }
@@ -398,6 +420,7 @@ test("popover: nothing is posted unless the caller says the callout is a real ro
   assert.deepEqual(p.world.sent, []);
   assert.deepEqual(p.look(), GIVEN, "the heart still lands locally");
   assert.equal(p.world.rewards, 1, "and the reward animation still plays");
+  assert.equal(p.world.revoked, 0, "with its +1 on the footer");
 });
 
 test("popover: a demo callout is never posted, whatever the caller says", async () => {
@@ -407,6 +430,7 @@ test("popover: a demo callout is never posted, whatever the caller says", async 
   assert.deepEqual(p.world.sent, []);
   assert.deepEqual(p.look(), GIVEN);
   assert.deepEqual(p.world.said, []);
+  assert.deepEqual([p.world.rewards, p.world.revoked], [1, 0]);
 });
 
 test("popover: a real callout's heart goes to its own route and stands", async () => {
@@ -417,6 +441,7 @@ test("popover: a real callout's heart goes to its own route and stands", async (
   assert.deepEqual(p.world.sent, [{ url: "/api/callouts/realcallout1/heart", method: "POST", body: undefined }]);
   assert.deepEqual(p.look(), GIVEN);
   assert.deepEqual(p.world.said, []);
+  assert.deepEqual([p.world.rewards, p.world.revoked], [1, 0], "the reward stands with the saved heart");
   await p.tap();
   assert.equal(p.world.sent.length, 1, "a second tap inside the hour is not sent");
 });
@@ -435,6 +460,7 @@ for (const [name, reply, said, stampStays] of [
     assert.deepEqual(p.look(), LIT_BUT_NOT_COUNTED);
     assert.deepEqual(p.world.said, [...said]);
     assert.equal(p.world.stamps.has(calloutStamp("realcallout1")), stampStays);
+    assert.deepEqual([p.world.rewards, p.world.revoked], [1, 1], "the footer gives back the +1 of a heart that was not recorded");
   });
 
   test(`popover, refused (${name}): it is asked once: more taps inside the hour send nothing, reward nothing and say nothing more`, async () => {
@@ -446,6 +472,7 @@ for (const [name, reply, said, stampStays] of [
     await p.tap();
     assert.equal(p.world.sent.length, 1, "one request");
     assert.equal(p.world.rewards, 1, "one reward animation");
+    assert.equal(p.world.revoked, 1, "its +1 taken back off the footer, once");
     assert.deepEqual(p.world.said, [...said], "said once");
     assert.deepEqual(p.look(), LIT_BUT_NOT_COUNTED);
     // Closed and opened again inside the hour: the heart is still lit, and a tap is still not a new one.
@@ -465,6 +492,7 @@ for (const [name, reply, said, stampStays] of [
     await later.tap();
     assert.equal(p.world.sent.length, 2);
     assert.deepEqual(later.look(), GIVEN);
+    assert.deepEqual([p.world.rewards, p.world.revoked], [2, 1], "one +1 is left on the footer, for the heart that was recorded");
   });
 }
 
@@ -480,10 +508,25 @@ for (const [name, reply] of [
     assert.deepEqual(p.look(), UNDONE);
     assert.equal(p.world.stamps.has(calloutStamp("realcallout1")), false);
     assert.deepEqual(p.world.said, [NOT_SAVED]);
+    assert.deepEqual([p.world.rewards, p.world.revoked], [1, 1], "the footer gives back the +1 of a heart that was not saved");
     p.world.reply = { status: 200, body: { ok: true } };
     await p.tap();
     assert.equal(p.world.sent.length, 2);
     assert.deepEqual(p.look(), GIVEN);
+    assert.deepEqual([p.world.rewards, p.world.revoked], [2, 1], "one +1 is left on the footer, for the heart that was saved");
+  });
+
+  test(`popover, ${name}, tapped again and again: every retry's +1 comes back off the footer`, async () => {
+    const p = mountPopover();
+    p.show("realcallout1", true);
+    p.world.reply = reply;
+    for (let press = 0; press < 6; press++) {
+      await p.tap();
+      p.world.now += 5_000;
+    }
+    assert.equal(p.world.sent.length, 6, "each press was a new try");
+    assert.deepEqual([p.world.rewards, p.world.revoked], [6, 6], "nothing is left on the footer for hearts that were never saved");
+    assert.deepEqual(p.look(), UNDONE);
   });
 }
 
@@ -506,4 +549,5 @@ test("popover: an answer that arrives after it has moved to another callout chan
   assert.equal(p.world.stamps.has(calloutStamp("calloutA")), false, "A can be given again");
   assert.equal(p.world.stamps.has(calloutStamp("calloutB")), true);
   assert.deepEqual(p.world.said, [NOT_SAVED], "and the reader is still told");
+  assert.deepEqual([p.world.rewards, p.world.revoked], [2, 1], "A's +1 comes off the footer, which is not the shown callout's; B's stays");
 });

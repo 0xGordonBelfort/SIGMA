@@ -147,8 +147,11 @@ export function CreatorTokenCard({
     // never the ledger's raw total. A heart the ledger did not take comes off
     // the numbers: inside the hour it stays lit and the stamp moves to the
     // server's window; any other failure clears both so the tap can be retried.
+    // Its reward comes off the footer as well, so a tap that is retried is
+    // never paid twice.
     void saveCueHeart(launch.mint).then((v) => {
       if (!v.undo) return;
+      if (heartRect) rewards?.revokeBonus(1);
       setHeartCount((c) => Math.max(0, c - 1));
       setDiamondCount((c) => Math.max(0, c - 1));
       setHearted(v.hearted);
