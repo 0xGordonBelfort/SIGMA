@@ -21,12 +21,35 @@
 //
 // The shell registers the host (registerPostTradeHost: the toast and the two
 // doors) from ThesisComposeProvider. With no host (a preview route outside
-// the shell), nothing is shown. This module imports nothing at run time, so
-// it can be called from hooks and plain modules alike, and tested alone.
-
-import type { ThesisAsset, ThesisFill, ThesisStance } from "./types";
+// the shell), nothing is shown. This module imports nothing, so it can be
+// called from hooks and plain modules alike, and tested alone.
 
 export type PostTradeKind = "perp" | "spot" | "nft";
+
+// The thesis shapes the prompt carries (ThesisAsset, ThesisFill and
+// ThesisStance in ./types), spelled out here so this module imports nothing.
+// ThesisComposeProvider hands them to Create Thesis's doors, so the compiler
+// checks there that each still fits its counterpart.
+export type PromptStance = "LONG" | "SHORT";
+export type PromptChain = "solana" | "base" | "bnb" | "robinhood" | "ethereum" | "hyperevm";
+
+export interface PromptAsset {
+  assetClass: "MEME" | "STOCK" | "PERP" | "NFT";
+  key: string;
+  name: string;
+  ticker: string;
+  imageUrl: string | null;
+  chain: PromptChain | null;
+}
+
+export interface PromptFill {
+  venue: "hl-testnet";
+  oid: number;
+  coin: string;
+  side: PromptStance;
+  entryUsd: number;
+  sizeUsd: number;
+}
 
 /** What every success path hands the prompt. */
 export interface PostTrade {
@@ -35,11 +58,11 @@ export interface PostTrade {
    *  hash, the order intent's id. One id, one prompt. */
   id: string;
   /** The asset as Create Thesis draws it. */
-  asset: ThesisAsset;
+  asset: PromptAsset;
   /** The trade's direction: a buy or a mint is LONG. */
-  side: ThesisStance;
+  side: PromptStance;
   /** A perps fill: "Add thesis" opens Create Thesis from it. */
-  fill?: ThesisFill | null;
+  fill?: PromptFill | null;
 }
 
 /** What "Add market" fills the token page's thesis-market composer with. */
@@ -153,7 +176,8 @@ export const PENDING_MARKET_EVENT = "sigma:thesis-market-prefill";
  *  PENDING_MARKET_EVENT; a page that mounts next takes it on mount. */
 export function setPendingMarket(m: MarketPrefill): void {
   pendingMarket = m;
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(PENDING_MARKET_EVENT));
+  const w = (globalThis as { window?: EventTarget }).window;
+  if (w) w.dispatchEvent(new Event(PENDING_MARKET_EVENT));
 }
 
 /** The prefill waiting for this mint's token page, taken once. */

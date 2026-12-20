@@ -15,7 +15,7 @@
 //
 // The figures are the venue's answer and only draw Create Thesis's bubble:
 // POST /api/theses re-reads the fill by its order id. Pure; never throws.
-import type { PostTrade } from "@/lib/thesis/postTradePrompt";
+import type { PostTrade } from "../../lib/thesis/postTradePrompt";
 import { describeCoin, tickerOf, venueIconUrl } from "./marketNames";
 
 /** The venue's answer to an order, as much of it as this reads (hl/exec.ts

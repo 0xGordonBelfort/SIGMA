@@ -5,8 +5,7 @@
 // a stock as `${chain}:${address}`, an NFT collection by its id.
 //
 // Every buy and mint is LONG. Pure; reads nothing.
-import type { PostTrade } from "./postTradePrompt";
-import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import type { PostTrade, PromptChain } from "./postTradePrompt";
 
 const tick = (t: string | null | undefined): string => {
   const s = (t ?? "").trim().replace(/^\$+/, "");
@@ -55,7 +54,7 @@ export function nftTrade(i: {
   collectionId: string;
   name: string;
   symbol?: string | null;
-  chain: DexChain | null;
+  chain: PromptChain | null;
   imageUrl?: string | null;
   id: string;
 }): PostTrade {
