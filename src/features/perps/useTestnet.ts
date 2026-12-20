@@ -83,7 +83,27 @@ export interface TestnetAccount {
     size: number;
     at: number;
     builderFee: number | null;
+    /** The venue's id of this one trade, its order's id, the venue's wording
+     *  of the direction and the position's signed size before it. Absent from
+     *  a state built before the account read carried them (fillEvents.ts). */
+    tid?: number;
+    oid?: number;
+    dir?: string;
+    startPosition?: number;
+    /** The venue marked the row as this account being liquidated. */
+    forced?: boolean;
   }[];
+  /** False while the venue's list of fills is unread: its last read failed
+   *  and it has not been read since. It is asked for again after a few
+   *  seconds, further apart each time, up to a minute, except while the
+   *  venue is refusing this address's reads for rate (a turn that falls in a
+   *  stand-down is not sent and counts as failed: useTesterPerps.ts). In a
+   *  browser that cannot reach the venue, or that the venue goes on
+   *  refusing (its balance, positions and open orders then come through
+   *  this app's server: hl/accountFallback.ts), that is for as long as the
+   *  page is open. `fills` is then empty for want of an answer. Absent (a
+   *  state built before the read said) counts as known. */
+  fillsKnown?: boolean;
   agentApproved: boolean;
   builderFeeApproved: number;
 }

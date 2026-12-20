@@ -10,7 +10,7 @@ import { getCurrentUser, isFrozenSession } from "@/lib/auth";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
 import { badgesGrantReferralAccess } from "@/lib/referralProgram";
-import { computePointsForUser } from "@/lib/points";
+import { computePointsWithPerps, pointsTag } from "@/lib/points";
 import {
   getRankedLeaderboard,
   mergeDemoLeaderboardRows,
@@ -34,11 +34,20 @@ import {
 // read fresh values. Accepted trade-off: the layout's PTS pill can lag a
 // brand-new engagement by up to 30 seconds. userId is part of the cache key
 // (unstable_cache keys on the wrapped function's arguments).
-const getLayoutPoints = unstable_cache(
-  async (userId: string) => computePointsForUser(userId),
-  ["app-layout-points"],
-  { revalidate: 30 }
-);
+//
+// The points come as the total, the part of it that is the perps fill
+// ledger's and the multiplier it was given, from one computation
+// (computePointsWithPerps is the engine computePointsForUser reads): the nav
+// is told the ledger's balance by the credit route and adds only what this
+// total does not hold yet (DiamondRewards.tsx, KEPT DIAMONDS). The entry is tagged per user, so that
+// route can expire it when it writes and the next render here computes; a
+// tag is fixed when the wrapper is made, so this one is made per user, with
+// the user in its key.
+const getLayoutPoints = (userId: string) =>
+  unstable_cache(async () => computePointsWithPerps(userId), ["app-layout-points-with-perps", userId], {
+    revalidate: 30,
+    tags: [pointsTag(userId)],
+  })();
 const getLayoutBadges = unstable_cache(
   async (userId: string) => getBadgesForUser(userId),
   ["app-layout-badges"],
@@ -281,7 +290,7 @@ export default async function AppLayout({
     // fully populated on first paint.
     followersCount,
     followingCount,
-    points,
+    layoutPoints,
     viewerBadges,
     // Mobile drawer footer needs the user's linked accounts so the
     // ⋯ menu can show their avatars next to the Sigma symbol.
@@ -330,7 +339,9 @@ export default async function AppLayout({
       isAdmin={isAdminUser(user)}
       followersCount={followersCount}
       followingCount={followingCount}
-      points={points}
+      points={layoutPoints.points}
+      perpsPoints={layoutPoints.perps}
+      pointsMultiplier={layoutPoints.multiplier}
       diamondRank={diamondRank.rank}
       diamondTotal={diamondRank.total}
       viewerBadges={viewerBadges}

@@ -278,6 +278,8 @@ model User {
   // NOT applied yet): the entry for this account, and the entries it added.
   perpsBuilderWhitelist      PerpsBuilderWhitelist?  @relation("PerpsBuilderWhitelisted")
   perpsBuilderWhitelistAdded PerpsBuilderWhitelist[] @relation("PerpsBuilderWhitelistAdder")
+  // Diamonds earned on perps fills (founder 2026-12-07).
+  perpsFillLedger            PerpsFillLedger[]       @relation("UserPerpsFillLedger")
   // Launches whose Whitelist-Only Bonding Curve this user is allowed to
   // buy on. Resolved from the creator's @handle list at creation time.
   whitelistedLaunches        LaunchWhitelistEntry[]  @relation("WhitelistedLaunches")
@@ -4525,6 +4527,70 @@ model PerpsBuilderWhitelist {
   updatedAt  DateTime @default(now()) @updatedAt
 
   @@index([evmAddress])
+}
+
+/// The perps fill ledger (founder 2026-12-07: "Internal testers keep every
+/// diamond they earned on testnet. Balances carry over to mainnet at
+/// migration — no reset"). One row per venue trade of a perps fill that
+/// earned diamonds, read by the server for the tester's own account.
+/// SQL: prisma/sql/2026-12-07-perps-fill-ledger.sql — APPLIED 2026-12-07 to
+/// the live database, on the founder's yes. Where a database is without the
+/// table, src/lib/perps/fillRewards.ts refuses the credit as "ledger
+/// missing" (the route answers 503) and the points engine counts the term
+/// as 0.
+/// THE NAME is one no earlier draft of that SQL used (two drafts, never
+/// applied, were written for a table called "PerpsFillReward" with fewer
+/// columns and a narrower key): a draft run by mistake makes a table of its
+/// own that nothing reads, and cannot touch this one.
+/// Rows are only ever inserted; nothing in the app updates or deletes one
+/// (deleting the ACCOUNT deletes its rows: onDelete Cascade, as for the
+/// account's other diamond rows). `amount` is never recomputed: a balance is
+/// FLOOR(SUM(amount)) over a user's rows (src/lib/points.ts), and a later
+/// change of the rate does not restate what was earned.
+model PerpsFillLedger {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation("UserPerpsFillLedger", fields: [userId], references: [id], onDelete: Cascade)
+  /// "TRADER" today. A second role waits on who the "pair creator" is.
+  role        String
+  /// "testnet" | "mainnet": where it was earned. Never read to discount a row.
+  network     String
+  /// The perps account the trade is on (lowercase 0x…).
+  account     String
+  /// The venue's id of the trade (a hash shared by both of its sides: with
+  /// `account` and `filledAt` it names one side of one trade), and of this
+  /// side's order.
+  tid         BigInt
+  oid         BigInt
+  coin        String
+  /// "buy" | "sell". The amount does not depend on it.
+  side        String
+  /// The venue's own price, size and wording of the row, as it sent them,
+  /// and its transaction hash ("" when it sent none): what `notionalUsd` was
+  /// worked out from and what the row was judged by.
+  px          String
+  sz          String
+  dir         String
+  hash        String
+  /// The venue's WHOLE row as the server received it (its fee, whether it
+  /// took or made, what it paid a builder, the liquidation mark, and the
+  /// rest), so a row can be checked, or a later rule applied to it, after
+  /// the venue has stopped listing the trade. {} when it could not be kept.
+  venueRow    Json
+  /// price × size, to the millionth, rounded down.
+  notionalUsd Decimal  @db.Decimal(24, 6)
+  /// Diamonds, to the millionth, at the rate in force when written.
+  amount      Decimal  @db.Decimal(24, 6)
+  /// The venue's time of the trade.
+  filledAt    DateTime
+  createdAt   DateTime @default(now())
+
+  // One account's side of a venue trade is credited once per role. The
+  // account is in the key because the trade's two sides share one tid; the
+  // time because the tid is a hash, not a serial (the venue names a trade by
+  // its time, market and id together).
+  @@unique([network, account, tid, filledAt, role])
+  @@index([userId, filledAt])
 }
 
 /// One record per test-SOL disbursement. Written ONLY after a signature is

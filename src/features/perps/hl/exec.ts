@@ -989,7 +989,11 @@ export async function readAccount(ctx: ExecContext) {
     // Orders tab's Cancel list is the way. One left behind is reduce-only,
     // so it cannot open a position — but it can close the NEXT one.
     ctx.info.frontendOpenOrders({ user }),
-    ctx.info.userFills({ user }).catch(() => []),
+    // null, not []: a failed read must not look like "no fills" (mapAccount
+    // says so in `fillsKnown`; fillEvents.ts would take an empty list, were it
+    // the first a page gets, for the account's history and announce its last
+    // fills as new on the next read that got them).
+    ctx.info.userFills({ user }).catch(() => null),
     // null, not []: a failed read must not look like "no agent".
     ctx.info.extraAgents({ user }).catch(() => null),
     BUILDER_ADDRESS
@@ -1000,6 +1004,17 @@ export async function readAccount(ctx: ExecContext) {
 }
 
 type Info = InfoClient;
+
+/** The venue marked a fill row as THIS account being liquidated: the row's
+ *  liquidation mark names the account, or names nobody (a mark that does not
+ *  say whose is read as the ledger's rule reads it, fillLedger.ts: such a
+ *  row is not announced and not credited). No mark: an ordinary row. */
+function ownLiquidation(mark: { liquidatedUser?: string } | null | undefined, user: string): boolean {
+  if (mark == null) return false;
+  const who = typeof mark.liquidatedUser === "string" ? mark.liquidatedUser : "";
+  return who === "" || who.toLowerCase() === user.toLowerCase();
+}
+
 /** Pure: the venue's replies, mapped to what the app shows. Shared by the
  *  server's one-shot read above and the tester path's polls (which read the
  *  pieces at different rates). */
@@ -1007,7 +1022,8 @@ export function mapAccount(
   user: `0x${string}`,
   state: Awaited<ReturnType<Info["clearinghouseState"]>>,
   orders: Awaited<ReturnType<Info["frontendOpenOrders"]>>,
-  fills: Awaited<ReturnType<Info["userFills"]>>,
+  /** Null when the venue's list could not be read. */
+  fills: Awaited<ReturnType<Info["userFills"]>> | null,
   agents: readonly { address: string; name: string; validUntil: number }[] | null,
   maxFee: number
 ) {
@@ -1058,13 +1074,31 @@ export function mapAccount(
       // reply through unchecked.
       attached: (Array.isArray(o.children) ? o.children : []).map(triggerOf).filter((t) => t != null),
     })),
-    fills: fills.slice(0, 8).map((f) => ({
+    /** False when the venue's list of fills could not be read, and for as
+     *  long as it stays unread: `fills` is then empty because nothing is
+     *  known, not because there are none. The two readers built on
+     *  accountReads.ts (the tester's in useTesterPerps.ts, the shared
+     *  wallet's in server/testnet.ts) ask for it again after a few seconds,
+     *  further apart each time, up to a minute; readAccount above reads once
+     *  and asks for nothing again. */
+    fillsKnown: fills !== null,
+    fills: (fills ?? []).slice(0, 8).map((f) => ({
       coin: f.coin,
       side: f.side === "B" ? ("buy" as const) : ("sell" as const),
       price: Number(f.px),
       size: Number(f.sz),
       at: f.time,
       builderFee: "builderFee" in f && f.builderFee != null ? Number(f.builderFee) : null,
+      // The venue's own identity of the row and what it did (read-only, for
+      // fillEvents.ts): the trade's id, its order's id, the venue's wording
+      // of the direction, and the position's signed size before it.
+      tid: f.tid,
+      oid: f.oid,
+      dir: f.dir,
+      startPosition: Number(f.startPosition),
+      // The venue's own mark that THIS account was liquidated in the row,
+      // whatever the wording says.
+      forced: ownLiquidation(f.liquidation, user),
     })),
     agentApproved: (agents?.length ?? 0) > 0,
     builderFeeApproved: Number(maxFee),

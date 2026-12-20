@@ -124,7 +124,12 @@ section("§D  the rank — points.ts credits both sides from the ledger");
   check("that map feeds BOTH the single-user balance and the leaderboard scan the left-nav rank reads", /computeGatedEngagementPoints\(\[userId\]\)/.test(p) && /computeGatedEngagementPoints\(userIds\)/.test(p));
   const layout = read("src/app/(app)/layout.tsx");
   const board = read("src/lib/points-leaderboard.ts");
-  check("…and the left nav still reads those two (getLayoutPoints → computePointsForUser, the rank → getRankedLeaderboard)", /async \(userId: string\) => computePointsForUser\(userId\)/.test(layout) && /rankIn\(await getRankedLeaderboard\(\), userId\)/.test(layout) && /computePointsForUsers/.test(board));
+  // The layout reads the engine through computePointsWithPerps (the total and
+  // the perps ledger's part of it, 2026-12-07); computePointsForUser is that
+  // same function's total, so the two cannot drift apart. The cached callback
+  // takes no argument now, so the entry is per user only by the user id in
+  // its key parts (and its tag): both are pinned here.
+  check("…and the left nav still reads those two (getLayoutPoints → computePointsWithPerps, the engine computePointsForUser reads; the rank → getRankedLeaderboard)", /unstable_cache\(async \(\) => computePointsWithPerps\(userId\), \["app-layout-points-with-perps", userId\]/.test(layout) && /tags: \[pointsTag\(userId\)\]/.test(layout) && /points=\{layoutPoints\.points\}/.test(layout) && /return \(await computePointsWithPerps\(userId, opts\)\)\.points;/.test(p) && /const \{ points, perps, multiplier \} = await computePointsForUserUncached\(userId, opts\);/.test(p) && /rankIn\(await getRankedLeaderboard\(\), userId\)/.test(layout) && /computePointsForUsers/.test(board));
 }
 
 section("§E  the client — fire, hydrate, roll back; the founder's rules intact");
