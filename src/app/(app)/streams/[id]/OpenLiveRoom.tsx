@@ -74,11 +74,8 @@ export function OpenLiveRoom({
       aria-live="polite"
       className="flex min-h-[60vh] w-full flex-col items-center justify-center gap-3"
     >
-      <span
-        aria-hidden
-        className="inline-flex animate-max-status-pulse"
-        style={{ borderRadius: 10 }}
-      >
+      {/* The mark itself pulses, with no ring around it. */}
+      <span aria-hidden className="inline-flex animate-pulse">
         <SigmaMark size={44} title="" />
       </span>
       <span className="text-sm font-semibold text-ink-300">Opening space…</span>

@@ -1,62 +1,47 @@
-// Sigma app logo mark — rounded square frame with the Greek capital
-// sigma glyph perfectly centered.
+// Sigma's logo: the four-block mark, drawn one way everywhere. The founder
+// retired the Σ glyph ("the old E mark") on 2026-12-20: "Use only the new
+// four-block mark — blue gradient, no border, no outline — everywhere the
+// Sigma logo appears."
 //
-// Centering strategy
-// ------------------
-// We render the rect AND the Σ inside the same SVG, then use SVG's
-// own text alignment primitives:
+// The vector follows the founder's logo file: a top bar, two chevrons and a
+// bottom bar, with the file's gaps and soft chevron corners. It uses the file's
+// own gradient: vivid cyan on the left to a deeper blue-cyan on the right, the
+// chevrons lighter. The stops were sampled from the file in Display P3, with
+// sRGB hex for other screens. The sign-in design canvas draws this same vector.
 //
-//   - `text-anchor="middle"` centers the glyph horizontally on the
-//     anchor x-coordinate.
-//   - `dominant-baseline="central"` aligns the glyph's geometric
-//     mid-line (cap-height/2 above the baseline) to the anchor's
-//     y-coordinate.
+// It renders as an <img> of a static SVG file, so every instance keeps its own
+// gradient ids. Inline <svg> gradients share one document-wide id space, and in
+// some browsers a first copy inside a hidden (display: none) nav blanks the rest.
 //
-// The earlier HTML-`<span>`-on-top-of-SVG approach used CSS flex to
-// center the inline em-box of the glyph, but font em-boxes are not
-// symmetric — capital letters sit biased toward the cap-height, so
-// the visible Σ rendered slightly above true center. The effect was
-// subtle but visible at 112px on /signup and /welcome.
-//
-// SVG `dominant-baseline="central"` was historically inconsistent
-// across browsers (Safari-on-iOS in particular), but every modern
-// engine — Chromium, Firefox, WebKit on macOS+iOS, Edge — handles
-// it correctly today. We render Σ at the exact center of a 100×100
-// viewBox, which then scales precisely with the requested `size`.
+// `fill`, `stroke` and `glyphFill` are still accepted so existing call sites
+// compile, and they are ignored: no frame, no outline, no tint. The mark is
+// centred in the same square box as before, 84% of its height.
 import { cn } from "@/lib/utils";
 
 interface SigmaMarkProps {
   size?: number;
   className?: string;
   title?: string;
-  /** Rounded-square frame fill. Defaults to "#000" (black). Pass
-   *  "transparent" to let the parent surface show through — useful
-   *  when nesting the mark inside another colored shape. */
+  /** Ignored: the logo has no frame (founder, 2026-12-20). */
   fill?: string;
-  /** Rounded-square frame stroke. Defaults to "#fff" (white). */
+  /** Ignored: the logo has no border or outline (founder, 2026-12-20). */
   stroke?: string;
-  /** Σ glyph color. Defaults to "#fff" (white). */
+  /** Ignored: the logo is always its own blue gradient (founder, 2026-12-20). */
   glyphFill?: string;
 }
 
-export function SigmaMark({
-  size = 32,
-  className,
-  title = "Sigma",
-  fill = "#000",
-  stroke = "#fff",
-  glyphFill = "#fff",
-}: SigmaMarkProps) {
-  // Glyph fill ratio: 0.8 lands the Σ in the sweet spot — bold and
-  // confident, filling most of the inner space, with comfortable
-  // breathing room between the cap of the glyph and the inner edge
-  // of the white stroke. Tuning history:
-  //   0.60 → too small, lots of negative space
-  //   0.95 → too big, cramped against the border
-  //   0.80 → balanced
-  // Multiplied by 100 because the SVG viewBox is normalized 0–100.
-  const fontSize = 100 * 0.8;
+// The mark itself, a static file (public/sigma-mark.svg; public/sigma-logo.svg
+// is the same drawing on a square). One cached request, instead of a 3 KB
+// data URI repeated in the HTML for every instance on a long list.
+const MARK_SRC = "/sigma-mark.svg";
 
+// The blocks span 290 of the viewBox's 296 units, so the image is drawn a
+// little taller than 84% of the box to make the blocks themselves 84%.
+const HEIGHT_RATIO = (0.84 * 296) / 290;
+const ASPECT = 164 / 296;
+
+export function SigmaMark({ size = 32, className, title = "Sigma" }: SigmaMarkProps) {
+  const height = size * HEIGHT_RATIO;
   return (
     <span
       className={cn(
@@ -67,63 +52,15 @@ export function SigmaMark({
       aria-label={title}
       title={title}
     >
-      <svg
-        viewBox="0 0 100 100"
-        width={size}
-        height={size}
-        xmlns="http://www.w3.org/2000/svg"
-        shapeRendering="geometricPrecision"
+      {/* A small static SVG: next/image would add nothing here. */}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={MARK_SRC}
+        alt=""
         aria-hidden
-        // `display: block` kills the inline-baseline gap that would
-        // otherwise nudge the SVG a couple of pixels inside its
-        // parent's text rhythm.
-        style={{ display: "block" }}
-      >
-        {/* Rounded square frame — 5px stroke at 5px inset means the
-            visible interior runs from x=10/y=10 to x=90/y=90, which
-            is exactly centered on (50, 50). */}
-        <rect
-          x="5"
-          y="5"
-          width="90"
-          height="90"
-          rx="22"
-          ry="22"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth="5"
-        />
-
-        {/* Σ — anchored at (50, 48) with central baseline.
-            Why y=48 instead of y=50?
-            `dominant-baseline="central"` puts the glyph's
-            *geometric* mid-line on the y-coordinate, but the Σ
-            character has a heavy horizontal bottom bar and lighter
-            top strokes, so geometrically-centered reads as
-            optically-low. Lifting the anchor by 2 viewBox units
-            (2% of the box) lands the glyph on its optical center.
-            Tuning history:
-              y=50 → felt too low on /welcome at 112px
-              y=46 → over-correction, read a hair too high
-              y=47 → still a hair too high
-              y=48 → balanced (subtle 2% optical offset)
-            `font-weight="900"` matches the Tailwind `font-black`
-            we previously used in HTML; the explicit family list
-            keeps the Inter look on platforms that have it and
-            falls back to the system UI font otherwise. */}
-        <text
-          x="50"
-          y="48"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fill={glyphFill}
-          fontSize={fontSize}
-          fontWeight="900"
-          fontFamily="Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif"
-        >
-          Σ
-        </text>
-      </svg>
+        draggable={false}
+        style={{ display: "block", width: height * ASPECT, height }}
+      />
     </span>
   );
 }

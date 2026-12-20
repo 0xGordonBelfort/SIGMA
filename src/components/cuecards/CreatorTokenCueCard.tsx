@@ -354,21 +354,18 @@ function ArtBondRing({ pct }: { pct: number }) {
         />
       </svg>
       {/* Sigma mark anchored to the bottom-LEFT corner — the trace's
-          start/finish point. Glows green once fully bonded. It sat
+          start/finish point. The bare mark, no chip or ring; the trace
+          carries the bonded state. It sat
           bottom-right until the chain pill took that corner on every token
           graphic (spec §6.1); the rect above is mirrored vertically so the
           trace still starts where the mark is. Mirrors TerminalTokenRow's
           BondingCurveFrame, which moved the same way. */}
       <span
-        className="pointer-events-none absolute -bottom-1 -left-1 z-[8] inline-flex rounded-md ring-1 ring-black/60"
+        className="pointer-events-none absolute -bottom-1 -left-1 z-[8] inline-flex"
+        style={{ filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))" }}
         title={`${clamped.toFixed(0)}% bonded`}
       >
-        <SigmaMark
-          size={20}
-          fill="#0a0a0a"
-          stroke={complete ? "#86efac" : "#22c55e"}
-          glyphFill={complete ? "#86efac" : "#22c55e"}
-        />
+        <SigmaMark size={20} />
       </span>
     </>
   );

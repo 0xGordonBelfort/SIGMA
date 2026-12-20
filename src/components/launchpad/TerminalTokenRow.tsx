@@ -402,18 +402,16 @@ function BondingCurveFrame({ pct }: { pct: number }) {
         />
       </svg>
       {/* Sigma mark anchored to the bottom-LEFT corner — the trace's
-          start/finish point. Glows green once fully bonded. (Bottom-right
-          is the chain pill's; see the docblock.) */}
+          start/finish point. The bare mark, no chip or ring (founder,
+          2026-12-20); the trace above carries the bonded state, and a soft
+          shadow keeps the mark legible on bright art. (Bottom-right is the
+          chain pill's; see the docblock.) */}
       <span
-        className="pointer-events-none absolute -bottom-1 -left-1 inline-flex rounded-md ring-1 ring-black/60"
+        className="pointer-events-none absolute -bottom-1 -left-1 inline-flex"
+        style={{ filter: "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.85))" }}
         title={`${clamped.toFixed(0)}% bonded`}
       >
-        <SigmaMark
-          size={20}
-          fill="#0a0a0a"
-          stroke={complete ? "#86efac" : "#22c55e"}
-          glyphFill={complete ? "#86efac" : "#22c55e"}
-        />
+        <SigmaMark size={20} />
       </span>
     </>
   );

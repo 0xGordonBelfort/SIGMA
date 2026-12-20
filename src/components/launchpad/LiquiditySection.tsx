@@ -375,12 +375,7 @@ export function LiquiditySection({
         <div className="flex items-center">
           {/* Branding — flush left, identical layout to SIGMA TERMINAL. */}
           <div className="flex shrink-0 items-center gap-2.5">
-            <SigmaCubeWatermark
-              scale={0.85}
-              color="#4ade80"
-              glowRgb="74, 222, 128"
-              className="shrink-0"
-            />
+            <SigmaCubeWatermark scale={0.85} className="shrink-0" />
             <div className="leading-none">
               <span className="block text-[22px] font-black leading-[1.05] tracking-[0.22em] text-[#bbf7d0]">
                 LIQUIDITY

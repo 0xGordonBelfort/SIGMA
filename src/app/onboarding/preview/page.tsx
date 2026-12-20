@@ -19,7 +19,6 @@
 // as a normal retryable error. Nothing on this page pretends to work.
 
 import { notFound } from "next/navigation";
-import { LandingShell } from "@/components/landing/LandingShell";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ProfileSetupForm } from "@/components/onboarding/ProfileSetupForm";
 
@@ -33,17 +32,21 @@ export default function OnboardingPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
 
   return (
-    <LandingShell stageMaxWidth="460px">
-      <div className="w-full max-w-md">
-        <span className="mx-auto mb-2 block w-fit" aria-label="Sigma">
-          <SigmaMark size={96} />
-        </span>
+    <main className="min-h-screen bg-black text-white">
+      <div className="mx-auto flex w-full max-w-[440px] flex-col px-6 pb-12 pt-4">
+        <header className="flex h-12 items-center justify-between">
+          <span aria-label="Sigma" className="flex h-12 w-12 items-center">
+            <SigmaMark size={28} />
+          </span>
+          <span className="text-[17px] font-semibold">Your profile</span>
+          <span aria-hidden="true" className="w-12" />
+        </header>
 
-        <div className="mb-4 space-y-1.5 text-center">
-          <h1 className="text-3xl font-extrabold tracking-tight">
+        <div className="mb-6 mt-6 flex flex-col gap-2.5">
+          <h1 className="text-[28px] font-bold leading-[1.15] tracking-[-0.02em]">
             Set up your profile
           </h1>
-          <p className="text-sm leading-relaxed text-ink-400">
+          <p className="text-[16px] leading-[23px] text-[#a1a1aa]">
             Pick your @handle, profile picture, banner and bio.
           </p>
         </div>
@@ -55,6 +58,6 @@ export default function OnboardingPreviewPage() {
 
         <ProfileSetupForm redirectTo="/feed" submitLabel="Enter Sigma" />
       </div>
-    </LandingShell>
+    </main>
   );
 }

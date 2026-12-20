@@ -230,18 +230,12 @@ export function SuperChatModal({
       >
         {/* Header */}
         <div className="shrink-0 flex items-center gap-2.5 px-4 pt-3.5 pb-3 border-b border-white/5">
-          {/* Clean green Σ mark (no frame / double border). */}
+          {/* The mark, bare, with its own cyan glow. */}
           <span
             className="shrink-0 inline-flex items-center justify-center"
-            style={{ filter: "drop-shadow(0 0 9px rgba(74,222,128,0.55))" }}
+            style={{ filter: "drop-shadow(0 0 9px rgba(0,212,243,0.45))" }}
           >
-            <SigmaMark
-              size={30}
-              fill="transparent"
-              stroke="transparent"
-              glyphFill="#4ade80"
-              title="Sigma"
-            />
+            <SigmaMark size={30} title="Sigma" />
           </span>
           <div className="min-w-0 flex-1">
             <div className="text-[16px] font-extrabold text-white leading-none">

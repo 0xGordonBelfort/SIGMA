@@ -35,8 +35,7 @@
 // ── The escape hatch ("Use a different account") ─────────────────────
 // /onboarding is a MANDATORY gate: src/app/(app)/layout.tsx redirects any
 // user missing handle/avatar/banner/bio straight back here, and this
-// screen renders inside LandingShell, whose only navigation is the Sigma
-// mark → "/". /settings, /support and /terms all live inside the gated
+// screen's only navigation is the Sigma mark → "/". /settings, /support and /terms all live inside the gated
 // (app) group, and /login bounces an authenticated user to /feed → back
 // to /onboarding. So without a sign-out control on THIS screen, anything
 // that blocks completion — S3 down, a handle they can't get past, or
@@ -71,8 +70,6 @@ import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
 import { clearUserLocalState } from "@/lib/clearUserLocalState";
 import { Avatar } from "@/components/ui/Avatar";
-import { Input } from "@/components/ui/Input";
-import { Button } from "@/components/ui/Button";
 import { AlertCircle, Camera, Check, Loader2, Lock, X as XIcon } from "lucide-react";
 import { submitProfileSetup } from "./submitProfileSetup";
 
@@ -332,13 +329,27 @@ export function ProfileSetupForm({
   }
 
   /* ── Render ───────────────────────────────────────────────────────── */
+  // Styled to the approved sign-in design (founder, 2026-12-20: "charcoal
+  // base, green primary buttons, the frosted glass card treatment,
+  // square-rounded inputs. Same typography hierarchy, same spacing rhythm").
+  // The values are the design canvas's own: #141416 fields and cards with a
+  // #2c2c31 hairline, 16px field corners, 22px card corners, 14px semibold
+  // labels, 17px text, the 56px green primary. Literal hex on purpose: the
+  // ink scale is repainted on (app) routes.
+
+  const fieldCls =
+    "h-14 w-full rounded-[16px] border bg-[#141416] px-4 text-[17px] text-white placeholder:text-[#8b8b94] transition focus:outline-none";
+  const labelCls = "text-[14px] font-semibold text-[#d4d4d8]";
+  const handleShown = trimmedHandle || "yourhandle";
+  const nameShown = displayName.trim() || "Your name";
 
   return (
-    <form onSubmit={onSubmit} className="space-y-5">
-      {/* Banner — full-bleed 3:1, same geometry as the live ProfileBanner
-          and the Edit Profile modal, so what they pick is what they get. */}
-      <div>
-        <div className="relative aspect-[3/1] w-full overflow-hidden rounded-2xl border border-ink-700 bg-ink-800">
+    <form onSubmit={onSubmit} className="flex flex-col gap-6">
+      {/* The profile card from the sign-in design, and also the picker:
+          the banner and the picture upload in place. The banner keeps the
+          live 3:1, so what they pick is what they get. */}
+      <div className="overflow-hidden rounded-[22px] border border-[#2c2c31] bg-[#141416]">
+        <div className="relative aspect-[3/1] w-full">
           {bannerUrl ? (
             <Image
               src={bannerUrl}
@@ -348,233 +359,272 @@ export function ProfileSetupForm({
               className="object-cover"
             />
           ) : (
-            <div className="h-full w-full bg-gradient-to-br from-ink-700 to-ink-900" />
+            <div
+              aria-hidden="true"
+              className="h-full w-full"
+              style={{
+                backgroundColor: "#0a0a0b",
+                backgroundImage:
+                  "radial-gradient(rgba(255,255,255,0.42) 1.1px, transparent 1.5px), radial-gradient(110% 95% at 30% 35%, rgba(255,255,255,0.10), transparent 70%)",
+                backgroundSize: "9px 9px, 100% 100%",
+              }}
+            />
           )}
-          <div className="absolute inset-0 flex items-center justify-center gap-2 bg-black/30">
-            <button
-              type="button"
-              onClick={() => bannerInputRef.current?.click()}
-              disabled={uploading !== null || saving}
-              className="inline-flex h-9 items-center gap-2 rounded-full bg-black/60 px-3.5 text-[12px] font-bold text-white backdrop-blur-md transition hover:bg-black/80 active:scale-[0.98] disabled:opacity-60"
-            >
-              {uploading === "banner" ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Camera size={14} />
-              )}
-              {bannerUrl ? "Change banner" : "Add a banner"}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => bannerInputRef.current?.click()}
+            disabled={uploading !== null || saving}
+            className="absolute right-3 top-3 inline-flex h-9 items-center gap-2 rounded-full border border-white/10 bg-black/55 px-3.5 text-[13px] font-semibold text-white backdrop-blur-md transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white active:scale-[0.98] disabled:opacity-60"
+          >
+            {uploading === "banner" ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Camera size={14} />
+            )}
+            {bannerUrl ? "Change banner" : "Add a banner"}
+          </button>
         </div>
 
-        {/* Avatar — overlaps the banner exactly like the real profile. */}
-        <div className="relative -mt-9 pl-4">
-          <div className="relative inline-block">
-            <div className="rounded-2xl ring-4 ring-[#161618]">
-              <Avatar
-                src={avatarUrl || null}
-                alt={trimmedHandle || "Your profile"}
-                size={72}
-                className="!rounded-2xl"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => avatarInputRef.current?.click()}
-              disabled={uploading !== null || saving}
-              aria-label={
-                avatarUrl ? "Change profile picture" : "Add a profile picture"
-              }
-              className="absolute inset-0 grid place-items-center rounded-2xl bg-black/45 text-white transition hover:bg-black/65 disabled:opacity-60"
-            >
-              {uploading === "avatar" ? (
-                <Loader2 size={16} className="animate-spin" />
+        <div className="relative px-[18px] pb-[18px] pt-[46px]">
+          {/* The picture overlaps the banner, as on the real profile. */}
+          <div className="absolute left-[18px] top-[-36px]">
+            <div className="relative h-[72px] w-[72px] overflow-hidden rounded-[9px] border-4 border-[#141416] bg-[#3f3f46]">
+              {avatarUrl ? (
+                <Avatar
+                  src={avatarUrl}
+                  alt={trimmedHandle || "Your profile"}
+                  size={64}
+                  className="!rounded-[5px]"
+                />
               ) : (
-                <Camera size={16} />
+                <svg
+                  viewBox="0 0 24 24"
+                  aria-hidden="true"
+                  className="absolute inset-0 m-auto h-9 w-9"
+                >
+                  <circle cx="12" cy="9" r="4" fill="#ffffff" fillOpacity="0.92" />
+                  <path
+                    d="M4.5 20.5c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"
+                    fill="#ffffff"
+                    fillOpacity="0.92"
+                  />
+                </svg>
               )}
-            </button>
+              <button
+                type="button"
+                onClick={() => avatarInputRef.current?.click()}
+                disabled={uploading !== null || saving}
+                aria-label={
+                  avatarUrl ? "Change profile picture" : "Add a profile picture"
+                }
+                className="absolute inset-0 grid place-items-center bg-black/35 text-white transition hover:bg-black/55 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white disabled:opacity-60"
+              >
+                {uploading === "avatar" ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <Camera size={16} />
+                )}
+              </button>
+            </div>
           </div>
-          <span className="ml-3 align-middle text-[12px] text-ink-400">
-            {avatarUrl ? "Profile picture set" : "Add a profile picture"}
-          </span>
+          <div className="truncate text-[22px] font-bold tracking-[-0.01em] text-white">
+            {nameShown}
+          </div>
+          <div className="mt-0.5 truncate text-[15px] text-[#a1a1aa]">
+            @{handleShown}
+          </div>
         </div>
       </div>
 
-      {/* @handle — the identity decision, so it gets the biggest field. */}
-      <div className="space-y-1.5">
-        <label
-          htmlFor="onboarding-handle"
-          className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400"
-        >
-          Your @handle
-          <span className="tabular-nums normal-case tracking-normal text-ink-500">
-            {trimmedHandle.length}/20
-          </span>
-        </label>
-        <div className="relative">
-          <span
-            aria-hidden="true"
-            className="absolute left-4 top-1/2 -translate-y-1/2 text-base font-bold text-ink-400"
+      <div className="flex flex-col gap-4">
+        {/* @handle: the identity decision. */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between">
+            <label htmlFor="onboarding-handle" className={labelCls}>
+              @handle
+            </label>
+            <span className="text-[13px] tabular-nums text-[#a1a1aa]">
+              {trimmedHandle.length}/20
+            </span>
+          </div>
+          <div className="relative">
+            <span
+              aria-hidden="true"
+              className="absolute left-4 top-1/2 -translate-y-1/2 text-[17px] text-[#a1a1aa]"
+            >
+              @
+            </span>
+            <input
+              id="onboarding-handle"
+              value={username}
+              onChange={(e) =>
+                setUsername(
+                  e.target.value.trim().replace(/^@+/, "").toLowerCase()
+                )
+              }
+              maxLength={20}
+              required
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              placeholder="yourhandle"
+              aria-invalid={handleStatus.state === "UNAVAILABLE" || undefined}
+              aria-describedby="onboarding-handle-status"
+              className={
+                fieldCls +
+                " pl-[34px] pr-11 " +
+                (handleStatus.state === "UNAVAILABLE"
+                  ? "border-red-500/70 focus:border-red-500"
+                  : handleStatus.state === "AVAILABLE"
+                    ? "border-[#4ade80]/70 focus:border-[#4ade80]"
+                    : "border-[#2c2c31] focus:border-white")
+              }
+            />
+            <span className="absolute right-4 top-1/2 inline-flex -translate-y-1/2">
+              {handleStatus.state === "CHECKING" && (
+                <Loader2 size={16} className="animate-spin text-[#a1a1aa]" />
+              )}
+              {handleStatus.state === "UNAVAILABLE" && (
+                <XIcon size={16} className="text-red-400" />
+              )}
+            </span>
+          </div>
+          {/* One status line. Every negative verdict is the SERVER's copy. */}
+          <p
+            id="onboarding-handle-status"
+            aria-live="polite"
+            className="flex items-center gap-2 text-[14px] leading-snug empty:-mt-2"
           >
-            @
-          </span>
-          <input
-            id="onboarding-handle"
-            value={username}
-            onChange={(e) =>
-              setUsername(
-                e.target.value.trim().replace(/^@+/, "").toLowerCase()
-              )
-            }
-            maxLength={20}
-            required
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            placeholder="handle"
-            aria-invalid={handleStatus.state === "UNAVAILABLE" || undefined}
-            aria-describedby="onboarding-handle-status"
-            className={
-              "h-12 w-full rounded-xl border bg-ink-800 pl-9 pr-10 text-base text-white placeholder:text-ink-500 transition focus:outline-none " +
-              (handleStatus.state === "UNAVAILABLE"
-                ? "border-red-500/70 focus:border-red-500"
-                : handleStatus.state === "AVAILABLE"
-                  ? "border-green-500/70 focus:border-green-400"
-                  : "border-ink-600 focus:border-white")
-            }
-          />
-          <span className="absolute right-4 top-1/2 inline-flex -translate-y-1/2">
+            {handleStatus.state === "CURRENT" && (
+              <span className="text-[#a1a1aa]">
+                This is the handle on your account. Keep it or pick a new one.
+              </span>
+            )}
             {handleStatus.state === "CHECKING" && (
-              <Loader2 size={15} className="animate-spin text-ink-400" />
+              <span className="text-[#a1a1aa]">Checking availability…</span>
             )}
             {handleStatus.state === "AVAILABLE" && (
-              <Check size={16} className="text-green-400" />
+              <>
+                <span
+                  aria-hidden="true"
+                  className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-[#4ade80]"
+                >
+                  <Check size={12} strokeWidth={3.4} className="text-[#052e16]" />
+                </span>
+                <span className="text-[#d4d4d8]">@{trimmedHandle} is available.</span>
+              </>
             )}
             {handleStatus.state === "UNAVAILABLE" && (
-              <XIcon size={16} className="text-red-400" />
+              <>
+                {handleStatus.code === "RESERVED" ||
+                handleStatus.code === "BLACKLISTED" ? (
+                  <Lock size={14} aria-hidden="true" className="shrink-0 text-red-400" />
+                ) : (
+                  <AlertCircle size={14} aria-hidden="true" className="shrink-0 text-red-400" />
+                )}
+                <span className="text-red-400">{handleStatus.reason}</span>
+              </>
             )}
-          </span>
+          </p>
         </div>
-        {/* One status line. Every negative verdict is the SERVER's copy. */}
-        <p
-          id="onboarding-handle-status"
-          aria-live="polite"
-          className="flex items-start gap-1.5 text-[12px] leading-snug"
-        >
-          {handleStatus.state === "CURRENT" && (
-            <span className="text-ink-400">
-              This is the handle on your account — keep it or pick a new one.
-            </span>
-          )}
-          {handleStatus.state === "CHECKING" && (
-            <span className="text-ink-400">Checking availability…</span>
-          )}
-          {handleStatus.state === "AVAILABLE" && (
-            <>
-              <Check size={13} aria-hidden="true" className="mt-px shrink-0 text-green-400" />
-              <span className="text-green-400">@{trimmedHandle} is available.</span>
-            </>
-          )}
-          {handleStatus.state === "UNAVAILABLE" && (
-            <>
-              {handleStatus.code === "RESERVED" ||
-              handleStatus.code === "BLACKLISTED" ? (
-                <Lock size={13} aria-hidden="true" className="mt-px shrink-0 text-red-400" />
-              ) : (
-                <AlertCircle size={13} aria-hidden="true" className="mt-px shrink-0 text-red-400" />
-              )}
-              <span className="text-red-400">{handleStatus.reason}</span>
-            </>
-          )}
-          {handleStatus.state === "UNKNOWN" && (
-            <span className="text-ink-500">
-              Lowercase letters, numbers and underscores. This is how people
-              find you on Sigma.
-            </span>
-          )}
-        </p>
-      </div>
 
-      {/* Display name — cosmetic, explicitly optional. */}
-      <Input
-        placeholder="Display name (optional)"
-        value={displayName}
-        onChange={(e) => setDisplayName(e.target.value)}
-        maxLength={80}
-        aria-label="Display name"
-      />
+        {/* Name: cosmetic, optional. */}
+        <div className="flex flex-col gap-2">
+          <div className="flex items-baseline justify-between">
+            <label htmlFor="onboarding-name" className={labelCls}>
+              Name
+            </label>
+            <span id="onboarding-name-optional" className="text-[13px] text-[#a1a1aa]">
+              Optional
+            </span>
+          </div>
+          <input
+            id="onboarding-name"
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            maxLength={80}
+            autoComplete="name"
+            placeholder="Your name"
+            aria-describedby="onboarding-name-optional"
+            className={fieldCls + " border-[#2c2c31] focus:border-white"}
+          />
+        </div>
 
-      {/* Bio — required by the gate, so it is labelled as required. */}
-      <div>
-        <label
-          htmlFor="onboarding-bio"
-          className="mb-1.5 flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-ink-400"
-        >
-          Bio
-          <span className="tabular-nums normal-case tracking-normal text-ink-500">
-            {bio.length}/{BIO_MAX}
-          </span>
-        </label>
-        <textarea
-          id="onboarding-bio"
-          value={bio}
-          onChange={(e) => setBio(e.target.value)}
-          maxLength={BIO_MAX}
-          rows={3}
-          required
-          placeholder="Tell people what you're into — trading, launching, streaming…"
-          className="w-full resize-none rounded-xl border border-ink-600 bg-ink-800 px-4 py-3 text-sm text-white placeholder:text-ink-500 transition focus:border-white focus:outline-none"
-        />
+        {/* Bio: required by the gate. */}
+        <div className="flex flex-col gap-2">
+          <label htmlFor="onboarding-bio" className={labelCls}>
+            Bio
+          </label>
+          <div className="relative">
+            <textarea
+              id="onboarding-bio"
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              maxLength={BIO_MAX}
+              required
+              placeholder="What do you trade, and why?"
+              aria-describedby="onboarding-bio-count"
+              className="block h-[150px] w-full resize-none rounded-[18px] border border-[#2c2c31] bg-[#141416] px-4 pb-[30px] pt-3.5 text-[17px] leading-6 text-white placeholder:text-[#8b8b94] transition focus:border-white focus:outline-none"
+            />
+            <span
+              id="onboarding-bio-count"
+              className="pointer-events-none absolute bottom-3 right-4 text-[13px] tabular-nums text-[#a1a1aa]"
+            >
+              {bio.length} / {BIO_MAX}
+            </span>
+          </div>
+        </div>
       </div>
 
       {error && (
-        <p className="text-[13px] leading-snug text-red-400" role="alert">
+        <p className="text-[14px] leading-snug text-red-400" role="alert">
           {error}
         </p>
       )}
 
-      <div className="space-y-2">
-        <Button
+      <div className="flex flex-col gap-3">
+        <button
           type="submit"
           disabled={!canSubmit}
-          className="inline-flex w-full items-center justify-center gap-2"
+          className={
+            "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] text-[17px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black " +
+            (canSubmit
+              ? "bg-[#4ade80] text-[#052e16] hover:bg-[#5ee38f] active:scale-[0.99]"
+              : "cursor-not-allowed bg-[#232723] text-[#8b938b]")
+          }
         >
           {saving && <Loader2 size={16} className="animate-spin" />}
           {saving ? busyLabel : submitLabel}
-        </Button>
-        {/* Never leave a disabled CTA unexplained. */}
+        </button>
+        {/* Never leave a disabled button unexplained. */}
         {!saving && missing.length > 0 && (
-          <p className="text-center text-[12px] text-ink-400" aria-live="polite">
+          <p className="text-center text-[13px] text-[#a1a1aa]" aria-live="polite">
             Still needed: {missing.join(", ")}.
           </p>
         )}
         {!saving && missing.length === 0 && handleStatus.state === "UNAVAILABLE" && (
-          <p className="text-center text-[12px] text-ink-400">
+          <p className="text-center text-[13px] text-[#a1a1aa]">
             Pick a different @handle to continue.
           </p>
         )}
-        {/* The one remaining reason Continue can be disabled with every
-            field filled: the availability probe is still in flight. Say so
-            rather than showing an unexplained dead button for ~half a
-            second. */}
+        {/* The one reason the button can be disabled with every field
+            filled: the availability check is still in flight. */}
         {!saving && missing.length === 0 && handleStatus.state === "CHECKING" && (
-          <p className="text-center text-[12px] text-ink-400">
+          <p className="text-center text-[13px] text-[#a1a1aa]">
             Checking your @handle…
           </p>
         )}
       </div>
 
-      {/* The escape hatch. Sits directly under Continue — where somebody
-          who has just failed to get past this screen is already looking —
-          but in the quietest type on the page, so it reads as "I'm on the
-          wrong account", never as an alternative to finishing setup. */}
-      <p className="text-center text-[12px] leading-snug text-ink-500">
+      {/* The escape hatch: the way out of the WRONG account (see the header
+          comment), in the quietest type on the page. */}
+      <p className="text-center text-[13px] leading-snug text-[#71717a]">
         Signed in as the wrong account?{" "}
         <button
           type="button"
           onClick={useDifferentAccount}
           disabled={signingOut}
-          className="font-semibold text-ink-300 underline underline-offset-2 transition hover:text-white disabled:cursor-default disabled:opacity-60"
+          className="font-semibold text-[#a1a1aa] underline underline-offset-2 transition hover:text-white disabled:cursor-default disabled:opacity-60"
         >
           {signingOut ? "Signing out…" : "Use a different account"}
         </button>

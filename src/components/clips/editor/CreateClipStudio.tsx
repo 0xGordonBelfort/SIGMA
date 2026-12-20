@@ -2776,9 +2776,9 @@ function StickerGlyph({ stickerId }: { stickerId: string }) {
       return (
         <span
           className="inline-block"
-          style={{ filter: "drop-shadow(0 0 9px rgba(74,222,128,0.55))" }}
+          style={{ filter: "drop-shadow(0 0 9px rgba(0,212,243,0.45))" }}
         >
-          <SigmaMark size={44} fill="transparent" stroke="transparent" glyphFill="#4ade80" />
+          <SigmaMark size={44} />
         </span>
       );
     case "diamond":

@@ -202,11 +202,8 @@ function SignupInner() {
     // drop onto an unbranded form.
     <LandingShell stageMaxWidth="440px">
       <div className="w-full max-w-[400px]">
-        {/* The landing's HOLLOW lockup ("Sigma" + a transparent Σ square) in
-            place of the old solid-black 112px SigmaMark: on the grid backdrop
-            the filled mark punched a black hole through the brand, and the
-            wordmark it carries is the same one the landing header shows. Still
-            the link home it always was. */}
+        {/* The logo lockup (the four-block mark and the wordmark), the same
+            one the landing header shows. Still the link home it always was. */}
         <AuthLockup className="mx-auto" />
 
         {step === "account" ? (

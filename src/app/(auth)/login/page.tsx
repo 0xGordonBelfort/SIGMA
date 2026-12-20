@@ -177,8 +177,8 @@ function LoginInner() {
   return (
     <LandingShell stageMaxWidth="440px">
       <div className="w-full max-w-[400px]">
-        {/* Hollow lockup — the landing's, so the green grid shows through the
-            Σ frame. Still the link home the old SigmaMark was. */}
+        {/* The logo lockup (the mark and the wordmark). Still the link home
+            the old SigmaMark was. */}
         <AuthLockup className="mx-auto" />
 
         <div className="mb-[18px] mt-[22px] text-center">
