@@ -130,6 +130,19 @@ let unansweredInARow = 0;
 let skipStoreUntil = 0;
 let answerLogged = false;
 const limiters = new Map<string, Ratelimit>();
+/** The store's URL and token as read, so that a failure line can leave them out. */
+let storeValues: string[] = [];
+
+/** Whether a URL has a user or a password in it (https://user:password@host). */
+function urlCarriesCredentials(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.username !== "" || parsed.password !== "";
+  } catch {
+    // Not a URL at all: the client's own check refuses it, or fetch does.
+    return false;
+  }
+}
 
 function sharedRedis(): Redis | null {
   if (redis !== undefined) return redis;
@@ -149,7 +162,24 @@ function sharedRedis(): Redis | null {
     redis = null;
     return redis;
   }
+  // The token goes out as a header value, and fetch will not send one with a
+  // line break inside it (the ends were trimmed above): it refuses the request
+  // with an error that quotes the whole value. Such a token never reaches the
+  // client. Logged once per instance; the value is not printed.
+  if (/[\r\n]/.test(token)) {
+    console.error(
+      "[rateLimit] the store's REST token (UPSTASH_REDIS_REST_TOKEN) has a line break inside it and " +
+        "cannot be sent: check that the whole value is on one line — " +
+        "falling back to the per-instance in-memory limiter (NOT a shared cap)."
+    );
+    redis = null;
+    return redis;
+  }
   try {
+    // A URL with a user or a password in it passes the client's own check, and
+    // fetch then refuses every request to it with an error that quotes the
+    // whole URL. It is refused here, along with the URLs the client refuses.
+    if (urlCarriesCredentials(url)) throw new Error("the URL carries a user or a password");
     redis = new Redis({
       url,
       token,
@@ -163,14 +193,15 @@ function sharedRedis(): Redis | null {
       // timeout instead of the refusal.
       retry: { retries: 1, backoff: () => SHARED_STORE_RETRY_AFTER_MS },
     });
+    storeValues = [url, token];
   } catch {
     // The client throws on a URL that is not http(s). Without this, every
     // limited route would answer 500 for as long as the value stayed wrong.
     // Logged once per instance; neither value is printed.
     console.error(
       "[rateLimit] the store's REST URL (UPSTASH_REDIS_REST_URL) is not a usable https:// URL: " +
-        "check it for quotes around the value, for a space inside it, and that it is the " +
-        "REST URL, not the rediss:// one — " +
+        "check it for quotes around the value, for a space inside it, for a user or a password in it, " +
+        "and that it is the REST URL, not the rediss:// one — " +
         "falling back to the per-instance in-memory limiter (NOT a shared cap)."
     );
     redis = null;
@@ -208,6 +239,36 @@ function storeDidNotAnswer(why: unknown): boolean {
 }
 
 /**
+ * A failed call as text for the log: each error's name and message, down its
+ * causes, with the store's URL and token taken out. The error itself is never
+ * logged: fetch quotes back a URL or a header value it refuses to send, and
+ * whatever answers at the store's address may repeat a token in its error.
+ */
+function describeFailure(why: unknown): string {
+  try {
+    const said: string[] = [];
+    let at: unknown = why;
+    for (let depth = 0; depth < 4; depth++) {
+      if (!(at instanceof Error)) {
+        // A cause that is not there ends the chain; anything else is said as it is.
+        if (depth === 0 || (at !== undefined && at !== null)) said.push(String(at));
+        break;
+      }
+      // Several addresses refused at once come as an error with a code and no message.
+      const code = (at as { code?: unknown }).code;
+      const words = at.message || (typeof code === "string" ? code : "");
+      said.push(words ? `${at.name}: ${words}` : at.name);
+      at = (at as { cause?: unknown }).cause;
+    }
+    let text = said.join("; cause: ");
+    for (const value of storeValues) text = text.split(value).join("[not printed]");
+    return text;
+  } catch {
+    return "an error that could not be put into words";
+  }
+}
+
+/**
  * Count a failed call to the shared store and log it, at most once per
  * interval. A call the store left unanswered also counts towards the pause,
  * which starts (or is renewed) once enough of them have come in a row.
@@ -223,7 +284,7 @@ function sharedStoreFailed(why: unknown, unanswered: boolean): void {
   console.error(
     `[rateLimit] Upstash call failed (${failuresSinceLog} since the last line); ` +
       "answering from the per-instance limiter:",
-    why
+    describeFailure(why)
   );
   lastFailureLogAt = now;
   failuresSinceLog = 0;
@@ -279,6 +340,7 @@ export function __resetRateLimitForTests(): void {
   unansweredInARow = 0;
   skipStoreUntil = 0;
   answerLogged = false;
+  storeValues = [];
   limiters.clear();
   buckets.clear();
 }
