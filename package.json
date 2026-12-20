@@ -90,6 +90,7 @@
     "verify:dex-7d": "tsx scripts/verify-dex-7d.ts",
     "verify:thesis-pass": "tsx scripts/verify-thesis-pass.ts",
     "verify:thesis-feed": "tsx scripts/verify-thesis-feed.ts",
+    "verify:thesis-replay": "PATH=\"$HOME/.cargo/bin:$PATH\" cargo run --release --locked --manifest-path tools/thesis-replay/Cargo.toml -- --so target/deploy/prediction_escrow.so --idl target/idl/prediction_escrow.json --vectors test/vectors/thesis-book.json",
     "verify:honest-actions": "tsx scripts/verify-honest-actions.ts",
     "verify:room-moderation": "tsx scripts/verify-room-moderation.ts",
     "verify:sigma-filters": "tsx scripts/verify-sigma-filters.ts",

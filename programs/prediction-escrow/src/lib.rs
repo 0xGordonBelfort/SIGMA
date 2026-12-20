@@ -311,9 +311,10 @@ pub mod prediction_escrow {
         Ok(())
     }
 
-    /// Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads Pyth);
-    /// HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools or
-    /// stale/uncertain oracle → VOID (full refunds, no fee).
+    /// Resolve after `resolves_at`. PRICE_PYTH is permissionless (reads the
+    /// uniquely pinned Pyth print; a bad price account REVERTS);
+    /// HOST/COMMUNITY must be signed by the market `resolver`. One-sided pools
+    /// or an unreliable pinned print → VOID (full refunds, no fee).
     pub fn resolve(ctx: Context<Resolve>, host_outcome: Option<Side>) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let (resolution, comparator, threshold_e6, pool_yes, pool_no, resolver, feed_id, resolves_at) = {
@@ -332,25 +333,38 @@ pub mod prediction_escrow {
             )
         };
 
+        // A one-sided pot voids whatever the price says, so it must not wait
+        // on (or be blocked by) the oracle: before audit #4 a one-sided Pyth
+        // market voided immediately, and requiring the pinned print here
+        // would strand it Open until void_expired.
+        let one_sided = pool_yes == 0 || pool_no == 0;
+
         // Determine the outcome (or None → void).
         let outcome: Option<Side> = match resolution {
+            Resolution::PricePyth if one_sided => None,
             Resolution::PricePyth => {
                 let pu = ctx
                     .accounts
                     .price_update
                     .as_ref()
                     .ok_or(EscrowError::WrongPythFeed)?;
-                // Anchored to the market's OWN resolution time, not to `now` —
-                // see read_price_e6. Without it the caller picks the moment.
-                match pyth::read_price_e6(&pu.to_account_info(), &feed_id, resolves_at) {
-                    Ok(value_e6) => {
+                // Pinned to the FIRST print at/after the market's own
+                // resolves_at (see pyth.rs). Every read error PROPAGATES: a
+                // wrong-owner / wrong-feed / unpinned / Partial account is the
+                // CALLER's mistake and must revert, never void the market
+                // (audit #4 — that was a permissionless force-void). The only
+                // void from here is the unique print itself being unreliable;
+                // a market with no usable print voids via `void_expired` after
+                // PYTH_VOID_GRACE_SECS.
+                match pyth::read_price_e6(&pu.to_account_info(), &feed_id, resolves_at)? {
+                    pyth::PriceVerdict::Price(value_e6) => {
                         let yes = match comparator {
                             Comparator::Gte => value_e6 >= threshold_e6,
                             Comparator::Lte => value_e6 <= threshold_e6,
                         };
                         Some(if yes { Side::Yes } else { Side::No })
                     }
-                    Err(_) => None, // hard void on stale / low-confidence
+                    pyth::PriceVerdict::Unreliable => None,
                 }
             }
             // ⛔ MAINNET NOTE — THE CREATOR IS THE ORACLE HERE, WITH NO BOND.
@@ -373,7 +387,6 @@ pub mod prediction_escrow {
             }
         };
 
-        let one_sided = pool_yes == 0 || pool_no == 0;
         if outcome.is_none() || one_sided {
             let m = &mut ctx.accounts.market;
             m.status = MarketStatus::Voided;
@@ -628,16 +641,239 @@ pub mod prediction_escrow {
         // Refusing is the fail-closed direction (checklist G): the cost is that
         // a USDC market's rent stays unreclaimed and its row stays open — and
         // an open market is one whose winners can still CLAIM. The cost of
-        // proceeding is unrecoverable user money. The drain path needs the
-        // vault, platform-token and token-program accounts on CloseMarket plus
-        // a close_account CPI signed by the market seeds; that is a deliberate
-        // change with an IDL bump, not something to guess at inside a guard.
+        // proceeding is unrecoverable user money. The drain path is the
+        // separate, appended `close_market_usdc` (audit #5b), so CloseMarket's
+        // account list and its callers are unchanged.
         require!(
             !matches!(m.currency, Currency::Usdc),
             EscrowError::UsdcVaultWouldStrand
         );
         Ok(())
     }
+
+    /// APPENDED (audit #4 + #5a). Permissionless liveness valve: void an Open
+    /// market nobody resolved, so its stakes refund instead of locking forever.
+    ///   PRICE_PYTH       — after resolves_at + PYTH_VOID_GRACE_SECS (24h).
+    ///                      The ONLY way a Pyth market voids without a price;
+    ///                      `resolve` with a bad account reverts.
+    ///   HOST/COMMUNITY   — after resolves_at + RESOLVE_DEADLINE_SECS (7d),
+    ///                      covering a resolver who vanished.
+    /// Moves no funds; refunds go through `claim_refund` as for any void.
+    pub fn void_expired(ctx: Context<VoidExpired>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let m = &mut ctx.accounts.market;
+        require!(m.status == MarketStatus::Open, EscrowError::AlreadyResolved);
+        require!(
+            void_expired_allowed(m.resolution, m.resolves_at, now)?,
+            EscrowError::VoidTooEarly
+        );
+        m.status = MarketStatus::Voided;
+        m.resolved_at = now;
+        emit!(MarketVoided {
+            market: m.key(),
+            reason: 2,
+            resolved_at: now,
+        });
+        Ok(())
+    }
+
+    /// APPENDED (audit #5b). The USDC twin of `close_market`: after the same
+    /// CLAIM_GRACE_SECS, sweep the vault's remaining USDC to the platform
+    /// wallet's USDC account, close the vault (rent → platform wallet) signed
+    /// by the market seeds, then close the Market PDA. Same authority gate and
+    /// the same forfeiture semantics as the SOL path (unclaimed winnings after
+    /// 90 days go to the platform). A USDC market that never took a bet has no
+    /// vault; the vault slot is still bound to its PDA address, so passing
+    /// "no vault" for a market that HAS one is impossible.
+    pub fn close_market_usdc(ctx: Context<CloseMarketUsdc>) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        {
+            let m = &ctx.accounts.market;
+            require!(matches!(m.currency, Currency::Usdc), EscrowError::NotUsdcMarket);
+            require!(
+                matches!(m.status, MarketStatus::Resolved | MarketStatus::Voided),
+                EscrowError::NotCloseable
+            );
+            require!(
+                m.resolved_at != 0
+                    && now
+                        >= m
+                            .resolved_at
+                            .checked_add(CLAIM_GRACE_SECS)
+                            .ok_or(EscrowError::MathOverflow)?,
+                EscrowError::NotCloseable
+            );
+        }
+
+        let vault_ai = ctx.accounts.vault_token.to_account_info();
+        let vault_exists = vault_ai.owner == &token::ID && !vault_ai.data_is_empty();
+        if vault_exists {
+            let vault: TokenAccount = {
+                let data = vault_ai.try_borrow_data()?;
+                TokenAccount::try_deserialize(&mut &data[..])?
+            };
+            require!(
+                vault.mint == ctx.accounts.config.usdc_mint,
+                EscrowError::InvalidMint
+            );
+            require_keys_eq!(
+                vault.owner,
+                ctx.accounts.market.key(),
+                EscrowError::WrongTokenAccounts
+            );
+            let m = &ctx.accounts.market;
+            let id = m.market_id.to_le_bytes();
+            let seeds: &[&[u8]] = &[MARKET_SEED, id.as_ref(), &[m.bump]];
+            let signer = &[seeds];
+            if vault.amount > 0 {
+                token::transfer(
+                    CpiContext::new_with_signer(
+                        ctx.accounts.token_program.to_account_info(),
+                        SplTransfer {
+                            from: vault_ai.clone(),
+                            to: ctx.accounts.platform_token.to_account_info(),
+                            authority: m.to_account_info(),
+                        },
+                        signer,
+                    ),
+                    vault.amount,
+                )?;
+            }
+            token::close_account(CpiContext::new_with_signer(
+                ctx.accounts.token_program.to_account_info(),
+                token::CloseAccount {
+                    account: vault_ai.clone(),
+                    destination: ctx.accounts.platform_wallet.to_account_info(),
+                    authority: m.to_account_info(),
+                },
+                signer,
+            ))?;
+        } else {
+            // No vault ever created: the PDA address must hold no account
+            // data. Stray lamports are tolerated — anyone can system-transfer
+            // to the address, and requiring zero would let them block this
+            // market's close forever. The PDA cannot sign, so they stay put.
+            require!(vault_ai.data_is_empty(), EscrowError::WrongTokenAccounts);
+        }
+        // The Market PDA itself closes via `close = platform_wallet`.
+        Ok(())
+    }
+
+    // ── APPENDED: thesis markets (THESIS-BOOK-SPEC.md), one USDC order book per
+    // market. The accounts and handlers are in thesis.rs; the rules are book.rs.
+
+    pub fn init_thesis_config(ctx: Context<InitThesisConfig>, args: ThesisConfigArgs) -> Result<()> {
+        thesis::run_init_config(ctx, args)
+    }
+
+    pub fn update_thesis_config(ctx: Context<UpdateThesisConfig>, args: ThesisConfigUpdate) -> Result<()> {
+        thesis::run_update_config(ctx, args)
+    }
+
+    pub fn propose_thesis_authority(ctx: Context<UpdateThesisConfig>, new_authority: Pubkey) -> Result<()> {
+        thesis::run_propose_authority(ctx, new_authority)
+    }
+
+    pub fn accept_thesis_authority(ctx: Context<AcceptThesisRole>) -> Result<()> {
+        thesis::run_accept_authority(ctx)
+    }
+
+    pub fn propose_thesis_override(ctx: Context<UpdateThesisConfig>, new_override: Pubkey) -> Result<()> {
+        thesis::run_propose_override(ctx, new_override)
+    }
+
+    pub fn accept_thesis_override(ctx: Context<AcceptThesisRole>) -> Result<()> {
+        thesis::run_accept_override(ctx)
+    }
+
+    pub fn create_thesis_market(ctx: Context<CreateThesisMarket>, args: CreateThesisArgs) -> Result<()> {
+        thesis::run_create(ctx, args)
+    }
+
+    /// Remaining accounts: the positions of the fills' makers and of any
+    /// eviction victim, found by owner in any order, extras ignored
+    /// (MakerAccountMismatch if one is missing: the book has moved).
+    pub fn place_order<'info>(
+        ctx: Context<'_, '_, 'info, 'info, PlaceOrder<'info>>,
+        kind: OrderKind,
+        price: u8,
+        qty: u64,
+        tif: OrderTif,
+    ) -> Result<()> {
+        thesis::run_place_order(ctx, kind, price, qty, tif)
+    }
+
+    pub fn cancel_order(ctx: Context<CancelOrder>, id: u64) -> Result<()> {
+        thesis::run_cancel_order(ctx, id)
+    }
+
+    pub fn cancel_thesis_market(ctx: Context<CancelThesisMarket>) -> Result<()> {
+        thesis::run_cancel_market(ctx)
+    }
+
+    /// At most 32 orders a call (a larger max is clamped). Remaining accounts: their owners' positions, in crank order.
+    pub fn close_orders<'info>(ctx: Context<'_, '_, 'info, 'info, CloseOrders<'info>>, max: u8) -> Result<()> {
+        thesis::run_close_orders(ctx, max)
+    }
+
+    pub fn resolve_thesis(ctx: Context<ResolveThesis>) -> Result<()> {
+        thesis::run_resolve(ctx)
+    }
+
+    pub fn advance_thesis_anchor(ctx: Context<ResolveThesis>) -> Result<()> {
+        thesis::run_advance_anchor(ctx)
+    }
+
+    pub fn admin_void_thesis(ctx: Context<AdminVoidThesis>) -> Result<()> {
+        thesis::run_admin_void(ctx)
+    }
+
+    pub fn withdraw_credit(ctx: Context<PayPosition>) -> Result<()> {
+        thesis::run_withdraw_credit(ctx)
+    }
+
+    pub fn claim_thesis(ctx: Context<PayPosition>) -> Result<()> {
+        thesis::run_claim(ctx)
+    }
+
+    pub fn distribute_thesis_fee(ctx: Context<DistributeThesisFee>, leg: FeeLeg) -> Result<()> {
+        thesis::run_distribute_fee(ctx, leg)
+    }
+
+    pub fn close_thesis_book(ctx: Context<CloseThesisBook>) -> Result<()> {
+        thesis::run_close_book(ctx)
+    }
+
+    /// The authority's allowlist of settlement sources: create_thesis_market
+    /// takes only an enabled feed. Disabling a feed halts it at once: its live
+    /// markets refuse every buy (FeedHalted), while sells, cancels, the crank
+    /// and settlement go on. `session`: false = 24/7, true = session hours.
+    pub fn set_thesis_feed(ctx: Context<SetThesisFeed>, feed_id: [u8; 32], enabled: bool, session: bool) -> Result<()> {
+        thesis::run_set_feed(ctx, feed_id, enabled, session)
+    }
+
+    /// By anyone, on a settled market: closes a position R10 owes nothing (empty, or losing shares only:
+    /// no claim, no token account) and whose owner rests no order; the rent goes back to its payer.
+    pub fn close_thesis_position(ctx: Context<CloseThesisPosition>) -> Result<()> {
+        thesis::run_close_position(ctx)
+    }
+
+    /// By anyone, once the book and every position are closed and every leg
+    /// is paid: sweeps stray USDC to the treasury, then closes the vault and
+    /// the market, their rent to the market's payer.
+    pub fn close_thesis_market(ctx: Context<CloseThesisMarket>) -> Result<()> {
+        thesis::run_close_market(ctx)
+    }
+}
+
+/// When may an Open market be voided without being resolved?
+pub fn void_expired_allowed(resolution: Resolution, resolves_at: i64, now: i64) -> Result<bool> {
+    let grace = match resolution {
+        Resolution::PricePyth => PYTH_VOID_GRACE_SECS,
+        Resolution::Host | Resolution::Community => RESOLVE_DEADLINE_SECS,
+    };
+    let deadline = resolves_at.checked_add(grace).ok_or(EscrowError::MathOverflow)?;
+    Ok(now >= deadline)
 }
 
 /* ── payout helpers (currency-aware) ────────────────────────────────────── */
@@ -861,3 +1097,100 @@ pub struct CloseMarket<'info> {
     #[account(mut, address = config.platform_wallet @ EscrowError::WrongFeeRecipient)]
     pub platform_wallet: SystemAccount<'info>,
 }
+
+#[derive(Accounts)]
+pub struct VoidExpired<'info> {
+    #[account(mut, seeds = [MARKET_SEED, &market.market_id.to_le_bytes()], bump = market.bump)]
+    pub market: Account<'info, Market>,
+}
+
+#[derive(Accounts)]
+pub struct CloseMarketUsdc<'info> {
+    #[account(seeds = [CONFIG_SEED], bump = config.bump, has_one = authority)]
+    pub config: Account<'info, Config>,
+    #[account(
+        mut,
+        seeds = [MARKET_SEED, &market.market_id.to_le_bytes()],
+        bump = market.bump,
+        close = platform_wallet,
+    )]
+    pub market: Account<'info, Market>,
+    pub authority: Signer<'info>,
+    #[account(mut, address = config.platform_wallet @ EscrowError::WrongFeeRecipient)]
+    pub platform_wallet: SystemAccount<'info>,
+    /// CHECK: the market's USDC vault PDA, bound by its seeds. May not exist
+    /// (a USDC market that never took a bet); the handler deserializes it as a
+    /// TokenAccount when it does and checks mint + authority.
+    #[account(mut, seeds = [VAULT_SEED, market.key().as_ref()], bump)]
+    pub vault_token: UncheckedAccount<'info>,
+    /// The platform wallet's USDC account — receives the swept balance.
+    #[account(
+        mut,
+        constraint = platform_token.owner == config.platform_wallet @ EscrowError::WrongFeeRecipient,
+        constraint = platform_token.mint == config.usdc_mint @ EscrowError::InvalidMint,
+    )]
+    pub platform_token: Account<'info, TokenAccount>,
+    pub token_program: Program<'info, Token>,
+}
+
+#[cfg(test)]
+mod void_tests {
+    use super::*;
+
+    const R: i64 = 1_800_000_000;
+
+    #[test]
+    fn pyth_grace_boundary() {
+        assert!(!void_expired_allowed(Resolution::PricePyth, R, R).unwrap());
+        assert!(!void_expired_allowed(Resolution::PricePyth, R, R + PYTH_VOID_GRACE_SECS - 1).unwrap());
+        assert!(void_expired_allowed(Resolution::PricePyth, R, R + PYTH_VOID_GRACE_SECS).unwrap());
+    }
+
+    #[test]
+    fn host_and_community_deadline_boundary() {
+        for res in [Resolution::Host, Resolution::Community] {
+            assert!(!void_expired_allowed(res, R, R + PYTH_VOID_GRACE_SECS).unwrap());
+            assert!(!void_expired_allowed(res, R, R + RESOLVE_DEADLINE_SECS - 1).unwrap());
+            assert!(void_expired_allowed(res, R, R + RESOLVE_DEADLINE_SECS).unwrap());
+        }
+    }
+
+    #[test]
+    fn deadline_overflow_is_error_not_true() {
+        assert!(void_expired_allowed(Resolution::Host, i64::MAX, i64::MAX).is_err());
+    }
+
+    #[test]
+    fn defaults_are_the_flagged_values() {
+        assert_eq!(PYTH_VOID_GRACE_SECS, 24 * 3600);
+        assert_eq!(RESOLVE_DEADLINE_SECS, 7 * 24 * 3600);
+        // A void can never pre-empt the betting window or the pin window.
+        assert!(PYTH_VOID_GRACE_SECS > MAX_PRICE_AGE_SECS as i64);
+        assert!(RESOLVE_BUFFER_SECS > 0);
+    }
+
+    /// The new errors are APPENDED: every deployed ordinal is unchanged.
+    #[test]
+    fn error_ordinals_are_append_only() {
+        assert_eq!(EscrowError::Paused as u32, 0);
+        assert_eq!(EscrowError::UsdcVaultWouldStrand as u32, 24);
+        assert_eq!(EscrowError::NotPythPriceUpdate as u32, 25);
+        assert_eq!(EscrowError::PartialVerification as u32, 26);
+        assert_eq!(EscrowError::PriceNotPinned as u32, 27);
+        assert_eq!(EscrowError::VoidTooEarly as u32, 28);
+        assert_eq!(EscrowError::NotUsdcMarket as u32, 29);
+    }
+}
+
+// The thesis order book (docs/platform-audit-2026-12-08/THESIS-BOOK-SPEC.md),
+// not yet called by any instruction. Declared last so that no line above it
+// moves: Anchor's error origins carry source line numbers.
+pub mod book;
+
+// The shared vectors file, regenerated from `book` and byte-compared (tests only).
+#[cfg(test)]
+mod book_vectors;
+
+// The thesis markets' accounts and handlers, over `book`.
+pub mod thesis;
+pub use thesis::*;

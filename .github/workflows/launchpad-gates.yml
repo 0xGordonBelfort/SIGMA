@@ -6,8 +6,9 @@
 # cases — the atomic launch AND the held launch (durable nonce, delayed launch
 # with a creator buy) — and fails on any change that moves them. The rest are
 # the fee, first-buy, Gold and marketing invariants plus the type check, the
-# program crates' host tests, and the client-ordinals gate. No chain, no RPC,
-# no secrets, no keypairs.
+# program crates' host tests, the client-ordinals gate and the thesis-book
+# replay through the committed prediction_escrow.so. No chain, no RPC, no
+# secrets, no keypairs.
 #
 # ts-gates and program-tests are REQUIRED status checks on main's branch
 # protection: a PR cannot merge on dex-droplet-gate alone. evm-gates (the
@@ -85,11 +86,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      # tools/thesis-replay is a Cargo workspace of its own (LiteSVM and the
+      # Agave runtime crates, kept out of the root workspace), so its target/
+      # is cached as a third entry.
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: |
             . -> target
             src/lib/diamonds/onchain/program -> target
+            tools/thesis-replay -> target
       # target/idl/*.json and target/deploy/*.so are COMMITTED (force-added over
       # .gitignore's `target/` since 452ce498) and the client-ordinals gate
       # below reads the IDLs. When rust-cache's key is only a partial match —
@@ -126,8 +131,8 @@ jobs:
       # distributable) are executed; verify-fee-invariants §4e pins the source
       # they test. It links the launchpad and the DEX with `cpi`, so this one
       # invocation also proves the three crates still compile together.
-      - name: cargo test (launchpad, DEX, Gold, NFT auction, fee sharing)
-        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction -p sigma-fee-sharing
+      - name: cargo test (launchpad, DEX, Gold, NFT auction, fee sharing, prediction escrow)
+        run: cargo test -p sigma-launchpad -p sigma-dex -p sigma-gold -p sigma-nft-auction -p sigma-fee-sharing -p prediction-escrow
 
       # verify-client-ordinals checks every client builder against the IDLs.
       # The root programs' IDLs are committed under target/idl; the diamonds
@@ -157,6 +162,16 @@ jobs:
       - run: npm ci
       - name: client ordinals
         run: npm run verify:client-ordinals
+      # The shared thesis-book file replayed through the COMMITTED program
+      # (target/deploy/prediction_escrow.so, restored above, with its IDL) in
+      # LiteSVM: every step, state, settlement (the void's legs included) and
+      # seed vector, the closes, and the claims before and after the crank.
+      # It pins thesis.rs, not just book.rs, and reaches what localnet cannot:
+      # resolution on a Pyth print and the override's void after 24 hours.
+      # It also runs its own tamper control and mutation check, and fails
+      # unless both catch everything they plant. No chain, no keypair files.
+      - name: thesis book replay (the shared file through the committed prediction_escrow.so)
+        run: npm run verify:thesis-replay
 
   # The EVM (Robinhood) side: the Foundry suite (the only execution coverage of
   # the referral-paid and split paths), the two in-process VM harnesses, the
