@@ -27,7 +27,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentUser, isFrozenSession } from "@/lib/auth";
-import { LandingShell } from "@/components/landing/LandingShell";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ProfileSetupForm } from "@/components/onboarding/ProfileSetupForm";
 import {
@@ -102,17 +101,25 @@ export default async function OnboardingPage({
   const prefillHandle = neverStarted ? "" : user.username;
 
   return (
-    <LandingShell stageMaxWidth="460px">
-      <div className="w-full max-w-md">
-        <Link href="/" className="mx-auto mb-2 block w-fit" aria-label="Sigma">
-          <SigmaMark size={96} />
-        </Link>
+    // The sign-in design's profile step (founder, 2026-12-20: "the next
+    // screen in the same sequence"): a black base, the "Your profile"
+    // header, a 28px left-aligned heading. The landing backdrop
+    // (LandingShell) stays with the landing.
+    <main className="min-h-screen bg-black text-white">
+      <div className="mx-auto flex w-full max-w-[440px] flex-col px-6 pb-12 pt-4">
+        <header className="flex h-12 items-center justify-between">
+          <Link href="/" aria-label="Sigma" className="flex h-12 w-12 items-center">
+            <SigmaMark size={28} />
+          </Link>
+          <span className="text-[17px] font-semibold">Your profile</span>
+          <span aria-hidden="true" className="w-12" />
+        </header>
 
-        <div className="mb-6 space-y-1.5 text-center">
-          <h1 className="text-3xl font-extrabold tracking-tight">
+        <div className="mb-6 mt-6 flex flex-col gap-2.5">
+          <h1 className="text-[28px] font-bold leading-[1.15] tracking-[-0.02em]">
             {neverStarted ? "Set up your profile" : "Finish your profile"}
           </h1>
-          <p className="text-sm leading-relaxed text-ink-400">
+          <p className="text-[16px] leading-[23px] text-[#a1a1aa]">
             {neverStarted ? (
               <>
                 Pick your @handle, profile picture, banner and bio. This is how
@@ -147,6 +154,6 @@ export default async function OnboardingPage({
           busyLabel="Saving…"
         />
       </div>
-    </LandingShell>
+    </main>
   );
 }
