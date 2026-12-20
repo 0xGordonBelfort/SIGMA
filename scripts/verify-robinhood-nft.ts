@@ -359,9 +359,39 @@ function loggedFor(chain: "ROBINHOOD" | "ETHEREUM" | "SOLANA", r: Parameters<typ
     "/evm/mints only ever RAISES Collection.minted to the contract's count"
   );
   {
-    const multiAt = mints.indexOf('error: "MULTI_MINT_UNRECORDABLE"');
-    const raiseAt = mints.indexOf("await raiseMinted(prisma, c.id, totalMinted, c.supply)");
-    check(raiseAt > 0 && raiseAt < multiAt, "and raises it BEFORE refusing a multi-token transaction");
+    // ⚠️ CHANGED DELIBERATELY 2026-12-19 (M3). This pinned the counter being
+    // raised before a MULTI_MINT_UNRECORDABLE refusal. That refusal is gone: a
+    // transaction that minted several tokens is recorded, one row per token,
+    // in ONE database transaction, and only the lowest token's row carries the
+    // hash (Mint.txHash is unique; the other rows hold null). No size of
+    // transaction is turned away. What the old check promised still holds for
+    // the refusals that remain: a multi-token post that is turned away has the
+    // counter raised first. So has one whose write fails (M3 fix): its rows
+    // and its own counter write are rolled back together, and the tokens are
+    // on chain all the same.
+    check(
+      !mints.includes("MULTI_MINT_UNRECORDABLE") && !/\b(?:mints|rest)\.length\s*(?:[<>]=?|[!=]==?)\s*[1-9]/.test(mints),
+      "/evm/mints refuses no transaction for how many tokens it minted"
+    );
+    const txAt = mints.indexOf("prisma.$transaction(");
+    const writes = [...mints.matchAll(/\b(\w+)\.mint\.(?:create|createMany)\(/g)];
+    check(
+      txAt > 0 &&
+        writes.length === 2 &&
+        writes.every((w) => w[1] === "db" && (w.index ?? 0) > txAt) &&
+        /db\.mint\.create\(\{ data: rowFor\(first, txHash\), select: \{ id: true \} \}\)/.test(mints) &&
+        /db\.mint\.createMany\(\{ data: rest\.slice\(i, i \+ INSERT_CHUNK\)\.map\(\(m\) => rowFor\(m, null\)\) \}\)/.test(mints) &&
+        !/skipDuplicates/.test(mints),
+      "every token of a transaction is a row written inside one database transaction: the hash on the lowest token's row, null on the rest, none skipped",
+      `mint writes found: ${writes.map((w) => w[0]).join(" ")}`
+    );
+    check(
+      /if \(rest\.length === 0 \|\| totalMinted === null\) return;\s*await raiseMinted\(prisma, c\.id, totalMinted, c\.supply\)/.test(mints) &&
+        /if \(notMine \|\| beyondSupply\) \{\s*await raiseBeforeRefusal\(\);/.test(mints) &&
+        /await raiseBeforeRefusal\(\);\s*return NextResponse\.json\(\{ error: "ALREADY_RECORDED"/.test(mints) &&
+        /write failed:"[^\n]*\n\s*await raiseBeforeRefusal\(\);\s*return NextResponse\.json\(\s*\{ error: "RECORD_FAILED"/.test(mints),
+      "and a multi-token post that is refused, or whose write fails, still has the counter raised first"
+    );
     const p2002 = mints.slice(mints.indexOf('if (code === "P2002")'));
     check(
       /twin && twin\.collectionId === c\.id/.test(p2002) && /alreadyRecorded: true/.test(p2002) && p2002.indexOf("alreadyRecorded: true") < p2002.indexOf('error: "ALREADY_RECORDED"'),

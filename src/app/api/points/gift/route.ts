@@ -64,7 +64,7 @@ export async function POST(req: Request) {
   //     NOTE: rateLimit() is per-process. On Vercel the effective cap is
   //     30 x instance count (see the corrected header of src/lib/rateLimit.ts).
   //     This bounds a runaway loop; it is not a hard ceiling.
-  const gate = rateLimit(`points:gift:${sender.id}`, {
+  const gate = await rateLimit(`points:gift:${sender.id}`, {
     max: 30,
     windowMs: 60 * 60 * 1000,
   });

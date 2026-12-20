@@ -393,7 +393,7 @@ async function handleQuote(req: Request, key: string, raw: unknown) {
   // ceiling rather than enforcing a global one.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`marketplace:buyquote:${ip}`, {
+  const gate = await rateLimit(`marketplace:buyquote:${ip}`, {
     max: 240,
     windowMs: 60_000,
   });
@@ -565,7 +565,7 @@ async function handleExecute(key: string, raw: unknown) {
   // because execute cannot succeed; when a real fill lands, the idempotency
   // and the spend ceiling must be enforced by the settlement path itself, not
   // by this Map.
-  const gate = rateLimit(`marketplace:buy:${user.id}`, {
+  const gate = await rateLimit(`marketplace:buy:${user.id}`, {
     max: 20,
     windowMs: 10 * 60 * 1000,
   });

@@ -107,7 +107,7 @@ export async function GET(req: Request) {
   // route could be swept across address space to probe whitelist membership.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`whitelist:check:${ip}`, {
+  const gate = await rateLimit(`whitelist:check:${ip}`, {
     max: 60,
     windowMs: 60_000,
   });
@@ -177,7 +177,7 @@ export async function GET(req: Request) {
   // so it is what actually bounds the sweep. Deliberately AFTER the
   // whitelistBondingCurve check: normal launches answer allowed:true
   // without consuming a slot, so the gate stays a true no-op for them.
-  const sweep = rateLimit(`whitelist:check:mint:${mint}`, MINT_SWEEP_LIMIT);
+  const sweep = await rateLimit(`whitelist:check:mint:${mint}`, MINT_SWEEP_LIMIT);
   if (!sweep.ok) return rateLimited(sweep.retryAfterMs);
 
   // Gated launch but no wallet supplied (e.g. disconnected) → blocked.

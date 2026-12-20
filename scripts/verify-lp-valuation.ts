@@ -135,14 +135,8 @@ console.log("\n── 7. The route uses this module and does not re-derive it �
 {
   const fs = require("node:fs") as typeof import("node:fs");
   const path = require("node:path") as typeof import("node:path");
-  const ROUTE = "../src/app/api/portfolio/lp/route.ts";
-  const raw = fs.readFileSync(path.resolve(__dirname, ROUTE), "utf8");
-  check(
-    /lpPositionValueUsd/.test(raw),
-    "portfolio/lp route calls lpPositionValueUsd"
-  );
   // ⚠️ STRIP COMMENTS FIRST, AND THIS CHECK CAUGHT ITSELF NOT DOING SO.
-  // The route's new docblock QUOTES the bug it fixed —
+  // The route's docblock QUOTED the bug it fixed —
   // "(Number(p.solReserves) / 1e9) * solUsd" — so matching raw source flagged
   // the explanation as the defect. A gate that reads prose as code is the
   // failure mode scripts/lib/strip-comments.mjs exists for, and its header
@@ -151,11 +145,28 @@ console.log("\n── 7. The route uses this module and does not re-derive it �
   const { stripComments } = require("./lib/strip-comments.mjs") as {
     stripComments: (src: string, path?: string) => string;
   };
-  const code = stripComments(raw, ROUTE).replace(/\s+/g, " ");
+  // The route decides whose wallets are read and hands the read to
+  // readLpPositions (src/lib/portfolio/lpPositions.ts), which is where a pool
+  // is valued. BOTH files are read, and both as CODE: the route's header names
+  // lpPositionValueUsd in a comment, and a name in a comment is not a call.
+  const ROUTE = "../src/app/api/portfolio/lp/route.ts";
+  const HELPER = "../src/lib/portfolio/lpPositions.ts";
+  const code = (file: string) =>
+    stripComments(fs.readFileSync(path.resolve(__dirname, file), "utf8"), file).replace(/\s+/g, " ");
+  const route = code(ROUTE);
+  const helper = code(HELPER);
   check(
-    !/solReserves\s*\)\s*\/\s*1e9/.test(code),
-    "and no longer divides solReserves by a hardcoded 1e9",
-    "the route is doing its own lamport conversion again (in CODE, not a comment)"
+    /readLpPositions\(/.test(route),
+    "portfolio/lp route reads through readLpPositions"
+  );
+  check(
+    /lpPositionValueUsd\(/.test(helper),
+    "readLpPositions values a pool with lpPositionValueUsd"
+  );
+  check(
+    !/solReserves\s*\)\s*\/\s*1e9/.test(route) && !/solReserves\s*\)\s*\/\s*1e9/.test(helper),
+    "and neither divides solReserves by a hardcoded 1e9",
+    "the route or the shared read is doing its own lamport conversion again (in CODE, not a comment)"
   );
 }
 

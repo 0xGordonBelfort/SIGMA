@@ -106,7 +106,7 @@ function toLine(r: Fields, kebab: boolean): string {
 
 export async function POST(req: NextRequest) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`csp-report:${ip}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`csp-report:${ip}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return noContent();
 
   const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();

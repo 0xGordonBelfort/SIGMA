@@ -36,6 +36,8 @@ import {
 } from "@/lib/launchpad/bondingProgress";
 import { cn } from "@/lib/utils";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { cueHeartKey, saveCueHeart } from "@/lib/hearts/postCueHeart";
+import { toast } from "@/lib/ui/toast";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -98,8 +100,11 @@ export function CreatorTokenCard({
   // Bumped on each heart tap to replay the green "+1" pop over the diamond chip.
   const [rewardPulse, setRewardPulse] = useState(0);
   const HEART_COOLDOWN_MS = 60 * 60 * 1000;
-  const heartKey = `sigma:heart:${launch.mint}`;
+  const heartKey = cueHeartKey(launch.mint);
   const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
+  // Set once storage has refused this card's stamp: from then on the state
+  // above is the only record of a tap, and the gate below goes by it.
+  const stampOnlyInState = useRef(false);
 
   // Hydrate the persisted last-heart time on mount (filled heart if hearted
   // within the cooldown window).
@@ -120,13 +125,28 @@ export function CreatorTokenCard({
   const onHeartTap = (e: ReactMouseEvent) => {
     e.stopPropagation();
     // Rate limited: ignore taps inside the 1-hour window (no diamond farmed).
-    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) return;
+    // The gate is the stored stamp, read at the tap: a save's answer moves or
+    // clears it there, whichever mount of this card is on screen by then, and
+    // a mount that came after the tap has only what it read when it mounted.
+    // The state is the gate when storage cannot be read or would not hold it.
+    let last = lastHeartAt;
+    if (!stampOnlyInState.current) {
+      try {
+        const raw = window.localStorage.getItem(heartKey);
+        const stored = raw ? Number(raw) : NaN;
+        last = Number.isFinite(stored) ? stored : null;
+      } catch {
+        /* localStorage unavailable: the state is the gate */
+      }
+    }
+    if (last && Date.now() - last < HEART_COOLDOWN_MS) return;
     const t = Date.now();
     setLastHeartAt(t);
     try {
       window.localStorage.setItem(heartKey, String(t));
     } catch {
-      /* ignore persistence failure */
+      /* not persisted: this mount goes by its state from here on */
+      stampOnlyInState.current = true;
     }
     setHearted(true);
     setHeartCount((c) => c + 1);
@@ -139,6 +159,23 @@ export function CreatorTokenCard({
     const creatorRect = creatorRef.current?.getBoundingClientRect() ?? null;
     if (heartRect)
       rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1 });
+    // M2: the heart is written to the CueHeart ledger, by useCardEngagement's
+    // rules (src/lib/hearts/postCueHeart.ts). A saved heart, and a signed-out
+    // one, stand as tapped; the count stays this card's own (seed plus taps),
+    // never the ledger's raw total. A heart the ledger did not take comes off
+    // the numbers: inside the hour it stays lit and the stamp moves to the
+    // server's window; any other failure clears both so the tap can be retried.
+    // Its reward comes off the footer as well, so a tap that is retried is
+    // never paid twice.
+    void saveCueHeart(launch.mint).then((v) => {
+      if (!v.undo) return;
+      if (heartRect) rewards?.revokeBonus(1);
+      setHeartCount((c) => Math.max(0, c - 1));
+      setDiamondCount((c) => Math.max(0, c - 1));
+      setHearted(v.hearted);
+      setLastHeartAt(v.stampAt ?? null);
+      if (v.message) toast(v.message);
+    });
   };
 
   // Bonding-curve progress toward the $69K graduation (shared with the

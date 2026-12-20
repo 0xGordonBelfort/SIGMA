@@ -39,7 +39,7 @@ export async function POST(req: Request) {
   // oracle and an RPC, so it is bounded per source.
   const ip =
     req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`mint:quote:${ip}`, { max: 240, windowMs: 60_000 });
+  const gate = await rateLimit(`mint:quote:${ip}`, { max: 240, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   let body: z.infer<typeof QuoteSchema>;

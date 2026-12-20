@@ -276,7 +276,7 @@ const getLiveAllocation = unstable_cache(
 
 export async function GET(req: Request) {
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`marketing:campaigns:ip:${ip}`, { max: 120, windowMs: 60_000 });
+  const gate = await rateLimit(`marketing:campaigns:ip:${ip}`, { max: 120, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const params = new URL(req.url).searchParams;

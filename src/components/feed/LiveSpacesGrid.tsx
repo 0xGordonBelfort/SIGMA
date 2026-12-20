@@ -238,7 +238,9 @@ export function LiveSpacesGrid({
         const r = await fetch("/api/streams/live");
         const d = await r.json();
         setSpaces(d.streams ?? []);
-      } catch {}
+      } catch {
+        // A failed poll keeps the last grid; the next tick asks again.
+      }
     };
     const t = window.setInterval(() => {
       if (document.hidden) return;

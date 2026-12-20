@@ -46,7 +46,7 @@ export async function GET(
   // the identical problem with a TTL cache and wrote down why; until the stream
   // gate gets one, this bounds the fan-out per viewer.
   const bucket = viewer?.id ?? "anon";
-  const gate = rateLimit(`stream:chat:read:${bucket}`, {
+  const gate = await rateLimit(`stream:chat:read:${bucket}`, {
     max: 240,
     windowMs: 60_000,
   });
@@ -137,7 +137,7 @@ export async function POST(
   // only Max entry point with no per-user bucket: the orchestrator's guard is a
   // per-STREAM cooldown, so one account could create N streams and multiply its
   // own spend by N with no 429 ever returned. A durable write per call besides.
-  const gate = rateLimit(`stream:chat:${user.id}`, SOCIAL_LIMITS.dm);
+  const gate = await rateLimit(`stream:chat:${user.id}`, SOCIAL_LIMITS.dm);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const message = await prisma.chatMessage.create({

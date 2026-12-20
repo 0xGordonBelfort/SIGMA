@@ -63,7 +63,7 @@ export async function GET(req: Request) {
   const bucketKey = me
     ? `marketing:hashtag-check:user:${me.id}`
     : `marketing:hashtag-check:ip:${req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"}`;
-  const gate = rateLimit(bucketKey, CHECK_LIMIT);
+  const gate = await rateLimit(bucketKey, CHECK_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   if (!ticker) {

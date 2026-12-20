@@ -603,7 +603,9 @@ export function LaunchpadPageLayout({
                 sessionStorage.setItem(key, String(Date.now()));
                 probe = true;
               }
-            } catch {}
+            } catch {
+              // Storage is blocked: no loop guard, so no probe either.
+            }
             if (probe) {
               router.replace(`/trade-view-v2/${encodeURIComponent(mint)}`);
               return;

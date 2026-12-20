@@ -88,7 +88,7 @@ export async function GET(req: Request) {
     : `check-handle:ip:${
         req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
       }`;
-  const gate = rateLimit(bucketKey, CHECK_LIMIT);
+  const gate = await rateLimit(bucketKey, CHECK_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Empty / too-short input — useful early bail-out so the form's

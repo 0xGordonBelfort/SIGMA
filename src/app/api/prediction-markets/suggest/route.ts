@@ -49,7 +49,7 @@ export async function POST(req: Request) {
   // unbounded loop buries every genuine suggestion under scripted noise.
   // requireUser alone is NOT a rate limit; a real user suggests a market a
   // handful of times. Mirrors the launchpad metadata cap.
-  const gate = rateLimit(`market:suggest:${user.id}`, {
+  const gate = await rateLimit(`market:suggest:${user.id}`, {
     max: 20,
     windowMs: 10 * 60 * 1000,
   });

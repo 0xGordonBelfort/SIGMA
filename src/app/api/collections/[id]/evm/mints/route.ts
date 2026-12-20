@@ -22,29 +22,46 @@ import {
  * caller's own linked EVM wallets — a mint cannot be recorded on someone
  * else's behalf.
  *
- * ⚠️ ONE MINT PER TRANSACTION. Mint.txHash is UNIQUE ("one transaction mints
- * one catalog row"), so a mint(quantity > 1) transaction cannot be recorded
- * row-per-token without a schema change. The app only ever sends mint(1)
- * (useEvmNftCollection.ts); a multi-token transaction is refused here as
- * MULTI_MINT_UNRECORDABLE rather than half-recorded. The tokens are still the
- * buyer's on chain, and Collection.minted is raised to totalMinted() BEFORE
- * that refusal is returned (2026-11-15: it used to return first, leaving the
- * counter — and with it the reveal of those tokens — behind until someone
- * else minted through the app).
+ * ⚠️ EVERY TOKEN OF THE TRANSACTION IS RECORDED, OR NONE (M3). The contract's
+ * mint(quantity) takes any quantity, so one transaction can mint many tokens.
+ * Each token becomes its own Mint row, and all of them are written in ONE
+ * database transaction. Before anything is written each token is checked on
+ * its own: its recipient is one of the caller's wallets (else 403) and its id
+ * is within 1..supply (else 409). One token that fails refuses the whole
+ * post. The lowest token's row goes in first and the rest follow as one
+ * insert per INSERT_CHUNK rows, so a larger mint means more statements of
+ * the same shape, never a different path. No size of mint is refused.
+ *
+ * ⚠️ ONLY THE LOWEST TOKEN'S ROW CARRIES THE HASH. Mint.txHash is unique, so
+ * the other rows of the same transaction hold null there (a unique index
+ * allows many nulls) and nothing links them back to their transaction. What
+ * keeps a token from being catalogued twice is the per-collection unique
+ * index on itemIndex (= tokenId - 1: token ids are 1-based, generated items
+ * 0-based). Because the rows are written together, the hashed row being there
+ * means the whole transaction is: a repeat post of the same hash answers 200
+ * alreadyRecorded for that lowest token. So does the loser of two posts of
+ * one transaction racing each other, once its unique violation has rolled
+ * back everything it wrote — not a 409 the client would treat as a permanent
+ * failure of a mint that was in fact recorded.
+ *
+ * The answer describes the lowest token (mintId, tokenId, itemIndex,
+ * ownerWallet, pricePaidWei) and the counter. For a transaction of more than
+ * one token it also lists every recorded token (tokens) and says how many
+ * (tokenCount). The app's own button sends mint(1) (useEvmNftCollection.ts).
  *
  * ⚠️ Collection.minted ONLY EVER GOES UP (2026-11-15). totalMinted() is read
  * outside the database transaction, so two recordings racing each other could
  * commit the higher count and then the lower one; the counter under-reported
  * and the reveal gate hid the newest minted piece. raiseMinted() writes the
- * chain's figure only where it is greater than the stored one.
+ * chain's figure only where it is greater than the stored one. A multi-token
+ * post that is refused after the chain has shown its tokens, or whose write
+ * fails, raises it too, before it answers: nothing is catalogued, but the
+ * tokens exist, and the counter is what counts them and reveals them. (A
+ * single-token post that is refused, or cannot be saved, leaves it alone.)
  *
  * Mint rows honour the table's CHECKs (prisma/sql/2026-08-30-multichain-mint.sql):
  * an EVM row carries tokenId and no mintAddress; priceMicroUsdAtMint >= 0.
- * itemIndex = tokenId - 1 (token ids are 1-based, generated items 0-based),
- * unique per collection. Idempotent on txHash — including when two posts of
- * the same transaction race: the loser's unique violation is answered with
- * the same 200 alreadyRecorded shape, not a 409 the client would treat as a
- * permanent failure of a mint that was in fact recorded.
+ * Neither names txHash, so a CONFIRMED row without one is a valid row.
  *
  * ⚠️ THE ADDRESS IS RE-PROVEN ON THIS NETWORK FIRST (review 2026-11-11).
  * Rows carry no network and beta/preview/production share one DB, so a row
@@ -58,6 +75,13 @@ import {
 export const dynamic = "force-dynamic";
 
 const Body = z.object({ txHash: z.string().regex(/^0x[0-9a-fA-F]{64}$/) });
+
+/** Rows per insert statement. The figure the generate route uses for the same
+ *  kind of write; one statement stays far below the bind-parameter limit. */
+const INSERT_CHUNK = 1000;
+/** How long the one database transaction of a multi-token mint may run. The
+ *  database client's default (5 s) is sized for a single row. */
+const MULTI_MINT_TX_TIMEOUT_MS = 60_000;
 
 type MintedWriter = Pick<typeof prisma, "collection">;
 
@@ -120,7 +144,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     return NextResponse.json({ ok: true, alreadyRecorded: true, tokenId: prior.tokenId, itemIndex: prior.itemIndex, minted: cur?.minted ?? 0, supply: cur?.supply ?? c.supply });
   }
 
-  const limit = rateLimit(`collections:evm-mints:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
+  const limit = await rateLimit(`collections:evm-mints:${user.id}`, { max: 60, windowMs: 10 * 60 * 1000 });
   if (!limit.ok) return rateLimited(limit.retryAfterMs);
 
   const client = evmNftPublicClient(c.chain);
@@ -175,70 +199,101 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   let totalMinted: number | null = Number(live.onChain.totalMinted);
   if (!Number.isFinite(totalMinted)) totalMinted = null;
 
-  if (read.mints.length !== 1) {
-    // Nothing is catalogued, but the tokens exist: bring the counter up to
-    // the chain first so they are counted and their metadata is revealed.
-    if (totalMinted !== null) {
-      await raiseMinted(prisma, c.id, totalMinted, c.supply).catch((e) =>
-        console.error("[collections/evm/mints] counter update failed:", e instanceof Error ? e.message : e)
-      );
-    }
+  // Lowest token id first: that row is the one that carries the hash.
+  const mints = [...read.mints].sort((a, b) => (a.tokenId < b.tokenId ? -1 : a.tokenId > b.tokenId ? 1 : 0));
+  const first = mints[0];
+  if (!first) {
+    // readEvmMintsFromTx answers NO_MINTS itself; this only keeps an empty
+    // list from ever reaching the write.
     return NextResponse.json(
-      {
-        error: "MULTI_MINT_UNRECORDABLE",
-        message: `That transaction minted ${read.mints.length} tokens; the catalog records one mint per transaction. The tokens are yours on chain.`,
-      },
+      { error: "NO_MINTS", message: "That transaction couldn't be matched to a mint of this collection, so it wasn't recorded." },
       { status: 409 }
     );
   }
-  const m = read.mints[0];
+  const rest = mints.slice(1);
+
+  /** Before a multi-token post is refused, or answered that it could not be
+   *  saved. Nothing is catalogued, but the tokens exist: bring the counter up
+   *  to the chain first so they are counted and their metadata is revealed. */
+  const raiseBeforeRefusal = async () => {
+    if (rest.length === 0 || totalMinted === null) return;
+    await raiseMinted(prisma, c.id, totalMinted, c.supply).catch((e) =>
+      console.error("[collections/evm/mints] counter update failed:", e instanceof Error ? e.message : e)
+    );
+  };
+
+  // Every token is checked before any is written; one that fails refuses all.
   const mine = await userEvmAddresses(user.id);
-  if (!mine.has(m.to.toLowerCase())) {
-    return NextResponse.json({ error: "NOT_YOUR_MINT", message: "That mint went to a wallet that is not yours." }, { status: 403 });
-  }
-  if (m.tokenId < 1n || m.tokenId > BigInt(c.supply)) {
+  const notMine = mints.some((m) => !mine.has(m.to.toLowerCase()));
+  const beyondSupply = mints.some((m) => m.tokenId < 1n || m.tokenId > BigInt(c.supply));
+  if (notMine || beyondSupply) {
+    await raiseBeforeRefusal();
+    if (notMine) {
+      return NextResponse.json({ error: "NOT_YOUR_MINT", message: "That mint went to a wallet that is not yours." }, { status: 403 });
+    }
     return NextResponse.json(
       { error: "TOKEN_BEYOND_SUPPLY", message: "That token is outside this collection's supply, so it wasn't recorded." },
       { status: 409 }
     );
   }
 
+  /** One catalog row. Only the lowest token's row is given the hash. */
+  const rowFor = (m: (typeof mints)[number], hash: string | null) => ({
+    collectionId: c.id,
+    chain: c.chain as "ROBINHOOD" | "ETHEREUM",
+    tokenId: m.tokenId.toString(),
+    mintAddress: null,
+    itemIndex: Number(m.tokenId) - 1,
+    // Checksummed, as the chain spells it. (The Wallet table stores EVM
+    // lowercase; a raw catalog address is not a Wallet row.)
+    ownerWallet: m.to,
+    priceMicroUsdAtMint: c.mintPriceMicroUsd ?? 0n,
+    status: "CONFIRMED" as const,
+    txHash: hash,
+  });
+
   try {
-    const rec = await prisma.$transaction(async (db) => {
-      const row = await db.mint.create({
-        data: {
-          collectionId: c.id,
-          chain: c.chain as "ROBINHOOD" | "ETHEREUM",
-          tokenId: m.tokenId.toString(),
-          mintAddress: null,
-          itemIndex: Number(m.tokenId) - 1,
-          // Checksummed, as the chain spells it. (The Wallet table stores EVM
-          // lowercase; a raw catalog address is not a Wallet row.)
-          ownerWallet: m.to,
-          priceMicroUsdAtMint: c.mintPriceMicroUsd ?? 0n,
-          status: "CONFIRMED",
-          txHash,
-        },
-        select: { id: true },
-      });
-      // The CONTRACT's count, not an increment: a mint recorded late, or one
-      // that was never posted, still lands in the figure — and only upward
-      // (raiseMinted). Falls back to +1 when the read failed.
-      const updated =
-        totalMinted !== null
-          ? await raiseMinted(db, c.id, totalMinted, c.supply)
-          : await db.collection.update({ where: { id: c.id }, data: { minted: { increment: 1 } }, select: { minted: true, supply: true } });
-      return { id: row.id, minted: updated?.minted ?? 0, supply: updated?.supply ?? c.supply };
-    });
+    const rec = await prisma.$transaction(
+      async (db) => {
+        // The hashed row goes in first: a second post of the same
+        // transaction stops on it before anything else is written.
+        const row = await db.mint.create({ data: rowFor(first, txHash), select: { id: true } });
+        for (let i = 0; i < rest.length; i += INSERT_CHUNK) {
+          await db.mint.createMany({ data: rest.slice(i, i + INSERT_CHUNK).map((m) => rowFor(m, null)) });
+        }
+        // The CONTRACT's count, not an increment: a mint recorded late, or one
+        // that was never posted, still lands in the figure — and only upward
+        // (raiseMinted). Falls back to the number of rows written when the
+        // read failed.
+        const updated =
+          totalMinted !== null
+            ? await raiseMinted(db, c.id, totalMinted, c.supply)
+            : await db.collection.update({ where: { id: c.id }, data: { minted: { increment: mints.length } }, select: { minted: true, supply: true } });
+        return { id: row.id, minted: updated?.minted ?? 0, supply: updated?.supply ?? c.supply };
+      },
+      rest.length > 0 ? { timeout: MULTI_MINT_TX_TIMEOUT_MS } : undefined
+    );
     return NextResponse.json({
       ok: true,
       mintId: rec.id,
-      tokenId: m.tokenId.toString(),
-      itemIndex: Number(m.tokenId) - 1,
-      ownerWallet: m.to,
-      pricePaidWei: m.pricePaid.toString(),
+      tokenId: first.tokenId.toString(),
+      itemIndex: Number(first.tokenId) - 1,
+      ownerWallet: first.to,
+      pricePaidWei: first.pricePaid.toString(),
       minted: rec.minted,
       supply: rec.supply,
+      // More than one token: every recorded token, lowest id first.
+      ...(rest.length > 0
+        ? {
+            tokenCount: mints.length,
+            tokens: mints.map((m) => ({
+              tokenId: m.tokenId.toString(),
+              itemIndex: Number(m.tokenId) - 1,
+              ownerWallet: m.to,
+              pricePaidWei: m.pricePaid.toString(),
+            })),
+          }
+        : {}),
     });
   } catch (err) {
     const code = (err as { code?: string })?.code;
@@ -246,7 +301,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       // A unique violation is one of two things. The SAME transaction posted
       // twice at once (a retry racing the first post, two tabs): the other
       // request recorded it, so this one answers what the idempotent branch
-      // above would have. Or the token is already catalogued under a
+      // above would have. Or one of its tokens is already catalogued under a
       // DIFFERENT transaction, which stays a refusal.
       const twin = await prisma.mint
         .findUnique({ where: { txHash }, select: { collectionId: true, tokenId: true, itemIndex: true } })
@@ -262,9 +317,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           supply: cur?.supply ?? c.supply,
         });
       }
+      await raiseBeforeRefusal();
       return NextResponse.json({ error: "ALREADY_RECORDED", message: "That token is already recorded." }, { status: 409 });
     }
     console.error("[collections/evm/mints] write failed:", err instanceof Error ? err.message : err);
+    // Nothing of the transaction remains, its own counter write included.
+    await raiseBeforeRefusal();
     return NextResponse.json(
       { error: "RECORD_FAILED", message: "Your mint landed but couldn't be saved just now — press the button again to record it." },
       { status: 500 }

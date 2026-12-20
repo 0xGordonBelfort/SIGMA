@@ -25,7 +25,7 @@ export async function POST(req: Request) {
   // and streams it into a public bucket, so an unlimited loop here is the
   // cheapest way for one account to run up unbounded S3 storage/bandwidth.
   // Generous vs. a real composer (a post carries at most a handful of files).
-  const gate = rateLimit(`upload:post-media:${user.id}`, {
+  const gate = await rateLimit(`upload:post-media:${user.id}`, {
     max: 40,
     windowMs: 10 * 60_000,
   });

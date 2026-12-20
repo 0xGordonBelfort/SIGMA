@@ -19,7 +19,7 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
   }
   const { id } = await params;
 
-  const gate = rateLimit(`auctions:discard:${user.id}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`auctions:discard:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const res = await prisma.auction.deleteMany({

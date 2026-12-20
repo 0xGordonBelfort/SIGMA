@@ -113,7 +113,9 @@ export function RoomMicBridge({
       // unmount, and a hot mic outliving its room is the one leak that shows
       // up as a lit browser tab indicator. Errors are swallowed: by the time
       // it rejects, the session is gone and there is nobody to tell.
-      void lp.setMicrophoneEnabled(false).catch(() => {});
+      void lp.setMicrophoneEnabled(false).catch(() => {
+        // The session is already gone: there is nobody to tell (see above).
+      });
     };
   }, [room, attachMicPublisher, reportMicState, reportMicError]);
 

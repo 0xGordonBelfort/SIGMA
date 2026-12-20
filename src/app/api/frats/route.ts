@@ -86,7 +86,7 @@ export async function POST(req: Request) {
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`frats:create:${user.id}`, {
+  const rl = await rateLimit(`frats:create:${user.id}`, {
     max: 10,
     windowMs: 10 * 60 * 1000,
   });

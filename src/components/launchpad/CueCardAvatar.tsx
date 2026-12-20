@@ -28,6 +28,8 @@ import {
 } from "react";
 import { Heart, Star } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { cueHeartKey, saveCueHeart } from "@/lib/hearts/postCueHeart";
+import { toast } from "@/lib/ui/toast";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
@@ -131,7 +133,7 @@ export function CueHoverBubble({
   );
   const [pulse, setPulse] = useState(0);
 
-  const heartKey = `sigma:heart:${launch.mint}`;
+  const heartKey = cueHeartKey(launch.mint);
   const starKey = `sigma:star:${launch.mint}`;
 
   // Show the heart already-liked if it was hearted within the cooldown window.
@@ -142,7 +144,8 @@ export function CueHoverBubble({
 
   // Award 1 diamond to the creator (the profile picture) AND 1 to the user
   // (flies to the footer counter); flutter the chosen glyph up from the trigger.
-  const award = (glyph: "heart" | "star", triggerEl: HTMLSpanElement | null) => {
+  // Answers whether the reward was started, for a heart that is then undone.
+  const award = (glyph: "heart" | "star", triggerEl: HTMLSpanElement | null): boolean => {
     setDiamondCount((c) => c + 1);
     setPulse((n) => n + 1);
     const heartRect =
@@ -153,6 +156,7 @@ export function CueHoverBubble({
     const creatorRect = imageRef.current?.getBoundingClientRect() ?? null;
     if (heartRect)
       rewards?.rewardFromHeart({ heartRect, diamondRect, creatorRect, amount: 1, glyph });
+    return heartRect !== null;
   };
 
   const doHeart = () => {
@@ -161,7 +165,23 @@ export function CueHoverBubble({
     setHearted(true);
     setHeartCount((c) => c + 1);
     stamp(heartKey);
-    award("heart", heartRef.current);
+    const rewarded = award("heart", heartRef.current);
+    // M2: the heart is written to the CueHeart ledger, by useCardEngagement's
+    // rules (src/lib/hearts/postCueHeart.ts). A saved heart, and a signed-out
+    // one, stand as tapped; the count stays the bubble's own (seed plus taps),
+    // never the ledger's raw total. A heart the ledger did not take comes off
+    // the numbers: inside the hour it stays lit and the stamp moves to the
+    // server's window; any other failure clears both so the tap can be retried.
+    // Its reward comes off the footer as well, so a tap that is retried is
+    // never paid twice.
+    void saveCueHeart(launch.mint).then((v) => {
+      if (!v.undo) return;
+      if (rewarded) rewards?.revokeBonus(1);
+      setHeartCount((c) => Math.max(0, c - 1));
+      setDiamondCount((c) => Math.max(0, c - 1));
+      setHearted(v.hearted);
+      if (v.message) toast(v.message);
+    });
   };
   const doStar = () => {
     // The watchlist toggle is always free; the diamond is rate-limited.

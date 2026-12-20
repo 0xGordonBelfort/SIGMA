@@ -39,7 +39,10 @@ export function CreatorSubscribeButton({
     fetch(`/api/creator-subs/${username}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: Status | null) => data && setStatus(data))
-      .catch(() => {});
+      .catch(() => {
+        // Status unknown: the button stays hidden rather than offering a
+        // subscription it cannot price.
+      });
   }, [username]);
 
   useEffect(() => {

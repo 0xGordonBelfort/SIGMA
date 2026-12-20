@@ -89,7 +89,7 @@ export async function GET(req: Request) {
   if (hit) cache.delete(key);
 
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const gate = rateLimit(`terminal:holders:${ip}`, MISS_LIMIT);
+  const gate = await rateLimit(`terminal:holders:${ip}`, MISS_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // Only spend RPC on a mint we actually know about. The board this serves is

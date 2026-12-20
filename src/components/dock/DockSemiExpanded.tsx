@@ -3202,7 +3202,10 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * tapping a diamond opens the drawer's tier-floor chart + Buy — every detail
  * inside the same drawer with ← Back.
  *
- * REAL reads (any wallet, no auth): /api/portfolio/holdings|lp?owner=,
+ * REAL reads: /api/launchpad/[mint]/creator-holdings (public: the launch's
+ * own creator, taken from the launch row), asked once for the holdings AND
+ * the creator's LP positions (lpPositions: null there = the LP leg is
+ * UNKNOWN, which makes the total "—"), and, for any wallet with no auth,
  * fetchSigmaWalletBalances × SOL/USD, /api/launchpad/[mint]/chart for each
  * holding's 24h series (the hero line = holdings-weighted sum — no portfolio
  * value history exists), /api/launchpad/live filtered by creatorAddress (⚠️
@@ -3210,7 +3213,9 @@ function DockTradeSettings({ onDone }: { onDone: () => void }) {
  * (full rows; description = the thesis), /api/launchpad/[mint]/trades
  * filtered to the creator's wallet for the fills overlay, on-chain diamond
  * Listing PDAs by seller (MyListings' recipe, DIAMONDS_ONCHAIN-gated). A
- * failed leg is an empty section, never an invented figure.
+ * failed leg is an empty section, never an invented figure — except the two
+ * money legs: a holdings or LP read that failed is UNKNOWN ("—"), never an
+ * empty wallet or a $0.
  *
  * DEMO cohort (fixture mint under DEMO_MODE): the creator's wallet isn't a
  * real address, so the real reads are skipped and every section is SEEDED
@@ -3243,14 +3248,18 @@ type DockAuditFill = {
   simulated?: boolean;
 };
 type DockAuditData = {
-  holdings: DockAuditHolding[];
+  /** null = the holdings read failed, or the route could not say whose wallet
+   *  to read (M1). The section, its count and the tokens figure then read "—"
+   *  and the total is unknown. Never the empty-wallet sentence. */
+  holdings: DockAuditHolding[] | null;
   /** Liquid legs kept as balances — USD is derived at render off the live
    *  SOL/USD price, so a price tick never re-runs the load (round 29: that
    *  re-run was resetting the drawer's detail view every ~60s). */
   liquidSol: number;
   liquidUsdc: number;
-  /** null = LP positions exist but could not be priced (oracle down). Makes the
-   *  dock total "—" and hides the LP chip, rather than under-reporting. */
+  /** null = the LP leg is unknown: the read failed, or positions exist but
+   *  could not be priced (oracle down, a quote pool). Makes the dock total "—"
+   *  and hides the LP chip, rather than under-reporting. */
   lpUsd: number | null;
   launched: DockAuditLaunched[];
   markets: LivePredictionCardData[];
@@ -3281,6 +3290,26 @@ export const auditCompact = (n: number) =>
     notation: "compact",
     maximumFractionDigits: 2,
   }).format(n);
+/** M1: what the drawer may state about one holding. A row flagged `unpriced`
+ *  carries placeholder zeros for its price, its value and its 24h move, and a
+ *  priced row flagged `change24hUnknown` carries one for the move alone
+ *  (TokenHoldingVM). Those read "—": never $0.00, never +0.0%. */
+const auditHoldingKnown = (vm: Pick<TokenHoldingVM, "unpriced" | "change24hUnknown">) => {
+  const value = !vm.unpriced;
+  return { value, move: value && !vm.change24hUnknown };
+};
+/** M1: the drawer's "tokens" figure. Unpriced rows stay out of the sum. null =
+ *  no figure can be stated: the holdings read is unknown, or tokens are held
+ *  and not one of them is priced. That reads "—", never $0. An empty wallet is
+ *  a real 0. */
+const auditTokensUsd = (
+  holdings: { vm: Pick<TokenHoldingVM, "unpriced" | "valueUsd"> }[] | null
+): number | null => {
+  if (!holdings) return null;
+  const priced = holdings.filter((h) => !h.vm.unpriced);
+  if (holdings.length > 0 && priced.length === 0) return null;
+  return priced.reduce((s, h) => s + h.vm.valueUsd, 0);
+};
 const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 /** The DEX drawer's bubble grammar (DECK_BUBBLE == the callout card). */
 const DECK_BUBBLE =
@@ -3578,7 +3607,8 @@ function DockDevAuditBody({
           setData({ holdings, liquidSol, liquidUsdc, lpUsd: 0, launched, markets, listings });
         return;
       }
-      // REAL — every leg guarded; a failed leg is an empty section.
+      // REAL — every leg guarded; a failed leg is an empty section (holdings
+      // and LP: unknown, see DockAuditData).
       const safe = async <T,>(fn: () => Promise<T>, fallback: T) => {
         try {
           return await fn();
@@ -3594,34 +3624,54 @@ function DockDevAuditBody({
         return j.launches ?? [];
       }, [] as LaunchCardData[]);
       for (const row of liveRows) launchesByMint.set(row.mint, row);
+      // M1: the viewer's own portfolio routes answer for nobody else's wallet,
+      // so every other creator read as zeros (holdings) or unknown (LP). This
+      // public route answers both money legs for the launch's own creator
+      // (taken from the TokenLaunch row server-side). It is asked ONCE and
+      // both legs below wait for the same answer. null = the request was
+      // refused or failed: both legs are then "unknown".
+      type CreatorRead = {
+        tokens?: TokenHoldingVM[];
+        lpPositions?: { valueUsd?: number | null }[] | null;
+        creatorUnknown?: boolean;
+        evmHoldingsUnsupported?: boolean;
+      };
+      const creatorRead = safe<CreatorRead | null>(async () => {
+        if (!walletOk) return null;
+        const r = await fetch(
+          `/api/launchpad/${encodeURIComponent(l.mint)}/creator-holdings`
+        );
+        if (!r.ok) throw new Error(`creator-holdings HTTP_${r.status}`);
+        return (await r.json()) as CreatorRead;
+      }, null);
       const [rawHoldings, lpUsd, liquid, markets, listings] =
         await Promise.all([
-          safe(async () => {
-            if (!walletOk) return [] as TokenHoldingVM[];
-            const r = await fetch(
-              `/api/portfolio/holdings?owner=${encodeURIComponent(c.wallet)}`
-            );
-            if (!r.ok) return [];
-            const j = (await r.json()) as { tokens?: TokenHoldingVM[] };
-            return j.tokens ?? [];
-          }, [] as TokenHoldingVM[]),
+          safe<TokenHoldingVM[] | null>(async () => {
+            if (!walletOk) return [];
+            const j = await creatorRead;
+            // No answer is null, which is "unknown": an empty list would read
+            // as an empty wallet. The route's own "cannot say" answers are
+            // unknown too.
+            if (!j || j.creatorUnknown || j.evmHoldingsUnsupported) return null;
+            return j.tokens ?? null;
+          }, null),
           safe<number | null>(async () => {
             if (!walletOk) return 0;
-            const r = await fetch(
-              `/api/portfolio/lp?owner=${encodeURIComponent(c.wallet)}`
-            );
-            if (!r.ok) return 0;
-            const j = (await r.json()) as {
-              lpPositions?: { valueUsd?: number | null }[];
-            };
-            const rows = j.lpPositions ?? [];
-            // The route sends valueUsd: null when the SOL/USD oracle is down.
-            // `?? 0` swallowed that into a zero that BOTH hid the LP chip and
-            // silently shortened the net-worth total. null keeps it unknown.
+            const j = await creatorRead;
+            // The LP leg is a figure only when the route sent a LIST. No
+            // answer, `lpPositions: null` (the route could not read the
+            // creator's LP) and an answer without the field are all unknown,
+            // not a confident $0. An empty list is a real "no LP".
+            const rows = j?.lpPositions;
+            if (!Array.isArray(rows)) return null;
+            // A position's valueUsd is null when the SOL/USD oracle is down or
+            // the pool is quote-denominated. `?? 0` swallowed that into a zero
+            // that BOTH hid the LP chip and silently shortened the net-worth
+            // total. null keeps it unknown.
             return rows.some((p) => p.valueUsd == null)
               ? null
               : rows.reduce((s, p) => s + (p.valueUsd ?? 0), 0);
-          }, 0),
+          }, null),
           safe(async () => {
             if (!walletOk) return { sol: 0, usdc: 0 };
             const b = await fetchSigmaWalletBalances(c.wallet);
@@ -3674,7 +3724,7 @@ function DockDevAuditBody({
           }, [] as DiamondBundleVM[]),
         ]);
       // This token first, then largest → smallest (founder).
-      const ordered = [...rawHoldings].sort((a, b) => {
+      const ordered = [...(rawHoldings ?? [])].sort((a, b) => {
         if (a.mint === l.mint) return -1;
         if (b.mint === l.mint) return 1;
         return b.valueUsd - a.valueUsd;
@@ -3710,7 +3760,8 @@ function DockDevAuditBody({
         }));
       if (!cancelled)
         setData({
-          holdings,
+          // null stays null: a holdings read that failed is unknown, not empty.
+          holdings: rawHoldings && holdings,
           liquidSol: liquid.sol,
           liquidUsdc: liquid.usdc,
           lpUsd,
@@ -3728,7 +3779,11 @@ function DockDevAuditBody({
     // ticking every ~60s used to re-run this whole load and blank the view.
   }, [fixture, demo, handle, c.wallet, c.displayName, avatar, l.mint, l.ticker, l.marketCapUsd, l.phase, walletOk, creatorName, probe, marketSubject]);
 
-  const tokensUsd = data?.holdings.reduce((s, h) => s + h.vm.valueUsd, 0) ?? 0;
+  // M1: null while the load runs, when the holdings read failed, and when
+  // tokens are held but none of them is priced (auditTokensUsd). Unknown, which
+  // the "tokens" figure and the total carry as "—": never the $0 of an empty
+  // wallet.
+  const tokensUsd = data ? auditTokensUsd(data.holdings) : null;
   // ── NULL-PROPAGATE, NEVER VALUE SOL AT ZERO ──
   // `solUsd ?? 0` priced the entire SOL leg at nothing whenever the oracle was
   // unavailable, and `total` stayed a number — so a creator holding 40 SOL who
@@ -3743,13 +3798,20 @@ function DockDevAuditBody({
   const liquidUsd =
     data ? (solUsd != null ? data.liquidSol * solUsd + data.liquidUsdc : null) : null;
   const total =
-    data && liquidUsd != null && data.lpUsd != null
+    data && liquidUsd != null && tokensUsd != null && data.lpUsd != null
       ? liquidUsd + tokensUsd + data.lpUsd
       : null;
+  // M1: a null LP leg (the read was refused, failed, or could not be priced)
+  // or a null tokens figure (the holdings read failed, or nothing held is
+  // priced) will not arrive later on this load. The total is then UNKNOWN —
+  // "—" — and not the "…" of a load or a SOL price that is still on its way;
+  // "…" there never resolved.
+  const totalUnknown =
+    failed || (data != null && (data.lpUsd == null || tokensUsd == null));
   // Hero performance line: Σ units × series, aligned by index.
   const perfSeries = useMemo(() => {
     if (!data) return null;
-    const withSeries = data.holdings.filter(
+    const withSeries = (data.holdings ?? []).filter(
       (h) => h.series && h.series.length > 1 && h.vm.priceUsd > 0
     );
     if (withSeries.length === 0) return null;
@@ -3880,12 +3942,16 @@ function DockDevAuditBody({
   /* ── DETAIL VIEWS ─────────────────────────────────────────────────── */
   if (detail?.kind === "token") {
     const h = detail.h;
+    // M1: the row's rule, here too. A holding with no price states no price
+    // and no 24h move; absent is what the chart surface prints as "—"
+    // (ChartToken), where a placeholder 0 printed "0" and "+0.0%".
+    const known = auditHoldingKnown(h.vm);
     const chartToken: ChartToken = {
       seed: h.vm.mint,
       up: h.vm.change24hPct >= 0,
-      priceUsd: h.vm.priceUsd,
+      priceUsd: known.value ? h.vm.priceUsd : undefined,
       ticker: h.vm.ticker,
-      change24h: h.vm.change24hPct,
+      change24h: known.move ? h.vm.change24hPct : undefined,
       mint: h.vm.mint,
       hostWallet: c.wallet ?? null,
     };
@@ -3943,10 +4009,14 @@ function DockDevAuditBody({
                 <span className="text-[9.5px] font-bold uppercase tracking-wide text-ink-500">
                   24H
                 </span>
-                <span className={up ? "text-green-300" : "text-rose-300"}>
-                  {up ? "+" : ""}
-                  {h.vm.change24hPct.toFixed(1)}%
-                </span>
+                {known.move ? (
+                  <span className={up ? "text-green-300" : "text-rose-300"}>
+                    {up ? "+" : ""}
+                    {h.vm.change24hPct.toFixed(1)}%
+                  </span>
+                ) : (
+                  <span className="text-white">—</span>
+                )}
               </span>
             </div>
           </div>
@@ -4210,7 +4280,7 @@ function DockDevAuditBody({
               {noWallet
                 ? "—"
                 : total == null
-                  ? failed
+                  ? totalUnknown
                     ? "—"
                     : "…"
                   : formatUsd2(total)}
@@ -4223,7 +4293,7 @@ function DockDevAuditBody({
                       dollar figure we cannot support. */}
                   <span>liquid {noWallet || liquidUsd == null ? "—" : formatCompactUsd(liquidUsd)}</span>
                   <span className="text-ink-700">·</span>
-                  <span>tokens {noWallet ? "—" : formatCompactUsd(tokensUsd)}</span>
+                  <span>tokens {noWallet || tokensUsd == null ? "—" : formatCompactUsd(tokensUsd)}</span>
                   {data.lpUsd != null && data.lpUsd > 0 && (
                     <>
                       <span className="text-ink-700">·</span>
@@ -4260,18 +4330,21 @@ function DockDevAuditBody({
           <DockSectionLabel
             right={
               <span className="rounded-md border border-ink-700 bg-ink-900/70 px-1.5 py-0.5 text-[10.5px] font-bold tabular-nums text-ink-400">
-                {data ? data.holdings.length : "…"}
+                {data ? (data.holdings ? data.holdings.length : "—") : "…"}
               </span>
             }
           >
             Holdings
           </DockSectionLabel>
-          {data && data.holdings.length > 0 ? (
+          {data?.holdings && data.holdings.length > 0 ? (
             <div className={cn("mt-1.5", CARD)}>
               {data.holdings.map((h) => {
                 const held = h.launch;
                 const isThis = h.vm.mint === l.mint;
                 const up = h.vm.change24hPct >= 0;
+                // M1: an unpriced value and an unknown 24h move read "—",
+                // untinted (auditHoldingKnown).
+                const known = auditHoldingKnown(h.vm);
                 return (
                   <div
                     key={h.vm.mint}
@@ -4331,18 +4404,24 @@ function DockDevAuditBody({
                       </span>
                       <span className="shrink-0 text-right">
                         <span className="block font-mono text-[14px] font-extrabold tabular-nums text-white">
-                          {formatUsd2(h.vm.valueUsd)}
+                          {known.value ? formatUsd2(h.vm.valueUsd) : "—"}
                         </span>
-                        <span
-                          className={cn(
-                            "mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums",
-                            up ? "text-green-300" : "text-rose-300"
-                          )}
-                          style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
-                        >
-                          {up ? "+" : ""}
-                          {h.vm.change24hPct.toFixed(1)}% 24h
-                        </span>
+                        {known.move ? (
+                          <span
+                            className={cn(
+                              "mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums",
+                              up ? "text-green-300" : "text-rose-300"
+                            )}
+                            style={{ textShadow: up ? GREEN_GLOW : ROSE_GLOW }}
+                          >
+                            {up ? "+" : ""}
+                            {h.vm.change24hPct.toFixed(1)}% 24h
+                          </span>
+                        ) : (
+                          <span className="mt-0.5 block font-mono text-[12.5px] font-extrabold tabular-nums text-ink-400">
+                            — 24h
+                          </span>
+                        )}
                       </span>
                     </div>
                     <ItemActionsMenu
@@ -4359,9 +4438,9 @@ function DockDevAuditBody({
                         onSendDM: () =>
                           shareViaDM({
                             title: `$${h.vm.ticker}`,
-                            subtitle: `${h.vm.name} · ${formatUsd2(h.vm.valueUsd)} held`,
+                            subtitle: `${h.vm.name}${known.value ? ` · ${formatUsd2(h.vm.valueUsd)} held` : ""}`,
                             avatarUrl: h.vm.logoUrl ?? undefined,
-                            message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker} (${formatUsd2(h.vm.valueUsd)})`,
+                            message: `${creatorName} (${marketSubject ? "market creator" : `creator of $${l.ticker}`}) holds ${h.vm.balanceLabel} $${h.vm.ticker}${known.value ? ` (${formatUsd2(h.vm.valueUsd)})` : ""}`,
                           }),
                         // Pin only where a live room can take it; otherwise the
                         // item is OMITTED (standardItemActions drops a missing
@@ -4390,9 +4469,11 @@ function DockDevAuditBody({
           ) : (
             <div className={cn("mt-1.5", EMPTY)}>
               {data
-                ? walletOk || fixture
-                  ? "No Sigma token holdings on this wallet."
-                  : "No wallet on record for this creator."
+                ? data.holdings == null
+                  ? "—"
+                  : walletOk || fixture
+                    ? "No Sigma token holdings on this wallet."
+                    : "No wallet on record for this creator."
                 : "Reading wallet…"}
             </div>
           )}
@@ -6789,7 +6870,10 @@ function DockTokenSemiRedesign({
         setChatJoined(true);
         try {
           window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
-        } catch {}
+        } catch {
+          /* localStorage unavailable. The join itself is saved on the server;
+             only this device's memory of it is lost. */
+        }
         return true;
       }
       if (res.status === 403) {
@@ -6801,15 +6885,23 @@ function DockTokenSemiRedesign({
         setChatJoined(true);
         try {
           window.localStorage.setItem(`sigma:community-joined:${l.mint}`, "1");
-        } catch {}
+        } catch {
+          /* localStorage unavailable. A demo join is local only: it then
+             lasts for this view and is not remembered. */
+        }
         return true;
       }
+      // A join the server did not take, for a reason other than the gate. The
+      // button would otherwise do nothing at all, so the press says so.
+      flashItemToast("Couldn't join. Try again.");
       return false;
     } catch {
       if (DEMO_MODE && demo && (chatIsFixture || isFixtureMint(l.mint))) {
         setChatJoined(true);
         return true;
       }
+      // No answer at all: the same word as a join that was not taken.
+      flashItemToast("Couldn't join. Try again.");
       return false;
     } finally {
       setJoinBusy(false);

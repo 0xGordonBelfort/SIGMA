@@ -94,7 +94,9 @@ export const HoverPlayVideo = forwardRef<
           attachmentRef.current = attachment;
         }
         // play() can reject (autoplay policy, rapid hover in/out) — safe to ignore.
-        void v.play().catch(() => {});
+        void v.play().catch(() => {
+          // See above: a refused or interrupted play is not an error.
+        });
       },
       pause() {
         wantPlayingRef.current = false;
@@ -119,7 +121,9 @@ export const HoverPlayVideo = forwardRef<
     const nextMuted = !muted;
     v.muted = nextMuted;
     setMuted(nextMuted);
-    if (!nextMuted) void v.play().catch(() => {});
+    if (!nextMuted) void v.play().catch(() => {
+      // As in play(): a refused start leaves the clip as it was.
+    });
   };
 
   return (

@@ -45,7 +45,7 @@ export async function POST(
   }
   const { slug } = await params;
 
-  const limit = rateLimit(`resolution:challenge:${user.id}`, {
+  const limit = await rateLimit(`resolution:challenge:${user.id}`, {
     max: 20,
     windowMs: 60 * 60 * 1000,
   });

@@ -25,7 +25,7 @@ export async function POST(
   }
   const { id } = await params;
 
-  const gate = rateLimit(`bagwork:claim:${user.id}`, { max: 40, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:claim:${user.id}`, { max: 40, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   // ── On-chain custody + deadline (network read, outside the transaction) ──

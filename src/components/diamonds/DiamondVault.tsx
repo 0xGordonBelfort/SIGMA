@@ -990,18 +990,31 @@ export function DiamondVault({
 
   // Share the result. Front-end only: the native share sheet, falling back to the
   // clipboard — no backend. Defensive: a sync throw is caught here, and the async
-  // rejection (user dismisses the sheet / clipboard denied) is swallowed via .catch
-  // so it never surfaces as an unhandled rejection.
+  // rejection is handled via .catch so it never surfaces as an unhandled rejection.
   const onShare = () => {
     const text = resultShareText();
     if (!text || typeof navigator === "undefined") return;
+    if (navigator.share) {
+      try {
+        const p = navigator.share({ title: "Sigma Diamonds", text });
+        if (p && typeof p.catch === "function") p.catch(() => {
+          // The share sheet was dismissed: nothing to report.
+        });
+      } catch {
+        /* unsupported context — no-op */
+      }
+      return;
+    }
+    // M4: with no share sheet the press copies the line, and a copy that did
+    // not land (refused, or no clipboard at all) is said in the vault's own
+    // notice.
+    const copyFailed = () => flashShareNotice("Couldn't copy — clipboard blocked.");
     try {
-      const p = navigator.share
-        ? navigator.share({ title: "Sigma Diamonds", text })
-        : navigator.clipboard?.writeText(text);
-      if (p && typeof p.catch === "function") p.catch(() => {});
+      const copy = navigator.clipboard?.writeText(text);
+      if (!copy) copyFailed();
+      else if (typeof copy.catch === "function") copy.catch(copyFailed);
     } catch {
-      /* unsupported context — no-op */
+      copyFailed();
     }
   };
 

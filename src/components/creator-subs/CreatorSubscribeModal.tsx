@@ -122,7 +122,10 @@ export function CreatorSubscribeModal({
         setPriceUsd(data.priceUsd);
         setIsRenewal(!!data.renewal);
       })
-      .catch(() => {});
+      .catch(() => {
+        // Display only: the same read runs again at pay time and reports
+        // there.
+      });
     return () => {
       cancelled = true;
     };

@@ -89,7 +89,7 @@ export async function GET(req: NextRequest) {
   // app-authenticated POST at X's token endpoint. Same cap as /api/x/connect.
   // Denied via the 302 contract, not a JSON 429 — this is a top-level
   // navigation, and the cookie must still be expired on the way out.
-  const gate = rateLimit(`x:callback:${me.id}`, { max: 10, windowMs: 60_000 });
+  const gate = await rateLimit(`x:callback:${me.id}`, { max: 10, windowMs: 60_000 });
   if (!gate.ok) return fail("rate_limited");
 
   if (!cfg) return fail("not_configured");

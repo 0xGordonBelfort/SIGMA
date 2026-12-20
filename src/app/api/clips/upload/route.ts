@@ -38,7 +38,7 @@ export async function POST(req: Request) {
   // ceiling (15 MB images / 30 MB video). These two were the 64 MB routes with
   // no limiter at all. Several small-image upload routes still have none —
   // lower value per request, not zero.
-  const gate = rateLimit(`upload:clip-take:${user.id}`, {
+  const gate = await rateLimit(`upload:clip-take:${user.id}`, {
     max: 40,
     windowMs: 10 * 60_000,
   });

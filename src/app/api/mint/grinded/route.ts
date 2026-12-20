@@ -50,7 +50,7 @@ export async function POST() {
   // loop this endpoint and drain the pool, leaving every other user's launch
   // failing at step 1 with 503 POOL_EMPTY for days. A real launch claims one
   // mint, so a handful per hour is far above legitimate use.
-  const gate = rateLimit(`mint:grinded:${user.id}`, {
+  const gate = await rateLimit(`mint:grinded:${user.id}`, {
     max: 5,
     windowMs: 60 * 60 * 1000,
   });

@@ -47,7 +47,7 @@ export async function POST(
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
-  const gate = rateLimit(`bagwork:cancel:${user.id}`, { max: 30, windowMs: 60_000 });
+  const gate = await rateLimit(`bagwork:cancel:${user.id}`, { max: 30, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const b = await prisma.bounty.findUnique({

@@ -675,13 +675,26 @@ export function RoomLeaderboardPanel({
       {/* Dev-wallet footer — a proper bordered bubble (founder v3:
           bigger + bolder), pinned under the independently-scrolling
           list, with a copy-CA button. */}
-      {devWallet && <DevWalletBubble devWallet={devWallet} />}
+      {devWallet && (
+        <DevWalletBubble
+          devWallet={devWallet}
+          // M4: a copy that did not land is said in the panel's own toast,
+          // with the sentence the row actions already use.
+          onCopyFailed={() => showToast("Couldn't copy — clipboard blocked.")}
+        />
+      )}
       {dmModal}
     </section>
   );
 }
 
-function DevWalletBubble({ devWallet }: { devWallet: DevWalletFooter }) {
+function DevWalletBubble({
+  devWallet,
+  onCopyFailed,
+}: {
+  devWallet: DevWalletFooter;
+  onCopyFailed: () => void;
+}) {
   const [copied, setCopied] = useState(false);
   return (
     <div className="mx-2.5 mb-3 mt-0.5 flex h-12 shrink-0 items-center gap-2.5 rounded-xl border border-ink-600 bg-ink-850 px-3.5 shadow-[0_1px_0_rgba(255,255,255,0.04)]">
@@ -708,7 +721,7 @@ function DevWalletBubble({ devWallet }: { devWallet: DevWalletFooter }) {
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1500);
                 })
-                .catch(() => {});
+                .catch(onCopyFailed);
             }}
             aria-label="Copy contract address"
             title="Copy contract address"

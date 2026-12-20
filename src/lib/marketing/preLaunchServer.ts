@@ -118,7 +118,7 @@ export async function preLaunchAuth(
   const user = await getCurrentUser();
   if (!user) return fail(401, "UNAUTHORIZED", "Sign in to manage pre-launch marketing.");
   if (opts.write) {
-    const gate = rateLimit(`prelaunch:write:${user.id}`, { max: 60, windowMs: 60_000 });
+    const gate = await rateLimit(`prelaunch:write:${user.id}`, { max: 60, windowMs: 60_000 });
     if (!gate.ok) return { ok: false, res: rateLimited(gate.retryAfterMs) };
   }
   if (!mint || !isValidMintParam(mint) || isEvmMintParam(mint)) {

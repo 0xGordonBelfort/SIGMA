@@ -279,7 +279,10 @@ export function SuperChatComposer({
           setHostPayoutConfigured(d.hostPayoutConfigured);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        // Unanswered: the card rail stays hidden, the safe default (see
+        // the note above).
+      });
     return () => {
       cancelled = true;
     };

@@ -132,7 +132,9 @@ export function HostCameraPreview({
           ) {
             try {
               track.detach();
-            } catch {}
+            } catch {
+              // The track is already detached.
+            }
             setAttached(false);
           }
         });
@@ -161,7 +163,9 @@ export function HostCameraPreview({
       roomRef.current = null;
       setAttached(false);
       if (room) {
-        room.disconnect().catch(() => {});
+        room.disconnect().catch(() => {
+          // Teardown: the preview is unmounting and has nothing left to show.
+        });
       }
     };
   }, [shouldConnect, streamId, hostIdentity]);

@@ -343,7 +343,7 @@ export async function GET(req: Request) {
   // is NOT a hard ceiling. A shared store (Redis/Upstash behind the same
   // rateLimit() signature) is an infra item, not something to half-build
   // here.
-  const gate = rateLimit(
+  const gate = await rateLimit(
     `callouts-leaderboard:ip:${
       req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown"
     }`,

@@ -75,7 +75,7 @@ export async function GET(
     return bad("UNAUTHORIZED", 401);
   }
 
-  const rl = rateLimit(`rooms:bans:${user.id}`, { max: 30, windowMs: 60 * 1000 });
+  const rl = await rateLimit(`rooms:bans:${user.id}`, { max: 30, windowMs: 60 * 1000 });
   if (!rl.ok) return rateLimited(rl.retryAfterMs);
 
   const owner = await roomOwner(ref);

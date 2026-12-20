@@ -99,6 +99,37 @@ WHITELIST=(
 )
 FORBIDDEN=("sigma_dex_testonly" "sigma_launchpad_bigred")
 
+# ── COVERAGE (H4): every program crate is accounted for ─────────────────────
+# Each crate under programs/ is either a WHITELIST row above or an EXCLUDED
+# line here, so "not in this script" is always a stated reason and never an
+# oversight. A crate that is added later goes into one of the two in the same
+# change (tests/remediation/mainnet-deploy-coverage.static.test.ts checks it).
+#
+# These lines are comments. The WHITELIST is a founder decision
+# (docs/MARKETING_ALLOCATION_SPEC.md §2.5): this pass adds no deploy step and
+# changes no row, and which of the programs below join the first mainnet deploy
+# is not decided.
+#
+# EXCLUDED: sigma_marketing — RETIRED (fee-split pivot 2026-10-11): not the live marketing program, the bolt-on lives in sigma_launchpad (Anchor.toml).
+# EXCLUDED: sigma_paperhands — RETIRED: the paper-hands rule is enforced by sigma_gold's composite hook (Anchor.toml).
+# EXCLUDED: sigma_bagwork — mainnet scope not decided. Devnet only, deployed 2026-10-04 (Anchor.toml).
+# EXCLUDED: sigma_zerocap — mainnet scope not decided. Devnet only, deployed 2026-11-07 (Anchor.toml).
+# EXCLUDED: sigma_fee_sharing — mainnet scope not decided. Not on mainnet; sigma_launchpad and sigma_dex pin its id in constants.rs.
+# EXCLUDED: sigma_nft_royalty — mainnet scope not decided. Devnet only, deployed 2026-10-18 (Anchor.toml).
+# EXCLUDED: sigma_nft_auction — mainnet scope not decided. Not on mainnet; it pays through sigma_nft_royalty.
+#
+# What leaving them out means for a deploy made today is written up in
+# docs/launchpad-audit-2026-11-06.md §3.3: sigma_launchpad links several of them
+# with `cpi` and compiles in their ids, step 6 rewrites none of those ids, and
+# most of them pin the devnet launchpad id in turn. So moving one into the
+# WHITELIST is more than a row. It needs its cross-pins in step 6, and its
+# config in scripts/mainnet-init-configs.mjs if it has one.
+#
+# prediction_escrow is a WHITELIST row today and stays one: this pass does not
+# decide it either. docs/pyth-crank-scope-2026-11-14.md (P5) plans a gate that
+# holds it back; that change also has to take it out of
+# scripts/mainnet-init-configs.mjs, which step 10 runs for it.
+
 say()  { printf '%s\n' "$*"; }
 step() { printf '\n══ %s\n' "$*"; }
 die()  { printf '\n✗ HALT: %s\n' "$*" >&2; exit 1; }

@@ -44,7 +44,7 @@ export async function GET(req: Request) {
   // Per-source only: `ticker` and `q` are caller-chosen, so keying a bucket on
   // either would let one client 429 a board for everyone else (the lesson
   // /api/launchpad/whitelist/proof records). Best-effort per instance.
-  const gate = rateLimit(`marketing:leaderboard:ip:${ip}`, { max: 120, windowMs: 60_000 });
+  const gate = await rateLimit(`marketing:leaderboard:ip:${ip}`, { max: 120, windowMs: 60_000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { searchParams } = new URL(req.url);

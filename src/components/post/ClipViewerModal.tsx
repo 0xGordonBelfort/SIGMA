@@ -576,7 +576,9 @@ function ClipViewerItem({
     const v = videoRef.current;
     if (!v) return;
     if (commentsOpen) v.pause();
-    else if (visibleRef.current) v.play().catch(() => {});
+    else if (visibleRef.current) v.play().catch(() => {
+      // Autoplay blocked: the poster shows, as in the observer above.
+    });
   }, [commentsOpen]);
 
   return (

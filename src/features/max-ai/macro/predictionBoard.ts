@@ -1387,7 +1387,10 @@ async function readCapped(res: Response): Promise<string> {
     if (done) break;
     bytes += value.byteLength;
     if (bytes > MAX_BODY_CHARS) {
-      await reader.cancel().catch(() => {});
+      await reader.cancel().catch(() => {
+        // The body is being abandoned: the error thrown next is the one
+        // that matters.
+      });
       throw new Error("reply too large");
     }
     text += decoder.decode(value, { stream: true });
@@ -1404,12 +1407,18 @@ async function getJson(ctx: Ctx, url: string, body?: unknown): Promise<unknown> 
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) {
-    void res.body?.cancel().catch(() => {});
+    void res.body?.cancel().catch(() => {
+      // The body is being abandoned: the error thrown next is the one
+      // that matters.
+    });
     throw new Error(`HTTP ${res.status}`);
   }
   const declared = Number(res.headers?.get?.("content-length") ?? NaN);
   if (Number.isFinite(declared) && declared > MAX_BODY_CHARS) {
-    void res.body?.cancel().catch(() => {});
+    void res.body?.cancel().catch(() => {
+      // The body is being abandoned: the error thrown next is the one
+      // that matters.
+    });
     throw new Error("reply too large");
   }
   const text = await readCapped(res);
