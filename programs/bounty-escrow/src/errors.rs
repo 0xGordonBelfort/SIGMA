@@ -36,4 +36,8 @@ pub enum BountyError {
     WrongCurrencyAccounts,
     #[msg("Math overflow")]
     MathOverflow,
+    // ── APPENDED (audit #23). Ordinals above are pinned by deployed clients:
+    //    only ever add new variants at the END.
+    #[msg("A native-SOL winner share must be at least the rent-exempt minimum for an empty account")]
+    ShareBelowRentFloor,
 }

@@ -87,8 +87,10 @@
         {
           "name": "collection",
           "docs": [
-            "only — this program reads nothing out of it, so its shape is the",
-            "client's problem and a wrong key simply yields a config nobody names."
+            "seed. `initialize` requires it to be owned by `MPL_CORE_PROGRAM_ID`,",
+            "to carry `Key::CollectionV1`, and to name the signing creator as its",
+            "update authority (`collection_update_authority`), so nobody can",
+            "squat the config for another creator's collection."
           ]
         },
         {
@@ -275,6 +277,21 @@
       "code": 6005,
       "name": "MathOverflow",
       "msg": "math overflow"
+    },
+    {
+      "code": 6006,
+      "name": "CollectionNotMplCore",
+      "msg": "the collection account is not owned by the mpl-core program"
+    },
+    {
+      "code": 6007,
+      "name": "NotACollectionV1",
+      "msg": "the collection account is not an mpl-core CollectionV1"
+    },
+    {
+      "code": 6008,
+      "name": "NotCollectionUpdateAuthority",
+      "msg": "the signer is not the collection's update authority"
     }
   ],
   "types": [

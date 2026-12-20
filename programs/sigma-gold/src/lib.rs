@@ -313,10 +313,11 @@ pub mod sigma_gold {
     /// THE HOOK. Token-2022 invokes this after moving the tokens, with the
     /// accounts the validation list names. Two halves, in this order:
     ///
-    /// 1. Gold's holder tracking, exactly as deployed: fold any new income,
-    ///    then checkpoint whichever of the two owners is enrolled and move the
-    ///    tracked balance. Never refuses, never creates: a missing or foreign
-    ///    row is an untracked owner.
+    /// 1. Gold's holder tracking: fold any new income, then checkpoint
+    ///    whichever of the two owners is enrolled and move the tracked
+    ///    balance — for a side whose token account is the owner's canonical
+    ///    ATA only (audit #6). Never refuses, never creates: a missing or
+    ///    foreign row is an untracked owner.
     /// 2. The paper-hands rule, when the SOURCE owner has a row (extra 9,
     ///    non-empty and ours): pass if the wallet's 7-day period is over or
     ///    this is a self-move into an `ImmutableOwner` account; otherwise
@@ -332,26 +333,41 @@ pub mod sigma_gold {
         let src_owner = ctx.accounts.source_token.owner;
         let dst_owner = ctx.accounts.destination_token.owner;
 
-        // ── 1. Holder tracking (the deployed behaviour, verbatim) ──────────
+        // ── 1. Holder tracking ─────────────────────────────────────────────
+        // Audit #6: a side moves TRACKED balance only when its token account
+        // is its owner's canonical ATA (`math::tracked_sides`). Rows are keyed
+        // by owner, and a non-ATA account can be re-owned with
+        // SetAuthority(AccountOwner) without this hook running — counting it
+        // let the same tokens be tracked by two wallets. Tracked balance is
+        // now exactly the enrolled wallet's ATA balance, which is also what
+        // `enroll` starts it from.
         {
+            let mint_key = ctx.accounts.mint.key();
+            let src_tok_ai = ctx.accounts.source_token.to_account_info();
+            let dst_tok_ai = ctx.accounts.destination_token.to_account_info();
+            let sides = math::tracked_sides(
+                is_canonical_ata(&src_tok_ai, &src_owner, &mint_key),
+                is_canonical_ata(&dst_tok_ai, &dst_owner, &mint_key),
+                src_owner == dst_owner,
+            );
             let c = &mut ctx.accounts.config;
             sync_config(c, &ctx.accounts.vault.to_account_info())?;
             let src_ai = ctx.accounts.source_holder.to_account_info();
             let dst_ai = ctx.accounts.destination_holder.to_account_info();
 
             if src_owner == dst_owner {
-                // A wallet moving between its own accounts: the owner's
-                // holdings did not change, so checkpoint once (the index may
-                // have moved) and leave the balances. Both resolved rows are
-                // the same account.
+                // A wallet moving between its own accounts: both resolved rows
+                // are the same account, so load it once. ATA → side account
+                // releases, side account → ATA tracks, anything else only
+                // checkpoints (the index may have moved).
                 if let Some(mut h) = load_holder(&src_ai, &src_owner)? {
-                    math::checkpoint(c, &mut h);
+                    math::apply_own_move(c, sides, &mut h, amount);
                     store_holder(&src_ai, &h)?;
                 }
             } else {
                 let mut src = load_holder(&src_ai, &src_owner)?;
                 let mut dst = load_holder(&dst_ai, &dst_owner)?;
-                math::apply_transfer(c, src.as_mut(), dst.as_mut(), amount);
+                math::apply_hooked_transfer(c, sides, src.as_mut(), dst.as_mut(), amount);
                 if let Some(h) = src {
                     store_holder(&src_ai, &h)?;
                 }
@@ -563,6 +579,19 @@ fn store_holder(ai: &AccountInfo, h: &HolderState) -> Result<()> {
     let mut slice: &mut [u8] = &mut data;
     h.try_serialize(&mut slice)?;
     Ok(())
+}
+
+/// Whether `token_account` is `owner`'s canonical associated token account
+/// for `mint` under the token program that owns it (Token-2022 here). Such an
+/// account is created `ImmutableOwner`, so it can never change hands without
+/// a hooked transfer — the only kind of account whose balance the holder
+/// tracking may follow (audit #6).
+fn is_canonical_ata(token_account: &AccountInfo, owner: &Pubkey, mint: &Pubkey) -> bool {
+    anchor_spl::associated_token::get_associated_token_address_with_program_id(
+        owner,
+        mint,
+        token_account.owner,
+    ) == *token_account.key
 }
 
 /// Whether a token account carries `ImmutableOwner` — the one extension

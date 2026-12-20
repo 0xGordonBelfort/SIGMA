@@ -46,6 +46,7 @@ use anchor_spl::token_2022_extensions::transfer_fee::{
 };
 use anchor_spl::token_interface::spl_token_2022::{
     extension::{
+        immutable_owner::ImmutableOwner,
         transfer_fee::TransferFeeConfig,
         transfer_hook::{TransferHook, TransferHookAccount},
         BaseStateWithExtensions, StateWithExtensions,
@@ -284,6 +285,34 @@ pub mod sigma_bagwork {
         let dst_cp = is_counterparty(c, &dst_owner);
         let now = Clock::get()?.unix_timestamp;
 
+        // 0. Audit #7: every WALLET side must be an account Token-2022 cannot
+        //    re-own (ImmutableOwner — every canonical Token-2022 ATA has it).
+        //    Rows are keyed by owner and SetAuthority(AccountOwner) moves no
+        //    tokens and runs no hook, so a reassignable account would let one
+        //    balance be tracked by two wallets and let a bag leave a wallet
+        //    by handing over the account instead of sending from it — past
+        //    the wall and the line. The venue's own accounts (counterparties)
+        //    are exempt: the launchpad and the DEX create those. This runs
+        //    before the self-move branch, so it covers that branch too.
+        let src_ai = ctx.accounts.source_token.to_account_info();
+        let dst_ai = ctx.accounts.destination_token.to_account_info();
+        // Escape hatch for balances already sitting in a reassignable account
+        // from before this rule (devnet launches): a SELF-move into the
+        // owner's own canonical ATA is admitted whatever the source is. The
+        // tokens end in an account that can never be re-owned, and nothing
+        // leaves the wallet, so SetAuthority cannot be leveraged through it.
+        // Without this, those bags could never move again (not even to sell).
+        let into_own_ata = !src_cp
+            && !dst_cp
+            && src_owner == dst_owner
+            && ctx.accounts.destination_token.key() == canonical_ata(&dst_owner, &ctx.accounts.mint.to_account_info());
+        require_unreassignable_sides(
+            src_cp || into_own_ata,
+            || has_immutable_owner(&src_ai),
+            dst_cp,
+            || has_immutable_owner(&dst_ai),
+        )?;
+
         // A wallet moving tokens between its own accounts: nothing left the
         // wallet, so no window and no line. The extension withheld the fee
         // regardless, and it is income like any other (a Solana-only cost of
@@ -477,6 +506,38 @@ pub mod sigma_bagwork {
 }
 
 /* ── The rules, shared by the hook and the settlement ─────────────────────── */
+
+/// Audit #7 (pure, host-tested): a movement is admitted only when each side
+/// that is NOT a counterparty has an `ImmutableOwner` token account. The
+/// flag is read lazily — never for a venue side.
+fn require_unreassignable_sides(
+    src_cp: bool,
+    src_immutable: impl FnOnce() -> Result<bool>,
+    dst_cp: bool,
+    dst_immutable: impl FnOnce() -> Result<bool>,
+) -> Result<()> {
+    if !src_cp {
+        require!(src_immutable()?, BagworkError::ReassignableTokenAccount);
+    }
+    if !dst_cp {
+        require!(dst_immutable()?, BagworkError::ReassignableTokenAccount);
+    }
+    Ok(())
+}
+
+/// Whether a token account carries `ImmutableOwner` — the one extension that
+/// makes Token-2022 refuse `SetAuthority(AccountOwner)` on it.
+fn has_immutable_owner(token_account: &AccountInfo) -> Result<bool> {
+    let data = token_account.try_borrow_data()?;
+    let st = StateWithExtensions::<Token2022Account>::unpack(&data)?;
+    Ok(st.get_extension::<ImmutableOwner>().is_ok())
+}
+
+/// `owner`'s canonical associated token account for `mint` under the token
+/// program that owns the mint (Token-2022 for every Bagwork launch).
+fn canonical_ata(owner: &Pubkey, mint: &AccountInfo) -> Pubkey {
+    anchor_spl::associated_token::get_associated_token_address_with_program_id(owner, mint.key, mint.owner)
+}
 
 fn is_counterparty(c: &BagworkConfig, owner: &Pubkey) -> bool {
     *owner == c.curve_vault_authority
@@ -1179,8 +1240,16 @@ pub struct Enroll<'info> {
     )]
     pub holder: Box<Account<'info, HolderState>>,
     /// The wallet's token account for the mint, if it already holds: its
-    /// balance joins the eligible supply from now on.
-    #[account(token::mint = mint, token::authority = owner)]
+    /// balance joins the eligible supply from now on. Audit #7: it must be the
+    /// wallet's CANONICAL ATA — a raw constraint rather than `associated_token::`
+    /// so the account list and the IDL stay as they were (this struct carries
+    /// no token program to name).
+    #[account(
+        token::mint = mint,
+        token::authority = owner,
+        constraint = owner_token.key() == canonical_ata(&owner.key(), &mint.to_account_info())
+            @ BagworkError::ReassignableTokenAccount,
+    )]
     pub owner_token: Option<Box<InterfaceAccount<'info, TokenAccount>>>,
     pub system_program: Program<'info, System>,
 }
@@ -2791,5 +2860,102 @@ mod tests {
             paid += 1;
         }
         assert_eq!(paid, 50, "the 51st unharvested dust claim waits for a harvest, it is not lost");
+    }
+
+    /* ── Audit #7: reassignable token accounts are refused ── */
+
+    use anchor_lang::solana_program::program_pack::Pack;
+    use anchor_spl::token_interface::spl_token_2022::{
+        extension::{BaseStateWithExtensionsMut, ExtensionType, StateWithExtensionsMut},
+        state::AccountState,
+    };
+
+    /// Real Token-2022 account bytes, with or without `ImmutableOwner`.
+    fn token_account_data(immutable: bool) -> Vec<u8> {
+        let base = Token2022Account {
+            mint: Pubkey::new_unique(),
+            owner: Pubkey::new_unique(),
+            amount: 1_000,
+            state: AccountState::Initialized,
+            ..Default::default()
+        };
+        if !immutable {
+            let mut data = vec![0u8; Token2022Account::LEN];
+            Token2022Account::pack(base, &mut data).unwrap();
+            return data;
+        }
+        let len = ExtensionType::try_calculate_account_len::<Token2022Account>(&[ExtensionType::ImmutableOwner]).unwrap();
+        let mut data = vec![0u8; len];
+        let mut st = StateWithExtensionsMut::<Token2022Account>::unpack_uninitialized(&mut data).unwrap();
+        st.base = base;
+        st.pack_base();
+        st.init_extension::<ImmutableOwner>(true).unwrap();
+        st.init_account_type().unwrap();
+        data
+    }
+
+    fn with_ai<R>(data: &mut [u8], key: Pubkey, owner: Pubkey, f: impl FnOnce(&AccountInfo) -> R) -> R {
+        let mut lamports = 0u64;
+        let ai = AccountInfo::new(&key, false, false, &mut lamports, data, &owner, false, 0);
+        f(&ai)
+    }
+
+    fn refused(r: Result<()>) -> bool {
+        match r {
+            Err(e) => e == BagworkError::ReassignableTokenAccount.into(),
+            Ok(()) => false,
+        }
+    }
+
+    #[test]
+    fn immutable_owner_is_read_off_real_token_2022_bytes() {
+        let t22 = anchor_spl::token_2022::ID;
+        let mut ata = token_account_data(true);
+        let mut side = token_account_data(false);
+        assert!(with_ai(&mut ata, Pubkey::new_unique(), t22, |ai| has_immutable_owner(ai).unwrap()));
+        assert!(!with_ai(&mut side, Pubkey::new_unique(), t22, |ai| has_immutable_owner(ai).unwrap()));
+    }
+
+    #[test]
+    fn a_wallet_side_without_immutable_owner_is_refused_either_way() {
+        let ok = || Ok(true);
+        let bad = || Ok(false);
+        // wallet → wallet, both ATAs: admitted.
+        assert!(require_unreassignable_sides(false, ok, false, ok).is_ok());
+        // a reassignable source or destination on a wallet side: refused.
+        assert!(refused(require_unreassignable_sides(false, bad, false, ok)));
+        assert!(refused(require_unreassignable_sides(false, ok, false, bad)));
+        // the self-move branch (same owner): ATA → side account is refused, so
+        // the side account can never be filled and then handed over with
+        // SetAuthority past the wall and the line; side account → ATA too.
+        assert!(refused(require_unreassignable_sides(false, bad, false, ok)));
+        assert!(refused(require_unreassignable_sides(false, bad, false, bad)));
+    }
+
+    #[test]
+    fn a_venue_side_is_exempt_and_its_flag_is_never_read() {
+        let never = || -> Result<bool> { panic!("a counterparty side's account must not be inspected") };
+        assert!(require_unreassignable_sides(true, never, false, || Ok(true)).is_ok(), "a buy off the curve");
+        assert!(require_unreassignable_sides(false, || Ok(true), true, never).is_ok(), "a sale into the pool");
+        assert!(require_unreassignable_sides(true, never, true, never).is_ok(), "venue ↔ venue");
+        assert!(refused(require_unreassignable_sides(true, never, false, || Ok(false))), "a buy into a side account");
+    }
+
+    #[test]
+    fn enroll_accepts_the_canonical_ata_only() {
+        let t22 = anchor_spl::token_2022::ID;
+        let wallet = Pubkey::new_unique();
+        let mint_key = Pubkey::new_unique();
+        let mut mint_data: Vec<u8> = vec![];
+        let ata = with_ai(&mut mint_data, mint_key, t22, |mint| canonical_ata(&wallet, mint));
+        assert_eq!(
+            ata,
+            anchor_spl::associated_token::get_associated_token_address_with_program_id(&wallet, &mint_key, &t22),
+            "the Token-2022 ATA, not the legacy-program one"
+        );
+        assert_ne!(ata, anchor_spl::associated_token::get_associated_token_address(&wallet, &mint_key));
+        let other = Pubkey::new_unique();
+        let other_ata = with_ai(&mut mint_data, mint_key, t22, |mint| canonical_ata(&other, mint));
+        assert_ne!(ata, other_ata, "one wallet's ATA is not another's");
     }
 }

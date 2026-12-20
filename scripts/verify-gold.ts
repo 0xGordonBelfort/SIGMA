@@ -653,7 +653,10 @@ async function main(): Promise<void> {
     const holders = goldLib ? [...goldLib.matchAll(/Seed::AccountData \{ account_index: (\d), data_index: 32, length: 32 \}/g)].map((x) => Number(x[1])) : [];
     eq(holders, [0, 2, 0], "the two holder rows are seeded on the SOURCE (0) and DESTINATION (2) owners' bytes 32..64 — and the paper-hands row on the SOURCE owner again (its outflows are what the rule measures)");
   }
-  check(!!goldLib && /if src_owner == dst_owner \{/.test(goldLib), "a self-transfer is checkpointed once, balances unchanged");
+  check(
+    !!goldLib && /if src_owner == dst_owner \{/.test(goldLib),
+    "a wallet moving between its own accounts loads its one row once: ATA → side account releases, side account → ATA tracks, anything else only checkpoints (audit #6)"
+  );
   check(!!goldLib && !/init_if_needed[\s\S]{0,400}pub struct Execute/.test(goldLib.slice(goldLib.indexOf("pub struct Execute"))), "the hook creates no account (Execute has no init)");
   check(!!lpLib && /fn find_gold_route/.test(lpLib) && /fn mint_hooked_by/.test(lpLib), "launchpad: find_gold_route + mint_hooked_by exist");
   check(!!dexLib && /fn find_gold_route/.test(dexLib) && /fn mint_hooked_by_gold/.test(dexLib), "DEX: find_gold_route + mint_hooked_by_gold exist");

@@ -145,7 +145,7 @@ const SECONDS_PER_DAY = 86_400; // mirrors sigma-gold::SECONDS_PER_DAY
 const SECONDS_PER_HOUR = 3_600; // mirrors sigma-gold::SECONDS_PER_HOUR
 const GRANT_BPS = 300; // mirrors sigma-zerocap::GRANT_BPS — of the FINAL supply with no bucket
 const ZEROCAP_BPS = 10_000; // mirrors sigma-zerocap::BPS
-const MIN_UNLOCK_WINDOW_SECONDS = 2; // mirrors MIN_UNLOCK_WINDOW_SECONDS
+const MIN_UNLOCK_WINDOW_SECONDS = 2; // mirrors LOCALNET_MIN_UNLOCK_WINDOW_SECONDS (zerocap built --features localnet)
 const MAX_CHALLENGE_BAND_BPS = 5_000; // mirrors MAX_CHALLENGE_BAND_BPS
 
 /* ── fixture numbers ── */

@@ -998,8 +998,9 @@ dashboard's Gold panel shows the hour read-only with one sentence instead of
 `gold-hour` mirror route needs no guard — it only ever records the hour the
 chain holds, and re-mirroring a frozen hour must keep working.
 
-**Deploy — sigma-gold is now part of this release** (§6.9.8). 345,720 B
-(was 342,584 B). `sigma_launchpad.so`, `sigma_dex.so` and
+**Deploy — sigma-gold is now part of this release** (§6.9.8). 350,216 B
+as built from this tree (342,584 B before this amendment, 345,720 B after it;
+the held on-chain fixes, D5 on 2026-12-11, added 4,496 B). `sigma_launchpad.so`, `sigma_dex.so` and
 `sigma_fee_sharing.so` are byte-identical to the build before this
 amendment: the launchpad links the gold crate but calls nothing that moved.
 
@@ -1356,10 +1357,13 @@ anywhere.
    unreachable while no pool's creator is a config. 605,600 B against
    759,344 B of programdata (fits; the reserve-derived tier of §6.10 made
    it 536 B smaller than the fee-sharing build's 606,136 B).
-3. **Launchpad — after the DEX, and `solana program extend` FIRST.** The new
-   `sigma_launchpad.so` is 1,872,408 B against 1,814,368 B of programdata:
-   58,040 B over (the fee-sharing build alone was 1,870,888 B; §6.10's Big
-   Red change added 1,520 B). Extend by at least that (with headroom), then upgrade,
+3. **Launchpad — after the DEX, and `solana program extend` FIRST.** The
+   `sigma_launchpad.so` built from this tree is 1,874,952 B against 1,872,408 B of programdata:
+   2,544 B over, and the loader refuses an extend under 10,240 B. (History:
+   the fee-sharing deploy of 2026-11-17 extended 58,040 B from 1,814,368 B
+   for a 1,872,408 B build, the fee-sharing build's 1,870,888 B plus §6.10's
+   Big Red change; the held on-chain fixes, D5 on 2026-12-11, added 2,544 B.)
+   Extend by at least that (with headroom), then upgrade,
    then raise `PROGRAMDATA.sigma_launchpad` and move `DEPLOYED` in
    `scripts/verify-deployed-idl-parity.ts` and `--record` — after a
    byte-for-byte chain dump, never before. Its handover is still
@@ -1406,8 +1410,8 @@ after steps 2 and 3. What fixes its place:
   hour until Gold is upgraded. Nothing on chain enforces this order;
   confirm `set_gold_hour` has three accounts in the deployed Gold IDL
   before step 4.
-- Size: 345,720 B. On devnet Gold's programdata is 434,568 B (fits, no
-  extend). Then move `DEPLOYED.sigma_gold` in
+- Size: 350,216 B. On devnet Gold's programdata is 434,568 B (fits, no
+  extend; 345,720 B before the held on-chain fixes, D5 on 2026-12-11). Then move `DEPLOYED.sigma_gold` in
   `scripts/verify-deployed-idl-parity.ts` and `--record` — after a
   byte-for-byte chain dump, never before.
 

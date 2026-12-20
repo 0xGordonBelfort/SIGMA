@@ -67,25 +67,31 @@
 import * as anchor from "@coral-xyz/anchor";
 import { BN } from "@coral-xyz/anchor";
 import {
+  AddressLookupTableProgram,
   ComputeBudgetProgram,
   Connection,
   Keypair,
   LAMPORTS_PER_SOL,
+  PACKET_DATA_SIZE,
   PublicKey,
   SYSVAR_CLOCK_PUBKEY,
   SYSVAR_RENT_PUBKEY,
   SystemProgram,
   Transaction,
   TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
   sendAndConfirmTransaction,
 } from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
+  AuthorityType,
   ExtensionType,
   MINT_SIZE,
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
   addExtraAccountMetasForExecute,
+  createAccount,
   createAssociatedTokenAccountIdempotent,
   createInitializeMintInstruction,
   createInitializeTransferHookInstruction,
@@ -94,6 +100,7 @@ import {
   getAssociatedTokenAddressSync,
   getMint,
   getMintLen,
+  setAuthority,
 } from "@solana/spl-token";
 import { assert } from "chai";
 import { LAUNCHPAD_CONFIG_AUTHORITY } from "./lib/launchpad-authority";
@@ -247,6 +254,27 @@ async function send(ixs: TransactionInstruction[], signers: Keypair[]): Promise<
   }
   assert.ok(fee !== null, "the transaction's fee is readable");
   return { sig, fee: fee!, logs };
+}
+
+/** The compute units a program's top-level instruction consumed (its CPIs
+ *  included), from the transaction's logs. Audit gap-02-03: #6 adds two ATA
+ *  derivations to every hooked transfer, and its cost had only been estimated. */
+function cuOf(logs: string[], programId: PublicKey): number | null {
+  const re = new RegExp(`^Program ${programId.toBase58()} consumed (\\d+) of (\\d+) compute units$`);
+  let units: number | null = null;
+  for (const line of logs) {
+    const m = re.exec(line);
+    if (m) units = Number(m[1]);
+  }
+  return units;
+}
+
+/** One reading for the D5 report; the localnet log is grepped for CU-READING.
+ *  The app's own buy, sell and swap set no compute-unit limit, so a reading
+ *  over the 200,000 per-instruction default is a finding, not a pass. */
+function cuReading(what: string, logs: string[], programId: PublicKey) {
+  const units = cuOf(logs, programId);
+  console.log(`CU-READING ${JSON.stringify({ what, units, overDefault200k: units !== null && units > 200_000 })}`);
 }
 
 async function errText(e: any): Promise<string> {
@@ -1029,6 +1057,67 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       assert.isTrue(r2b.trackedBalance > r1b.trackedBalance, "h2's share is now the larger one");
     });
 
+    it("audit #6: a side account re-owned in a loop cannot inflate tracked balance — every enrolled row stays its owner's ATA balance", async () => {
+      // On main before #6 the first move below fails this check: the hook
+      // credited any account an enrolled owner held, so tokens moved ATA →
+      // side account stayed tracked, and re-owning the side account (no hook
+      // runs on SetAuthority) let the same tokens be credited again.
+      const rowsMatchAtas = async (when: string) => {
+        for (const w of [h1, h2]) {
+          const r = await fetchHolder(mint, w.publicKey);
+          assert.equal(r.trackedBalance, await bal(ata(mint, w.publicKey)), `${when}: tracked == the ATA balance`);
+        }
+        const tracked = async (w: Keypair) => (await fetchHolder(mint, w.publicKey)).trackedBalance;
+        assert.equal(
+          (await fetchCfg(mint)).eligibleSupply,
+          (await tracked(h1)) + (await tracked(h2)) + (await tracked(empty)),
+          `${when}: eligible supply is Σ tracked`
+        );
+      };
+      await rowsMatchAtas("before the loop");
+      const start1 = (await fetchHolder(mint, h1.publicKey)).trackedBalance;
+      const start2 = (await fetchHolder(mint, h2.publicKey)).trackedBalance;
+      const eligible0 = (await fetchCfg(mint)).eligibleSupply;
+
+      const side = Keypair.generate();
+      await createAccount(connection, h1, mint, h1.publicKey, side, { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
+      const reown = (from: Keypair, to: Keypair) =>
+        setAuthority(connection, from, side.publicKey, from, AuthorityType.AccountOwner, to.publicKey, [], { commitment: "confirmed" }, TOKEN_2022_PROGRAM_ID);
+      const x = start1 / 4n;
+      assert.isTrue(x > 0n, "h1 holds enough to loop");
+
+      for (let i = 1; i <= 3; i++) {
+        await plainTransfer(mint, h1, ata(mint, h1.publicKey), side.publicKey, x);
+        await rowsMatchAtas(`loop ${i}: h1 ATA → side`);
+        await reown(h1, h2);
+        await plainTransfer(mint, h2, side.publicKey, ata(mint, h2.publicKey), x);
+        await rowsMatchAtas(`loop ${i}: side (now h2's) → h2 ATA`);
+        await plainTransfer(mint, h2, ata(mint, h2.publicKey), ata(mint, h1.publicKey), x);
+        await rowsMatchAtas(`loop ${i}: h2 ATA → h1 ATA`);
+        await reown(h2, h1);
+      }
+
+      assert.equal((await fetchHolder(mint, h1.publicKey)).trackedBalance, start1, "three loops later h1 tracks what it started with");
+      assert.equal((await fetchHolder(mint, h2.publicKey)).trackedBalance, start2, "and h2 the same");
+      assert.equal((await fetchCfg(mint)).eligibleSupply, eligible0, "no balance was created");
+      assert.equal(await bal(side.publicKey), 0n, "the side account ends empty");
+    });
+
+    it("compute units under #6: a hooked curve buy, curve sell and plain transfer (D5 readings)", async () => {
+      const buy = await curveBuy(rando, mint, BUY_LAMPORTS);
+      legs += creatorLegOf(feeOf(BigInt(BUY_LAMPORTS)));
+      cuReading("curve buy, Gold-hooked split, outside the hour", buy.logs, LAUNCHPAD_ID);
+      const held = await bal(ata(mint, rando.publicKey));
+      const m0 = await lpAccount.market.fetch(marketPda(mint));
+      const sell = await curveSell(rando, mint, held / 4n);
+      const m1 = await lpAccount.market.fetch(marketPda(mint));
+      legs += creatorLegOf(feeOf(big(m0.realSolReserves) - big(m1.realSolReserves)));
+      cuReading("curve sell, Gold-hooked split, outside the hour", sell.logs, LAUNCHPAD_ID);
+      const moved = await plainTransfer(mint, h1, ata(mint, h1.publicKey), ata(mint, h2.publicKey), 1n);
+      cuReading("plain hooked transfer between enrolled ATAs", moved.logs, TOKEN_2022_PROGRAM_ID);
+      assert.isNotNull(cuOf(buy.logs, LAUNCHPAD_ID), "the buy's launchpad line was in its logs");
+    });
+
     it("claim pays exactly what the mirror quoted and the vault debits exactly that; a second claim is NothingToClaim", async () => {
       const c0 = await fetchCfg(mint);
       const r1 = await fetchHolder(mint, h1.publicKey);
@@ -1353,6 +1442,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       const creator0 = await lamports(creator.publicKey);
       const p0 = await dexAccount.pool.fetch(poolPda(mint));
       const { logs } = await ammSwap(rando, BigInt(AMM_BUY_LAMPORTS), true);
+      cuReading("AMM buy (DEX swap), Gold-hooked split pool, outside the hour", logs, DEX_ID);
       const p1 = await dexAccount.pool.fetch(poolPda(mint));
       const amountIn = BigInt(AMM_BUY_LAMPORTS);
       const gross = dexGrossLegOf(amountIn);
@@ -1489,6 +1579,7 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       const vault0 = await lamports(goldVaultPda(mint));
       const seller0 = await lamports(rando.publicKey);
       const { fee: txFee, logs } = await ammSwap(rando, tokens, false);
+      cuReading("AMM sell (DEX swap), Gold-hooked split pool, outside the hour", logs, DEX_ID);
       assert.equal((await lamports(goldVaultPda(mint))) - vault0, gross, "the whole gross leg, nothing waived outside the hour");
       const ev = swapEventOf(logs);
       assert.equal(ev.creatorFee, 0n);
@@ -1498,5 +1589,296 @@ describe("sigma-gold — holder reflections and the creator's hour, on a 0/0/50 
       const sp = dexSplitPaidOf(logs);
       assert.deepEqual([sp.team, sp.dev, sp.holders, sp.waived], [0n, 0n, gross, 0n]);
     });
+  });
+});
+
+/* ── Big Red fires on a Gold-hooked split pool: what the fire costs ──────── */
+/*
+ * D5-REBASE-PREP.md §5: the readings decide whether the PR adds a CU limit,
+ * and the fire is the heaviest Gold-hooked path. One `execute_big_red` makes
+ * THREE hooked moves: LEG A's buyback (pool → creator), LEG B's buy (pool → Big
+ * Red's vault) and LEG B's LP add (vault → pool). So it carries the gold hook's
+ * accounts for all three, plus ['split', mint] and the fee vaults; the
+ * launchpad forwards its remaining accounts into each DEX CPI. The split is
+ * 0/40/10: a dev share for Big Red to redirect, and a holders share so the mint
+ * carries the Gold hook. This block is self-contained: its own launch, keys
+ * and setup, so the specs above are untouched.
+ */
+
+/** The gold hook's accounts for several hooked moves in ONE instruction,
+ *  derived locally by owner pair and merged by key, as the app's own fire
+ *  builders do (src/lib/gold/hookAccounts.ts `goldHookAccountMetas`, called
+ *  from useSigma.executeBigRed and the Big Red cron). Per move: the gold config,
+ *  the gold vault, the source and destination owners' holder rows, the source
+ *  owner's paper-hands row ["ph", mint, owner], the hook program and the
+ *  validation account. spl-token's resolver cannot be used here: it reads each
+ *  token account's owner from chain, and the fire's creator and vault ATAs do
+ *  not exist until the fire creates them (`init_if_needed`). */
+function goldHookUnion(mint: PublicKey, moves: [PublicKey, PublicKey][]): Meta[] {
+  const merged = new Map<string, Meta>();
+  const add = (pubkey: PublicKey, isWritable: boolean) => {
+    const prev = merged.get(pubkey.toBase58());
+    merged.set(pubkey.toBase58(), { pubkey, isSigner: false, isWritable: (prev?.isWritable ?? false) || isWritable });
+  };
+  const phRowPda = (owner: PublicKey) => pda([seed("ph"), mint.toBuffer(), owner.toBuffer()], GOLD_ID)[0];
+  for (const [sourceOwner, destinationOwner] of moves) {
+    add(goldConfigPda(mint), true);
+    add(goldVaultPda(mint), true);
+    add(holderPda(mint, sourceOwner), true);
+    add(holderPda(mint, destinationOwner), true);
+    add(phRowPda(sourceOwner), true);
+    add(GOLD_ID, false);
+    add(goldExtraMetasPda(mint), false);
+  }
+  return [...merged.values()];
+}
+
+describe("Big Red fires on a Gold-hooked split pool (0/40/10): the fire lands, and reports its CU", () => {
+  const brCreator = Keypair.generate(); // launches the coin and receives the fire
+  const cranker = Keypair.generate(); // permissionless AUTO cranker
+  const SPLIT: Split = { team: 0, dev: 40, holders: 10 };
+  let mint: PublicKey;
+
+  before(async () => {
+    await Promise.all([
+      fund(wallet.publicKey, 50),
+      fund(brCreator.publicKey, 20),
+      fund(cranker.publicKey, 5),
+      fund(graduator.publicKey, 200),
+    ]);
+    RENT_FLOOR = BigInt(await connection.getMinimumBalanceForRentExemption(0));
+    if (!(await exists(lpConfigPda))) {
+      await launchpad.methods
+        .initializeConfig(authority.publicKey, Keypair.generate().publicKey, TRADE_FEE_BPS, 0)
+        .accountsPartial({ config: lpConfigPda, payer: wallet.publicKey, systemProgram: SystemProgram.programId })
+        .rpc();
+    }
+    if (!(await exists(dexConfigPda))) {
+      await dex.methods
+        .initializeConfig(authority.publicKey, Keypair.generate().publicKey, DEFAULT_DEX_FEE_BPS)
+        .accountsPartial({ config: dexConfigPda, payer: wallet.publicKey, systemProgram: SystemProgram.programId })
+        .rpc();
+    }
+  });
+
+  it("launch 0/40/10 with Big Red on (the mint and the split on the wire); hooked buys carry the curve to graduation and the dev share accrues to Big Red's vault", async () => {
+    ({ mint } = await createLaunchSplit(brCreator, { ...SPLIT, hourUtc: farHour(await chainNow()) }));
+    await launchpad.methods
+      .configureBigRed(true, 7_000, new BN(LAMPORTS_PER_SOL))
+      .accountsPartial({
+        market: marketPda(mint),
+        bigRedVault: bigRedVaultPda(mint),
+        bigRedState: bigRedStatePda(mint),
+        creator: brCreator.publicKey,
+        systemProgram: SystemProgram.programId,
+      })
+      .remainingAccounts([mintKey(mint), splitKey(mint)])
+      .signers([brCreator])
+      .rpc();
+    assert.isTrue((await lpAccount.bigRedState.fetch(bigRedStatePda(mint))).enabled, "Big Red is on");
+    await waitPastSnipeWindow(mint);
+    const pot0 = await lamports(bigRedVaultPda(mint));
+    const threshold = big((await lpAccount.config.fetch(lpConfigPda)).graduationSolThreshold);
+    for (let i = 0; i < 12; i++) {
+      if (big((await lpAccount.market.fetch(marketPda(mint))).realSolReserves) >= threshold) break;
+      await curveBuy(graduator, mint, GRADUATION_BUY_LAMPORTS);
+    }
+    assert.isTrue(big((await lpAccount.market.fetch(marketPda(mint))).realSolReserves) >= threshold, "graduatable");
+    assert.isTrue((await lamports(bigRedVaultPda(mint))) > pot0, "Big Red's vault accrued the dev share");
+  });
+
+  it("graduate → init_pool → migrate: the hooked pool is live and carries the launch creator", async () => {
+    const market = marketPda(mint);
+    const { platformTreasury } = await lpAccount.config.fetch(lpConfigPda);
+    await launchpad.methods
+      .graduate()
+      .accountsPartial({
+        config: lpConfigPda,
+        market,
+        treasury: platformTreasury,
+        signer: wallet.publicKey,
+        quoteConfig: quoteConfigPda(mint),
+        marketQuoteVault: null,
+        treasuryQuote: null,
+        quoteMint: null,
+        quoteTokenProgram: null,
+      })
+      .rpc();
+    const pool = poolPda(mint);
+    const poolToken = ata(mint, pool);
+    await dex.methods
+      .initPool()
+      .accountsPartial({
+        config: dexConfigPda,
+        pool,
+        tokenMint: mint,
+        lpMint: lpMintPda(mint),
+        poolToken,
+        payer: wallet.publicKey,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        rent: SYSVAR_RENT_PUBKEY,
+      })
+      .rpc();
+    const ix: TransactionInstruction = await launchpad.methods
+      .migrate()
+      .accountsPartial({
+        config: lpConfigPda,
+        market,
+        mint,
+        vault: lpVaultAuthPda(mint),
+        vaultToken: lpVaultTokenPda(mint),
+        dexProgram: DEX_ID,
+        dexConfig: dexConfigPda,
+        pool,
+        poolToken,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        quoteConfig: quoteConfigPda(mint),
+        marketQuoteVault: null,
+        poolQuote: poolQuotePda(mint),
+        poolQuoteVault: null,
+        quoteMint: null,
+        quoteTokenProgram: null,
+        payer: wallet.publicKey,
+        systemProgram: SystemProgram.programId,
+        treasury: platformTreasury,
+        creatorHandoff: creatorHandoffPda(mint),
+      })
+      .instruction();
+    await withGoldHook(ix, mint, lpVaultTokenPda(mint), poolToken, lpVaultAuthPda(mint));
+    await send([ix], [wallet]);
+    const p = await dexAccount.pool.fetch(pool);
+    assert.isTrue(p.graduated, "the pool is live");
+    assert.equal(p.creator.toBase58(), brCreator.publicKey.toBase58(), "the pool carries the launch creator");
+  });
+
+  it("AUTO fire by a permissionless cranker: LEG A's tokens and LEG B's LP reach the creator through three hooked moves, and the latch is set", async () => {
+    const pool = poolPda(mint);
+    const poolToken = ata(mint, pool);
+    const vault = bigRedVaultPda(mint);
+    const lpMint = lpMintPda(mint);
+    const lpProgram = (await connection.getAccountInfo(lpMint, "confirmed"))!.owner;
+    const creatorToken = ata(mint, brCreator.publicKey);
+    const vaultToken = ata(mint, vault);
+    const creatorLp = ata(lpMint, brCreator.publicKey, lpProgram);
+    const { treasury: dexTreasury } = await dexAccount.config.fetch(dexConfigPda);
+    const ix: TransactionInstruction = await launchpad.methods
+      .executeBigRed()
+      .accountsPartial({
+        config: lpConfigPda,
+        market: marketPda(mint),
+        mint,
+        creator: brCreator.publicKey,
+        bigRedVault: vault,
+        bigRedState: bigRedStatePda(mint),
+        cranker: cranker.publicKey,
+        dexProgram: DEX_ID,
+        dexConfig: dexConfigPda,
+        pool,
+        poolToken,
+        lpMint,
+        dexTreasury,
+        creatorToken,
+        vaultToken,
+        vaultLp: ata(lpMint, vault, lpProgram),
+        creatorLp,
+        tokenProgram: TOKEN_2022_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+        bigRedQuoteVault: null,
+        poolQuoteVault: null,
+        quoteMint: null,
+        dexTreasuryQuote: null,
+        creatorQuote: null,
+        referrerQuote: null,
+        quoteTokenProgram: null,
+      })
+      .instruction();
+    // The app's two owner pairs, pool → creator and vault → pool, cover all
+    // three hooked moves: LEG B's buy (pool → vault) needs the pool's and the
+    // vault's rows, which the pairs already carry.
+    ix.keys.push(
+      ...goldHookUnion(mint, [
+        [pool, brCreator.publicKey], // LEG A's buyback; the swaps' source side
+        [vault, pool], // LEG B's LP add
+      ]),
+      splitKey(mint)
+    );
+    pushFeeVaults(ix, DEX_ID, brCreator.publicKey);
+    const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMIT });
+
+    // As the app sends a fire today (useSigma.executeBigRed, the Big Red cron,
+    // scripts/bigred-keeper.ts): ONE LEGACY transaction. Measure it; a legacy
+    // transaction past PACKET_DATA_SIZE cannot be sent at all.
+    const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
+    const legacy = new Transaction({ feePayer: cranker.publicKey, blockhash, lastValidBlockHeight }).add(budget, ix);
+    const legacyBytes = 1 + 64 + legacy.serializeMessage().length; // one signature
+
+    // Version 0 with the fire's GLOBAL accounts loaded from a lookup table, as
+    // src/lib/solana/sharedAlt.ts does for launches: programs, configs and the
+    // DEX treasury, never anything derived from the mint.
+    const globals = [lpConfigPda, dexConfigPda, dexTreasury, DEX_ID, GOLD_ID, TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID, SystemProgram.programId];
+    const [createTable, table] = AddressLookupTableProgram.createLookupTable({
+      authority: cranker.publicKey,
+      payer: cranker.publicKey,
+      recentSlot: await connection.getSlot("finalized"),
+    });
+    const extendTable = AddressLookupTableProgram.extendLookupTable({ lookupTable: table, authority: cranker.publicKey, payer: cranker.publicKey, addresses: globals });
+    await send([createTable, extendTable], [cranker]);
+    const extendedAt = await connection.getSlot("confirmed");
+    while ((await connection.getSlot("confirmed")) <= extendedAt) await new Promise((r) => setTimeout(r, 200)); // usable from the next slot
+    const lookup = (await connection.getAddressLookupTable(table, { commitment: "confirmed" })).value;
+    assert.ok(lookup && lookup.state.addresses.length === globals.length, "the lookup table is live with every global");
+    const fresh = await connection.getLatestBlockhash("confirmed");
+    const vtx = new VersionedTransaction(
+      new TransactionMessage({ payerKey: cranker.publicKey, recentBlockhash: fresh.blockhash, instructions: [budget, ix] }).compileToV0Message([lookup!])
+    );
+    vtx.sign([cranker]);
+    const v0Bytes = vtx.serialize().length;
+    console.log(`TX-SIZE ${JSON.stringify({ what: "Big Red fire, Gold-hooked split pool", legacyBytes, v0WithLookupTableBytes: v0Bytes, limit: PACKET_DATA_SIZE })}`);
+    assert.isAtMost(v0Bytes, PACKET_DATA_SIZE, "the version-0 fire fits");
+
+    const pot0 = await lamports(vault);
+    const sig = await connection.sendTransaction(vtx);
+    // Polled, not subscribed: the websocket confirm is the localnet flake.
+    let status = null;
+    for (let i = 0; i < 150 && !status; i++) {
+      const s = (await connection.getSignatureStatuses([sig])).value[0];
+      if (s && (s.confirmationStatus === "confirmed" || s.confirmationStatus === "finalized")) status = s;
+      else await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.ok(status, "the fire confirmed");
+    assert.isNull(status!.err, `the fire succeeded: ${JSON.stringify(status!.err)}`);
+    const landed = await connection.getTransaction(sig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const logs = landed?.meta?.logMessages ?? [];
+    // The program's own "consumed" line when the log has it; otherwise the
+    // transaction's figure (the fire's many CPIs can fill the log buffer). The
+    // compute-budget instruction's share of the latter is a few hundred units.
+    const fromLog = cuOf(logs, LAUNCHPAD_ID);
+    const total = landed?.meta?.computeUnitsConsumed;
+    assert.ok(fromLog !== null || total != null, "a CU figure is readable");
+    const units = fromLog ?? Number(total);
+    const truncated = logs.some((l) => l.includes("Log truncated"));
+    console.log(
+      `CU-READING ${JSON.stringify({
+        what: "Big Red AUTO fire (LEG A buyback + LEG B buy and LP add), Gold-hooked split pool",
+        units,
+        overDefault200k: units > 200_000,
+        overAppFireLimit600k: units > 600_000,
+        source: fromLog !== null ? "program log" : `transaction meta (no program line in ${logs.length} log lines${truncated ? ", log truncated" : ""})`,
+      })}`
+    );
+    // Reported, not asserted against the app's 600k (useSigma's
+    // BIG_RED_FIRE_COMPUTE_UNITS, and FIRE_COMPUTE_UNITS in the cron and the
+    // keeper). The figure varies with each market's keys, in steps of 1,500 CU:
+    // one more PDA bump tried. A first fire, which also creates the four output
+    // ATAs, measured 539,658 in one full run and 614,658 in the next
+    // (2026-12-11). So 600k does not hold for every market; the app's limit is
+    // where that gets fixed.
+    assert.isTrue((await bal(creatorToken)) > 0n, "LEG A: bought tokens reached the creator");
+    assert.isTrue((await bal(creatorLp, lpProgram)) > 0n, "LEG B: LP reached the creator");
+    assert.isTrue((await lamports(vault)) < pot0, "the fire spent from the pot");
+    assert.isTrue((await lpAccount.bigRedState.fetch(bigRedStatePda(mint))).autoFired, "the AUTO latch is set");
   });
 });

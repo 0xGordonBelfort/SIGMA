@@ -54,6 +54,8 @@ const CreateSchema = z.object({
 });
 
 const MIN_AMOUNT: Record<BountyCurrency, number> = { SOL: 0.01, USDC: 1, TOKEN: 0 };
+/** Per-winner SOL floor — see the SHARE_TOO_SMALL check in POST. */
+const SOL_SHARE_RENT_FLOOR_LAMPORTS = 890_880n;
 
 
 
@@ -190,6 +192,21 @@ export async function POST(req: Request) {
   if (rewardRaw <= 0n) {
     return NextResponse.json(
       { error: "REWARD_TOO_SMALL", message: `That amount rounds to zero base units of ${symbol}.` },
+      { status: 400 }
+    );
+  }
+
+  // Mirrors programs/bounty-escrow create_bounty's `ShareBelowRentFloor`: a
+  // native-SOL share is credited straight onto the winner's wallet, and a
+  // share below the rent-exempt minimum for an empty account can never land on
+  // a fresh wallet, so the chain refuses the deposit. 890_880 lamports is
+  // Rent::default().minimum_balance(0) (pinned by the program's math tests).
+  if (currency === "SOL" && rewardRaw / BigInt(body.winners) < SOL_SHARE_RENT_FLOOR_LAMPORTS) {
+    return NextResponse.json(
+      {
+        error: "SHARE_TOO_SMALL",
+        message: "Each winner's share is too small to pay out. Raise the reward or lower the number of winners.",
+      },
       { status: 400 }
     );
   }

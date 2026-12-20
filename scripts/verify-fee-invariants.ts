@@ -1641,12 +1641,18 @@ function main() {
     // one more append after ZeroCapAccountsMissing (6115), never a renumbering.
     // §4e below pins what these four GUARD; this pins their names and order.
     const SHARING_ERRORS = ["CreatorFeesHandedOver", "HandoffBigRedEnabled", "HandoffQuoteMarket", "HandoffAccountsMissing"];
+    // 6120 — audit #20 (2026-11-12): AdminKeyIsDefault, the refusal of the
+    // all-zero pubkey by initialize_config / update_config (platform_treasury)
+    // and set_marketing_authority. MOVED BY DESIGN on 2026-12-11 (decision D5) —
+    // one more append after fee sharing's deployed HandoffAccountsMissing (6119),
+    // never a renumbering.
+    const AUDIT_2026_11_12_ERRORS = ["AdminKeyIsDefault"];
     const tailAt = lpErrors.indexOf("BagworkAccumulatorShort");
     const lpTail = tailAt < 0 ? [] : lpErrors.slice(tailAt + 1);
     check(
       tailAt === 61 &&
-        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...SHARING_ERRORS]),
-      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then fee sharing's four (CreatorFeesHandedOver 6116 · HandoffBigRedEnabled 6117 · HandoffQuoteMarket 6118 · HandoffAccountsMissing 6119) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06 and the 2026-11-15 design's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
+        JSON.stringify(lpTail) === JSON.stringify([...SPLIT_ERRORS, ...MARKETING_ERRORS, ...RETIREMENTS, ...PRE_LAUNCH_ERRORS, ...REVIEW_2026_11_01_ERRORS, ...ZEROCAP_ERRORS, ...SHARING_ERRORS, ...AUDIT_2026_11_12_ERRORS]),
+      `the launchpad's error roster after the deployed tail is the split's ten (6062–6071), the marketing bolt-on's eighteen (6072–6089), MarketingRetiredUseSplit 6090 · GoldRetiredUseSplit 6091 · SplitMissing 6092, then pre-launch marketing's ten (MarketingModeInvalid 6093 … MarketingNotCurated 6101, MarketingCuratedClaimsMoved 6102), then the 2026-11-01 review's twelve (FeeVaultMissing 6103 … MinTokensOutZero 6114), then Zero Capital's one (ZeroCapAccountsMissing 6115), then fee sharing's four (CreatorFeesHandedOver 6116 · HandoffBigRedEnabled 6117 · HandoffQuoteMarket 6118 · HandoffAccountsMissing 6119), then audit #20's one (AdminKeyIsDefault 6120) — in §6.5's, the 2026-10-17, the 2026-11-01 review's, the 2026-11-06, the 2026-11-15 design's and the 2026-11-12 audit's order (tail at ordinal ${tailAt}, ${lpTail.length} appended)`,
       `appended: ${lpTail.join(", ")}`
     );
     // ── The launchpad's INSTRUCTION roster, exact (as verify-gold pins gold's) ──
@@ -2988,15 +2994,21 @@ function main() {
     // program grew (the quote lock, 2026-11-15) while the check stayed green.
     const lpSoPath = join(ROOT, "target/deploy/sigma_launchpad.so");
     const lpSoBytes = existsSync(lpSoPath) ? statSync(lpSoPath).size : null;
+    // Devnet's launchpad programdata, so the quoted overshoot is the extend the
+    // NEXT upgrade needs. 1,814,368 B until the 2026-11-17 fee-sharing deploy
+    // extended it by 58,040 B; 1,872,408 B since (verify-deployed-idl-parity's
+    // PROGRAMDATA table). Moved deliberately on 2026-12-11 with the held fixes
+    // (D5), whose build is the first launchpad to outgrow it again.
+    const LP_PROGRAMDATA = 1_872_408;
     check(
       ORDER.test(deploySection) &&
         ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m)) &&
         !/^\d\. \*\*Fee program[^\n]*\n(?:(?!^#### )[\s\S])*^\d\. \*\*Launchpad/m.test(deploySection) &&
-        lpSoBytes !== null && deploySection.includes(`${lpSoBytes.toLocaleString("en-US")} B against 1,814,368 B of programdata`) &&
-        deploySection.includes(`${(lpSoBytes - 1_814_368).toLocaleString("en-US")} B over`) &&
+        lpSoBytes !== null && deploySection.includes(`${lpSoBytes.toLocaleString("en-US")} B against ${LP_PROGRAMDATA.toLocaleString("en-US")} B of programdata`) &&
+        deploySection.includes(`${(lpSoBytes - LP_PROGRAMDATA).toLocaleString("en-US")} B over`) &&
         /Never upgrade the launchpad while the DEX on chain lacks\s+`set_pool_creator`/.test(deploySection) &&
         ORDER.test(lpRaw) && ORDER.test(dexRaw),
-      "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against 1,814,368 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
+      "the deploy order is ONE order wherever it is written — docs §6.9.8's four steps, the launchpad's note on the handover's DEX CPI and the DEX's note on SeedPool all say clients → DEX → launchpad (after `solana program extend`: the built sigma_launchpad.so's real byte size against devnet's 1,872,408 B of programdata, and the overshoot, both exactly as the doc quotes them) → fee program LAST, and the doc says never to upgrade the launchpad while the deployed DEX lacks set_pool_creator",
       `target/deploy/sigma_launchpad.so: ${lpSoBytes ?? "missing"} B; docs §6.9.8 states the order: ${ORDER.test(deploySection)}; its steps are in that order: ${ordered(stepAt(/^1\. \*\*Clients first\*\*/m), stepAt(/^2\. \*\*DEX\*\*/m), stepAt(/^3\. \*\*Launchpad — after the DEX, and `solana program extend` FIRST\.\*\*/m), stepAt(/^4\. \*\*Fee program, LAST\*\*/m))}; launchpad source: ${ORDER.test(lpRaw)}; DEX source: ${ORDER.test(dexRaw)}`
     );
   }
