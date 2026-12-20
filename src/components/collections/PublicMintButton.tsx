@@ -12,6 +12,8 @@ import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { buyMint, quoteBuyMint, type MintQuoteView } from "@/lib/solana/nftCoreClient";
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
+import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
+import { nftTrade } from "@/lib/thesis/postTradeAssets";
 
 const sol = (l: bigint) => (Number(l) / 1e9).toFixed(Number(l) >= 1e9 ? 2 : 4);
 const usd = (m: bigint) => (Number(m) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -44,6 +46,9 @@ export function PublicMintButton({ collectionId, name, minted, supply }: { colle
     try {
       const r = await buyMint({ collectionId, name });
       setLast(`Minted #${r.itemIndex} → ${r.asset.slice(0, 6)}… · paid ${sol(r.paidLamports)} SOL + ${sol(r.feeLamports)} SOL fee · ${r.minted}/${r.supply}`);
+      // The mint landed (buyMint throws on anything else): the post-trade
+      // prompt (src/lib/thesis/postTradePrompt.ts).
+      promptAfterTrade(nftTrade({ collectionId, name, chain: "solana", id: r.txSig }));
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The mint failed — try again shortly."));

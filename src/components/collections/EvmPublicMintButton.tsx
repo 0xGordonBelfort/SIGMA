@@ -33,11 +33,14 @@ import { evmChainForMintChain } from "@/lib/wallets/evmChains";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { useEvmNftCollection } from "@/lib/evm/nft/useEvmNftCollection";
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
+import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
+import { nftTrade } from "@/lib/thesis/postTradeAssets";
 
 const usd = (n: number) => `$${n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
 export function EvmPublicMintButton({
   collectionId,
+  name,
   chain,
   contractAddress,
   priceUsd,
@@ -45,6 +48,8 @@ export function EvmPublicMintButton({
   supply,
 }: {
   collectionId: string;
+  /** The collection's name, for the post-trade prompt. */
+  name: string;
   chain: "ROBINHOOD" | "ETHEREUM";
   contractAddress: string;
   /** The price the creator listed in USD when they deployed
@@ -87,6 +92,11 @@ export function EvmPublicMintButton({
     try {
       const r = await evm.mint({ collectionId, chainId, contract: contractAddress as `0x${string}` });
       setLast(`Minted token #${r.tokenId} · ${r.minted}/${r.supply} · tx ${r.txHash.slice(0, 10)}…`);
+      // The mint was confirmed and recorded (evm.mint throws on anything
+      // else): the post-trade prompt (src/lib/thesis/postTradePrompt.ts).
+      promptAfterTrade(
+        nftTrade({ collectionId, name, chain: chain === "ROBINHOOD" ? "robinhood" : "ethereum", id: r.txHash })
+      );
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The mint didn't go through — try again."));
