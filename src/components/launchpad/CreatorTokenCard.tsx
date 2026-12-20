@@ -102,6 +102,9 @@ export function CreatorTokenCard({
   const HEART_COOLDOWN_MS = 60 * 60 * 1000;
   const heartKey = cueHeartKey(launch.mint);
   const [lastHeartAt, setLastHeartAt] = useState<number | null>(null);
+  // Set once storage has refused this card's stamp: from then on the state
+  // above is the only record of a tap, and the gate below goes by it.
+  const stampOnlyInState = useRef(false);
 
   // Hydrate the persisted last-heart time on mount (filled heart if hearted
   // within the cooldown window).
@@ -122,13 +125,28 @@ export function CreatorTokenCard({
   const onHeartTap = (e: ReactMouseEvent) => {
     e.stopPropagation();
     // Rate limited: ignore taps inside the 1-hour window (no diamond farmed).
-    if (lastHeartAt && Date.now() - lastHeartAt < HEART_COOLDOWN_MS) return;
+    // The gate is the stored stamp, read at the tap: a save's answer moves or
+    // clears it there, whichever mount of this card is on screen by then, and
+    // a mount that came after the tap has only what it read when it mounted.
+    // The state is the gate when storage cannot be read or would not hold it.
+    let last = lastHeartAt;
+    if (!stampOnlyInState.current) {
+      try {
+        const raw = window.localStorage.getItem(heartKey);
+        const stored = raw ? Number(raw) : NaN;
+        last = Number.isFinite(stored) ? stored : null;
+      } catch {
+        /* localStorage unavailable: the state is the gate */
+      }
+    }
+    if (last && Date.now() - last < HEART_COOLDOWN_MS) return;
     const t = Date.now();
     setLastHeartAt(t);
     try {
       window.localStorage.setItem(heartKey, String(t));
     } catch {
-      /* ignore persistence failure */
+      /* not persisted: this mount goes by its state from here on */
+      stampOnlyInState.current = true;
     }
     setHearted(true);
     setHeartCount((c) => c + 1);

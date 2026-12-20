@@ -255,36 +255,38 @@ const CUE = [
   },
 ] as const;
 
-for (const surface of CUE) {
-  const mount = (): Surface => {
-    const world = makeWorld();
-    const react = makeReact();
-    const exportsOf = load(
-      surface.file,
-      {
-        ...shared(world, react),
-        "@/lib/hearts/postCueHeart": doors(world).cue,
-        "@/lib/launchpad/useLocalFavorites": { useLocalFavorites: () => ({ has: () => false, toggle: () => {} }) },
-        "@/components/beta/DemoModeContext": { useDemoMode: () => true },
-        "./EngagementCounters": { seedHearts: () => SEED_HEARTS, seedDiamonds: () => SEED_DIAMONDS },
-      },
-      world
-    );
-    const component = exportsOf[surface.exported] as (props: unknown) => unknown;
-    const heartOf = (tree: unknown) => find(tree, "the heart", surface.heart);
-    return {
-      world,
-      look: () => {
-        const tree = react.render(component, surface.props);
-        const heart = heartOf(tree);
-        return { lit: heart.props["aria-pressed"] === true, hearts: countIn(heart), diamonds: countIn(find(tree, "the diamond chip", surface.diamonds)) };
-      },
-      tap: async () => {
-        (heartOf(react.render(component, surface.props)).props.onClick as (e: unknown) => void)(PRESS);
-        await settle();
-      },
-    };
+/** A fresh mount of a cue surface. Given a world, it is mounted again in it: same storage, same clock. */
+function mountCue(surface: (typeof CUE)[number], world: World = makeWorld()): Surface {
+  const react = makeReact();
+  const exportsOf = load(
+    surface.file,
+    {
+      ...shared(world, react),
+      "@/lib/hearts/postCueHeart": doors(world).cue,
+      "@/lib/launchpad/useLocalFavorites": { useLocalFavorites: () => ({ has: () => false, toggle: () => {} }) },
+      "@/components/beta/DemoModeContext": { useDemoMode: () => true },
+      "./EngagementCounters": { seedHearts: () => SEED_HEARTS, seedDiamonds: () => SEED_DIAMONDS },
+    },
+    world
+  );
+  const component = exportsOf[surface.exported] as (props: unknown) => unknown;
+  const heartOf = (tree: unknown) => find(tree, "the heart", surface.heart);
+  return {
+    world,
+    look: () => {
+      const tree = react.render(component, surface.props);
+      const heart = heartOf(tree);
+      return { lit: heart.props["aria-pressed"] === true, hearts: countIn(heart), diamonds: countIn(find(tree, "the diamond chip", surface.diamonds)) };
+    },
+    tap: async () => {
+      (heartOf(react.render(component, surface.props)).props.onClick as (e: unknown) => void)(PRESS);
+      await settle();
+    },
   };
+}
+
+for (const surface of CUE) {
+  const mount = (world?: World): Surface => mountCue(surface, world);
   const gone = !present(surface.file, surface.component);
   const it = (name: string, run: () => Promise<void>) => test(`${surface.name}: ${name}`, { skip: gone ? "the component is gone" : false }, run);
 
@@ -362,8 +364,95 @@ for (const surface of CUE) {
       assert.deepEqual([s.world.rewards, s.world.revoked], [6, 6], "nothing is left on the footer for hearts that were never saved");
       assert.deepEqual(s.look(), { lit: false, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS });
     });
+
+    it(`mounted again while the save is pending, then ${name}: the retry it asks for is taken`, async () => {
+      const first = mount();
+      const world = first.world;
+      let answer: (reply: Reply) => void = () => {};
+      world.reply = new Promise<Reply>((resolve) => {
+        answer = resolve;
+      });
+      await first.tap(); // hearted; the answer is held back
+      // The surface is mounted again (its list was left and come back to): the first mount is gone.
+      const again = mount(world);
+      assert.deepEqual(again.look(), { lit: true, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS }, "lit from the stamp, as on any mount inside the hour");
+      await again.tap();
+      assert.equal(world.sent.length, 1, "inside the hour, and the save still pending: not sent again");
+      answer(reply);
+      await settle();
+      assert.equal(world.stamps.has(CUE_STAMP), false, "the failed save cleared the stamp");
+      assert.deepEqual(world.said, [NOT_SAVED]);
+      world.reply = { status: 200, body: { ok: true } };
+      await again.tap();
+      assert.equal(world.sent.length, 2, "the retry is sent");
+      assert.deepEqual(again.look(), { lit: true, hearts: SEED_HEARTS + 1, diamonds: SEED_DIAMONDS + 1 });
+      assert.deepEqual([world.rewards, world.revoked], [2, 1], "one +1 is left on the footer, for the heart that was saved");
+      await again.tap();
+      assert.equal(world.sent.length, 2, "and it holds for the hour like any saved heart");
+    });
   }
+
+  it("mounted again after a saved heart: a tap inside the hour is not sent, and one after it is", async () => {
+    const first = mount();
+    await first.tap();
+    const again = mount(first.world);
+    assert.deepEqual(again.look(), { lit: true, hearts: SEED_HEARTS, diamonds: SEED_DIAMONDS });
+    await again.tap();
+    assert.equal(first.world.sent.length, 1, "the stamp holds across mounts");
+    first.world.now += HOUR + MINUTE;
+    await again.tap();
+    assert.equal(first.world.sent.length, 2, "the hour over, the heart can be given again");
+  });
 }
+
+// The card keeps its stamp in state as well, for a browser whose storage will
+// not hold one. That state goes on holding a heart to one tap when storage fails.
+const CARD = CUE[0];
+const cardTest = (name: string, run: () => Promise<void>) =>
+  test(`${CARD.name}: ${name}`, { skip: present(CARD.file, CARD.component) ? false : "the component is gone" }, run);
+const refusing = (why: string) => () => {
+  throw new Error(why);
+};
+
+for (const [name, breakStorage] of [
+  ["takes no writes", (world: World) => void (world.localStorage.setItem = refusing("QuotaExceededError"))],
+  [
+    "cannot be used at all",
+    (world: World) => void (world.localStorage.getItem = world.localStorage.setItem = world.localStorage.removeItem = refusing("SecurityError")),
+  ],
+] as const) {
+  cardTest(`storage that ${name}: the card's own state still holds a heart to one tap, and lets a failed one be retried`, async () => {
+    const world = makeWorld();
+    breakStorage(world);
+    const s = mountCue(CARD, world);
+    world.reply = { status: 500, body: { error: "INTERNAL" } };
+    await s.tap();
+    assert.deepEqual(world.said, [NOT_SAVED]);
+    world.reply = { status: 200, body: { ok: true } };
+    await s.tap();
+    assert.equal(world.sent.length, 2, "the failed tap can be retried");
+    await s.tap();
+    await s.tap();
+    assert.equal(world.sent.length, 2, "and once saved, more taps inside the hour are not sent");
+    assert.deepEqual([world.rewards, world.revoked], [2, 1], "nor rewarded");
+    world.now += HOUR + MINUTE;
+    await s.tap();
+    assert.equal(world.sent.length, 3, "the hour over, the heart can be given again");
+  });
+}
+
+cardTest("storage that stops answering once the card is up: the stamp it read when it mounted still holds", async () => {
+  const world = makeWorld();
+  world.stamps.set(CUE_STAMP, String(world.now - 10 * MINUTE));
+  const s = mountCue(CARD, world);
+  assert.equal(s.look().lit, true, "lit from the stamp");
+  world.localStorage.getItem = refusing("SecurityError");
+  await s.tap();
+  assert.equal(world.sent.length, 0, "inside the hour by the stamp it read");
+  world.now += HOUR;
+  await s.tap();
+  assert.equal(world.sent.length, 1, "and open again once that hour is over");
+});
 
 // ── the callout popover: the callout's own heart route ──────────────────────
 
