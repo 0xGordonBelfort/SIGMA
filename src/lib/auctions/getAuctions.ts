@@ -91,21 +91,33 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
   };
 }
 
-export async function getAuctions(viewerId: string | null, demo: boolean): Promise<AuctionVM[]> {
+/** The live board, and whether the read behind it answered. `failed` is true
+ *  when the board's query threw: the rows beside it are then the demo seed or
+ *  none at all, and neither of those is "no auctions". A caller that shows the
+ *  rows needs the difference to say the board did not load. */
+export async function readAuctions(
+  viewerId: string | null,
+  demo: boolean
+): Promise<{ auctions: AuctionVM[]; failed: boolean }> {
   try {
     const rows = await fetchRows();
-    if (rows.length === 0) return demo ? demoAuctions() : [];
+    if (rows.length === 0) return { auctions: demo ? demoAuctions() : [], failed: false };
     let badgeMap = new Map<string, UserBadge[]>();
     try {
       badgeMap = await getBadgesForUsers(Array.from(new Set(rows.map((r) => r.sellerUserId))));
     } catch {
       /* cosmetic */
     }
-    return rows.map((r) => toVM(r, viewerId, badgeMap));
+    return { auctions: rows.map((r) => toVM(r, viewerId, badgeMap)), failed: false };
   } catch (err) {
     console.warn("[auctions] getAuctions failed:", err instanceof Error ? err.message : err);
-    return demo ? demoAuctions() : [];
+    return { auctions: demo ? demoAuctions() : [], failed: true };
   }
+}
+
+/** The live board's rows alone, for a caller that has no use for the difference. */
+export async function getAuctions(viewerId: string | null, demo: boolean): Promise<AuctionVM[]> {
+  return (await readAuctions(viewerId, demo)).auctions;
 }
 
 /** An auction the viewer WON — the board above loads LIVE rows only, so once

@@ -93,6 +93,9 @@ test("Diamonds marketplace: a failed auctions read is said in the section's own 
   const s = code("src/components/collections/DiamondsMarketplaceLanding.tsx");
   const read = from(s, 'fetch("/api/auctions")', 900);
   assert.match(read, /if \(!r\.ok\)\s*throw new Error\(/, "a refused read is a failure, not an empty board");
+  // The route answers 200 with `error` beside the rows when its own read
+  // failed, so that is a failure here as well.
+  assert.match(read, /if \(!d\?\.auctions \|\| typeof d\.error === "string"\) \{\s*setARowsError\(true\);\s*return;\s*\}/);
   assert.match(read, /\.catch\(\(e\) => \{\s*if \(cancelled\)\s*return;[\s\S]*setARowsError\(true\);\s*\}\)/);
   assert.match(read, /setARowsError\(false\);/, "a later good read clears it");
   assert.doesNotMatch(read, /\.catch\(\(\) => \{\s*\}\)/);

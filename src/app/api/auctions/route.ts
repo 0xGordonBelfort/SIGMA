@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { isAdminUser } from "@/lib/admin";
 import { canPostBounty } from "@/lib/bagwork/entitlement";
-import { getAuctions, getWonAuctions, toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
+import { readAuctions, getWonAuctions, toRawUnits, toDisplay } from "@/lib/auctions/getAuctions";
 import { getDemoMode } from "@/lib/demoModeServer";
 import type { AuctionCurrency } from "@/lib/auctions/types";
 
@@ -15,13 +15,19 @@ export const dynamic = "force-dynamic";
 // polling fallback behind the broadcast channels).
 export async function GET() {
   const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
-  const [auctions, won] = await Promise.all([
-    getAuctions(user?.id ?? null, demo),
+  const [board, won] = await Promise.all([
+    readAuctions(user?.id ?? null, demo),
     // The viewer's settled wins — the board is LIVE-only, so without this a
     // winner had no way back to an auction once it ended (audit F183).
     getWonAuctions(user?.id ?? null),
   ]);
-  return NextResponse.json({ auctions, won });
+  // `error` is there only when the board's own read failed. The rows beside
+  // it are then the demo seed or none, so a reader can tell "could not load"
+  // from "no auctions" without the status changing for readers that only
+  // want the rows.
+  return NextResponse.json(
+    board.failed ? { auctions: board.auctions, won, error: "READ_FAILED" } : { auctions: board.auctions, won }
+  );
 }
 
 // Amount ceilings mirror the bid route. HISTORY: an Int32-overflow guard for

@@ -608,9 +608,11 @@ export function DiamondsMarketplaceLanding({
         if (!r.ok) throw new Error(`HTTP_${r.status}`);
         return r.json();
       })
-      .then((d: { auctions?: AuctionVM[] } | null) => {
+      .then((d: { auctions?: AuctionVM[]; error?: unknown } | null) => {
         if (cancelled) return;
-        if (!d?.auctions) {
+        // No list, or a list sent beside `error`: the board's read failed on
+        // the server, and what came with it is the seed or nothing.
+        if (!d?.auctions || typeof d.error === "string") {
           setARowsError(true);
           return;
         }
