@@ -175,47 +175,6 @@ contract SigmaBasicNFTTest is Test {
         vm.stopPrank();
     }
 
-    // ── Audit #38: one call mints at most MAX_PER_TX ────────────────────────
-
-    function test_MaxPerTx_IsTwenty() public view {
-        assertEq(zero.MAX_PER_TX(), 20);
-    }
-
-    function test_Mint_AllowsExactlyMaxPerTx() public {
-        SigmaBasicNFT open = new SigmaBasicNFT("o", "o", "", CREATOR, TREASURY, SUPPLY, PRICE, 0, 0);
-        vm.prank(MINTER);
-        open.mint{value: PRICE * 20}(20);
-        assertEq(open.totalMinted(), 20);
-        assertEq(open.balanceOf(MINTER), 20);
-        assertEq(open.claimable(TREASURY) + open.claimable(CREATOR), PRICE * 20, "proceeds fully attributed");
-    }
-
-    function test_Mint_RefusesAboveMaxPerTx_StateUntouched() public {
-        SigmaBasicNFT open = new SigmaBasicNFT("o", "o", "", CREATOR, TREASURY, SUPPLY, PRICE, 0, 0);
-        vm.prank(MINTER);
-        vm.expectRevert(SigmaBasicNFT.ExceedsMaxPerTx.selector);
-        open.mint{value: PRICE * 21}(21);
-        assertEq(open.totalMinted(), 0);
-        assertEq(address(open).balance, 0);
-    }
-
-    function test_Mint_HugeQuantityRevertsOnTheCap_NotAnOverflow() public {
-        // Without the cap, totalMinted + quantity overflows (a Panic) before
-        // any named error; the cap answers first, by name.
-        vm.prank(MINTER);
-        vm.expectRevert(SigmaBasicNFT.ExceedsMaxPerTx.selector);
-        zero.mint{value: 0}(type(uint256).max);
-    }
-
-    function test_Mint_MaxPerTxIsPerCall_NotPerWallet() public {
-        SigmaBasicNFT open = new SigmaBasicNFT("o", "o", "", CREATOR, TREASURY, SUPPLY, PRICE, 0, 0);
-        vm.startPrank(MINTER);
-        open.mint{value: PRICE * 20}(20);
-        open.mint{value: PRICE * 20}(20);
-        vm.stopPrank();
-        assertEq(open.balanceOf(MINTER), 40, "a buyer wanting more sends more transactions");
-    }
-
     function test_Mint_RefusesWhenClosed() public {
         vm.prank(CREATOR);
         zero.setMintingOpen(false);

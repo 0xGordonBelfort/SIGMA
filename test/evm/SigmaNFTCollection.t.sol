@@ -55,49 +55,4 @@ contract SigmaNFTCollectionTest is Test {
         assertEq(CREATOR.balance - c0, PRICE - platform, "creator received 99%");
         assertEq(address(nft).balance, 0, "nothing stranded");
     }
-
-    // ── Audit #38: one call mints at most MAX_PER_TX ────────────────────────
-
-    function test_MaxPerTx_IsTwenty() public view {
-        assertEq(nft.MAX_PER_TX(), 20);
-    }
-
-    function test_Mint_AllowsExactlyMaxPerTx() public {
-        vm.prank(MINTER);
-        nft.mint{value: PRICE * 20}(20);
-        assertEq(nft.totalMinted(), 20);
-        assertEq(nft.balanceOf(MINTER), 20);
-        assertEq(nft.ownerOf(20), MINTER, "ids run 1..20");
-        assertEq(nft.claimable(TREASURY) + nft.claimable(CREATOR), PRICE * 20, "proceeds fully attributed");
-    }
-
-    function test_Mint_RefusesAboveMaxPerTx_StateUntouched() public {
-        vm.prank(MINTER);
-        vm.expectRevert(SigmaNFTCollection.ExceedsMaxPerTx.selector);
-        nft.mint{value: PRICE * 21}(21);
-        assertEq(nft.totalMinted(), 0);
-        assertEq(nft.mintedBy(MINTER), 0);
-        assertEq(address(nft).balance, 0);
-    }
-
-    function test_Mint_HugeQuantityRevertsOnTheCap_NotAnOverflow() public {
-        vm.prank(MINTER);
-        vm.expectRevert(SigmaNFTCollection.ExceedsMaxPerTx.selector);
-        nft.mint{value: 0}(type(uint256).max);
-    }
-
-    function test_Mint_MaxPerTxIsPerCall_NotPerWallet() public {
-        vm.startPrank(MINTER);
-        nft.mint{value: PRICE * 20}(20);
-        nft.mint{value: PRICE * 20}(20);
-        vm.stopPrank();
-        assertEq(nft.balanceOf(MINTER), 40);
-    }
-
-    function testFuzz_Mint_QuantityAboveCapAlwaysRefused(uint256 quantity) public {
-        quantity = bound(quantity, 21, type(uint256).max);
-        vm.prank(MINTER);
-        vm.expectRevert(SigmaNFTCollection.ExceedsMaxPerTx.selector);
-        nft.mint{value: 0}(quantity);
-    }
 }

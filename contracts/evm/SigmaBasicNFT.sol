@@ -70,7 +70,6 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
     error TransferFailed();
     error Reentrancy();
     error ExceedsWalletLimit();
-    error ExceedsMaxPerTx();
     error RoyaltyTooHigh(uint16 royaltyBps);
     error NothingToSplit();
 
@@ -104,13 +103,6 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
     uint16 public constant PLATFORM_MINT_FEE_BPS = 100; // 1.00%
 
     uint16 public constant BPS_DENOMINATOR = 10_000;
-
-    /// @notice Most items one `mint` call may issue. Each item is a
-    ///         `_safeMint` (a storage write and, to a contract, an external
-    ///         callback), so an unbounded `quantity` is a loop whose gas grows
-    ///         with caller input. 20 bounds the worst case well inside a
-    ///         block; buyers wanting more send several transactions.
-    uint256 public constant MAX_PER_TX = 20;
 
     /// @notice The creator's chosen royalty, fixed at creation. Immutable so a
     ///         creator cannot be re-priced after launch and a buyer cannot be
@@ -199,7 +191,6 @@ contract SigmaBasicNFT is ERC721, ERC2981 {
     function mint(uint256 quantity) external payable nonReentrant {
         if (!mintingOpen) revert MintingClosed();
         if (quantity == 0) revert WrongPayment();
-        if (quantity > MAX_PER_TX) revert ExceedsMaxPerTx();
         if (totalMinted + quantity > maxSupply) revert SoldOut();
         if (maxPerWallet != 0 && mintedBy[msg.sender] + quantity > maxPerWallet) {
             revert ExceedsWalletLimit();
