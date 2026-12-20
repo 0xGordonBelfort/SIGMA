@@ -12,7 +12,8 @@ import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 
 const storeUrl = "https://shared-store.invalid";
 const storeToken = "__UPSTASH_TEST_TOKEN__";
-// Every name the limiter reads a store value from.
+// The two names the limiter reads a store value from, then the two its client's
+// own loader also accepts, which the limiter leaves alone.
 const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"] as const;
 const dayMs = 86_400_000; // one window this long: a test cannot straddle its edge
 const libraryDefaultTimeoutMs = 5_000; // what the limiter would wait without its own timeout
@@ -350,22 +351,35 @@ if (!underMocha) {
     });
   });
 
-  test("the client's other two names are read when the first two are not set, and the first two win", async () => {
+  test("only its own two names switch the shared store on: a store under the client's other two is left alone", async () => {
+    const otherToken = "__KV_TEST_TOKEN__";
+    for (const [what, values] of [
+      ["the other pair alone", { KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+      ["its own URL and the other pair's token", { UPSTASH_REDIS_REST_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+      ["its own token and the other pair's URL", { UPSTASH_REDIS_REST_TOKEN: storeToken, KV_REST_API_URL: storeUrl }],
+      ["its own URL and the whole other pair", { UPSTASH_REDIS_REST_URL: storeUrl, KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+    ] as const) {
+      await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+        setStoreVars(values);
+        const key = `t:names:${Date.now()}`;
+        assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+        assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, `${what}: the per-instance limiter refuses the second event`);
+        assert.equal(seen.length, 0, `${what}: no request was made, so no token went anywhere`);
+        assert.deepEqual([warns.length, errors.length, infos.length], [1, 0, 0], `${what}: warned once, and only warned`);
+        assert.doesNotMatch(String(warns[0][0]), /KV_REST_API/, "the warning names the two names to set, and no others");
+      });
+    }
+    // Both of its own names set: that store, with its own token, whatever else is set.
     await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
-      const opts = { max: 5, windowMs: dayMs };
-      setStoreVars({ KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: "__KV_TEST_TOKEN__" });
-      await rateLimit(`t:names:${Date.now()}`, opts);
-      assert.equal(seen.length, 1, "the store was asked");
-      assert.equal(seen[0].authorization, "Bearer __KV_TEST_TOKEN__");
       setStoreVars({
         UPSTASH_REDIS_REST_URL: storeUrl,
         UPSTASH_REDIS_REST_TOKEN: storeToken,
         KV_REST_API_URL: "https://another-store.invalid",
-        KV_REST_API_TOKEN: "__KV_TEST_TOKEN__",
+        KV_REST_API_TOKEN: otherToken,
       });
-      await rateLimit(`t:names:${Date.now()}`, opts);
-      assert.equal(seen.length, 2, "asked at the first pair's URL (the stand-in refuses any other host)");
-      assert.equal(seen[1].authorization, `Bearer ${storeToken}`);
+      await rateLimit(`t:names:${Date.now()}`, { max: 5, windowMs: dayMs });
+      assert.equal(seen.length, 1, "asked at its own URL (the stand-in refuses any other host)");
+      assert.equal(seen[0].authorization, `Bearer ${storeToken}`);
       assert.deepEqual([errors.length, warns.length], [0, 0]);
     });
   });
