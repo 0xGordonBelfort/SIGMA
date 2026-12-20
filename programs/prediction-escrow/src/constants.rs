@@ -24,9 +24,26 @@ pub const BPS_DENOMINATOR: u128 = 10_000;
 /// Hard cap on total fees so a misconfig can never rug bettors (10%).
 pub const MAX_TOTAL_FEE_BPS: u16 = 1_000;
 
-/// Pyth freshness: the verified price update must be no older than this many
-/// seconds when `resolve` runs (the resolver posts a fresh update first).
+/// Pyth settlement pin: the settling print is the FIRST update at/after
+/// `resolves_at` (prev_publish_time < resolves_at <= publish_time), and it must
+/// be published no later than this many seconds after `resolves_at`. A feed
+/// outage longer than this leaves the market unresolvable by price; it then
+/// voids through `void_expired` after PYTH_VOID_GRACE_SECS. See pyth.rs.
 pub const MAX_PRICE_AGE_SECS: u64 = 90;
+
+/// ⚠️ FOUNDER DECISION (default proposed by audit #4): how long after
+/// `resolves_at` a PRICE_PYTH market may be voided WITHOUT a price
+/// (`void_expired`). Before this, the only way to finish a Pyth market is
+/// `resolve` with the uniquely pinned print — passing a bad account reverts.
+/// `resolve` is permissionless, so a winner has this long to settle it
+/// themselves if the platform crank does not. 24 hours.
+pub const PYTH_VOID_GRACE_SECS: i64 = 86_400;
+
+/// ⚠️ FOUNDER DECISION (default proposed by audit #5): how long after
+/// `resolves_at` a HOST/COMMUNITY market whose resolver never resolved may be
+/// voided by anyone (`void_expired`), so the stakes refund instead of being
+/// locked forever. 7 days.
+pub const RESOLVE_DEADLINE_SECS: i64 = 604_800;
 
 /// Pyth confidence guard: reject if conf/price exceeds this (in bps). 50 = 0.5%.
 pub const MAX_CONF_BPS: u128 = 50;
