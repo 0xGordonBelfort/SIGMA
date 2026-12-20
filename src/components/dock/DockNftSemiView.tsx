@@ -135,14 +135,24 @@ import type {
   MarketIdentity,
   MarketItem,
   MarketItemArt,
+  MarketChain,
   MarketSeries,
 } from "@/lib/marketplace/types";
+import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
+import { nftTrade } from "@/lib/thesis/postTradeAssets";
 import {
   DEFAULT_OFFER_DURATION,
   DEMO_COLLECTION,
   OFFER_DURATIONS,
   type DemoNft,
 } from "@/lib/marketplace-demo";
+
+/** A collection's chain as a thesis asset names it. */
+const NFT_THESIS_CHAIN: Record<MarketChain, "solana" | "ethereum" | "robinhood"> = {
+  Solana: "solana",
+  Ethereum: "ethereum",
+  Robinhood: "robinhood",
+};
 
 /* ════════════════════════════════════════════════════════════════════
    THE FIXTURE FALLBACK — one place, mapped onto the WIRE CONTRACT
@@ -1850,6 +1860,18 @@ export function DockNftSemiView({
           | null;
         if (r.ok && result?.ok && result.txHash) {
           say(`Bought ${item.name} for ${money(q.totalUsd, currency)}.`);
+          // A confirmed purchase of a real piece (a sample returned at step
+          // 4): the post-trade prompt (src/lib/thesis/postTradePrompt.ts).
+          promptAfterTrade(
+            nftTrade({
+              collectionId: collection.id,
+              name: collection.name,
+              symbol: collection.symbol,
+              chain: collection.chain ? NFT_THESIS_CHAIN[collection.chain] : null,
+              imageUrl: collection.avatarUrl,
+              id: result.txHash,
+            })
+          );
           setQuoteNonce((n) => n + 1);
           return;
         }
@@ -1878,6 +1900,9 @@ export function DockNftSemiView({
       itemIsFixture,
       collection.chain,
       collection.name,
+      collection.id,
+      collection.symbol,
+      collection.avatarUrl,
       flightKey,
       quote,
       collectionKey,

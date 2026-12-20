@@ -43,6 +43,11 @@
 // placed the trade (or a second one right behind it) can't land on it; only
 // X or Escape close it, never the backdrop. Closing it posts nothing.
 //
+// OPENED WITH AN ASSET (the post-trade prompt's "Add thesis" after a spot buy
+// or an NFT buy or mint → useThesisCompose().openWithAsset): that asset is
+// already picked, exactly as if the trader had picked it from the list; the
+// bar still clears it on a click. The stance starts unpicked, as always.
+//
 // POST: POST /api/theses (CreateThesisBody). On success, in this order: the
 // Post Thesis button is measured, the modal closes (unmounts), and on the
 // next frame the diamond reward bursts from where that button was (when the
@@ -309,7 +314,16 @@ function keepTabInside(e: KeyboardEvent, root: HTMLElement | null) {
   }
 }
 
-export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; onClose: () => void }) {
+export function CreateThesisModal({
+  fill,
+  asset: openedWith = null,
+  onClose,
+}: {
+  fill: ThesisFill | null;
+  /** An asset already picked when the modal opens (ignored with a fill). */
+  asset?: ThesisAsset | null;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const listId = useId();
   const optId = (i: number) => `${listId}-opt-${i}`;
@@ -326,7 +340,7 @@ export function CreateThesisModal({ fill, onClose }: { fill: ThesisFill | null; 
   // The active row, by asset rather than position, so results that arrive
   // late do not move it under a keyboard user. Null: the first row.
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const [picked, setPicked] = useState<ThesisAsset | null>(null);
+  const [picked, setPicked] = useState<ThesisAsset | null>(fill ? null : openedWith);
   const [stance, setStance] = useState<ThesisStance | null>(null);
   const [target, setTarget] = useState("");
   const [submitting, setSubmitting] = useState(false);

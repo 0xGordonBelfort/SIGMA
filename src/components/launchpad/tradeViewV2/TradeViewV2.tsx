@@ -151,6 +151,7 @@ import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { ThesisMarketList } from "@/components/thesis/ThesisMarketsBoard";
 import { thesisMarketsEndpoint, useThesisMarkets } from "@/components/thesis/useThesisMarkets";
+import { PENDING_MARKET_EVENT, takePendingMarket } from "@/lib/thesis/postTradePrompt";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
 function cx(...parts: Array<string | false | null | undefined>): string {
@@ -4668,6 +4669,23 @@ function ThesisMarketsCard() {
   const [posting, setPosting] = useState(false);
   const endpoint = thesisMarketsEndpoint(TOKEN.mint);
   const say = (msg: string) => setNote(msg);
+  // The post-trade prompt's "Add market" (src/lib/thesis/postTradePrompt.ts)
+  // opens this token's page with the composer open and its question and side
+  // filled in: taken when the card mounts, or when it is already on screen.
+  const cardRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const take = () => {
+      const m = takePendingMarket(TOKEN.mint);
+      if (!m) return;
+      setQuestion(m.question);
+      setSide(m.side);
+      setComposerOpen(true);
+      requestAnimationFrame(() => cardRef.current?.scrollIntoView({ block: "center" }));
+    };
+    take();
+    window.addEventListener(PENDING_MARKET_EVENT, take);
+    return () => window.removeEventListener(PENDING_MARKET_EVENT, take);
+  }, [TOKEN.mint]);
 
   async function post() {
     if (posting || question.trim().length < 15) return;
@@ -4696,7 +4714,7 @@ function ThesisMarketsCard() {
   }
 
   return (
-    <div className={cx(CARD, "flex flex-col p-4")} data-testid="tv2-thesis-markets">
+    <div ref={cardRef} className={cx(CARD, "flex flex-col p-4")} data-testid="tv2-thesis-markets">
       <div className="flex items-center gap-2 text-[15px] font-bold text-white">
         <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#2b4a36] bg-[#12281a] text-[#4ade80]">
           <TrendingUp size={13} />

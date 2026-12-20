@@ -57,20 +57,61 @@ export function standardItemActions(h: StandardMenuHandlers): ItemAction[] {
   return items.filter((a): a is ItemAction => typeof a.onClick === "function");
 }
 
+/** One button inside a toast (the post-trade prompt's "Add thesis"). */
+export interface ItemToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+/** How long a toast that carries actions stays up: long enough to reach. */
+const ACTION_TOAST_MS = 8000;
+
 /** House bottom-center toast as a plain-DOM helper so ANY surface (even
  *  ones without a React toast host, e.g. board/screener rows) can show
- *  the standard stub messages. Mirrors useCardEngagement's toast look. */
-export function flashItemToast(text: string): void {
-  if (typeof document === "undefined") return;
+ *  the standard stub messages. Mirrors useCardEngagement's toast look.
+ *
+ *  With `actions`, the same chip carries those buttons and sits in the
+ *  top-right corner instead (the post-trade prompt), clear of a trade's own
+ *  bottom-center message, and stays up longer. Returns a function that takes
+ *  the toast down (safe to call more than once). */
+export function flashItemToast(text: string, opts?: { actions?: readonly ItemToastAction[] }): () => void {
+  if (typeof document === "undefined") return () => {};
+  const actions = opts?.actions ?? [];
   const host = document.createElement("div");
   host.className =
-    "pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4";
+    actions.length > 0
+      ? "pointer-events-none fixed right-4 top-[68px] z-[600] flex justify-end pl-4"
+      : "pointer-events-none fixed inset-x-0 bottom-6 z-[600] flex justify-center px-4";
   host.setAttribute("role", "status");
   const chip = document.createElement("div");
   chip.className =
     "animate-sigma-pop-in flex max-w-[88vw] items-center gap-2 rounded-xl border border-ink-600 bg-ink-800 px-4 py-2.5 text-[12.5px] font-semibold text-white shadow-2xl";
-  chip.textContent = text;
+  let timer = 0;
+  const remove = () => {
+    window.clearTimeout(timer);
+    host.remove();
+  };
+  if (actions.length === 0) {
+    chip.textContent = text;
+  } else {
+    chip.classList.add("pointer-events-auto");
+    const label = document.createElement("span");
+    label.textContent = text;
+    chip.appendChild(label);
+    for (const a of actions) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "rounded-lg border border-ink-600 px-2.5 py-1 font-semibold text-white hover:bg-ink-600";
+      b.textContent = a.label;
+      b.addEventListener("click", () => {
+        remove();
+        a.onClick();
+      });
+      chip.appendChild(b);
+    }
+  }
   host.appendChild(chip);
   document.body.appendChild(host);
-  window.setTimeout(() => host.remove(), 2600);
+  timer = window.setTimeout(remove, actions.length > 0 ? ACTION_TOAST_MS : 2600);
+  return remove;
 }

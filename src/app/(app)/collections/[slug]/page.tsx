@@ -173,6 +173,7 @@ export default async function CollectionProfilePage({
         <div className="mt-6 px-4 sm:px-6">
           <EvmPublicMintButton
             collectionId={c.id}
+            name={c.name}
             chain={c.chain}
             contractAddress={c.contractAddress}
             priceUsd={c.mintPriceUsd ?? null}

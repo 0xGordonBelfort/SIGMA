@@ -236,7 +236,16 @@ section("§G  The perps ticket");
 {
   const t = read("src/features/perps/PerpsTicket.tsx");
   check("trade() is still the only caller of testnet.place", (t.match(/testnet\.place\(/g) ?? []).length === 1);
-  check("the popup opens only after a fill", /openFromFill\(/.test(t) && /status !== "filled"|status === "filled"/.test(t));
+  // The fill no longer opens Create Thesis itself: it offers it in the
+  // post-trade prompt, whose Add thesis goes through the fill door.
+  const fp = read("src/features/perps/fillPostTrade.ts");
+  const ctx = read("src/components/thesis/ThesisComposeContext.tsx");
+  check(
+    "a fill prompts only when the venue filled it, and Add thesis opens Create Thesis from the fill",
+    /const post = fillPostTrade\(\{/.test(t) && /if \(post\) promptAfterTrade\(post\);/.test(t) && !/openFromFill\(/.test(t) &&
+      /o\.status !== "filled"/.test(fp) &&
+      /trade\.fill \? openFromFill\(trade\.fill\)/.test(ctx)
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────

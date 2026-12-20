@@ -10,6 +10,8 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { CHAINS } from "@/lib/wallets/chains";
 import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "@/lib/evm/launchpadConfig";
+import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
+import { launchBuyTrade } from "@/lib/thesis/postTradeAssets";
 import {
   EvmTradeError,
   decodeTradeError,
@@ -326,6 +328,8 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
     [sendEvmEoaTransaction, tokenAddress, curve]
   );
 
+  const tradedMint = token.mint;
+  const tradedTicker = token.ticker ?? null;
   const buy = useCallback(
     async (weiIn: bigint, slippagePct: number): Promise<{ hash: `0x${string}` }> => {
       const { curve: c, token: t } = requireCurveToken();
@@ -340,12 +344,15 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
           weiIn,
           slippagePct
         );
+        // executeBuy returned: the receipt is in and did not revert. The buy
+        // offers the post-trade prompt (src/lib/thesis/postTradePrompt.ts).
+        promptAfterTrade(launchBuyTrade({ mint: tradedMint, ticker: tradedTicker, chain: "robinhood", id: r.hash }));
         return { hash: r.hash };
       } finally {
         refresh();
       }
     },
-    [requireCurveToken, requireWallet, venue, send, refresh]
+    [requireCurveToken, requireWallet, venue, send, refresh, tradedMint, tradedTicker]
   );
 
   const sell = useCallback(
