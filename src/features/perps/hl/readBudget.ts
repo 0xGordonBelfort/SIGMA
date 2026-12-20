@@ -93,8 +93,9 @@ export function rateLimitedMs(net: VenueNet, now: number = Date.now()): number {
 /** `client` with every refusal for rate noted on its way to the caller. The
  *  venue SDK's client is one object of async methods and has no hook of its
  *  own for a response; its callers catch and drop some failures (a fills read
- *  that fails reads as "no fills"), so the refusal is noted here, where it
- *  cannot be dropped. The answer and the error reach the caller unchanged. */
+ *  that fails is kept as "not read" and never thrown), so the refusal is
+ *  noted here, where it cannot be dropped. The answer and the error reach
+ *  the caller unchanged. */
 export function notingRateLimits<T extends object>(client: T, net: VenueNet): T {
   return new Proxy(client, {
     get(target, prop) {

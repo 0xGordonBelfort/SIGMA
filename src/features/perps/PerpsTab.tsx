@@ -60,7 +60,9 @@
 // figures (oracle, 24h volume, open interest, funding) and, after them in
 // the same cells, the account's two (founder, 2026-11-21): what is available
 // to trade and the position in the market on screen. The position's PNL is
-// on the chart's corner row.
+// on the chart's corner row. After the Position label, on its line, sits a
+// small diamond tile: where the diamond animation of a fill starts (founder,
+// 2026-12-11; FillDiamondFx.tsx).
 // THE LEFT COLUMN is the app's left rail while the tab is mounted in the
 // shell (perpsSidebar.ts, LeftSidebar.tsx): the rail hands over two slots
 // and its frame, and the order book, the Confidence card and the Signals
@@ -223,6 +225,7 @@ import { readQuickBuy } from "./QuickBuy";
 import { useLivePrice, type LivePriceFeed } from "./useLivePrice";
 import { type Testnet, type TestnetAccount } from "./useTestnet";
 import { useActivePerps } from "./useActivePerps";
+import { FillDiamondAnchor, FillDiamondFx } from "./FillDiamondFx";
 
 const COIN_KEY = "sigma:perps:coin";
 /** The timeframe box's menu: the venue's candle intervals, then LIVE. LIVE
@@ -1622,6 +1625,16 @@ export function PerpsTab({
           tab's own). Built above, outside <LiveFeed>, so a price tick does
           not re-render it. */}
       {leftSlots.book && createPortal(bookCard, leftSlots.book)}
+      {/* ON A FILL the venue reports for the account (founder, 2026-12-07):
+          the app's diamond animation, from the diamond tile after the
+          strip's Position label (FillDiamondAnchor, in AccountCells below;
+          founder, 2026-12-11) into the rank bar. Create Thesis's own
+          popup after a fill (PerpsTicket's trade(), ThesisComposeContext)
+          fires whether or not this does, and this whether or not that does;
+          the one thing they share is the screen: while that popup is open
+          the animation waits and plays when it closes (its layer is under
+          every modal). Outside <LiveFeed>: it does not read the price. */}
+      <FillDiamondFx account={testnet.state.account} />
       {/* The top strip's P&L, the chart and the right-hand column are
           the readers of the live price, so the one <LiveFeed> wraps the tab's
           body and only what is written inline below re-renders when it
@@ -2333,7 +2346,9 @@ function ChartPnlChip({
 
 /** The account's two cells at the end of the top strip: what the test
  *  wallet can still put into a trade and its position in the market on
- *  screen. Account facts, not Max AI output, so a non-subscriber gets them
+ *  screen (and, on the Position label's line, the diamond tile a fill's
+ *  animation starts from: FillDiamondFx.tsx). Account facts, not Max AI
+ *  output, so a non-subscriber gets them
  *  too. Every figure is the venue's own from the account state the tab
  *  already polls. Unknown is "—", never a made-up number. Read-only: nothing
  *  here is a control, and nothing here may ever send. (The P&L is on the
@@ -2351,7 +2366,18 @@ function AccountCells({
   return (
     <>
       <StripCell label="Available">{usd(account?.withdrawable)}</StripCell>
-      <StripCell label="Position" className="min-w-0 shrink lg:w-auto lg:min-w-[98px] lg:max-w-[196px]" valueClassName="truncate">
+      {/* After the label, on its line: the diamond tile a fill's explosion
+          starts from (founder, 2026-12-11: "… a diamond icon with a square
+          green border on the right side after Position …";
+          FillDiamondFx.tsx).
+          It takes no room from the row: from `lg` the label and the tile
+          together are under the cell's 98px, whatever the figure reads. */}
+      <StripCell
+        label="Position"
+        tag={<FillDiamondAnchor />}
+        className="min-w-0 shrink lg:w-auto lg:min-w-[98px] lg:max-w-[196px]"
+        valueClassName="truncate"
+      >
         {!account || !coin ? (
           "—"
         ) : !position ? (

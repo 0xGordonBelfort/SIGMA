@@ -11,7 +11,9 @@
 // The execution itself (caps, oracle band, rounding, TP/SL, builder field,
 // halt checks) lives in ../hl/exec.ts, shared with the tester path; this file
 // only builds the shared wallet's context and keeps the exports the six
-// /api/perps/testnet routes import.
+// /api/perps/testnet routes import. (One of them, fromThisApp, is also taken
+// by api/perps/fills/credit, which runs in production builds too: it brings
+// no key and reads nothing when the file loads.)
 //
 // Never log a key, an account object, or a raw SDK error (they can carry
 // request bodies). Callers get `message` strings only.
@@ -69,7 +71,12 @@ export function executionBlockedReason(): string | null {
  *  same browser could send one blind as a "simple" cross-site POST. Requiring
  *  a JSON content type forces a preflight (which no route answers), and a
  *  browser's Origin, when it sends one, must be this host. Used by all six
- *  write routes (order, cancel, close, kill, leverage, tpsl). */
+ *  write routes of the shared wallet (order, cancel, close, kill, leverage,
+ *  tpsl) and by POST /api/perps/fills/credit. In a production build two of
+ *  them get as far as this check: the credit route, where the Perps page is
+ *  switched on, and kill, which makes it before anything else (its halt and
+ *  its resume work where execution is refused). There the other five refuse
+ *  first (executionBlockedReason). */
 export function fromThisApp(req: Request) {
   const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return false;
@@ -241,9 +248,16 @@ function sharedReader(info: InfoClient, user: `0x${string}`): SharedReader {
       // A reader's first pass reads the slow list before it resolves.
       const slow = held.slow;
       if (!slow) throw new Error("The account's lists were not read.");
-      // mapAccount takes a list: fills that could not be read show as none
-      // for the one call, and the next call reads them again.
-      return exec.mapAccount(user, fast.state, fast.orders, slow.fills ?? [], slow.agents, slow.maxFee).account;
+      // Fills that could not be read are handed on as null, not as an empty
+      // list: mapAccount then says so (`fillsKnown: false`) and the page's
+      // fill watcher takes no list until they are read. An empty one, were it
+      // the first list a page gets, would be taken for the account's history,
+      // and the trades of the next list that could be read would all be
+      // announced as new (fillEvents.ts watchFills). They are asked for again
+      // after a few seconds, then about twice as long each time they fail
+      // again, up to a minute (accountReads.ts, on what readSlow above
+      // returns).
+      return exec.mapAccount(user, fast.state, fast.orders, slow.fills, slow.agents, slow.maxFee).account;
     },
   };
 }

@@ -354,7 +354,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
     let alive = true;
     const user = master as `0x${string}`;
     let slow: {
-      fills: Awaited<ReturnType<ReturnType<typeof info>["userFills"]>>;
+      /** Null when the list could not be read (mapAccount's `fillsKnown`). */
+      fills: Awaited<ReturnType<ReturnType<typeof info>["userFills"]>> | null;
       agents: VenueAgent[] | null;
       maxFee: number;
       at: number;
@@ -370,7 +371,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
       // approval still counts as older than it.
       const at = Date.now();
       const [fills, agents, maxFee] = await Promise.all([
-        i.userFills({ user }).catch(() => []),
+        // null, not []: a failed read must not look like "no fills".
+        i.userFills({ user }).catch(() => null),
         i.extraAgents({ user }).catch(() => null),
         BUILDER_ADDRESS
           ? // null, not 0: a failed read must not look like "not approved".
@@ -393,11 +395,13 @@ export function useTesterPerps(active: boolean): PerpsSource {
       };
     };
     /** The slow list could not be read (its reads fail without throwing). A
-     *  failed agents read is null. A failed fills read is [] here, which
-     *  cannot be told from no fills; where it is made null instead (so that a
-     *  failed read is not taken for an empty list), the last test asks for it
-     *  again on the next pass rather than a minute later. */
-    const slowFailed = () => slow === null || slow.agents === null || (slow.fills as unknown) === null;
+     *  failed agents read is null, and so is a failed fills read (never [],
+     *  which could not be told from no fills): either is asked for again on
+     *  the first pass five seconds or more later (five seconds on; ten while
+     *  the reads ask this app's server first) rather than a minute later,
+     *  then twice as long each time it fails again, up to that minute
+     *  (accountReads.ts). */
+    const slowFailed = () => slow === null || slow.agents === null || slow.fills === null;
     // One pass: the balance and positions every time, the open orders and the
     // slow list when they are due (accountReads.ts decides, and says why).
     const readFast = accountReads({
@@ -552,10 +556,12 @@ export function useTesterPerps(active: boolean): PerpsSource {
         ? { ...reads.account, agentApproved: agentState === "live" }
         : null,
     error: reads.user === master ? reads.error : null,
-    // The agents and the fills are read together, and a failed agents read
-    // is the one of the two that can be told from an empty list: with the
-    // account on screen and no agents read, its fills are not known.
-    listsUnread: reads.user === master && reads.account != null && reads.agents === null,
+    // The fills list says for itself whether it was read: a fills read that
+    // failed is null, never an empty list, and the account then carries
+    // `fillsKnown: false` (hl/exec.ts mapAccount). So this goes by that, not
+    // by the agents read with the fills: with the agents alone unread, an
+    // empty fills list was still read, and is "no fills".
+    listsUnread: reads.user === master && reads.account != null && reads.account.fillsKnown === false,
   };
 
   // ── sends ─────────────────────────────────────────────────────────────────

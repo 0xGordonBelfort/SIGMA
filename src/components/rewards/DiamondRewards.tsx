@@ -43,6 +43,7 @@ import {
 import { createPortal } from "react-dom";
 import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { visualRect } from "@/features/perps/visualRect";
 
 export interface Pt {
   x: number;
@@ -148,9 +149,73 @@ export interface HeartReward {
   /* "none": a PURCHASE reward (bolt buys, diamond buys, vault wins) — the
      explosion and both diamond flights run, but no ♥/★ floats up: a heart
      over a buy would claim an action the user did not take. */
+  /** The reward this animation stands for is NOT recorded anywhere: the
+   *  explosion and the flights run, and nothing is claimed. No "+N" pops at
+   *  a counter and `bonus` is left alone, so the footer's total stays the
+   *  recorded one. Absent → credited, as for every caller before it. (A
+   *  perps fill nothing was written for: features/perps/FillDiamondFx.tsx.) */
+  uncredited?: boolean;
+  /** This reward stands for a write to a ledger the server KEEPS (a tester's
+   *  perps fill), and this is what that write reported. `added` (times the
+   *  total's multiplier) is what pops as "+N" at the footer counter, in
+   *  place of `amount`, which still says how many diamonds FLY: a credit of
+   *  800 is one diamond in the air, not eight hundred. Nothing of it goes
+   *  into `bonus`: when the diamond lands the ledger's balance is handed to
+   *  KEPT DIAMONDS below, which adds to the footer's total exactly what the
+   *  server's own total does not hold yet. */
+  kept?: KeptCredit;
+}
+
+// ── KEPT DIAMONDS ─────────────────────────────────────────────────────
+// Some diamonds are rows the server keeps in a ledger (a tester's perps
+// fills: "PerpsFillLedger"), and the write that credits them answers with
+// the ledger's whole balance. The footer's server `points` is a cached
+// total that may not hold the newest of those rows yet, and its other terms
+// move by themselves (a meme trade re-priced, an un-like, a subscription
+// lapsing), so nothing can be read off how the total moved.
+//
+// So nothing is inferred. The app shell hands this provider two figures from
+// the SAME computation as `points` (src/lib/points.ts
+// computePointsWithPerps): `keptIncluded`, the ledger's whole diamonds that
+// are in `points`, and `keptMultiplier`, the multiplier `points` was given.
+// A write hands in the ledger's balance in whole diamonds. What the footer
+// adds on top of `points` is what the total lacks, at the total's own
+// multiplier, never below zero:
+//
+//     extra = max(0, balance − keptIncluded) × keptMultiplier
+//
+// When a newer `points` arrives with the rows in it, `keptIncluded` arrives
+// with it and the difference closes by itself; when the multiplier changes,
+// it changes on both together. `bonus` is not touched by any of it: every
+// other caller behaves as it did. A surface that mounts this provider
+// without `keptIncluded` adds nothing.
+
+/** What a reward that stands for a kept write carries, both in the ledger's
+ *  own whole diamonds (before any multiplier): what this write added, and
+ *  the ledger's balance after it. */
+export interface KeptCredit {
+  added: number;
+  balance: number;
+}
+
+interface KeptDiamondsValue {
+  /** What the footer adds to its server `points`. */
+  extra: number;
+  /** A write's report of the ledger's balance (whole diamonds, before any
+   *  multiplier), when there is no reward to carry it (a credit found when
+   *  the page opened, an animation that could not be drawn). */
+  balanceSeen: (balance: number) => void;
 }
 
 const DiamondRewardsCtx = createContext<DiamondRewardsValue | null>(null);
+const KeptDiamondsCtx = createContext<KeptDiamondsValue | null>(null);
+
+/** KEPT DIAMONDS (above), or null outside the provider. */
+export function useKeptDiamonds(): KeptDiamondsValue | null {
+  return useContext(KeptDiamondsCtx);
+}
+
+const wholeAmount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 
 /** Returns the rewards bus, or null when rendered outside the provider
  *  (e.g. a card on a surface that doesn't mount it). Callers must handle
@@ -159,7 +224,7 @@ export function useDiamondRewards(): DiamondRewardsValue | null {
   return useContext(DiamondRewardsCtx);
 }
 
-const center = (r: DOMRect): Pt => ({
+const center = (r: { left: number; top: number; width: number; height: number }): Pt => ({
   x: r.left + r.width / 2,
   y: r.top + r.height / 2,
 });
@@ -258,10 +323,34 @@ export function RewardBurstParticle({
 
 export function DiamondRewardsProvider({
   children,
+  keptIncluded,
+  keptMultiplier,
 }: {
   children: React.ReactNode;
+  /** The kept ledger's whole diamonds that are in the footer's server
+   *  `points`, and the multiplier `points` was given (KEPT DIAMONDS above).
+   *  Omitted on surfaces with no such total. */
+  keptIncluded?: number;
+  keptMultiplier?: number;
 }) {
   const [bonus, setBonus] = useState(0);
+  // The kept ledger's balance in whole diamonds, as the latest write
+  // reported it (KEPT DIAMONDS above). Null until one has.
+  const [kept, setKept] = useState<number | null>(null);
+  const balanceSeen = useCallback((balance: number) => {
+    if (!wholeAmount(balance)) return;
+    // The ledger only grows: a smaller balance is an older answer that came
+    // back late.
+    setKept((cur) => (cur === null || balance > cur ? balance : cur));
+  }, []);
+  // The multiplier the server's total was given: a whole number of at least
+  // one, or one. Read through a ref by the reward below, so its identity
+  // does not change with it.
+  const multiplier = typeof keptMultiplier === "number" && Number.isSafeInteger(keptMultiplier) && keptMultiplier >= 1 ? keptMultiplier : 1;
+  const multiplierNow = useRef(multiplier);
+  useEffect(() => {
+    multiplierNow.current = multiplier;
+  }, [multiplier]);
   const [flying, setFlying] = useState<FlyingDiamond[]>([]);
   const [burst, setBurst] = useState<BurstDiamond[]>([]);
   const [pops, setPops] = useState<CounterPop[]>([]);
@@ -295,12 +384,24 @@ export function DiamondRewardsProvider({
   // a 0×0 / off-screen rect, so we skip it and choose the one actually on
   // screen. This is what stops diamonds from flying to the top-left corner
   // (0,0) when the hidden footer would otherwise be the target.
+  //
+  // THE COUNTER'S BOX IS READ WITH visualRect(), here and where the flight
+  // is aimed: on the Perps page the rank bar sits in the rail's zoomed stack
+  // (LeftSidebar `data-perps-stack`, drawn at the page's factor on a window
+  // under the design size), and Safari reports the box of an element inside
+  // a zoomed block in that block's units, not the screen's. This layer is
+  // drawn in the window's own pixels (it hangs off the body), so there the
+  // diamond was aimed past the bar and the "+N" popped beside it, further
+  // out the smaller the page was drawn; and far enough out the bar read as
+  // off the screen, and no diamond flew at all. visualRect() is the box on
+  // screen in every browser, and plain getBoundingClientRect() wherever
+  // nothing is zoomed.
   const pickVisibleCounter = useCallback((): HTMLElement | null => {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     let best: HTMLElement | null = null;
     countersRef.current.forEach((el) => {
-      const r = el.getBoundingClientRect();
+      const r = visualRect(el);
       const onScreen =
         r.width > 0 &&
         r.height > 0 &&
@@ -349,6 +450,15 @@ export function DiamondRewardsProvider({
   const rewardFromHeart = useCallback(
     (reward: HeartReward) => {
       const amount = reward.amount ?? 1;
+      // Whether a figure may be shown for it (see HeartReward.uncredited).
+      const credited = reward.uncredited !== true;
+      // What a kept write reported for it, when it stands for one (see
+      // HeartReward.kept): whole figures, or it is not used.
+      const keptCredit =
+        credited && reward.kept && wholeAmount(reward.kept.added) && wholeAmount(reward.kept.balance) ? reward.kept : null;
+      // The "+N" at the footer counter: for a kept write, what it added at
+      // the total's own multiplier (what the total rises by).
+      const footerFigure = keptCredit ? keptCredit.added * multiplierNow.current : amount;
       // THE POINT OF ACTION. The floating glyph, the burst and BOTH flying
       // diamonds all originate at the ♥/★ the user actually tapped — nothing
       // spawns at the ◆ pill any more, which is now a DESTINATION.
@@ -396,7 +506,7 @@ export function DiamondRewardsProvider({
         const diamondTo = center(reward.diamondRect);
         spawn(heartFrom, diamondTo, amount, 0);
         const arriveDiamond = amount * FLY_STAGGER + FLY_DURATION;
-        window.setTimeout(() => {
+        if (credited) window.setTimeout(() => {
           seq.current += 1;
           const popId = `pc${seq.current}`;
           setPops((p) => [
@@ -423,30 +533,36 @@ export function DiamondRewardsProvider({
       //     + pops a "+N" once it lands.
       const counterEl = pickVisibleCounter();
       if (counterEl) {
-        const cRect = counterEl.getBoundingClientRect();
+        const cRect = visualRect(counterEl);
         const to = center(cRect);
         spawn(heartFrom, to, amount, 60);
         const arrive = 60 + amount * FLY_STAGGER + FLY_DURATION;
-        window.setTimeout(() => {
-          setBonus((b) => b + amount);
+        if (credited) window.setTimeout(() => {
+          if (keptCredit) balanceSeen(keptCredit.balance);
+          else setBonus((b) => b + amount);
+          // A kept write that added nothing to the total pops nothing.
+          if (footerFigure <= 0) return;
           seq.current += 1;
           const popId = `p${seq.current}`;
           setPops((p) => [
             ...p,
-            { id: popId, x: to.x, y: cRect.top - 4, amount },
+            { id: popId, x: to.x, y: cRect.top - 4, amount: footerFigure },
           ]);
           window.setTimeout(
             () => setPops((p) => p.filter((x) => x.id !== popId)),
             2400
           );
         }, arrive);
-      } else {
+      } else if (credited) {
         // No registered counter (e.g. the footer isn't mounted on this
         // surface) — still credit the balance so the tap isn't lost.
-        window.setTimeout(() => setBonus((b) => b + amount), 300);
+        window.setTimeout(() => {
+          if (keptCredit) balanceSeen(keptCredit.balance);
+          else setBonus((b) => b + amount);
+        }, 300);
       }
     },
-    [spawn, nextId, pickVisibleCounter]
+    [spawn, nextId, pickVisibleCounter, balanceSeen]
   );
 
   // Memoized context value. This provider also owns the FX arrays (hearts /
@@ -464,9 +580,17 @@ export function DiamondRewardsProvider({
     [bonus, registerCounter, rewardFromHeart, revokeBonus]
   );
 
+  // KEPT DIAMONDS: what the ledger holds beyond what the server's total
+  // already counts of it, at that total's multiplier. Worked out here, in
+  // render, from the three figures: nothing is remembered that could go
+  // stale.
+  const keptExtra =
+    kept !== null && typeof keptIncluded === "number" && Number.isFinite(keptIncluded) ? Math.max(0, kept - keptIncluded) * multiplier : 0;
+  const keptValue = useMemo(() => ({ extra: keptExtra, balanceSeen }), [keptExtra, balanceSeen]);
+
   return (
     <DiamondRewardsCtx.Provider value={ctxValue}>
-      {children}
+      <KeptDiamondsCtx.Provider value={keptValue}>{children}</KeptDiamondsCtx.Provider>
       {mounted &&
         createPortal(
           <div className="pointer-events-none fixed inset-0 z-[300] overflow-hidden">
@@ -495,7 +619,7 @@ export function DiamondRewardsProvider({
                   className="sigma-bond-reward inline-block text-[13px] font-extrabold tabular-nums text-green-300"
                   style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.6)" }}
                 >
-                  +{p.amount}
+                  +{p.amount.toLocaleString("en-US")}
                 </span>
               </div>
             ))}

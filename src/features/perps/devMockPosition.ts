@@ -75,6 +75,10 @@ export function withMockPosition(state: TestnetState, coin: string): TestnetStat
       trigger(900_000_002, "sl", 60),
     ],
     fills: real?.fills ?? [],
+    // Whether that list is known at all: a list that could not be read is
+    // not "no fills" (fillEvents.ts). Absent with no real account, which
+    // counts as known.
+    fillsKnown: real?.fillsKnown,
     agentApproved: real?.agentApproved ?? true,
     builderFeeApproved: real?.builderFeeApproved ?? 0,
   };
@@ -88,10 +92,18 @@ export function withMockPosition(state: TestnetState, coin: string): TestnetStat
  *  source itself in a production build. */
 export function withMockSource(source: PerpsSource, coin: string | null): PerpsSource {
   if (process.env.NODE_ENV === "production" || !coin) return source;
-  const refuse = async () => MOCK_REFUSAL;
+  return refusingSource({ ...source, state: withMockPosition(source.state, coin) }, MOCK_REFUSAL);
+}
+
+/** The source with EVERY send answered by `refusal`, and no network call made
+ *  for any of them. Shared by the two dev-only mock doors (this file's and
+ *  devMockFill.ts), so neither can leave a send open. The source itself in a
+ *  production build. */
+export function refusingSource(source: PerpsSource, refusal: PerpsReply & { unknown?: boolean }): PerpsSource {
+  if (process.env.NODE_ENV === "production") return source;
+  const refuse = async () => refusal;
   return {
     ...source,
-    state: withMockPosition(source.state, coin),
     place: refuse,
     closeAll: refuse,
     close: refuse,

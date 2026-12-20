@@ -97,6 +97,8 @@ export function AppShell({
   followersCount,
   followingCount,
   points,
+  perpsPoints,
+  pointsMultiplier,
   diamondRank,
   diamondTotal,
   viewerBadges,
@@ -123,6 +125,12 @@ export function AppShell({
   /** Engagement points balance — rendered next to the followers count
    *  in the mobile drawer header (with the parachute icon). */
   points?: number;
+  /** The perps fill ledger's whole diamonds that are in `points` (before
+   *  the multiplier), and the multiplier `points` was given: the same
+   *  computation's figures. Handed to the rewards bus, which adds what a
+   *  credit has made since: see DiamondRewards.tsx, KEPT DIAMONDS. */
+  perpsPoints?: number;
+  pointsMultiplier?: number;
   /** Viewer's position on the global diamond-points board, and the size of
    *  that board. Both null/0 when the ranked scan is unavailable — the nav
    *  counter then renders its total without a rank. */
@@ -251,7 +259,7 @@ export function AppShell({
 
   return (
     <QuoteComposeProvider value={quoteCtx}>
-      <DiamondRewardsProvider>
+      <DiamondRewardsProvider keptIncluded={perpsPoints} keptMultiplier={pointsMultiplier}>
       {/* Create Thesis (the left-nav Create menu, and a perps fill). It owns
           its own open state, so opening it never re-renders this shell, and
           it sits inside the rewards provider: a posted thesis plays the
