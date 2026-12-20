@@ -91,8 +91,9 @@ const NO_STORE = { "cache-control": "no-store" };
  *  as a rule, twenty-four at the most. One page stays inside the limit at
  *  that pace, with less room than when the fills were read twice a minute.
  *  The limit is counted for the signed-in ACCOUNT, not the page, in the
- *  memory of the server instance that answers (src/lib/rateLimit.ts), so two
- *  things can go over it: the same account in view on two devices at that
+ *  shared store, or in the memory of the server instance that answers when
+ *  the store is not configured or does not answer (src/lib/rateLimit.ts), so
+ *  two things can go over it: the same account in view on two devices at that
  *  pace (each hears every fill, and the page that finds one already written
  *  looks twice), and a page whose asks are being answered 5xx while fills
  *  keep arriving (four requests to an ask, two seconds apart). A page that
@@ -160,7 +161,7 @@ export async function POST(req: Request) {
     }
     return refuse(503, "LEDGER_UNAVAILABLE");
   }
-  const gate = rateLimit(`perps:fill-credit:${user.id}`, CREDIT_LIMIT);
+  const gate = await rateLimit(`perps:fill-credit:${user.id}`, CREDIT_LIMIT);
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
   try {
     const outcome = await creditTesterFills(user.id);
