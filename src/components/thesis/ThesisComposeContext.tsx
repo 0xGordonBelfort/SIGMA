@@ -5,8 +5,16 @@
 //   • openThesis()          — an empty modal (the left-nav Create menu's
 //                             "Create Thesis" item, both of its mounts);
 //   • openFromFill(fill)    — the modal pre-filled from a perps fill
-//                             (PerpsTicket's trade(), after the venue filled
-//                             an order that opened or added to a position).
+//                             (the post-trade prompt's "Add thesis" after
+//                             PerpsTicket's trade() was filled on an order
+//                             that opened or added to a position);
+//   • openWithAsset(asset)  — the modal with an asset already picked (the
+//                             post-trade prompt's "Add thesis" after a spot
+//                             buy or an NFT buy or mint).
+// This provider also registers the post-trade prompt's host
+// (src/lib/thesis/postTradePrompt.ts): the house toast with its two actions,
+// "Add thesis" through the doors above, and "Add market", which opens the
+// asset's token page with its thesis-market composer filled in.
 // And one way to wait for it:
 //   • whenClosed(fn)        — runs fn once this provider's modal is off the
 //                             screen and nothing is held open (holdOpen,
@@ -59,9 +67,11 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useRouter } from "next/navigation";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { toast } from "@/lib/ui/toast";
-import type { ThesisFill } from "@/lib/thesis/types";
+import { registerPostTradeHost, setPendingMarket } from "@/lib/thesis/postTradePrompt";
+import type { ThesisAsset, ThesisFill } from "@/lib/thesis/types";
 
 const createThesis = warmableLazy(
   () => import("@/components/thesis/CreateThesisModal"),
@@ -90,6 +100,9 @@ export interface ThesisCompose {
   openThesis: () => void;
   /** Open Create Thesis about a fill. Ignored while it is already open. */
   openFromFill: (fill: ThesisFill) => void;
+  /** Open Create Thesis with `asset` already picked. Ignored while it is
+   *  already open. */
+  openWithAsset: (asset: ThesisAsset) => void;
   /** Run `fn` once this provider's Create Thesis is closed and no other is
    *  held open (`holdOpen`): at once when that is so, otherwise as soon as
    *  it becomes so. Opens and changes nothing. */
@@ -112,6 +125,7 @@ export function useThesisCompose(): ThesisCompose | null {
 interface Session {
   id: number;
   fill: ThesisFill | null;
+  asset: ThesisAsset | null;
 }
 
 export function ThesisComposeProvider({ children }: { children: ReactNode }) {
@@ -124,17 +138,33 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
   // that element is still in the document.
   const openerRef = useRef<HTMLElement | null>(null);
 
-  const open = useCallback((fill: ThesisFill | null) => {
+  const open = useCallback((fill: ThesisFill | null, asset: ThesisAsset | null) => {
     if (openRef.current) return;
     openRef.current = true;
     const active = typeof document !== "undefined" ? document.activeElement : null;
     openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
     seq.current += 1;
-    setSession({ id: seq.current, fill });
+    setSession({ id: seq.current, fill, asset: fill ? null : asset });
   }, []);
 
-  const openThesis = useCallback(() => open(null), [open]);
-  const openFromFill = useCallback((fill: ThesisFill) => open(fill), [open]);
+  const openThesis = useCallback(() => open(null, null), [open]);
+  const openFromFill = useCallback((fill: ThesisFill) => open(fill, null), [open]);
+  const openWithAsset = useCallback((asset: ThesisAsset) => open(null, asset), [open]);
+
+  // The post-trade prompt's host, for as long as the shell is mounted.
+  const router = useRouter();
+  useEffect(
+    () =>
+      registerPostTradeHost({
+        show: (text, actions) => toast(text, { actions }),
+        addThesis: (trade) => (trade.fill ? openFromFill(trade.fill) : openWithAsset(trade.asset)),
+        addMarket: (market) => {
+          setPendingMarket(market);
+          router.push(`/launchpad?v2=${encodeURIComponent(market.mint)}`);
+        },
+      }),
+    [openFromFill, openWithAsset, router]
+  );
 
   const close = useCallback(() => {
     if (!openRef.current) return;
@@ -196,8 +226,8 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
   }, [runWaiting]);
 
   const value = useMemo<ThesisCompose>(
-    () => ({ openThesis, openFromFill, whenClosed, holdOpen }),
-    [openThesis, openFromFill, whenClosed, holdOpen]
+    () => ({ openThesis, openFromFill, openWithAsset, whenClosed, holdOpen }),
+    [openThesis, openFromFill, openWithAsset, whenClosed, holdOpen]
   );
 
   return (
@@ -205,7 +235,7 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
       {children}
       {session && (
         <ModalBoundary key={session.id} onError={failed}>
-          <CreateThesisModal fill={session.fill} onClose={close} />
+          <CreateThesisModal fill={session.fill} asset={session.asset} onClose={close} />
         </ModalBoundary>
       )}
     </Ctx.Provider>
