@@ -1,8 +1,13 @@
 # Schema baseline (M6)
 
-`schema-baseline-2026-12-19.sql` is the SQL Prisma generates for
+Each `schema-baseline-*.sql` file is the SQL Prisma generates for
 `prisma/schema.prisma` from an empty database, taken at the commit that added
-it. It exists so that a change to the schema can be seen as a text diff.
+it. They exist so that a change to the schema can be seen as a text diff.
+
+The newest is `schema-baseline-2026-12-19-perps-fill-ledger.sql`. It follows
+`schema-baseline-2026-12-19.sql` by the `PerpsFillLedger` model, which
+`prisma/sql/2026-12-07-perps-fill-ledger.sql` creates. Compare against the
+newest; the older ones are kept as they were.
 
 It is never applied. This database takes hand-applied, additive SQL (the dated
 files in `prisma/sql/`) and has no migration table. The file opens a transaction
@@ -26,7 +31,7 @@ access denied.
 ```sh
 npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script \
   | diff <(sed '1,/^-- >>> generated output starts below this line$/d' \
-      prisma/sql/baseline/schema-baseline-2026-12-19.sql) -
+      prisma/sql/baseline/schema-baseline-2026-12-19-perps-fill-ledger.sql) -
 ```
 
 No output means no change. Each line that differs should be accounted for by a
