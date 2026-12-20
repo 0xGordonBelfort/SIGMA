@@ -8,11 +8,10 @@ import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 // The store's variables as they were when this file loaded. The first test
 // takes them away to reach the fallback and has to put them back: the second
 // test is the one meant for the real store.
-// (The limiter reads each value under two names; all four are handled here.)
-const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"] as const;
+// (These two names are the only ones the limiter reads.)
+const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"] as const;
 const atLoad = storeVars.map((name) => process.env[name]);
-const [url, token, otherUrl, otherToken] = atLoad.map((value) => Boolean(value?.trim()));
-const storeIsSet = (url || otherUrl) && (token || otherToken);
+const storeIsSet = atLoad.every((value) => Boolean(value?.trim()));
 function setStoreVars(values: readonly (string | undefined)[]): void {
   storeVars.forEach((name, i) => {
     if (values[i] === undefined) delete process.env[name];

@@ -247,6 +247,9 @@ export function CalloutPopover({
     void postCalloutHeart(id).then((answer) => {
       const v = calloutHeartVerdict(answer);
       if (!v.undo) return;
+      // Not recorded, so the reward's +1 comes back off the footer. The footer
+      // is not the shown callout's: this does not wait for the check below.
+      if (heartRect) rewards?.revokeBonus(1);
       if (v.clearStamp) {
         try {
           window.localStorage.removeItem(stampKey);

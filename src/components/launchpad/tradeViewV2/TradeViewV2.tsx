@@ -2209,9 +2209,12 @@ function RowHeartDiamond({
           // stays this row's own, never the ledger's raw total. A heart the
           // ledger did not take comes off the numbers: inside the hour it
           // stays lit and the stamp moves to the server's window; any other
-          // failure clears both so the tap can be retried.
+          // failure clears both so the tap can be retried. Its reward comes
+          // off the footer as well, so a tap that is retried is never paid
+          // twice.
           void saveCueHeart(id).then((v) => {
             if (!v.undo) return;
+            rewards?.revokeBonus(1);
             setH((n) => Math.max(0, n - 1));
             setD((n) => Math.max(0, n - 1));
             setHearted(v.hearted);

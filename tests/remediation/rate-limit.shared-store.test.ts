@@ -8,11 +8,13 @@
 // Run: npx tsx --test tests/remediation/*.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { inspect } from "node:util";
 import { rateLimit, __resetRateLimitForTests } from "../../src/lib/rateLimit";
 
 const storeUrl = "https://shared-store.invalid";
 const storeToken = "__UPSTASH_TEST_TOKEN__";
-// Every name the limiter reads a store value from.
+// The two names the limiter reads a store value from, then the two its client's
+// own loader also accepts, which the limiter leaves alone.
 const storeVars = ["UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN", "KV_REST_API_URL", "KV_REST_API_TOKEN"] as const;
 const dayMs = 86_400_000; // one window this long: a test cannot straddle its edge
 const libraryDefaultTimeoutMs = 5_000; // what the limiter would wait without its own timeout
@@ -44,15 +46,29 @@ function slidingWindowStore(): Script {
 let store: Store = "refuse";
 let seen: Seen[] = [];
 
+/** What fetch throws for a refused connection: its own TypeError, with the reason under it. */
+function refusedConnection(): TypeError {
+  const cause = Object.assign(new Error("connect ECONNREFUSED 203.0.113.7:443"), { code: "ECONNREFUSED" });
+  return Object.assign(new TypeError("fetch failed"), { cause });
+}
+
+/** A console line as the log shows it: text as it is, anything else the way node prints it (an error with its stack and its cause). */
+function printed(args: unknown[]): string {
+  return args.map((arg) => (typeof arg === "string" ? arg : inspect(arg, { depth: 8 }))).join(" ");
+}
+
 const standInFetch = (async (input: unknown, init?: RequestInit) => {
+  // As fetch does, before anything is sent: a URL it cannot parse, a URL with a
+  // user or a password in it and a header value with a line break in it are
+  // refused here, each by a TypeError that quotes the value it refused.
+  const request = new Request(String(input), { method: init?.method, headers: init?.headers, body: init?.body });
   const signal = init?.signal;
   if (signal?.aborted) throw signal.reason; // as fetch does: nothing is sent
   const url = String(input);
   assert.ok(url.startsWith(`${storeUrl}/`), `unexpected request to ${url}`);
-  // As fetch does: a header value with a line break in it is refused here.
-  const authorization = new Headers(init?.headers).get("authorization");
+  const authorization = request.headers.get("authorization");
   seen.push({ url, authorization, aborted: () => signal?.aborted === true });
-  if (store === "refuse") throw new TypeError("fetch failed");
+  if (store === "refuse") throw refusedConnection();
   if (store === "hang") {
     return new Promise<Response>((_, reject) => {
       signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
@@ -222,6 +238,7 @@ if (!underMocha) {
       assert.equal(seen.length, 2, "the store was tried, then tried once more");
       assert.equal(errors.length, 1, "the failure is logged");
       assert.match(String(errors[0][1]), /fetch failed/, "the log line carries the store's own error, not the timeout");
+      assert.match(printed(errors[0]), /ECONNREFUSED/, "and the reason under it");
       // Still limited while the store is away.
       assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
       // Nothing is still retrying in the background once the call has answered.
@@ -335,6 +352,58 @@ if (!underMocha) {
     }
   });
 
+  test("a token with a line break inside it, or a URL with a user or a password in it, is refused before any request: one line, and neither value in it", async () => {
+    const [firstHalf, secondHalf] = ["__TOKEN_FIRST_HALF__", "__TOKEN_SECOND_HALF__"];
+    const password = "__URL_PASSWORD__";
+    for (const [what, values, secrets, says] of [
+      ["a line break inside the token", { UPSTASH_REDIS_REST_URL: storeUrl, UPSTASH_REDIS_REST_TOKEN: `${firstHalf}\n${secondHalf}` }, [firstHalf, secondHalf], /line break/],
+      ["a carriage return inside the token", { UPSTASH_REDIS_REST_URL: storeUrl, UPSTASH_REDIS_REST_TOKEN: `${firstHalf}\r${secondHalf}` }, [firstHalf, secondHalf], /line break/],
+      ["a user and a password in the URL", { UPSTASH_REDIS_REST_URL: `https://default:${password}@shared-store.invalid`, UPSTASH_REDIS_REST_TOKEN: storeToken }, [password, storeToken], /password/],
+      ["a user alone in the URL", { UPSTASH_REDIS_REST_URL: `https://${password}@shared-store.invalid`, UPSTASH_REDIS_REST_TOKEN: storeToken }, [password, storeToken], /password/],
+    ] as const) {
+      await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+        setStoreVars(values);
+        const key = `t:unsendable:${Date.now()}`;
+        assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+        assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, `${what}: the second event is refused`);
+        assert.equal(seen.length, 0, `${what}: no request was made`);
+        const lines = [...errors, ...warns, ...infos].map(printed);
+        for (const secret of secrets) {
+          assert.ok(lines.every((line) => !line.includes(secret)), `${what}: a log line carries the value`);
+        }
+        assert.deepEqual([errors.length, warns.length, infos.length], [1, 0, 0], `${what}: one line, logged once, and no call was tried`);
+        assert.match(lines[0], says, `${what}: the line says what to check`);
+        assert.match(lines[0], /per-instance/, `${what}: and what the limiter does meanwhile`);
+      });
+    }
+  });
+
+  test("a failure line carries the error's own words and the reason under it, never the store's URL or its token", async () => {
+    const password = "__URL_PASSWORD__";
+    // A URL fetch cannot parse (the port), with a password in it: fetch quotes the whole URL back.
+    await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+      setStoreVars({ UPSTASH_REDIS_REST_URL: `https://default:${password}@shared-store.invalid:99999`, UPSTASH_REDIS_REST_TOKEN: storeToken });
+      const key = `t:quoted:url:${Date.now()}`;
+      assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+      assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, "the second event is refused");
+      assert.equal(seen.length, 0, "no request was made");
+      assert.equal(errors.length, 1, "the failure is logged");
+      const lines = [...errors, ...warns, ...infos].map(printed);
+      assert.ok(lines.every((line) => !line.includes(password) && !line.includes(storeToken)), "a log line carries the URL's password or the token");
+      assert.match(printed(errors[0]), /Failed to parse URL/, "the line still says what failed");
+      assert.match(printed(errors[0]), /Invalid URL/, "and the reason under it");
+    });
+    // Something answering at the store's address that repeats the token back in its error, twice.
+    await withStore({ status: 401, body: { error: `WRONGPASS ${storeToken} is not a token of this store (${storeToken})` } }, async (seen, errors, infos, warns) => {
+      await rateLimit(`t:quoted:token:${Date.now()}`, { max: 1, windowMs: 60_000 });
+      assert.equal(seen.length, 1, "the store was asked");
+      assert.equal(errors.length, 1, "the failure is logged");
+      const lines = [...errors, ...warns, ...infos].map(printed);
+      assert.ok(lines.every((line) => !line.includes(storeToken) && !line.includes(storeUrl)), "a log line carries the token or the URL");
+      assert.match(printed(errors[0]), /WRONGPASS/, "the line still carries the store's own error");
+    });
+  });
+
   test("a space or a line break pasted with a value is not part of it", async () => {
     await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
       setStoreVars({ UPSTASH_REDIS_REST_URL: ` ${storeUrl}\n`, UPSTASH_REDIS_REST_TOKEN: `\t${storeToken} \r\n` });
@@ -350,22 +419,35 @@ if (!underMocha) {
     });
   });
 
-  test("the client's other two names are read when the first two are not set, and the first two win", async () => {
+  test("only its own two names switch the shared store on: a store under the client's other two is left alone", async () => {
+    const otherToken = "__KV_TEST_TOKEN__";
+    for (const [what, values] of [
+      ["the other pair alone", { KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+      ["its own URL and the other pair's token", { UPSTASH_REDIS_REST_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+      ["its own token and the other pair's URL", { UPSTASH_REDIS_REST_TOKEN: storeToken, KV_REST_API_URL: storeUrl }],
+      ["its own URL and the whole other pair", { UPSTASH_REDIS_REST_URL: storeUrl, KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: otherToken }],
+    ] as const) {
+      await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
+        setStoreVars(values);
+        const key = `t:names:${Date.now()}`;
+        assert.deepEqual(await rateLimit(key, { max: 1, windowMs: 60_000 }), { ok: true });
+        assert.equal((await rateLimit(key, { max: 1, windowMs: 60_000 })).ok, false, `${what}: the per-instance limiter refuses the second event`);
+        assert.equal(seen.length, 0, `${what}: no request was made, so no token went anywhere`);
+        assert.deepEqual([warns.length, errors.length, infos.length], [1, 0, 0], `${what}: warned once, and only warned`);
+        assert.doesNotMatch(String(warns[0][0]), /KV_REST_API/, "the warning names the two names to set, and no others");
+      });
+    }
+    // Both of its own names set: that store, with its own token, whatever else is set.
     await withStore(slidingWindowStore(), async (seen, errors, infos, warns) => {
-      const opts = { max: 5, windowMs: dayMs };
-      setStoreVars({ KV_REST_API_URL: storeUrl, KV_REST_API_TOKEN: "__KV_TEST_TOKEN__" });
-      await rateLimit(`t:names:${Date.now()}`, opts);
-      assert.equal(seen.length, 1, "the store was asked");
-      assert.equal(seen[0].authorization, "Bearer __KV_TEST_TOKEN__");
       setStoreVars({
         UPSTASH_REDIS_REST_URL: storeUrl,
         UPSTASH_REDIS_REST_TOKEN: storeToken,
         KV_REST_API_URL: "https://another-store.invalid",
-        KV_REST_API_TOKEN: "__KV_TEST_TOKEN__",
+        KV_REST_API_TOKEN: otherToken,
       });
-      await rateLimit(`t:names:${Date.now()}`, opts);
-      assert.equal(seen.length, 2, "asked at the first pair's URL (the stand-in refuses any other host)");
-      assert.equal(seen[1].authorization, `Bearer ${storeToken}`);
+      await rateLimit(`t:names:${Date.now()}`, { max: 5, windowMs: dayMs });
+      assert.equal(seen.length, 1, "asked at its own URL (the stand-in refuses any other host)");
+      assert.equal(seen[0].authorization, `Bearer ${storeToken}`);
       assert.deepEqual([errors.length, warns.length], [0, 0]);
     });
   });
