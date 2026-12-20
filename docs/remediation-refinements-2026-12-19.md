@@ -60,9 +60,9 @@ On the merged branch, with no network, no database and no chain:
 
 - `npx tsc --noEmit -p tsconfig.json --incremental false`, `npm run test:anchor:types`, the sidecar type check, `npx prisma validate`
 - the ten `verify:*` gates CI runs, and `scripts/verify-dex-droplet.ts`
-- `npm run test:remediation`: 226 tests, 225 pass, 1 skipped (it talks to a real store and runs only when the store's names are set)
+- `npm run test:remediation`: 243 tests, 242 pass, 1 skipped (it talks to a real store and runs only when the store's names are set)
 - `npm run lint`, compared with the base
 - `npx next build`
 - `npm run test:evm` and `cargo test -p prediction-escrow`, although no contract or program file is changed
 
-Each track was built by one pass, reviewed by a second that did not see the first one's reasoning, and fixed by a third that had to reproduce a reported defect before changing anything. New tests were run against deliberately altered copies of the code, and a test that no altered copy could fail was rewritten.
+Each track was built by one pass, reviewed by a second that did not see the first one's reasoning, and fixed by a third that had to reproduce a reported defect before changing anything. The merged branch was then read once more by six independent reviewers, and what they found was fixed the same way. New tests were run against deliberately altered copies of the code, and a test that no altered copy could fail was rewritten.
