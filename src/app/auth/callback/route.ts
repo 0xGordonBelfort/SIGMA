@@ -13,6 +13,7 @@ import { NextResponse } from "next/server";
 import { AGREEMENT_PARAM, CONSENT_COOKIE, agreementFrom } from "@/lib/consent-shared";
 import { recordConsent } from "@/lib/consent";
 import type { SigninFailure } from "@/components/signin/signinParams";
+import { linkFallbackHref } from "@/components/signin/signinParams";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -64,11 +65,19 @@ export async function GET(request: Request) {
     return emailChangeLanding(origin, searchParams, Boolean(code));
   }
 
+  const retryRef = searchParams.get("ref")?.trim().slice(0, 40) || null;
+
+  // An emailed link (sign-in is a 6-digit code now: founder, 2026-12-21)
+  // that couldn't sign the person in goes to the email step, which says so
+  // and sends a code. Only Apple, Google and X mark themselves via=oauth.
+  if (searchParams.get("via") !== "oauth") {
+    return NextResponse.redirect(`${origin}${linkFallbackHref(next, retryRef)}`);
+  }
+
   // Back to the front screen, keeping where the visitor was going and the
   // referral, with the reason it can put into words.
   const retry = new URLSearchParams({ error: "auth_callback", reason: failure });
   if (next !== "/feed") retry.set("next", next);
-  const retryRef = searchParams.get("ref")?.trim().slice(0, 40);
   if (retryRef) retry.set("ref", retryRef);
   return NextResponse.redirect(`${origin}/login?${retry.toString()}`);
 }

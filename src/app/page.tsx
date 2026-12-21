@@ -10,6 +10,8 @@ import { redirect } from "next/navigation";
 import { getAuthUser } from "@/lib/auth";
 import { FrontScreen } from "@/components/signin/FrontScreen";
 import {
+  DEFAULT_NEXT,
+  linkFallbackHref,
   readFrontMessage,
   readNext,
   readReferrer,
@@ -31,6 +33,20 @@ export default async function FrontPage({
 }) {
   const sp = await searchParams;
   const next = readNext(sp);
+  // An emailed link whose return address Supabase didn't accept falls back
+  // to the site's root with its one-time code, or with the link's error.
+  // Finish it in /auth/callback, or send it to the email step for a code.
+  const code = typeof sp.code === "string" ? sp.code : null;
+  if (code) {
+    const q = new URLSearchParams({ code });
+    if (next !== DEFAULT_NEXT) q.set("next", next);
+    const ref = readReferrer(sp);
+    if (ref) q.set("ref", ref);
+    redirect(`/auth/callback?${q.toString()}`);
+  }
+  if (typeof sp.error_code === "string" || typeof sp.error_description === "string") {
+    redirect(linkFallbackHref(next, readReferrer(sp)));
+  }
   if (await getAuthUser()) redirect(next);
   return (
     <FrontScreen next={next} referrer={readReferrer(sp)} message={readFrontMessage(sp)} />

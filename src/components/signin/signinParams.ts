@@ -100,10 +100,31 @@ export function callbackUrl(
   origin: string,
   next: string,
   referrer: string | null,
-  agreement: string | null = null
+  agreement: string | null = null,
+  /** "oauth" for Apple, Google and X: their failures go back to the front
+   *  screen. Anything else arriving here is an emailed link. */
+  via: "oauth" | null = null
 ): string {
   const q = new URLSearchParams(carryQuery(next, referrer));
   if (agreement) q.set(AGREEMENT_PARAM, agreement);
+  if (via) q.set("via", via);
   const s = q.toString();
   return `${origin}/auth/callback${s ? `?${s}` : ""}`;
+}
+
+/** Sign-in is a 6-digit code (founder, 2026-12-21: no magic links). An
+ *  emailed link that still arrives and cannot sign the person in lands on the
+ *  email step, which says so and sends a code. */
+export const LINK_EXPIRED = "expired";
+
+/** The email step, keeping next and ref, saying the link didn't work. */
+export function linkFallbackHref(next: string, referrer: string | null): string {
+  const q = new URLSearchParams(carryQuery(next, referrer));
+  q.set("link", LINK_EXPIRED);
+  return `/signin?${q.toString()}`;
+}
+
+/** The email step was reached from a link that didn't work. */
+export function readLinkExpired(sp: SigninSearchParams): boolean {
+  return sp.link === LINK_EXPIRED;
 }
