@@ -59,7 +59,8 @@ export function ProfileCard({
   avatar: AvatarChoice;
   name: string;
   handle: string;
-  /** Picture step only: the camera buttons. */
+  /** Picture step only: the banner and the picture are each one upload
+   *  button (the whole tile), with a small camera on it. */
   onUploadBanner?: () => void;
   onUploadAvatar?: () => void;
   uploading?: "avatar" | "banner" | null;
@@ -80,12 +81,15 @@ export function ProfileCard({
         {onUploadBanner ? (
           <button
             type="button"
-            aria-label="Upload a banner"
+            aria-label={banner.kind === "custom" ? "Change banner" : "Upload a banner"}
             onClick={disabled ? undefined : onUploadBanner}
             aria-disabled={disabled || undefined}
-            className="absolute right-[7px] top-[7px] h-11 w-11 rounded-full p-[5px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white aria-disabled:cursor-not-allowed"
+            className="absolute inset-0 flex items-start justify-end p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white aria-disabled:cursor-not-allowed"
           >
-            <span className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[rgba(0,0,0,0.55)]">
+            <span
+              aria-hidden="true"
+              className="flex h-[34px] w-[34px] items-center justify-center rounded-full bg-[rgba(0,0,0,0.55)]"
+            >
               {uploading === "banner" ? <Spinner size={16} className="text-white" /> : <CameraIcon />}
             </span>
           </button>
@@ -93,31 +97,45 @@ export function ProfileCard({
       </div>
 
       <div className="relative px-[18px] pb-[18px] pt-[calc(var(--av)*0.5+10px)]">
-        <div
-          role="img"
-          aria-label="Profile picture"
-          className="absolute left-[18px] top-[calc(var(--av)*-0.5)] flex h-[var(--av)] w-[var(--av)] items-center justify-center overflow-hidden rounded-[max(5px,calc(var(--av)*0.12))] border-4 border-[#141416]"
-          style={{ backgroundColor: avatarFill(avatar) }}
-        >
-          {avatar.kind === "preset" ? (
-            <PersonGlyph size="calc(var(--av) * 0.55)" />
-          ) : (
-            <img src={avatar.url} alt="" className="h-full w-full object-cover" />
-          )}
-        </div>
         {onUploadAvatar ? (
           <button
             type="button"
-            aria-label="Upload a picture"
+            aria-label={avatar.kind === "preset" ? "Upload a picture" : "Change picture"}
             onClick={disabled ? undefined : onUploadAvatar}
             aria-disabled={disabled || undefined}
-            className="absolute left-[calc(18px+var(--av)-37px)] top-[calc(var(--av)*0.5-37px)] h-11 w-11 rounded-full p-[7px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white aria-disabled:cursor-not-allowed"
+            className="absolute left-[18px] top-[calc(var(--av)*-0.5)] h-[var(--av)] w-[var(--av)] rounded-[max(5px,calc(var(--av)*0.12))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#141416] aria-disabled:cursor-not-allowed"
           >
-            <span className="flex h-[30px] w-[30px] items-center justify-center rounded-full border-2 border-[#141416] bg-[#2a2a2f]">
+            <span
+              className="flex h-full w-full items-center justify-center overflow-hidden rounded-[inherit] border-4 border-[#141416]"
+              style={{ backgroundColor: avatarFill(avatar) }}
+            >
+              {avatar.kind === "preset" ? (
+                <PersonGlyph size="calc(var(--av) * 0.55)" />
+              ) : (
+                <img src={avatar.url} alt="" className="h-full w-full object-cover" />
+              )}
+            </span>
+            <span
+              aria-hidden="true"
+              className="absolute bottom-0 right-0 flex h-[30px] w-[30px] items-center justify-center rounded-full border-2 border-[#141416] bg-[#2a2a2f]"
+            >
               {uploading === "avatar" ? <Spinner size={14} className="text-white" /> : <CameraIcon />}
             </span>
           </button>
-        ) : null}
+        ) : (
+          <div
+            role="img"
+            aria-label="Profile picture"
+            className="absolute left-[18px] top-[calc(var(--av)*-0.5)] flex h-[var(--av)] w-[var(--av)] items-center justify-center overflow-hidden rounded-[max(5px,calc(var(--av)*0.12))] border-4 border-[#141416]"
+            style={{ backgroundColor: avatarFill(avatar) }}
+          >
+            {avatar.kind === "preset" ? (
+              <PersonGlyph size="calc(var(--av) * 0.55)" />
+            ) : (
+              <img src={avatar.url} alt="" className="h-full w-full object-cover" />
+            )}
+          </div>
+        )}
         <div className="truncate text-[22px] font-bold leading-[normal] tracking-[-0.01em] text-white">{nameShown}</div>
         <div className="mt-0.5 truncate text-[15px] font-normal leading-[normal] text-[#a1a1aa]">{handleShown}</div>
       </div>

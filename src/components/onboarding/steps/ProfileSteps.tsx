@@ -39,7 +39,7 @@ import type { StepNav } from "./StepShell";
 import { PlatformsStep } from "./PlatformsStep";
 import { ConnectXStep } from "./ConnectXStep";
 import { NameStep } from "./NameStep";
-import { PhotosStep, type PhotoUploads } from "./PhotosStep";
+import { PhotosStep } from "./PhotosStep";
 import { BioStep } from "./BioStep";
 
 type FinishMessage = { tone: "error" | "note"; text: string } | null;
@@ -94,11 +94,6 @@ export function ProfileSteps({
   // 4 · Picture and banner
   const [banner, setBanner] = useState<BannerChoice>(() => bannerChoiceFrom(account.bannerUrl));
   const [avatar, setAvatar] = useState<AvatarChoice>(() => avatarChoiceFrom(account.avatarUrl));
-  const [uploads, setUploads] = useState<PhotoUploads>(() => {
-    const b = bannerChoiceFrom(account.bannerUrl);
-    const a = avatarChoiceFrom(account.avatarUrl);
-    return { banner: b.kind === "custom" ? b.url : null, avatar: a.kind === "custom" ? a.url : null, x: null };
-  });
 
   // 5 · Bio
   const [bio, setBio] = useState(account.bio);
@@ -303,9 +298,6 @@ export function ProfileSteps({
           onBanner={setBanner}
           avatar={avatar}
           onAvatar={setAvatar}
-          uploads={uploads}
-          onUploads={setUploads}
-          xPictureUrl={x.pictureUrl}
           finishing={finishing}
           finishMessage={finishMessage}
           onSaved={() => go(after("photos"))}
