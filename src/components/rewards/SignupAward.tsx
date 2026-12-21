@@ -33,6 +33,7 @@ import { inter } from "@/lib/fonts/inter";
 import { PRIMARY_CLASS } from "@/components/signin/tokens";
 import { SigninLockup } from "@/components/signin/SigninLockup";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { DotRipple, type RippleSpec } from "./DotRipple";
 import { cn } from "@/lib/utils";
 
 const GRANT_URL = "/api/me/grants/signup";
@@ -150,19 +151,6 @@ function CountUp({ to, reduced }: { to: number; reduced: boolean }) {
 
 // ── The dot ripple (the canvas's ripple.py, drawn on a <canvas>) ─────────
 
-interface RippleSpec {
-  w: number;
-  h: number;
-  cx: number;
-  cy: number;
-  R: number;
-  lam: number;
-  squash: number;
-  edge: number;
-  fadeTop: readonly [number, number];
-  fadeBottom: readonly [number, number];
-}
-
 // RIPPLE_M at 390×640 (centre 195, 250) and RIPPLE_W at 1000×620 (centre
 // 500, 250), as the Reward and Web-Reward boards draw them.
 const PHONE_RIPPLE: RippleSpec = {
@@ -178,72 +166,6 @@ const WEB_RIPPLE: RippleSpec = {
  *  hero, so it stays with the mark at every window height. */
 const PHONE_RIPPLE_DROP = 35;
 const WEB_RIPPLE_DROP = 49;
-const DOT_SPACING = 10;
-const DOT_R = 1.5;
-const RING_AMT = 0.28;
-const GAIN = 0.16;
-const BASE = 0.03;
-const MIN_OPACITY = 0.04;
-
-const smoothstep = (e0: number, e1: number, x: number) => {
-  if (e1 === e0) return x >= e1 ? 1 : 0;
-  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
-  return t * t * (3 - 2 * t);
-};
-
-function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  canvas.width = Math.round(s.w * dpr);
-  canvas.height = Math.round(s.h * dpr);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, s.w, s.h);
-  ctx.fillStyle = "#ffffff";
-  const nx = Math.floor(s.w / DOT_SPACING) + 1;
-  const ny = Math.floor(s.h / DOT_SPACING) + 1;
-  const x0 = (s.w - (nx - 1) * DOT_SPACING) / 2;
-  const y0 = DOT_SPACING / 2;
-  for (let j = 0; j < ny; j++) {
-    const y = y0 + j * DOT_SPACING;
-    for (let i = 0; i < nx; i++) {
-      const x = x0 + i * DOT_SPACING;
-      const d = Math.hypot(x - s.cx, (y - s.cy) * s.squash);
-      const fall = Math.exp(-((d / s.R) ** 2));
-      const ring = 0.5 + 0.5 * Math.cos((2 * Math.PI * d) / s.lam);
-      const v =
-        smoothstep(0, s.edge, x) *
-        smoothstep(0, s.edge, s.w - x) *
-        smoothstep(s.fadeTop[0], s.fadeTop[1], y) *
-        (1 - smoothstep(s.fadeBottom[0], s.fadeBottom[1], y));
-      const b = fall * (1 - RING_AMT + RING_AMT * ring * ring) * v;
-      const opacity = BASE * v + GAIN * b;
-      if (opacity < MIN_OPACITY) continue;
-      ctx.globalAlpha = Math.min(opacity, 0.9);
-      ctx.beginPath();
-      ctx.arc(x, y, DOT_R, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-}
-
-function RippleField({ spec }: { spec: RippleSpec }) {
-  const ref = useRef<HTMLCanvasElement>(null);
-  const [drawn, setDrawn] = useState(false);
-  useEffect(() => {
-    if (!ref.current) return;
-    drawRipple(ref.current, spec);
-    setDrawn(true);
-  }, [spec]);
-  return (
-    <canvas
-      ref={ref}
-      className={cn("aw-ripple block", drawn ? "opacity-100" : "opacity-0")}
-      style={{ width: spec.w, height: spec.h, filter: "blur(0.3px)" }}
-    />
-  );
-}
-
 // ── Sparks and confetti ──────────────────────────────────────────────────
 
 /** The 24 white sparks that fly out from behind the mark (px from its centre;
@@ -402,7 +324,7 @@ export function SignupAward({ amount, next }: { amount: number; next: string }) 
                   marginLeft: -PHONE_RIPPLE.w / 2,
                 }}
               >
-                <RippleField spec={PHONE_RIPPLE} />
+                <DotRipple spec={PHONE_RIPPLE} className="aw-ripple" />
               </div>
               <div
                 aria-hidden="true"
@@ -412,7 +334,7 @@ export function SignupAward({ amount, next }: { amount: number; next: string }) 
                   marginLeft: -WEB_RIPPLE.w / 2,
                 }}
               >
-                <RippleField spec={WEB_RIPPLE} />
+                <DotRipple spec={WEB_RIPPLE} className="aw-ripple" />
               </div>
               <span
                 aria-hidden="true"

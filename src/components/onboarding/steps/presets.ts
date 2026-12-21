@@ -11,13 +11,17 @@ import type { CSSProperties } from "react";
 
 /* ── Platforms (step 1) ──────────────────────────────────────────────── */
 
+// Founder, 2026-12-20: Polymarket and Kalshi stay; ChatGPT, Grok and Claude
+// take the place of Opinion, Limitless, Myriad and Predict. The three AI marks
+// are the makers' own (Wikimedia Commons: ChatGPT-Logo.svg,
+// Claude_AI_symbol.svg, Grok-feb-2025-logo.svg's mark), ChatGPT and Grok in
+// their white form for the dark tiles, rendered at 3x the 22px they show at.
 export const PLATFORMS = [
   { id: "polymarket", label: "Polymarket", logo: "/signin/platforms/polymarket.png", w: 47, h: 56 },
   { id: "kalshi", label: "Kalshi", logo: "/signin/platforms/kalshi.png", w: 41, h: 44 },
-  { id: "opinion", label: "Opinion", logo: "/signin/platforms/opinion.png", w: 50, h: 49 },
-  { id: "limitless", label: "Limitless", logo: "/signin/platforms/limitless.png", w: 46, h: 46 },
-  { id: "myriad", label: "Myriad", logo: "/signin/platforms/myriad.png", w: 50, h: 61 },
-  { id: "predict", label: "Predict", logo: "/signin/platforms/predict.png", w: 33, h: 47 },
+  { id: "chatgpt", label: "ChatGPT", logo: "/signin/platforms/chatgpt.png", w: 66, h: 66 },
+  { id: "grok", label: "Grok", logo: "/signin/platforms/grok.png", w: 68, h: 66 },
+  { id: "claude", label: "Claude", logo: "/signin/platforms/claude.png", w: 66, h: 66 },
   { id: "other", label: "Other", logo: null, w: 0, h: 0 },
 ] as const;
 

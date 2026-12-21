@@ -243,15 +243,16 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
                       <span />
                     )}
                     {/* One button throughout, so focus stays on it from slide
-                        to slide: the green pill, a text link on MAXX AI (whose
-                        green action is Subscribe), the claim on the last. */}
+                        to slide: the green pill; on MAXX AI (whose green action
+                        is Subscribe) a small text Skip, bottom right under
+                        Subscribe (founder, 2026-12-20); the claim on the last. */}
                     <button
                       ref={nextRef}
                       type="button"
-                      className={isMaxx ? cn(s.textBtn, s.textBtnEnd) : s.pill}
+                      className={isMaxx ? cn(s.textBtn, s.textBtnEnd, s.skipBtn) : s.pill}
                       onClick={isLast ? claimNow : goNext}
                     >
-                      {isLast ? `Claim ${TOUR_GRANT_LABEL} Diamonds` : "Next"}
+                      {isLast ? `Claim ${TOUR_GRANT_LABEL} Diamonds` : isMaxx ? "Skip" : "Next"}
                     </button>
                   </div>
                 </section>

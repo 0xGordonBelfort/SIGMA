@@ -1,49 +1,47 @@
 "use client";
 
 // Step 4 · "Pick a picture and banner" (canvas boards ProfilePhotos and
-// Web-ProfilePhotos). The card previews the choice live; below it, four banner
-// presets and an upload tile, then three picture presets, an upload tile and,
-// when the account has an X picture, "Use my X picture". One of each preset is
-// preselected (Ripple, Graphite), the canvas's 2px green ring marks the choice.
+// Web-ProfilePhotos). The card previews the choice live. Founder, 2026-12-20:
+// no colour swatches. The picture stays the gray placeholder or a photo the
+// person uploads; the banner stays the gradient default or their upload. So
+// below the card there are two buttons, Upload banner and Upload photo
+// (Change … once used), the card's camera buttons do the same, and an account
+// signed in with X also gets "Use my X picture", a toggle. Once a photo or
+// banner is uploaded, the × beside it goes back to the default: the two
+// choices stay the default or an upload.
 //
 // Uploads go through POST /api/upload/{avatar,banner} as the profile form
-// sends them (image only, 8 MB). Once a tile holds an upload it becomes a
-// swatch for it, and the camera buttons on the card upload a new one.
+// sends them (image only, 8 MB).
 // Continue saves both as absolute URLs (PATCH /api/me); × skips the step, and
 // the server gives a skipped picture or banner its preset.
-/* eslint-disable @next/next/no-img-element -- previews of uploads and the copied X picture. */
-import { useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useRef, useState, type Dispatch, type Ref, type SetStateAction } from "react";
 import { cn } from "@/lib/utils";
-import { LABEL_CLASS } from "@/components/signin/tokens";
 import {
-  AVATAR_PRESETS,
-  BANNER_PRESETS,
+  DEFAULT_AVATAR,
+  DEFAULT_BANNER,
   avatarUrlFor,
   bannerUrlFor,
   type AvatarChoice,
   type BannerChoice,
 } from "./presets";
 import { checkImageFile, copyXPicture, patchMe, uploadImage } from "./api";
-import { CameraIcon, PersonGlyph, Spinner, XGlyph } from "./icons";
+import { CameraIcon, CloseIcon, Spinner, XGlyph } from "./icons";
 import { ProfileCard } from "./ProfileCard";
 import { ContinueButton, StepError, StepHeading, StepShell, type StepNav } from "./StepShell";
 
-/** The canvas sets no line-height on labels: "normal", not the app's 1.5. */
-const LABEL = `${LABEL_CLASS} leading-[normal]`;
-
-/** What has been uploaded (or copied from X) this visit, so a tile keeps its
- *  upload after the person tries a preset. Kept by ProfileSteps. */
+/** What has been uploaded (or copied from X) this visit. Kept by
+ *  ProfileSteps, so coming back to this step keeps the choice. */
 export interface PhotoUploads {
   banner: string | null;
   avatar: string | null;
   x: string | null;
 }
 
-// While something is in flight the tiles are aria-disabled, not disabled, so
-// the tile that started an upload keeps keyboard focus; clicks are ignored.
-const SWATCH_RING =
-  "outline outline-2 outline-offset-2 focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-4 focus-visible:ring-offset-black aria-disabled:cursor-not-allowed";
-const ring = (on: boolean) => (on ? "outline-[#4ade80]" : "outline-transparent");
+// The step's secondary button (SURF fill, LINE border). While something is in
+// flight the buttons are aria-disabled, not disabled, so the one that started
+// an upload keeps keyboard focus; clicks are ignored.
+const SECONDARY =
+  "flex h-12 min-w-0 items-center justify-center gap-2 rounded-[14px] border border-[#2c2c31] bg-[#1c1c1f] px-3 text-[15px] font-semibold text-white transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black aria-disabled:cursor-not-allowed aria-disabled:opacity-60 md:hover:bg-[#232327]";
 
 export function PhotosStep({
   nav,
@@ -82,6 +80,9 @@ export function PhotosStep({
   const [error, setError] = useState<string | null>(null);
   const bannerInput = useRef<HTMLInputElement>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
+  // The × goes away once pressed: focus moves to the row's upload button.
+  const bannerButton = useRef<HTMLButtonElement>(null);
+  const avatarButton = useRef<HTMLButtonElement>(null);
   const busy = uploading !== null || saving || finishing;
 
   async function onFile(kind: "avatar" | "banner", file: File | null) {
@@ -152,11 +153,25 @@ export function PhotosStep({
   const pickAvatar = () => {
     if (!busy) avatarInput.current?.click();
   };
-  const chooseBanner = (c: BannerChoice) => {
-    if (!busy) onBanner(c);
+  const resetBanner = () => {
+    if (busy) return;
+    onBanner({ kind: "preset", id: DEFAULT_BANNER });
+    requestAnimationFrame(() => bannerButton.current?.focus());
   };
-  const chooseAvatar = (c: AvatarChoice) => {
-    if (!busy) onAvatar(c);
+  const resetAvatar = () => {
+    if (busy) return;
+    onAvatar({ kind: "preset", id: DEFAULT_AVATAR });
+    requestAnimationFrame(() => avatarButton.current?.focus());
+  };
+  // Pressed again, the X picture gives way to what was there before it: this
+  // visit's upload, or the gray placeholder.
+  const toggleXPicture = () => {
+    if (busy) return;
+    if (avatar.kind === "x") {
+      onAvatar(uploads.avatar ? { kind: "custom", url: uploads.avatar } : { kind: "preset", id: DEFAULT_AVATAR });
+      return;
+    }
+    void pickXPicture();
   };
 
   return (
@@ -182,90 +197,38 @@ export function PhotosStep({
           disabled={busy}
         />
 
+        {/* One full-width row each, so no label is ever cut on a narrow phone. */}
         <div className="flex flex-col gap-2.5">
-          <div id="onboarding-banner-label" className={LABEL}>
-            Banner
-          </div>
-          <div role="group" aria-labelledby="onboarding-banner-label" className="flex gap-2.5">
-            {BANNER_PRESETS.map((p) => {
-              const on = banner.kind === "preset" && banner.id === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-label={`${p.label} banner`}
-                  aria-pressed={on}
-                  onClick={() => chooseBanner({ kind: "preset", id: p.id })}
-                  aria-disabled={busy || undefined}
-                  style={p.style}
-                  className={cn("h-11 min-w-0 max-w-[56px] flex-1 rounded-[10px]", SWATCH_RING, ring(on))}
-                />
-              );
-            })}
-            <UploadTile
-              shape="banner"
-              label={uploads.banner ? "Your uploaded banner" : "Upload a banner"}
-              image={uploads.banner}
-              selected={banner.kind === "custom"}
-              loading={uploading === "banner"}
-              disabled={busy}
-              onClick={() => (uploads.banner ? chooseBanner({ kind: "custom", url: uploads.banner }) : pickBanner())}
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-col gap-2.5">
-          <div id="onboarding-picture-label" className={LABEL}>
-            Picture
-          </div>
-          <div role="group" aria-labelledby="onboarding-picture-label" className="flex items-center gap-3">
-            {AVATAR_PRESETS.map((p) => {
-              const on = avatar.kind === "preset" && avatar.id === p.id;
-              return (
-                <button
-                  key={p.id}
-                  type="button"
-                  aria-label={`${p.label} picture`}
-                  aria-pressed={on}
-                  onClick={() => chooseAvatar({ kind: "preset", id: p.id })}
-                  aria-disabled={busy || undefined}
-                  style={{ backgroundColor: p.fill }}
-                  className={cn(
-                    "flex aspect-square min-w-0 max-w-[48px] flex-1 items-center justify-center rounded-[6px]",
-                    SWATCH_RING,
-                    ring(on)
-                  )}
-                >
-                  <PersonGlyph size="54%" />
-                </button>
-              );
-            })}
-            <UploadTile
-              shape="square"
-              label={uploads.avatar ? "Your uploaded picture" : "Upload a picture"}
-              image={uploads.avatar}
-              selected={avatar.kind === "custom"}
-              loading={uploading === "avatar"}
-              disabled={busy}
-              onClick={() => (uploads.avatar ? chooseAvatar({ kind: "custom", url: uploads.avatar }) : pickAvatar())}
-            />
-            {xPictureUrl ? (
-              <button
-                type="button"
-                aria-label="Use my X picture"
-                aria-pressed={avatar.kind === "x"}
-                onClick={pickXPicture}
-                aria-disabled={busy || undefined}
-                className={cn(
-                  "flex aspect-square min-w-0 max-w-[48px] flex-1 items-center justify-center rounded-[6px] border border-[#2c2c31] bg-[#1c1c1f]",
-                  SWATCH_RING,
-                  ring(avatar.kind === "x")
-                )}
-              >
-                {uploading === "x" ? <Spinner size={16} className="text-white" /> : <XGlyph />}
-              </button>
-            ) : null}
-          </div>
+          <UploadRow
+            buttonRef={bannerButton}
+            label={banner.kind === "custom" ? "Change banner" : "Upload banner"}
+            loading={uploading === "banner"}
+            disabled={busy}
+            onUpload={pickBanner}
+            onReset={banner.kind === "custom" ? resetBanner : null}
+            resetLabel="Use the default banner"
+          />
+          <UploadRow
+            buttonRef={avatarButton}
+            label={avatar.kind === "custom" ? "Change photo" : "Upload photo"}
+            loading={uploading === "avatar"}
+            disabled={busy}
+            onUpload={pickAvatar}
+            onReset={avatar.kind === "custom" ? resetAvatar : null}
+            resetLabel="Use the gray placeholder"
+          />
+          {xPictureUrl ? (
+            <button
+              type="button"
+              aria-pressed={avatar.kind === "x"}
+              onClick={toggleXPicture}
+              aria-disabled={busy || undefined}
+              className={cn(SECONDARY, avatar.kind === "x" && "border-[#4ade80]")}
+            >
+              {uploading === "x" ? <Spinner size={16} className="text-white" /> : <XGlyph />}
+              <span>Use my X picture</span>
+            </button>
+          ) : null}
         </div>
 
         {error ? <StepError>{error}</StepError> : null}
@@ -306,47 +269,49 @@ export function PhotosStep({
   );
 }
 
-/** The dashed camera tile, or, once it holds an upload, a swatch of it. */
-function UploadTile({
-  shape,
+/** Upload (or Change) a banner or a photo, and, once one is uploaded, the ×
+ *  that goes back to the default. */
+function UploadRow({
+  buttonRef,
   label,
-  image,
-  selected,
   loading,
   disabled,
-  onClick,
+  onUpload,
+  onReset,
+  resetLabel,
 }: {
-  shape: "banner" | "square";
+  buttonRef: Ref<HTMLButtonElement>;
   label: string;
-  image: string | null;
-  selected: boolean;
   loading: boolean;
   disabled: boolean;
-  onClick: () => void;
+  onUpload: () => void;
+  onReset: (() => void) | null;
+  resetLabel: string;
 }) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      aria-pressed={image ? selected : undefined}
-      onClick={onClick}
-      aria-disabled={disabled || undefined}
-      className={cn(
-        "relative flex min-w-0 flex-1 items-center justify-center overflow-hidden bg-transparent",
-        shape === "banner" ? "h-11 max-w-[56px] rounded-[10px]" : "aspect-square max-w-[48px] rounded-[6px]",
-        image ? "border border-[#2c2c31]" : "border border-dashed border-[#52525b]",
-        SWATCH_RING,
-        ring(selected)
-      )}
-    >
-      {image ? <img src={image} alt="" className="absolute inset-0 h-full w-full object-cover" /> : null}
-      {loading ? (
-        <span className="relative flex">
-          <Spinner size={16} className="text-white" />
-        </span>
-      ) : image ? null : (
-        <CameraIcon />
-      )}
-    </button>
+    <div className="flex gap-2">
+      <button
+        ref={buttonRef}
+        type="button"
+        onClick={onUpload}
+        aria-disabled={disabled || undefined}
+        className={cn(SECONDARY, "flex-1")}
+      >
+        {loading ? <Spinner size={16} className="text-white" /> : <CameraIcon />}
+        <span className="truncate">{label}</span>
+      </button>
+      {onReset ? (
+        <button
+          type="button"
+          aria-label={resetLabel}
+          title={resetLabel}
+          onClick={onReset}
+          aria-disabled={disabled || undefined}
+          className={cn(SECONDARY, "w-12 flex-none px-0")}
+        >
+          <CloseIcon />
+        </button>
+      ) : null}
+    </div>
   );
 }

@@ -139,7 +139,9 @@ const CHAIN_LABEL: Record<Chain, string> = {
   BNB: "BNB",
 };
 
-const CHAIN_ORDER: Chain[] = ["SOLANA", "ROBINHOOD", "ETHEREUM", "BASE", "BNB"];
+/** The chips' order: Robinhood Chain (EVM) first, Solana second (founder,
+ *  2026-12-20). Which one opens selected is DEFAULT_CHAIN, still Solana. */
+const CHAIN_ORDER: Chain[] = ["ROBINHOOD", "SOLANA", "ETHEREUM", "BASE", "BNB"];
 
 /** Each chip's logo (founder 2026-11-08: "put each chain's logo next to its
  *  name in the selector"). The founder-uploaded plates under public/chains —
@@ -225,10 +227,10 @@ const CHAIN_AVAILABILITY: Record<CreateKind, Record<Chain, boolean>> = {
     the submit row refused them, and the Hybrid line called hybrids open on
     two chains while no hybrid can be created anywhere. */
 const UNAVAILABLE_REASON: Record<CreateKind, string> = {
-  coins: "Solana and Robinhood launches are open — Ethereum, Base and BNB unlock later and use this same form.",
+  coins: "Robinhood and Solana launches are open — Ethereum, Base and BNB unlock later and use this same form.",
   presale: "Solana pre-sales are open — Robinhood pre-sales aren't available yet. Ethereum, Base and BNB unlock later and use this same form.",
-  nfts: "Solana, Robinhood and Ethereum collections are open — Base and BNB unlock later and use this same form.",
-  hybrids: "Hybrids open once the 404 contract is deployed — on Solana and Robinhood first. Ethereum, Base and BNB unlock later and use this same form.",
+  nfts: "Robinhood, Solana and Ethereum collections are open — Base and BNB unlock later and use this same form.",
+  hybrids: "Hybrids open once the 404 contract is deployed — on Robinhood and Solana first. Ethereum, Base and BNB unlock later and use this same form.",
 };
 
 /** The Coins line when GET /api/launchpad/chains reports Robinhood

@@ -38,8 +38,15 @@ const BTC = [
   43862.07, 43769.46, 43786.17, 44040,
 ];
 
-/** The thesis market's Yes line, in percent. */
+/** The thesis market's Yes line, in percent; No is its complement. */
 const YES = [50, 52, 51, 54, 53, 56, 54.5, 58, 57, 60, 58.5, 61, 60, 62.5, 62];
+const NO = YES.map((v) => 100 - v);
+
+/** Yes blue, No orange (founder, 2026-12-20: "yes is blue, no is orange,
+ *  not green"), the colours the app's thesis dock gives the two sides
+ *  (DockMarketSemiRedesign). */
+const YES_BLUE = "#38bdf8";
+const NO_ORANGE = "#fb923c";
 
 const f1 = (n: number) => (Math.round(n * 10) / 10).toFixed(1);
 
@@ -65,12 +72,23 @@ function plot(vals: readonly number[], w: number, top: number, bot: number, lo: 
   return vals.map((v, k) => [(k * (w - 26)) / (vals.length - 1), bot - ((v - lo) / (hi - lo)) * (bot - top)] as const);
 }
 
-function Defs({ id, fillFrom, blur }: { id: string; fillFrom: number; blur: number }) {
+function Defs({
+  id,
+  fillFrom,
+  blur,
+  color = "#4ade80",
+}: {
+  id: string;
+  fillFrom: number;
+  blur: number;
+  /** The line's colour, for the fill under it. */
+  color?: string;
+}) {
   return (
     <defs>
       <linearGradient id={`${id}f`} x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0%" stopColor="#4ade80" stopOpacity={fillFrom} />
-        <stop offset="100%" stopColor="#4ade80" stopOpacity={0} />
+        <stop offset="0%" stopColor={color} stopOpacity={fillFrom} />
+        <stop offset="100%" stopColor={color} stopOpacity={0} />
       </linearGradient>
       <pattern id={`${id}d`} width="14" height="14" patternUnits="userSpaceOnUse">
         <circle cx="7" cy="7" r="0.9" fill="#ffffff" fillOpacity={0.07} />
@@ -238,9 +256,13 @@ export function ThesisGraph({ w, h }: ChartProps) {
   const lo = 30;
   const hi = 70;
   const yp = (v: number) => y1 - ((v - lo) / (hi - lo)) * (y1 - y0);
-  const pts: Pt[] = YES.map((v, k) => [x0 + (k * (x1 - x0)) / (YES.length - 1), yp(v)] as const);
+  const xp = (k: number) => x0 + (k * (x1 - x0)) / (YES.length - 1);
+  const pts: Pt[] = YES.map((v, k) => [xp(k), yp(v)] as const);
+  const noPts: Pt[] = NO.map((v, k) => [xp(k), yp(v)] as const);
   const line = smooth(pts);
+  const noLine = smooth(noPts);
   const [ex, ey] = pts[pts.length - 1];
+  const [nx, ny] = noPts[noPts.length - 1];
   const area = `${line} L${f1(ex)} ${y1} L${x0} ${y1} Z`;
   const t = yp(50);
   return (
@@ -252,19 +274,19 @@ export function ThesisGraph({ w, h }: ChartProps) {
       aria-label="Thesis market graph: Yes 62 percent, No 38 percent, opened at 50 percent"
       style={FLUID}
     >
-      <Defs id={id} fillFrom={0.26} blur={3} />
+      <Defs id={id} fillFrom={0.26} blur={3} color={YES_BLUE} />
       <rect width={w} height={h} fill={`url(#${id}d)`} />
       <text x="16" y="28" fontSize="14" fontWeight="600" fill="#ffffff">
         Will SOL close above $250 this week?
       </text>
-      <circle cx="20" cy="49" r="4" fill="#4ade80" />
+      <circle cx="20" cy="49" r="4" fill={YES_BLUE} />
       <text x="30" y="53" fontSize="12" fill="#c4c4cc">
         {"Yes "}
         <tspan fill="#ffffff" fontWeight="600">
           62.0%
         </tspan>
       </text>
-      <circle cx="112" cy="49" r="4" fill="#6b6b73" />
+      <circle cx="112" cy="49" r="4" fill={NO_ORANGE} />
       <text x="122" y="53" fontSize="12" fill="#c4c4cc">
         {"No "}
         <tspan fill="#ffffff" fontWeight="600">
@@ -276,24 +298,27 @@ export function ThesisGraph({ w, h }: ChartProps) {
           {`${v}.00%`}
         </text>
       ))}
-      <line x1={x0} y1={f1(t)} x2={w - 64} y2={f1(t)} stroke="#fbbf24" strokeWidth="1.4" strokeDasharray="5 4" />
+      {/* Where it opened: neutral, so it never reads as the orange No. */}
+      <line x1={x0} y1={f1(t)} x2={w - 64} y2={f1(t)} stroke="#a1a1aa" strokeWidth="1.4" strokeDasharray="5 4" />
       <rect
         x={w - 60}
         y={f1(t - 10)}
         width="48"
         height="20"
         rx="10"
-        fill="rgba(251,191,36,0.14)"
-        stroke="rgba(251,191,36,0.5)"
+        fill="rgba(255,255,255,0.06)"
+        stroke="rgba(255,255,255,0.22)"
       />
-      <text x={w - 36} y={f1(t + 4)} textAnchor="middle" fontSize="11" fontWeight="600" fill="#fbbf24">
+      <text x={w - 36} y={f1(t + 4)} textAnchor="middle" fontSize="11" fontWeight="600" fill="#d4d4d8">
         50%
       </text>
       <path d={area} fill={`url(#${id}f)`} />
-      <path d={line} fill="none" stroke="#4ade80" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={f1(ex)} cy={f1(ey)} r="8" fill="#4ade80" opacity={0.5} filter={`url(#${id}g)`} />
-      <circle cx={f1(ex)} cy={f1(ey)} r="8" fill="none" stroke="#4ade80" strokeOpacity={0.45} />
-      <circle cx={f1(ex)} cy={f1(ey)} r="4" fill="#4ade80" />
+      <path d={noLine} fill="none" stroke={NO_ORANGE} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={f1(nx)} cy={f1(ny)} r="3.5" fill={NO_ORANGE} />
+      <path d={line} fill="none" stroke={YES_BLUE} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+      <circle cx={f1(ex)} cy={f1(ey)} r="8" fill={YES_BLUE} opacity={0.5} filter={`url(#${id}g)`} />
+      <circle cx={f1(ex)} cy={f1(ey)} r="8" fill="none" stroke={YES_BLUE} strokeOpacity={0.45} />
+      <circle cx={f1(ex)} cy={f1(ey)} r="4" fill={YES_BLUE} />
       <text x="16" y={h - 16} fontSize="11" fill="#8b8b94">
         {"Thesis market \u00b7 opened after a trade"}
       </text>

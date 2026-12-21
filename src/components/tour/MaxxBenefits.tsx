@@ -26,7 +26,7 @@
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
-import { DeltaGlyph } from "@/components/org/BadgeIcon";
+import { SigmaMark } from "@/components/ui/SigmaMark";
 import s from "./tour.module.css";
 import { MAXX_BENEFITS, MAXX_PRICE } from "@/lib/maxx-plan";
 
@@ -95,8 +95,9 @@ const ROWS: ReadonlyArray<{ icon: ReactNode; title: string; body: string }> = [
     ...MAXX_BENEFITS.goldCheck,
   },
   {
-    // The app's own Delta (DeltaGlyph), at 17px in amber.
-    icon: <DeltaGlyph size={17} title="" />,
+    // The Sigma mark for the Delta badges (founder, 2026-12-20), 18px tall
+    // like the line icons (SigmaMark draws its image at 0.84 × 296/290).
+    icon: <SigmaMark size={18 / ((0.84 * 296) / 290)} title="" />,
     ...MAXX_BENEFITS.delta,
   },
 ];

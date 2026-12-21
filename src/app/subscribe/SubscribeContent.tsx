@@ -60,7 +60,6 @@ import {
   PRIMARY_CLASS,
 } from "@/components/signin/tokens";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
-import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { MAXX_BENEFITS as MAXX_COPY } from "@/lib/maxx-plan";
 
 export function SubscribeContent({
@@ -394,13 +393,19 @@ const WAITLIST_URL = "/api/subscribe/waitlist";
 
 /** The canvas's PUNCH_TILE (the tour's MAXX icon tiles): a near-black well
  *  inside the blue Punch rim. */
+/** The tour's perk tile (tour.module.css .tile): a clear rounded border on
+ *  every side, the logo's cyan into its blue. */
 const PUNCH_TILE: CSSProperties = {
-  border: "1px solid transparent",
+  border: "1.5px solid transparent",
   background:
     "radial-gradient(120% 120% at 50% 40%, #040404, #0a0e13) padding-box, " +
-    "linear-gradient(0deg, rgba(20,150,230,0.85), rgba(10,66,150,0.4) 55%, rgba(110,205,232,0.55)) border-box",
+    "linear-gradient(180deg, rgba(140,228,248,0.95), rgba(20,150,230,0.95)) border-box",
   boxShadow: "inset 0 -9px 12px -9px rgba(0,125,205,0.6)",
 };
+
+/** The Sigma mark in a perk tile, 18px tall like the line icons (SigmaMark
+ *  draws its image at 0.84 × 296/290 of its box). */
+const DELTA_MARK_SIZE = 18 / ((0.84 * 296) / 290);
 
 /** The tour's 18px line icons: white, 1.6 stroke, round. */
 function TileIcon({ children }: { children: ReactNode }) {
@@ -461,7 +466,8 @@ const MAXX_BENEFITS: { icon: ReactNode; title: string; body: string }[] = [
     ...MAXX_COPY.goldCheck,
   },
   {
-    icon: <DeltaGlyph size={17} title="Delta badge" />,
+    // The Sigma mark for the Delta badges (founder, 2026-12-20).
+    icon: <SigmaMark size={DELTA_MARK_SIZE} title="" />,
     ...MAXX_COPY.delta,
   },
 ];

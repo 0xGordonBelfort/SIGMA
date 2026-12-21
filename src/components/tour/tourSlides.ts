@@ -64,8 +64,8 @@ export const SLIDES: readonly TourSlide[] = [
   },
   {
     key: "launch",
-    title: "Launch on Solana or Robinhood",
-    body: "Pick Solana or Robinhood when you launch a coin. Ethereum, Base and BNB come later.",
+    title: "Launch on Robinhood Chain or Solana",
+    body: "Pick Robinhood Chain or Solana when you launch a coin. Ethereum, Base and BNB come later.",
   },
   {
     key: "referrals",
@@ -142,7 +142,7 @@ export const VISUALS: Record<SlideKey, TourVisualSpec> = {
     src: "/tour/launch-console.webp",
     w: 1250,
     h: 472,
-    alt: "The create console: Coins, NFTs and Hybrid 404, then the chain: Solana or Robinhood, with Ethereum, Base and BNB later",
+    alt: "The create console: Coins, NFTs and Hybrid 404, then the chain: Robinhood or Solana, with Ethereum, Base and BNB later",
     phoneW: 358,
   },
   referrals: { kind: "image", src: "/tour/referrals.webp", w: 1170, h: 1060, alt: "", phoneW: 358 },

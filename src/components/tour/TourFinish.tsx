@@ -17,10 +17,19 @@ import { cn } from "@/lib/utils";
 import s from "./tour.module.css";
 import { CloseIcon, TourDots } from "./TourBits";
 import { TOUR_GRANT_AMOUNT, TOUR_GRANT_LABEL, TOUR_SLIDE_COUNT, type ClaimState } from "./tour-shared";
+import { DotRipple, type RippleSpec } from "@/components/rewards/DotRipple";
 
 // The canvas draws the mark 78px tall; SigmaMark draws it at 0.84 × 296/290 of
 // its box (HEIGHT_RATIO in src/components/ui/SigmaMark.tsx).
 const MARK_SIZE = 78 / ((0.84 * 296) / 290);
+
+/** The dots around the mark: centred on it (the hero's middle, 89px below
+ *  the card's top edge; tour.module.css .finishRippleAt), gone before the
+ *  title. */
+const FINISH_RIPPLE: RippleSpec = {
+  w: 420, h: 230, cx: 210, cy: 110, R: 110, lam: 58, squash: 1.18, edge: 60,
+  fadeTop: [0, 18], fadeBottom: [138, 196],
+};
 
 const SUCCESS_LINE = `${TOUR_GRANT_LABEL} more diamonds are in your account.`;
 
@@ -79,6 +88,13 @@ export function TourFinish({
           <button type="button" className={s.finishClose} aria-label="Close" onClick={onDone}>
             <CloseIcon />
           </button>
+          {/* The green gradient dots behind the mark (founder, 2026-12-20),
+              clipped to the card and painted under everything in it. */}
+          <span className={s.finishRipple} aria-hidden="true">
+            <span className={s.finishRippleAt}>
+              <DotRipple spec={FINISH_RIPPLE} tint="green" />
+            </span>
+          </span>
           <div className={s.hero}>
             <span className={s.halo} aria-hidden="true" />
             {done ? (
