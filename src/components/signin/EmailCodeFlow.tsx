@@ -35,6 +35,12 @@ import {
   LABEL_CLASS,
   PRIMARY_CLASS,
   PRIMARY_DISABLED_CLASS,
+  STEP_COLUMN_CLASS,
+  STEP_CTA_WRAP_CLASS,
+  STEP_ERROR_CLASS,
+  STEP_H1_CLASS,
+  STEP_STATUS_CLASS,
+  STEP_SUB_CLASS,
 } from "./tokens";
 import { ChevronLeftGlyph } from "./icons";
 import { SigninHeader } from "./SigninLockup";
@@ -51,10 +57,6 @@ const RESTORE_MS = 30 * 60_000;
 const CODE_LIFETIME_MS = 60 * 60_000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-const H1 = "text-[30px] font-bold leading-[1.15] tracking-[-0.02em]";
-const SUBTITLE = "text-[16px] font-normal leading-[23px] text-[#a1a1aa]";
-const ERROR_TEXT = "text-[14px] font-normal leading-5 text-[#fca5a5]";
-const STATUS_TEXT = "text-[14px] font-normal leading-5 text-white";
 
 type Step = "email" | "code";
 type Busy = "send" | "resend" | "verify" | null;
@@ -418,20 +420,19 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
 
   // The CTA is pinned to the bottom on phones and follows the content on the
   // web, as in the design.
-  const ctaWrap =
-    "px-6 pb-[calc(34px+env(safe-area-inset-bottom,0px))] pt-6 min-[480px]:px-0 min-[480px]:pb-0 min-[480px]:pt-8";
+  const ctaWrap = STEP_CTA_WRAP_CLASS;
 
   return (
     <main className={cn(inter.className, "flex min-h-[100dvh] flex-col bg-black text-white antialiased")}>
       <SigninHeader href={frontHref(next, referrer)} />
-      <div className="flex w-full flex-1 flex-col min-[480px]:mx-auto min-[480px]:max-w-[468px] min-[480px]:flex-none min-[480px]:px-6 min-[480px]:pb-12 min-[480px]:pt-14">
+      <div className={STEP_COLUMN_CLASS}>
         {back}
 
         {step === "email" ? (
           <>
             <div className="flex flex-col gap-2.5 px-6 pt-7 min-[480px]:px-0">
-              <h1 className={H1}>Continue with email</h1>
-              <p className={SUBTITLE}>
+              <h1 className={STEP_H1_CLASS}>Continue with email</h1>
+              <p className={STEP_SUB_CLASS}>
                 We send you a code. The same code signs you in or creates your account.
               </p>
             </div>
@@ -460,7 +461,7 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
                   className={cn(FIELD_CLASS, "font-normal", error && "border-[#fca5a5]/60")}
                 />
                 {error && (
-                  <p id="signin-email-error" role="alert" className={ERROR_TEXT}>
+                  <p id="signin-email-error" role="alert" className={STEP_ERROR_CLASS}>
                     {error}
                   </p>
                 )}
@@ -481,8 +482,8 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
         ) : (
           <>
             <div className="flex flex-col gap-2.5 px-6 pt-7 min-[480px]:px-0">
-              <h1 className={H1}>Check your email</h1>
-              <p id="signin-code-hint" className={cn(SUBTITLE, "[overflow-wrap:anywhere]")}>
+              <h1 className={STEP_H1_CLASS}>Check your email</h1>
+              <p id="signin-code-hint" className={cn(STEP_SUB_CLASS, "[overflow-wrap:anywhere]")}>
                 Enter the 6-digit code we sent to {email}.
               </p>
             </div>
@@ -518,12 +519,12 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
                 ))}
               </div>
               {error && (
-                <p role="alert" className={cn(ERROR_TEXT, "px-6 pt-3 min-[480px]:px-0")}>
+                <p role="alert" className={cn(STEP_ERROR_CLASS, "px-6 pt-3 min-[480px]:px-0")}>
                   {error}
                 </p>
               )}
               {status && !error && (
-                <p role="status" className={cn(STATUS_TEXT, "px-6 pt-3 min-[480px]:px-0")}>
+                <p role="status" className={cn(STEP_STATUS_CLASS, "px-6 pt-3 min-[480px]:px-0")}>
                   {status}
                 </p>
               )}

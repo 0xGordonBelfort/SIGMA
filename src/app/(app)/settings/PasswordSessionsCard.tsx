@@ -11,8 +11,9 @@
 //   • auth.signOut({ scope: "others" }) — revokes every OTHER session for
 //     this account (other browsers, devices, a leaked cookie) and keeps this
 //     one signed in.
-// Forgotten passwords are handled from the sign-in screen ("Forgot
-// password?" → /reset-password).
+// Sign-in no longer takes a password (an emailed code since 2026-12-20), so
+// the sign-in screen has no "Forgot password?" any more; /reset-password only
+// finishes a recovery link sent before then.
 
 import { useState } from "react";
 import { Check, Loader2, LogOut, Shield } from "lucide-react";
