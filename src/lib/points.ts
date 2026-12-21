@@ -11,6 +11,7 @@
 // earn caps (see the ANTI-FARM GUARDS block) to all received engagement.
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { GRANT_ID_PREFIX } from "@/lib/grant-ids";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
 import {
   getDiamondMultiplier,
@@ -522,6 +523,13 @@ async function computePointsForUserUncached(
   // a DB error FAILS the computation instead of silently zeroing a term
   // (a dropped term would leak into the leaderboard and the snapshot).
 
+  // Welcome grants (see grant-ids.ts), summed apart so the total can add them
+  // ONCE, outside the 2x. Started here so it runs alongside the batch below.
+  const grantSumP = prisma.pointGift.aggregate({
+    where: { recipientId: userId, id: { startsWith: GRANT_ID_PREFIX } },
+    _sum: { amount: true },
+  });
+
   const [
     posts,
     likes,
@@ -684,8 +692,8 @@ async function computePointsForUserUncached(
   // The perps ledger's part, kept apart so the total can say how much of it
   // is that, and by what it was multiplied (computePointsWithPerps).
   const perpsDiamonds = perpsLedger.get(userId) ?? 0;
-  const points =
-    (posts * POINTS.CREATE_POST +
+  const subtotal =
+    posts * POINTS.CREATE_POST +
       likes * POINTS.LIKE +
       comments * POINTS.COMMENT +
       reposts * POINTS.REPOST +
@@ -702,8 +710,13 @@ async function computePointsForUserUncached(
       // Trading rewards — 0.2 diamonds per $1 of BUY volume (1 per $5).
       tradingDiamonds +
       // Perps fills — the kept rows' whole diamonds (PERPS FILL DIAMONDS).
-      perpsDiamonds) *
-    diamondMultiplier;
+      perpsDiamonds;
+  // The welcome grants are inside giftsReceived above. Founder, 2026-12-20:
+  // "never doubled", so they come out of the part the 2x multiplies and are
+  // added back once. Nothing changes for accounts without grants.
+  const grantDiamonds = (await grantSumP)._sum.amount ?? 0;
+  const points =
+    (subtotal - grantDiamonds) * diamondMultiplier + grantDiamonds;
   return { points, perps: perpsDiamonds, multiplier: diamondMultiplier };
 }
 
@@ -819,6 +832,16 @@ export async function computePointsForUsers(
   opts?: { applyMultiplier?: boolean; excludeCalloutIds?: string[] }
 ): Promise<Map<string, number>> {
   if (userIds.length === 0) return new Map();
+  // Welcome grants per user (see grant-ids.ts), started now, applied after the
+  // 2x below so they are never doubled.
+  const grantsByUserP = prisma.pointGift.groupBy({
+    by: ["recipientId"],
+    _sum: { amount: true },
+    where: {
+      recipientId: { in: userIds },
+      id: { startsWith: GRANT_ID_PREFIX },
+    },
+  });
   // PointGift + CalloutReward are summed straight in, same as
   // computePointsForUser, so profile and leaderboard agree. Typed reads; a
   // DB error fails the batch rather than zeroing a term.
@@ -1023,8 +1046,12 @@ export async function computePointsForUsers(
   // balance — see the RECORDED LIMITATION note in computePointsForUser:
   // halving-snapshot/redemption code MUST pass { applyMultiplier: false }
   // rather than read these live totals.) ──
+  const grantsByUser = new Map(
+    (await grantsByUserP).map((g) => [g.recipientId, g._sum.amount ?? 0])
+  );
   for (const [uid, total] of map) {
-    map.set(uid, total * (diamondMultipliers.get(uid) ?? 1));
+    const grants = grantsByUser.get(uid) ?? 0;
+    map.set(uid, (total - grants) * (diamondMultipliers.get(uid) ?? 1) + grants);
   }
 
   return map;

@@ -7,6 +7,9 @@ import { getCurrentUser } from "@/lib/auth";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { FeedTabs } from "@/components/feed/FeedTabs";
+import { grantsPaid, isGrantEligible } from "@/lib/grants";
+import { TourEntry } from "@/components/tour/TourEntry";
+import { SignupGrantRetry } from "@/components/rewards/SignupGrantRetry";
 
 export const dynamic = "force-dynamic";
 
@@ -14,6 +17,13 @@ const PAGE_SIZE = 20;
 
 export default async function FeedPage() {
   const me = await getCurrentUser();
+  // The welcome grants (founder, 2026-12-20): which of them an eligible
+  // account still has to receive. Started before the feed query so it adds
+  // no wait; a failed read shows neither the tour toast nor the retry.
+  const grantsP =
+    me && isGrantEligible(me)
+      ? grantsPaid(me.id).catch(() => null)
+      : Promise.resolve(null);
   const { items, nextCursor } = await buildForYouPage({
     viewer: me,
     page: 0,
@@ -21,17 +31,22 @@ export default async function FeedPage() {
     // The viewer's demo switch: gates the discovery rail's fixture spaces.
     demo: await getDemoMode(),
   });
+  const grants = await grantsP;
 
   return (
     // lg:contents — round 33 (item 1): on desktop this wrapper melts away
     // so FeedTabs joins AppShell's fixed-panes height chain directly (the
     // carousel pins; the feed scrolls in its own internal region).
     <div className="lg:contents">
+      {/* The optional tour's way in (its toast), until the tour grant is paid. */}
+      {grants && !grants.tour && <TourEntry />}
       <FeedTabs
         initialForYou={items}
         initialForYouCursor={nextCursor}
         viewerUserId={me?.id}
       />
+      {/* The signup award's write failed on /welcome: ask again, silently. */}
+      {grants && !grants.signup && <SignupGrantRetry />}
     </div>
   );
 }

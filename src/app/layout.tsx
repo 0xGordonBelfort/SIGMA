@@ -5,13 +5,12 @@ import { SigmaWalletBridge } from "@/lib/solana/SigmaWalletBridge";
 import { EmbeddedWalletLinker } from "@/lib/privy/EmbeddedWalletLinker";
 
 export const metadata: Metadata = {
-  title: "Sigma — The Social Σxchange",
-  description:
-    "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
+  title: "Sigma",
+  description: "Tokenized thesis markets built around every trade.",
   metadataBase: new URL(process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000"),
   openGraph: {
-    title: "Sigma — The Social Σxchange",
-    description: "Trade memes, make live predictions, mine Diamonds. The fastest-growing social DeFi layer on Solana.",
+    title: "Sigma",
+    description: "Tokenized thesis markets built around every trade.",
     // No `images` entry on purpose: public/og.png has never existed (public/
     // ships Anchor.jpg, diamonds/ and sigma-logo.svg only), so every shared
     // link resolved its OpenGraph image to a 404 — and several scrapers cache

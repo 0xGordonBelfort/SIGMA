@@ -96,6 +96,8 @@ const cspReporting = [`report-uri ${CSP_REPORT_PATH}`, "report-to csp"];
 // enforcedContentSecurityPolicy below.
 const connectSrc = [
   "'self'",
+  // "Use my X picture" on the profile step copies the picture from X's image host.
+  "https://pbs.twimg.com",
   ...envOrigins(
     process.env.NEXT_PUBLIC_SUPABASE_URL,
     process.env.NEXT_PUBLIC_LIVEKIT_URL,
@@ -281,6 +283,9 @@ const nextConfig: NextConfig = {
       // Empty when no media env is set — fail closed (see the warning above).
       ...mediaImageHosts.map((hostname) => ({ protocol: "https" as const, hostname })),
       { protocol: "https", hostname: "*.supabase.co" },
+      // Profile presets (src/components/onboarding/steps/presets.ts): stored as
+      // absolute URLs on the real site, and only that path is allowed.
+      { protocol: "https", hostname: "sigmadex.io", pathname: "/presets/**" },
       { protocol: "https", hostname: "*.livekit.cloud" },
       // DEV-ONLY: placeholder host for fake live-spaces preview cards
       // on /streams. Remove alongside the FAKE_LIVE_SPACES block in

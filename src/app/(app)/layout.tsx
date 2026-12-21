@@ -6,7 +6,8 @@ import { DemoModeProvider } from "@/components/beta/DemoModeContext";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { CalloutRewardToaster } from "@/components/launchpad/CalloutRewardToaster";
-import { getCurrentUser, isFrozenSession } from "@/lib/auth";
+import { getAuthUser, getCurrentUser, isFrozenSession } from "@/lib/auth";
+import { hasCurrentConsent } from "@/lib/consent-shared";
 import { isAdminUser, getFounderUser } from "@/lib/admin";
 import { getBadgesForUser } from "@/lib/badges";
 import { badgesGrantReferralAccess } from "@/lib/referralProgram";
@@ -20,10 +21,12 @@ import { prisma } from "@/lib/prisma";
 import { referralLink } from "@/lib/appOrigin";
 import { redirect } from "next/navigation";
 import { headers } from "next/headers";
+import { FullPageLinks } from "@/components/nav/FullPageLinks";
 import { unstable_cache } from "next/cache";
 import {
   ONBOARDING_PATH,
   isOnboarded,
+  onboardedAtFromMeta,
   isOnboardingGateEnforced,
   safeInternalPath,
 } from "@/app/onboarding/onboarding-state";
@@ -213,9 +216,45 @@ export default async function AppLayout({
     );
   }
 
+  // ── CONSENT GATE (founder, 2026-12-20: "ask every account once") ──
+  // The sign-in sheet records consent as an account is made; accounts that
+  // predate it agree once on /consent (outside this group, so no loop) before
+  // using the app. A dev preview session has no Supabase account and is not
+  // gated. getAuthUser() is the same cached lookup getCurrentUser() used.
+  const authUser = await getAuthUser();
+  const consentMissing = !!authUser && !hasCurrentConsent(authUser.app_metadata);
+  // The onboarding gate's own question (explained below), asked here so a
+  // held account is known before either redirect.
+  const onboardingMissing =
+    isOnboardingGateEnforced() &&
+    !isOnboarded({ ...user, onboardedAt: onboardedAtFromMeta(authUser?.app_metadata) });
+
+  // The public pages (Terms, Support) stay readable by the accounts these two
+  // gates are holding (/consent links to /terms), but bare, as a signed-out
+  // visitor sees them, never in the app shell. This layout is not rendered
+  // again by an in-app navigation, so a shell link followed from here would
+  // walk past both gates; FullPageLinks makes every same-site link a full
+  // page load, which runs them again.
+  const gatePath = ((await headers()).get("x-pathname") ?? "").split("?")[0];
+  if (PUBLIC_SIGNED_OUT_PATHS.has(gatePath) && (consentMissing || onboardingMissing)) {
+    return (
+      <main className="min-h-screen px-4 py-6">
+        <FullPageLinks>{children}</FullPageLinks>
+      </main>
+    );
+  }
+
+  if (consentMissing) {
+    const from = safeInternalPath((await headers()).get("x-pathname"), "/feed");
+    redirect(
+      from === "/feed" ? "/consent" : `/consent?next=${encodeURIComponent(from)}`
+    );
+  }
+
   // ── ONBOARDING GATE ──────────────────────────────────────────
-  // A user must have chosen their @handle, profile picture, banner and
-  // bio before they reach the feed. This is THE gate, and it is here
+  // A user must have chosen their @handle before they reach the feed
+  // (founder, 2026-12-20: "Handle required, rest optional"; the profile
+  // steps set a durable flag when they end, finished or skipped). This is THE gate, and it is here
   // rather than in a client effect for the obvious reason: a client
   // redirect is decoration — the RSC payload for /feed has already been
   // rendered and shipped by the time it runs. This layout is the single
@@ -249,7 +288,7 @@ export default async function AppLayout({
   // the two can never disagree and ping-pong. There is no `onboardedAt`
   // column yet — the frozen-database handover carries the ALTER TABLE, and
   // swapping to it is a one-line change inside that predicate.
-  if (isOnboardingGateEnforced() && !isOnboarded(user)) {
+  if (onboardingMissing) {
     // Preserve the destination the same way the sign-in redirect above
     // does, so a shared deep link survives setup instead of dumping the
     // user on /feed. safeInternalPath rejects anything not same-origin

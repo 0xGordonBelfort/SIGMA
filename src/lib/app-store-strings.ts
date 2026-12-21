@@ -5,7 +5,8 @@
 //   • Info.plist usage descriptions (mic, camera, push)
 //   • App Store Connect "How we handle your data" / privacy blurb
 //
-// ⚠️ REFERENCE MATERIAL — NOTHING IMPORTS THIS MODULE (verified 2026-08-29
+// ⚠️ MOSTLY REFERENCE MATERIAL. Since 2026-12-20 the public /privacy page
+// imports PRIVACY_POLICY_TEXT from here; nothing else does (verified 2026-08-29
 // across src/, server/ and scripts/). That is partly by design: half of it is
 // for the iOS shipping engineer, who cannot import TypeScript from the web
 // app. But it means there is NO lift-and-sync mechanism — /settings/privacy

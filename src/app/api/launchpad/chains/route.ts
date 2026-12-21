@@ -42,17 +42,7 @@ export async function GET() {
   return NextResponse.json(
     {
       chains: [
-        {
-          chain: "solana" as const,
-          label: "Solana",
-          available: true,
-          reason: null,
-          fees: {
-            total: tradeFeeLabelFor("solana"),
-            creator: creatorFeeLabelFor("solana"),
-            platform: platformFeeLabelFor("solana"),
-          },
-        },
+        // Robinhood Chain (EVM) first, Solana second (founder, 2026-12-20).
         {
           chain: "robinhood" as const,
           label: "Robinhood",
@@ -63,6 +53,17 @@ export async function GET() {
             total: tradeFeeLabelFor("robinhood"),
             creator: creatorFeeLabelFor("robinhood"),
             platform: platformFeeLabelFor("robinhood"),
+          },
+        },
+        {
+          chain: "solana" as const,
+          label: "Solana",
+          available: true,
+          reason: null,
+          fees: {
+            total: tradeFeeLabelFor("solana"),
+            creator: creatorFeeLabelFor("solana"),
+            platform: platformFeeLabelFor("solana"),
           },
         },
       ],
