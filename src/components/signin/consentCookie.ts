@@ -8,8 +8,10 @@
 // nobody else on this browser. Once a code has gone out, the agreement is
 // also stamped with a binding token (cookie and mark alike), so a copy of the
 // tab made before then (Duplicate tab copies sessionStorage) stops matching:
-//   · OAuth (Apple, Google, X) and email links: /auth/callback, server-side,
-//     when the ?agreement= it was sent back with equals the cookie's id;
+//   · OAuth (Apple, Google, X): /auth/callback, server-side, when the ?ag=
+//     it was sent back with equals the cookie's id (sign-in emails carry a
+//     code, not a link, since 2026-12-21: a stray link brings no id back, so
+//     /consent asks instead);
 //   · the 6-digit code: the code step, when this tab's mark holds the
 //     cookie's id and the address the first code went to (another address
 //     drops the agreement: somebody else, or a corrected typo).

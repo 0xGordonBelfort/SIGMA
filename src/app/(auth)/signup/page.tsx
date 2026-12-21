@@ -2,8 +2,10 @@
 // (src/lib/appOrigin.ts), so ?ref= is carried through every sign-in path:
 //   · email code: stored on the new account at creation (user_metadata
 //     referrer, as the old password sign-up did);
-//   · Apple, Google, X and email links: through /auth/callback?ref=, which
-//     stores it the same way when the account has none yet.
+//   · Apple, Google, X: through /auth/callback?ref=, which stores it the
+//     same way when the account has none yet.
+// (Sign-in emails carry a code, not a link, since 2026-12-21: the account is
+// created, with the referral, when the code is sent.)
 // Bootstrap attributes it from there. A signed-in visit goes on to ?next.
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";

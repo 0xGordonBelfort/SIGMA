@@ -162,7 +162,7 @@ export function FrontScreen({
     clearUserLocalState();
     const { error } = await createClient().auth.signInWithOAuth({
       provider: pending.id,
-      options: { redirectTo: callbackUrl(window.location.origin, next, referrer, agreement, "oauth") },
+      options: { redirectTo: callbackUrl(window.location.origin, next, referrer, agreement) },
     });
     if (error) {
       setLeaving(false);

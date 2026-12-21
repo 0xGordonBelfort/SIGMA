@@ -100,14 +100,10 @@ export function callbackUrl(
   origin: string,
   next: string,
   referrer: string | null,
-  agreement: string | null = null,
-  /** "oauth" for Apple, Google and X: their failures go back to the front
-   *  screen. Anything else arriving here is an emailed link. */
-  via: "oauth" | null = null
+  agreement: string | null = null
 ): string {
   const q = new URLSearchParams(carryQuery(next, referrer));
   if (agreement) q.set(AGREEMENT_PARAM, agreement);
-  if (via) q.set("via", via);
   const s = q.toString();
   return `${origin}/auth/callback${s ? `?${s}` : ""}`;
 }
@@ -127,4 +123,19 @@ export function linkFallbackHref(next: string, referrer: string | null): string 
 /** The email step was reached from a link that didn't work. */
 export function readLinkExpired(sp: SigninSearchParams): boolean {
   return sp.link === LINK_EXPIRED;
+}
+
+/** Marks the site root's forward of an emailed link to /auth/callback, so a
+ *  failure there goes to the email step. Apple, Google and X carry no
+ *  marker: X caps the OAuth state that holds their return address at 500
+ *  characters (see AGREEMENT_PARAM). */
+export const LINK_VIA = "link";
+
+/** Supabase's error codes for an emailed link that can't sign anyone in:
+ *  used or expired, or the sign-in it belonged to is gone. Apple, Google and
+ *  X failures carry other codes (bad_oauth_state, access_denied, ...). */
+const LINK_ERROR_CODES = new Set(["otp_expired", "flow_state_expired", "flow_state_not_found"]);
+
+export function isLinkErrorCode(code: string | string[] | null | undefined): boolean {
+  return typeof code === "string" && LINK_ERROR_CODES.has(code);
 }
