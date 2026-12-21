@@ -107,11 +107,16 @@ const HANDLE_DEBOUNCE_MS = 400;
 export function EditProfileModal({
   username,
   initial,
+  onboardedByFlag = false,
   onClose,
   onSaved,
 }: {
   username: string;
   initial: EditableProfile;
+  /** The account finished the profile steps (app_metadata.sigma_onboarded,
+   *  read on the server). The layout then lets it in whatever its bio or
+   *  banner hold, so nothing here is locked for the gate. */
+  onboardedByFlag?: boolean;
   onClose: () => void;
   onSaved: (next: EditableProfile) => void;
 }) {
@@ -166,8 +171,12 @@ export function EditProfileModal({
     avatarUrl: initial.avatarUrl,
     bannerUrl: initial.bannerUrl,
   });
-  const bannerLocked = !gateMissing.includes("banner");
-  const bioLocked = !gateMissing.includes("bio");
+  // Since 2026-12-20 the layout also lets in an account marked as having
+  // finished the profile steps (founder: "Handle required, rest optional"),
+  // whatever the four fields hold. Only an account without that mark is still
+  // held to them, so only there would emptying one send it back to setup.
+  const bannerLocked = !onboardedByFlag && !gateMissing.includes("banner");
+  const bioLocked = !onboardedByFlag && !gateMissing.includes("bio");
   // The bio is a textarea, so unlike the banner it cannot be locked by
   // withholding a control — it is warned live here and refused at Save.
   const bioCleared = bioLocked && bio.trim().length === 0;

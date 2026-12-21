@@ -87,18 +87,23 @@ export async function updateSession(request: NextRequest) {
   const isProtected = protectedPaths.some(
     (p) => pathname === p || pathname.startsWith(`${p}/`)
   );
-  // /signup is deliberately NOT bounced for authed users: step 2 of
-  // onboarding (handle claim, referral, avatar) runs after auth.signUp has
-  // already created a session, so redirecting authed users away from
-  // /signup would permanently skip it on any mid-flow reload.
-  const isAuthRoute = pathname === "/login" || pathname.startsWith("/login/");
+  // /signup is not bounced here: its page sends a signed-in visitor on to
+  // ?next itself, as / does (the front screen has no step that runs after a
+  // session exists any more). /signin, the email-code steps, is bounced like
+  // /login: a signed-in visitor has nothing to enter a code for.
+  const isAuthRoute =
+    pathname === "/login" ||
+    pathname.startsWith("/login/") ||
+    pathname === "/signin" ||
+    pathname.startsWith("/signin/");
   // ?switch=1 means "I want to sign in as somebody else". Without this the
   // bounce below made account switching IMPOSSIBLE: an already-signed-in
   // user visiting /login was redirected to /feed before the form rendered,
   // so they stayed on the old account and it looked like the new sign-in
   // had landed on the wrong profile. The login page signs the stale session
-  // out when it sees this flag.
-  const wantsSwitch = request.nextUrl.searchParams.get("switch") === "1";
+  // out when it sees this flag. (/login only: /signin has no such flag.)
+  const wantsSwitch =
+    pathname.startsWith("/login") && request.nextUrl.searchParams.get("switch") === "1";
 
   /* DEV-ONLY twin of the mock session in src/lib/auth.ts — see the long
      note there. The (app) layout's own gate is satisfied by that bypass, but

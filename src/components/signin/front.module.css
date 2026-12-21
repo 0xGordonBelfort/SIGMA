@@ -1,0 +1,310 @@
+/* The front screen, from the approved design: the phone board (390 wide) on
+   narrow screens, the web board from 480px.
+
+   Sizes are in --u, one unit per layout, so each block grows and shrinks as
+   one piece instead of hopping at breakpoints:
+     · phones: 1px on the 390-wide board, following the screen's width (capped
+       at 1.15, where the phone board's text and buttons equal the web board's);
+     · web: the web board is the phone column at 115%, so --u is 1.15px at
+       800px tall and scales down with the window's height (to 0.8px), so a
+       short laptop screen still shows every button.
+   On a phone taller than the board's reference (693px at 390 wide), two
+   thirds of the extra height goes above the astronaut and a third below the
+   links. On a shorter one (most phones in a browser, with its toolbars) the
+   bottom of the cloud is trimmed, with a fade, so the buttons and the links
+   stay on screen without scrolling; the astronaut keeps its size. */
+
+.root {
+  --u: clamp(0.82px, calc(100vw / 390), 1.15px);
+  /* The phone hero is full-bleed, so it follows the width uncapped. */
+  --hu: calc(100vw / 390);
+  /* Everything on the phone board but the astronaut, at its reference size:
+     the space above it, the tagline, the buttons, the links and the space
+     below (plus a line or two of message when one shows). */
+  --rest: calc(
+    61.9 * var(--hu) + 209.57 * var(--u) + max(44px, calc(49.14 * var(--u))) +
+      max(44px, calc(47.2 * var(--u))) + max(16px, calc(16 * var(--u))) +
+      var(--msg, 0px)
+  );
+  --vh: 100vh;
+  /* The astronaut's box: full size (309.52 on the 390 board) when the screen
+     has room, otherwise the room left, down to 150. */
+  --hero-full: calc(309.52 * var(--hu));
+  --hero-room: max(calc(150 * var(--u)), calc(var(--vh) - var(--rest)));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: hidden;
+  background: #000000;
+  color: #ffffff;
+  font-weight: 400;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ── Logo lockup: top right ── */
+.header {
+  position: absolute;
+  top: calc(18.9 * var(--u));
+  right: calc(13.9 * var(--u));
+  z-index: 2;
+  display: flex;
+}
+.lockupPhone {
+  display: flex;
+}
+.lockupWeb {
+  display: none;
+}
+
+.topSpace {
+  flex: 0.66 1 calc(61.9 * var(--hu));
+  /* Clears the lockup. */
+  min-height: calc(56 * var(--u));
+}
+
+/* ── The astronaut, with the dot ripple behind it ── */
+@supports (height: 100dvh) {
+  /* The visible height, which changes as a phone browser's toolbars do. */
+  .root {
+    --vh: 100dvh;
+  }
+}
+.root[data-message] {
+  --msg: calc(14 * var(--u) + 40px);
+}
+.hero {
+  position: relative;
+  flex: none;
+  width: 100%;
+  height: min(var(--hero-full), var(--hero-room));
+}
+/* Full width, top-aligned: a shorter box trims the bottom of the cloud, and
+   the trimmed edge fades out instead of ending in a straight line. */
+.heroImg {
+  --fade: min(64px, max(0px, calc(var(--hero-full) - var(--hero-room))));
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center top;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - var(--fade)), transparent);
+  user-select: none;
+}
+/* Decorative. Centred at (195, 230) of its 390×560 file, which lands on the
+   board's ripple centre, 104.46 below the top of the astronaut. */
+.ripple {
+  position: absolute;
+  left: 0;
+  top: calc(-125.54 * var(--hu));
+  display: block;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  pointer-events: none;
+  user-select: none;
+  overflow-anchor: none;
+}
+
+.tagline {
+  position: relative;
+  margin: calc(28.63 * var(--u)) 0 0;
+  padding: 0 16px;
+  font-size: calc(33 * var(--u));
+  line-height: calc(35.6 * var(--u));
+  font-weight: 600;
+  letter-spacing: 0.006em;
+  text-align: center;
+}
+
+/* ── Apple, Google, X, then Continue with email ── */
+.actions {
+  position: relative;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  gap: calc(10.82 * var(--u));
+  width: calc(306.43 * var(--u));
+  max-width: calc(100% - 32px);
+  margin-top: calc(26.7 * var(--u));
+}
+.iconRow {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.iconBtn {
+  display: flex;
+  flex: 0 1 calc(94.79 * var(--u));
+  align-items: center;
+  justify-content: center;
+  height: max(44px, calc(49.14 * var(--u)));
+  padding: 0;
+  border: 0;
+  border-radius: calc(16.6 * var(--u));
+  background: #2e2e2e;
+  cursor: pointer;
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.iconBtn:hover:not(:disabled) {
+  background: #383838;
+}
+.iconBtn:disabled {
+  cursor: default;
+}
+.iconBtn[aria-busy="true"] {
+  opacity: 0.6;
+}
+.glyphApple {
+  width: calc(19.1 * var(--u));
+  height: calc(19.1 * var(--u));
+}
+.glyphGoogle {
+  width: calc(18 * var(--u));
+  height: calc(18 * var(--u));
+}
+.glyphX {
+  width: calc(17.1 * var(--u));
+  height: calc(17.5 * var(--u));
+}
+.pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: max(44px, calc(47.2 * var(--u)));
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(16.8 * var(--u));
+  background: #cdcdcd;
+  color: #000000;
+  font-size: calc(15.94 * var(--u));
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+.pill:hover:not(:disabled) {
+  background: #dadada;
+}
+.pill:disabled {
+  cursor: default;
+}
+.iconBtn:focus-visible,
+.pill:focus-visible,
+.link:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+/* An error or notice after an action (never a caption under a control). */
+.message {
+  position: relative;
+  align-self: center;
+  width: calc(306.43 * var(--u));
+  max-width: calc(100% - 32px);
+  margin: calc(14 * var(--u)) 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}
+.messageError {
+  color: #fca5a5;
+}
+.messageNotice {
+  color: #ffffff;
+}
+
+/* ── Privacy Policy · Terms of Service ── */
+.links {
+  position: relative;
+  display: flex;
+  justify-content: center;
+  gap: calc(18.6 * var(--u));
+  margin-top: calc(15.43 * var(--u));
+  font-size: calc(11.13 * var(--u));
+  line-height: calc(16 * var(--u));
+  white-space: nowrap;
+}
+/* A 44px target that takes only its line in the layout. */
+.link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: -14px 0;
+  color: #9f9f9f;
+  text-decoration: none;
+}
+.link:hover {
+  color: #d4d4d8;
+}
+
+.bottomSpace {
+  flex: 0.34 1 calc(21.19 * var(--u));
+  min-height: env(safe-area-inset-bottom, 0px);
+}
+
+/* ── The web board ── */
+@media (min-width: 480px) {
+  /* A message line takes its room from the scale, so the links stay on
+     screen. */
+  .root {
+    --u: clamp(0.8px, calc((100vh - var(--msg-room, 0px)) * 1.15 / 800), 1.15px);
+  }
+  .root[data-message] {
+    --msg-room: 56px;
+  }
+  .header {
+    position: static;
+    justify-content: flex-end;
+    align-items: center;
+    padding: 18px 26px;
+  }
+  .lockupPhone {
+    display: none;
+  }
+  .lockupWeb {
+    display: flex;
+  }
+  .topSpace {
+    flex: 1 1 0px;
+    min-height: 0;
+  }
+  /* 320px tall at full size (524 wide). */
+  .hero {
+    flex: none;
+    align-self: center;
+    width: min(calc(455.83 * var(--u)), calc(100% - 48px));
+    height: auto;
+    aspect-ratio: 1476 / 901;
+  }
+  .heroImg {
+    object-fit: contain;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  /* The 1000×540 ripple, centred on the astronaut. */
+  .ripple {
+    left: 50%;
+    top: 50%;
+    width: calc(869.57 * var(--u));
+    transform: translate(-50%, -50%);
+  }
+  .tagline {
+    margin-top: calc(29.57 * var(--u));
+    padding: 0 24px;
+  }
+  .actions {
+    margin-top: calc(27.83 * var(--u));
+  }
+  .links {
+    margin-top: calc(19.13 * var(--u));
+    line-height: calc(13.91 * var(--u));
+  }
+  .bottomSpace {
+    flex: 1 1 26px;
+  }
+}

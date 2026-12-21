@@ -1,0 +1,33 @@
+// The MAXX AI plan as the tour slide and /subscribe?plan=maxx both describe it,
+// so the two can never drift. Founder, 2026-12-20: "Full benefits list above the
+// subscribe button: harness for ChatGPT or Grok agentic trading, Max AI signals
+// on perpetuals with proprietary confidence scores from real-time market data,
+// copilot for live rooms, organizational gold checkmark, three free delta
+// badges for team members with a twenty-dollar purchase flow for more inside
+// the dashboard. Price reads forty-nine a month." No data source is named.
+// Icons stay with each screen; the words live here.
+
+export const MAXX_PRICE = "$49 a month";
+
+export const MAXX_BENEFITS = {
+  harness: {
+    title: "Bring your own AI",
+    body: "A custom harness lets you pipe in your existing ChatGPT or Grok subscription for agentic trading on Sigma.",
+  },
+  signals: {
+    title: "Signals on perpetuals",
+    body: "Proprietary confidence scores on every trade setup, from real-time market data.",
+  },
+  copilot: {
+    title: "Live room copilot",
+    body: "Unlocks the copilot for managing your live rooms with Grok and ChatGPT.",
+  },
+  goldCheck: {
+    title: "Organizational gold checkmark",
+    body: "The gold check beside your name.",
+  },
+  delta: {
+    title: "Three Delta badges, free",
+    body: "Give three team members a Delta badge. Add more for $20 each from your dashboard.",
+  },
+} as const;

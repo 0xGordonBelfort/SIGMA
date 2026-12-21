@@ -1,7 +1,8 @@
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { THESIS_SUBJECT_PREFIXES } from "@/lib/thesis/types";
-import { getCurrentUser } from "@/lib/auth";
+import { getAuthUser, getCurrentUser } from "@/lib/auth";
+import { onboardedAtFromMeta } from "@/app/onboarding/onboarding-state";
 import { getBadgesForUser, getBadgesForUsers } from "@/lib/badges";
 import Link from "next/link";
 import Image from "next/image";
@@ -223,6 +224,10 @@ export default async function ProfilePage({
   }
 
   const isOwner = me?.id === user.id;
+  // Edit Profile's bio and banner locks apply only to an owner without the
+  // finished-steps mark (EditProfileModal explains).
+  const ownerOnboardedByFlag =
+    isOwner && onboardedAtFromMeta((await getAuthUser())?.app_metadata) !== null;
 
   // Build the tab-specific Prisma where clause. The "posts" tab pins the
   // author's pinned post to the top — fetched in the Promise.all below and
@@ -792,6 +797,7 @@ export default async function ProfilePage({
         style={{ scrollbarWidth: "none" }}
       >
       <ProfileHeader
+        ownerOnboardedByFlag={ownerOnboardedByFlag}
         user={{
           id: user.id,
           username: user.username,

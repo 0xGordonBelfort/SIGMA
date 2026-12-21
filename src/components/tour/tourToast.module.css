@@ -1,0 +1,112 @@
+/* The tour's entry on Home (boards Home and Web-Home, gen.py tour_toast): a
+   dismissible toast under the tabs on phones (12px from each side, 64px from
+   the top, 8px under the feed's 56px header) and centred near the top on the
+   web (440 wide, 80px from the top). One rule for both: the width and the top
+   scale with the viewport. Literal hex: TwoToneTheme repaints the ink scale.
+
+   z-index 29: over the feed, just under the layer of the feed's fixed header
+   (z-30). The header's own Feed menu drops down exactly where the toast sits,
+   and it, the in-feed post menus (z-40), the navigation drawer (z-50) and
+   every sheet must open over the toast, not under it. The header itself
+   ends at 56px, above the toast. */
+
+.toast {
+  position: fixed;
+  z-index: 29;
+  left: 50%;
+  top: clamp(64px, calc(57px + 1.8vw), 80px);
+  transform: translateX(-50%);
+  width: min(440px, calc(100% - 24px));
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 64px;
+  padding: 8px 6px 8px 12px;
+  border-radius: 20px;
+  background: rgba(28, 28, 31, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 44px rgba(0, 0, 0, 0.6);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  color: #ffffff;
+  line-height: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* The toast body: tapping it starts the tour. */
+.open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 14px;
+  background: none;
+  color: #ffffff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The four-block mark at 28px tall in a 34px column, with no tile. */
+.mark {
+  flex: none;
+  width: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.title {
+  font-size: 15px;
+  line-height: 19px;
+  font-weight: 700;
+}
+
+.sub {
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+  color: #4ade80;
+}
+
+.dismiss {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  cursor: pointer;
+}
+
+.open:focus-visible,
+.dismiss:focus-visible {
+  outline: 2px solid #4ade80;
+  outline-offset: 2px;
+}
+
+/* While the tour's code loads: the tour's black, at once. */
+.loading {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+}

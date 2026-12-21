@@ -545,12 +545,33 @@ function sectionD() {
     );
   }
   {
-    const landing = read("src/app/page.tsx");
+    // Updated on purpose 2026-12-20: the sign-in redesign replaced the old
+    // landing, so / (and /login, /signup, /signin) render the front screen,
+    // which shows no activity bubbles at all. Pinned now: none of those
+    // screens shows fixture activity or reads the demo switch, and
+    // LandingShell (still behind /reset-password) keeps demo={false}.
     const shell = read("src/components/landing/LandingShell.tsx");
+    const signinFiles = [
+      "src/app/page.tsx",
+      "src/app/(auth)/login/page.tsx",
+      "src/app/(auth)/signup/page.tsx",
+      "src/app/signin/page.tsx",
+      ...walk("src/components/signin"),
+    ];
+    const strays = signinFiles.filter((f) => {
+      const src = read(f);
+      return (
+        /<ActivityBubbles\b(?![^>]*demo=\{false\})/.test(src) ||
+        /\b(useDemoMode|getDemoMode)\s*\(/.test(src) ||
+        /\bDEMO_MODE\b/.test(src)
+      );
+    });
     check(
-      "the public landing, login, signup and onboarding never show fixture activity (demo={false})",
-      /<ActivityBubbles demo=\{false\} \/>/.test(landing) && /<ActivityBubbles demo=\{false\} \/>/.test(shell),
-      "a logged-out visitor is never in demo mode; useDemoMode() outside (app) would fall back to the build flag"
+      "the public front screen, login, signup and email sign-in never show fixture activity; LandingShell keeps demo={false}",
+      strays.length === 0 && /<ActivityBubbles demo=\{false\} \/>/.test(shell),
+      strays.length
+        ? `fixture activity or a demo-switch read in: ${strays.join(", ")}`
+        : "a logged-out visitor is never in demo mode; useDemoMode() outside (app) would fall back to the build flag"
     );
   }
   {

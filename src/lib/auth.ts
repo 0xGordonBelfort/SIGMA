@@ -97,6 +97,18 @@ const DEV_PREVIEW_SESSION =
  *  (e.g. a non-creator, to see what a plain viewer gets). */
 const DEV_PREVIEW_HANDLE = process.env.SIGMA_DEV_PREVIEW_USER || "max";
 
+/** The signed-in Supabase account for this request (null when signed out).
+ *  Cached per request so getCurrentUser and the consent and onboarding gates
+ *  share one round trip to Supabase Auth. getUser() reads the live account,
+ *  so app_metadata written by the server (consent, onboarded) is current. */
+export const getAuthUser = cache(async () => {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  return user;
+});
+
 export const getCurrentUser = cache(async () => {
   if (DEV_PREVIEW_SESSION) {
     // ⚠️ BY HANDLE, NOT "the oldest row". The first cut ordered by createdAt
@@ -114,10 +126,7 @@ export const getCurrentUser = cache(async () => {
     if (devUser) return devUser;
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user: authUser },
-  } = await supabase.auth.getUser();
+  const authUser = await getAuthUser();
   if (!authUser) return null;
 
   // Lazily provision a Prisma User row for first-time logins. The previous

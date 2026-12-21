@@ -235,9 +235,12 @@ function useFitRowScale() {
 export function ProfileHeader({
   user,
   isOwner,
+  ownerOnboardedByFlag = false,
 }: {
   user: UserSummary;
   isOwner: boolean;
+  /** The owner finished the profile steps (see EditProfileModal). */
+  ownerOnboardedByFlag?: boolean;
 }) {
   const [bannerUrl, setBannerUrl] = useState(user.bannerUrl);
   // Editable identity fields — local copies so an Edit Profile save
@@ -1166,6 +1169,7 @@ export function ProfileHeader({
       {isOwner && editOpen && (
         <EditProfileModal
           username={user.username}
+          onboardedByFlag={ownerOnboardedByFlag}
           initial={{
             displayName: profile.displayName,
             bio: profile.bio,

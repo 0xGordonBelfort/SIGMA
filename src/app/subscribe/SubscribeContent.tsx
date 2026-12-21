@@ -1,5 +1,16 @@
 "use client";
 
+// /subscribe's client components.
+//
+// MaxxPlan (at the bottom of this file) is what /subscribe?plan=maxx renders:
+// MAXX AI at $49 a month, the one subscription, with its waitlist until the
+// Stripe checkout is live (founder, 2026-12-20).
+//
+// SubscribeContent, the $18 / $99 picker described below, is not rendered
+// anywhere: /subscribe without ?plan=maxx redirects (page.tsx). It sells the
+// tiers MAXX AI replaces, so it belongs to the one-subscription migration pass
+// (docs/maxx-ai-one-subscription.md).
+//
 // SubscribeContent — the client-side picker rendered by /subscribe.
 //
 // Two large cards stacked side-by-side on desktop / one-per-row on
@@ -22,7 +33,13 @@
 //   - Stripe path: included as a hidden form input
 //   - Organization path: forwarded as `?ref=` query param to /orgs/new
 
-import { useRef, useState } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Check, Crown, Loader2, Sparkles } from "lucide-react";
@@ -36,6 +53,15 @@ import {
   referralSubCutAtListLabel,
 } from "@/lib/referralProgram";
 import { usePlatform } from "@/lib/usePlatform";
+import { inter } from "@/lib/fonts/inter";
+import {
+  BASE_CLASS,
+  CIRCLE_CLASS,
+  PRIMARY_CLASS,
+} from "@/components/signin/tokens";
+import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { DeltaGlyph } from "@/components/org/BadgeIcon";
+import { MAXX_BENEFITS as MAXX_COPY } from "@/lib/maxx-plan";
 
 export function SubscribeContent({
   handle,
@@ -91,7 +117,7 @@ export function SubscribeContent({
             <p className="mt-2 text-[14px] text-ink-300 max-w-md mx-auto leading-relaxed">
               Welcome,{" "}
               <span className="font-bold text-white">@{handle}</span>. Pick
-              the plan that fits how you'll use Sigma.
+              the plan that fits how you&apos;ll use Sigma.
             </p>
           </div>
         </div>
@@ -344,5 +370,336 @@ function FeatureRow({
       </span>
       <span className="leading-snug">{text}</span>
     </li>
+  );
+}
+
+/* ═══ MaxxPlan: /subscribe?plan=maxx ═══════════════════════════════════
+ *
+ * MAXX AI at $49 a month, the one subscription (founder, 2026-12-20), in the
+ * sign-in design's style: Inter, the canvas tokens, a black base, the back
+ * circle, the 56px green primary pinned to the bottom on phones and following
+ * the content on the web. The five benefits are the tour slide's, with its
+ * icons on its Punch tiles.
+ *
+ * The Stripe checkout is not live until the backend migration lands, so the
+ * plan reads "Checkout opens soon" and the action is the waitlist: POST
+ * /api/subscribe/waitlist, then "You're on the list". The server reads the
+ * record for the first paint; a GET on mount catches a page restored from the
+ * router cache after a join (Back, then Forward). Signed-out visitors get a
+ * sign-in link that returns here. When checkout goes live, the waitlist
+ * button becomes the $49 checkout.
+ */
+
+const WAITLIST_URL = "/api/subscribe/waitlist";
+
+/** The canvas's PUNCH_TILE (the tour's MAXX icon tiles): a near-black well
+ *  inside the blue Punch rim. */
+const PUNCH_TILE: CSSProperties = {
+  border: "1px solid transparent",
+  background:
+    "radial-gradient(120% 120% at 50% 40%, #040404, #0a0e13) padding-box, " +
+    "linear-gradient(0deg, rgba(20,150,230,0.85), rgba(10,66,150,0.4) 55%, rgba(110,205,232,0.55)) border-box",
+  boxShadow: "inset 0 -9px 12px -9px rgba(0,125,205,0.6)",
+};
+
+/** The tour's 18px line icons: white, 1.6 stroke, round. */
+function TileIcon({ children }: { children: ReactNode }) {
+  return (
+    <svg
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="#ffffff"
+      strokeWidth={1.6}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      {children}
+    </svg>
+  );
+}
+
+/** The tour slide's five benefits, in the founder's list: the harness, the
+ *  signals, the live-room copilot, the organizational gold checkmark, and
+ *  three free Delta badges with more at $20 each from the dashboard. Never
+ *  name a data source here. */
+const MAXX_BENEFITS: { icon: ReactNode; title: string; body: string }[] = [
+  {
+    icon: (
+      <TileIcon>
+        <path d="M9 7V3M15 7V3" />
+        <path d="M6 7h12v4a6 6 0 0 1-12 0z" />
+        <path d="M12 17v4" />
+      </TileIcon>
+    ),
+    ...MAXX_COPY.harness,
+  },
+  {
+    icon: (
+      <TileIcon>
+        <path d="M4 16a8 8 0 0 1 16 0" />
+        <path d="M12 16l4-5" />
+        <circle cx="12" cy="16" r="1.2" />
+      </TileIcon>
+    ),
+    ...MAXX_COPY.signals,
+  },
+  {
+    icon: (
+      <TileIcon>
+        <rect x="9" y="3" width="6" height="11" rx="3" />
+        <path d="M5.5 11a6.5 6.5 0 0 0 13 0" />
+        <path d="M12 17.5V21" />
+      </TileIcon>
+    ),
+    ...MAXX_COPY.copilot,
+  },
+  {
+    icon: <VerifiedCheck size={20} title="Gold checkmark" />,
+    ...MAXX_COPY.goldCheck,
+  },
+  {
+    icon: <DeltaGlyph size={17} title="Delta badge" />,
+    ...MAXX_COPY.delta,
+  },
+];
+
+export function MaxxPlan({
+  signedIn,
+  initialJoined,
+  from,
+  backHref,
+  signInHref,
+}: {
+  /** A Supabase account with a live (not frozen) app row. */
+  signedIn: boolean;
+  /** The account is already on the waitlist (read on the server). */
+  initialJoined: boolean;
+  /** Where the visitor came from ("tour", "direct", ...), already cleaned. */
+  from: string;
+  /** The back circle's destination, a same-origin path. */
+  backHref: string;
+  /** Sign-in, returning to this page. */
+  signInHref: string;
+}) {
+  const [joined, setJoined] = useState(initialJoined);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  // Set when the button made the join, so focus follows the button's
+  // replacement; a page that loads already joined leaves focus alone.
+  const joinedHere = useRef(false);
+
+  useEffect(() => {
+    if (!signedIn || joined) return;
+    const ctrl = new AbortController();
+    fetch(`${WAITLIST_URL}?plan=maxx`, { cache: "no-store", signal: ctrl.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: unknown) => {
+        if (
+          data &&
+          typeof data === "object" &&
+          (data as { joined?: unknown }).joined === true
+        ) {
+          setJoined(true);
+        }
+      })
+      .catch(() => {});
+    return () => ctrl.abort();
+  }, [signedIn, joined]);
+
+  useEffect(() => {
+    if (joined && joinedHere.current) statusRef.current?.focus();
+  }, [joined]);
+
+  async function join() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await fetch(WAITLIST_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ plan: "maxx", from }),
+      });
+      if (res.ok) {
+        joinedHere.current = true;
+        setJoined(true);
+        return;
+      }
+      if (res.status === 401) {
+        // The session ended: sign in again, then back here.
+        window.location.assign(signInHref);
+        return;
+      }
+      setError(
+        res.status === 429
+          ? "Too many tries. Wait a minute, then try again."
+          : "That didn’t go through. Try again."
+      );
+    } catch {
+      setError("That didn’t go through. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className={`${inter.className} ${BASE_CLASS} flex flex-col`}>
+      {/* The web screens carry the mark at the top right; the phone steps
+          carry none. */}
+      <header className="hidden justify-end px-[26px] py-[18px] md:flex">
+        <Link
+          href="/"
+          aria-label="Sigma home"
+          className="flex rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        >
+          <SigmaMark size={46} />
+        </Link>
+      </header>
+
+      <div className="mx-auto flex w-full max-w-[480px] flex-1 flex-col px-6 pb-[34px] pt-4 md:flex-none md:pb-16 md:pt-2">
+        <div className="-mx-1 flex h-12 items-center">
+          <Link href={backHref} aria-label="Back" className={CIRCLE_CLASS}>
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth={2.2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M15 5l-7 7 7 7" />
+            </svg>
+          </Link>
+        </div>
+
+        <h1 className="mt-6 text-[clamp(28px,calc(22px+1.2vw),32px)] font-extrabold leading-[1.15] tracking-[0.01em] md:mt-[30px]">
+          MAXX <span className="text-[#4ade80]">AI</span>
+        </h1>
+
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="whitespace-nowrap text-[17px] font-normal leading-none text-[#a1a1aa]">
+            <span className="text-[clamp(34px,calc(28px+1.2vw),40px)] font-extrabold tabular-nums tracking-[-0.02em] text-white">
+              $49
+            </span>{" "}
+            a month
+          </p>
+          <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#2c2c31] bg-[#1c1c1f] px-3 text-[13px] font-semibold text-[#d4d4d8]">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#a1a1aa"
+              strokeWidth={2.2}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="12" cy="12" r="8.5" />
+              <path d="M12 7.5V12l3 2" />
+            </svg>
+            Checkout opens soon
+          </span>
+        </div>
+
+        <ul
+          role="list"
+          aria-label="What MAXX AI includes"
+          className="mt-[26px] flex flex-col gap-4"
+        >
+          {MAXX_BENEFITS.map((b) => (
+            <li key={b.title} className="flex items-start gap-3">
+              <span
+                aria-hidden="true"
+                style={PUNCH_TILE}
+                className="flex h-[34px] w-[34px] flex-none items-center justify-center rounded-[10px]"
+              >
+                {b.icon}
+              </span>
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <p className="text-[15px] font-semibold leading-5">{b.title}</p>
+                <p className="text-[13.5px] font-normal leading-[19px] text-[#c4c4cc]">
+                  {b.body}
+                </p>
+              </div>
+            </li>
+          ))}
+        </ul>
+
+        {/* Phones pin the action to the bottom, as the sign-in steps do; on
+            the web it follows the content. */}
+        <div
+          aria-hidden="true"
+          className="min-h-[26px] flex-1 md:h-9 md:min-h-0 md:flex-none"
+        />
+
+        <div className="flex flex-col gap-3">
+          {joined ? (
+            <p
+              ref={statusRef}
+              tabIndex={-1}
+              role="status"
+              className="flex h-14 w-full items-center justify-center gap-2.5 rounded-[18px] border border-[#2c2c31] bg-[#141416] text-[17px] font-bold text-white focus:outline-none"
+            >
+              <span
+                aria-hidden="true"
+                className="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-[#4ade80]"
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#052e16"
+                  strokeWidth={3.2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M5 12.5l4.5 4.5L19 7.5" />
+                </svg>
+              </span>
+              You’re on the list
+            </p>
+          ) : signedIn ? (
+            <button
+              type="button"
+              onClick={join}
+              disabled={busy}
+              aria-busy={busy}
+              className={`${PRIMARY_CLASS} disabled:cursor-wait disabled:opacity-80`}
+            >
+              {busy && (
+                <Loader2
+                  size={18}
+                  strokeWidth={2.5}
+                  aria-hidden="true"
+                  className="motion-safe:animate-spin"
+                />
+              )}
+              {busy ? "Joining…" : "Join the waitlist"}
+            </button>
+          ) : (
+            <Link href={signInHref} className={PRIMARY_CLASS}>
+              Sign in to join the waitlist
+            </Link>
+          )}
+          {error && (
+            <p
+              role="alert"
+              className="text-center text-[15px] font-normal leading-[21px] text-[#fca5a5]"
+            >
+              {error}
+            </p>
+          )}
+        </div>
+      </div>
+    </main>
   );
 }

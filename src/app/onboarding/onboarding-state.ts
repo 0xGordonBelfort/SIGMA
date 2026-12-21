@@ -97,8 +97,25 @@ export function missingOnboardingFields(u: OnboardingUser): OnboardingField[] {
   return missing;
 }
 
-/** THE predicate. One line to swap when `onboardedAt` exists. */
+/** Supabase app_metadata key for the durable "finished onboarding" flag,
+ *  written by the server when the profile steps end (finished or skipped). */
+export const ONBOARDED_META_KEY = "sigma_onboarded";
+
+/** The flag's time, or null. Pass the Supabase account's app_metadata. */
+export function onboardedAtFromMeta(appMetadata: unknown): Date | null {
+  if (!appMetadata || typeof appMetadata !== "object") return null;
+  const v = (appMetadata as Record<string, unknown>)[ONBOARDED_META_KEY];
+  if (typeof v !== "string") return null;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+/** THE predicate. Founder, 2026-12-20: "Handle required, rest optional": an
+ *  account is onboarded once it has finished or skipped the profile steps
+ *  (the flag; the handle step itself cannot be skipped). Accounts from before
+ *  the flag count as onboarded when they hold all four fields, as before. */
 export function isOnboarded(u: OnboardingUser): boolean {
+  if (u.onboardedAt) return true;
   return missingOnboardingFields(u).length === 0;
 }
 
