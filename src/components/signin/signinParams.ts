@@ -107,3 +107,35 @@ export function callbackUrl(
   const s = q.toString();
   return `${origin}/auth/callback${s ? `?${s}` : ""}`;
 }
+
+/** Sign-in is a 6-digit code (founder, 2026-12-21: no magic links). An
+ *  emailed link that still arrives and cannot sign the person in lands on the
+ *  email step, which says so and sends a code. */
+export const LINK_EXPIRED = "expired";
+
+/** The email step, keeping next and ref, saying the link didn't work. */
+export function linkFallbackHref(next: string, referrer: string | null): string {
+  const q = new URLSearchParams(carryQuery(next, referrer));
+  q.set("link", LINK_EXPIRED);
+  return `/signin?${q.toString()}`;
+}
+
+/** The email step was reached from a link that didn't work. */
+export function readLinkExpired(sp: SigninSearchParams): boolean {
+  return sp.link === LINK_EXPIRED;
+}
+
+/** Marks the site root's forward of an emailed link to /auth/callback, so a
+ *  failure there goes to the email step. Apple, Google and X carry no
+ *  marker: X caps the OAuth state that holds their return address at 500
+ *  characters (see AGREEMENT_PARAM). */
+export const LINK_VIA = "link";
+
+/** Supabase's error codes for an emailed link that can't sign anyone in:
+ *  used or expired, or the sign-in it belonged to is gone. Apple, Google and
+ *  X failures carry other codes (bad_oauth_state, access_denied, ...). */
+const LINK_ERROR_CODES = new Set(["otp_expired", "flow_state_expired", "flow_state_not_found"]);
+
+export function isLinkErrorCode(code: string | string[] | null | undefined): boolean {
+  return typeof code === "string" && LINK_ERROR_CODES.has(code);
+}

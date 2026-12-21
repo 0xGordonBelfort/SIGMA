@@ -1,18 +1,24 @@
 // Supabase OAuth/email callback — exchanges the code for a session cookie
 //
-// Sign-ins started on the front screen (Apple, Google, X, or a link in the
-// sign-in email) also bring the consent the sheet collected: a short-lived
-// cookie (see src/components/signin/consentCookie.ts) that is recorded on the
-// account here, server-side, once the account exists, then cleared, but only
-// when its agreement id matches the ?agreement= this sign-in came back with.
-// A sign-in that cannot finish goes back to the front screen with a reason,
-// so it can say what happened.
+// Sign-ins started on the front screen with Apple, Google or X also bring the
+// consent the sheet collected: a short-lived cookie (see
+// src/components/signin/consentCookie.ts) that is recorded on the account
+// here, server-side, once the account exists, then cleared, but only when its
+// agreement id matches the ?ag= this sign-in came back with. One that cannot
+// finish goes back to the front screen with a reason, so it can say what
+// happened.
+//
+// Email sign-in is a 6-digit code (founder, 2026-12-21), so an emailed link
+// here is from an older email or the project's template. It brings no
+// agreement (/consent asks after sign-in), and one that cannot finish goes to
+// the email step, which says so and sends a code.
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { NextResponse } from "next/server";
 import { AGREEMENT_PARAM, CONSENT_COOKIE, agreementFrom } from "@/lib/consent-shared";
 import { recordConsent } from "@/lib/consent";
 import type { SigninFailure } from "@/components/signin/signinParams";
+import { LINK_VIA, isLinkErrorCode, linkFallbackHref } from "@/components/signin/signinParams";
 
 export async function GET(request: Request) {
   const { searchParams, origin } = new URL(request.url);
@@ -64,11 +70,21 @@ export async function GET(request: Request) {
     return emailChangeLanding(origin, searchParams, Boolean(code));
   }
 
+  const retryRef = searchParams.get("ref")?.trim().slice(0, 40) || null;
+
+  // An emailed link (sign-in is a 6-digit code now: founder, 2026-12-21)
+  // that couldn't sign the person in goes to the email step, which says so
+  // and sends a code: one the site root forwarded (via=link), or one
+  // Supabase refused with a link error. Apple, Google and X keep the front
+  // screen's message below.
+  if (searchParams.get("via") === LINK_VIA || isLinkErrorCode(searchParams.get("error_code"))) {
+    return NextResponse.redirect(`${origin}${linkFallbackHref(next, retryRef)}`);
+  }
+
   // Back to the front screen, keeping where the visitor was going and the
   // referral, with the reason it can put into words.
   const retry = new URLSearchParams({ error: "auth_callback", reason: failure });
   if (next !== "/feed") retry.set("next", next);
-  const retryRef = searchParams.get("ref")?.trim().slice(0, 40);
   if (retryRef) retry.set("ref", retryRef);
   return NextResponse.redirect(`${origin}/login?${retry.toString()}`);
 }

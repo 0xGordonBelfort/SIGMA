@@ -12,9 +12,11 @@
 //                Privy wallets start with the new session.
 //
 // The address stays in this component (and the tab's sessionStorage, for a
-// reload on the code step), never in the URL. If the Supabase email still
-// carries a link, it returns through /auth/callback, which records the
-// consent the same way.
+// reload on the code step), never in the URL. The request names no return
+// address (founder, 2026-12-21: a code, never a link). A link that still
+// arrives, from an older email or the project's template, comes back through
+// the site root to /auth/callback without this tab's agreement, so /consent
+// asks for it after sign-in; one that fails lands here with ?link=expired.
 
 import {
   useEffect,
@@ -44,9 +46,9 @@ import {
 } from "./tokens";
 import { ChevronLeftGlyph } from "./icons";
 import { SigninHeader } from "./SigninLockup";
-import { agreementForSend, bindAgreementToEmail, takeAgreementForEmail } from "./consentCookie";
+import { bindAgreementToEmail, takeAgreementForEmail } from "./consentCookie";
 import { forgetEmailStep, readEmailStep, saveEmailStep } from "./emailStepStore";
-import { callbackUrl, frontHref } from "./signinParams";
+import { frontHref } from "./signinParams";
 
 const CODE_LENGTH = 6;
 const EMPTY_CODE: string[] = Array.from({ length: CODE_LENGTH }, () => "");
@@ -120,13 +122,27 @@ function verifyErrorText(err: AuthErrorLike, sentAt: number | null): string {
   return "Couldn’t check the code. Please try again.";
 }
 
+/** Drops ?link=expired from the address once a code has gone out, so a
+ *  reload or Back doesn't bring the failed-link line back. */
+function stripLinkParam() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("link")) return;
+  url.searchParams.delete("link");
+  // null, not history.state: that keeps Next's router in step (15.5).
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 interface EmailCodeFlowProps {
   next: string;
   referrer: string | null;
+  /** Arrived from an emailed link that couldn't sign the person in. */
+  linkExpired?: boolean;
 }
 
-export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
+export function EmailCodeFlow({ next, referrer, linkExpired = false }: EmailCodeFlowProps) {
   const [step, setStep] = useState<Step>("email");
+  /** The failed-link line: shown on arrival, gone once a code is out. */
+  const [linkNotice, setLinkNotice] = useState(linkExpired);
   /** What is typed in the email field. */
   const [emailInput, setEmailInput] = useState("");
   /** The address the current code went to. */
@@ -164,6 +180,8 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
     setSentAt(saved.sentAt);
     setCooldownUntil(saved.sentAt + RESEND_COOLDOWN_MS);
     setStep("code");
+    setLinkNotice(false);
+    stripLinkParam();
   }, []);
 
   // The resend countdown.
@@ -210,24 +228,26 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
     setSentAt(at);
     setDigits(EMPTY_CODE);
     setStep("code");
+    setLinkNotice(false);
+    stripLinkParam();
     saveEmailStep({ email: addr, sentAt: at });
   }
 
   async function sendCode(addr: string, kind: "send" | "resend") {
     if (busyRef.current) return;
-    // This tab's agreement, if it may go with this address: the emailed link
-    // carries its id. Another address than the one it belongs to drops it.
-    const agreement = agreementForSend(addr);
     setBusyState(kind);
     setError(null);
     setStatus(null);
     const { error: err } = await createClient().auth.signInWithOtp({
       email: addr,
+      // A code, never a link (founder, 2026-12-21): no emailRedirectTo, so
+      // nothing in the request points a link anywhere. Supabase's /otp is the
+      // only email sign-in endpoint; the email's content (the 6-digit
+      // {{ .Token }}) and the code's length are the project's settings.
       options: {
+        // New people sign up with the same code; without it /otp refuses
+        // an address that has no account yet.
         shouldCreateUser: true,
-        // Only if the email still carries a link: it comes back through
-        // /auth/callback with the same destination and referral.
-        emailRedirectTo: callbackUrl(window.location.origin, next, referrer, agreement),
         // Stored on a NEW account only, where the referral is attributed
         // from, as the old sign-up did.
         ...(referrer ? { data: { referrer } } : {}),
@@ -237,10 +257,12 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
     if (err) {
       const wait = waitSeconds(err);
       if (wait !== null) {
-        // A code went to this address moments ago: it still works.
+        // A code went to this address moments ago: it still works. Unless
+        // the person is here because that email's link didn't work: the link
+        // has most likely used the code up, so they wait for a new one.
         bindAgreementToEmail(addr);
         setCooldownUntil(Date.now() + wait * 1000);
-        if (kind === "send") {
+        if (kind === "send" && !linkNotice) {
           showCodeStep(addr, Date.now());
           setStatus("We sent a code to this address a moment ago. Enter it below.");
         } else {
@@ -435,6 +457,11 @@ export function EmailCodeFlow({ next, referrer }: EmailCodeFlowProps) {
               <p className={STEP_SUB_CLASS}>
                 We send you a code. The same code signs you in or creates your account.
               </p>
+              {linkNotice ? (
+                <p role="status" className={cn(STEP_STATUS_CLASS, "pt-2")}>
+                  That sign-in link didn’t work. Enter your email and we’ll send you a 6-digit code.
+                </p>
+              ) : null}
             </div>
             <form noValidate onSubmit={onSend} className="flex flex-1 flex-col min-[480px]:flex-none">
               <div className="flex flex-col gap-2 px-6 pt-7 min-[480px]:px-0">
