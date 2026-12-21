@@ -41,3 +41,20 @@ export const LABEL_CLASS = "text-[14px] font-semibold text-[#d4d4d8]";
 export const H1_CLASS = "text-[28px] font-bold leading-[1.15] tracking-[-0.02em]";
 /** Step subtitle: 16px grey. */
 export const SUB_CLASS = "text-[16px] leading-[23px] text-[#a1a1aa]";
+
+/* ── The /signin step page (EmailCodeFlow), shared with /reset-password ── */
+/** The page column: full width on phones, a 468px column from 480px up. */
+export const STEP_COLUMN_CLASS =
+  "flex w-full flex-1 flex-col min-[480px]:mx-auto min-[480px]:max-w-[468px] min-[480px]:flex-none min-[480px]:px-6 min-[480px]:pb-12 min-[480px]:pt-14";
+/** Its heading: 30px bold. */
+export const STEP_H1_CLASS = "text-[30px] font-bold leading-[1.15] tracking-[-0.02em]";
+/** Its subtitle: 16px grey. */
+export const STEP_SUB_CLASS = "text-[16px] font-normal leading-[23px] text-[#a1a1aa]";
+/** An error line under a field. */
+export const STEP_ERROR_CLASS = "text-[14px] font-normal leading-5 text-[#fca5a5]";
+/** A status line. */
+export const STEP_STATUS_CLASS = "text-[14px] font-normal leading-5 text-white";
+/** The primary button's wrapper: pinned to the bottom on phones, after the
+ *  content from 480px up. */
+export const STEP_CTA_WRAP_CLASS =
+  "px-6 pb-[calc(34px+env(safe-area-inset-bottom,0px))] pt-6 min-[480px]:px-0 min-[480px]:pb-0 min-[480px]:pt-8";
