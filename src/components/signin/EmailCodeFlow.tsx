@@ -317,17 +317,21 @@ export function EmailCodeFlow({ next, referrer, linkExpired = false }: EmailCode
   async function finishSignIn() {
     // First: the sweep below clears this tab's `sigma:` keys, its agreement
     // mark among them. Uses the agreement up, whatever it answers.
-    const agreed = takeAgreementForEmail(email);
+    const agreement = takeAgreementForEmail(email);
     forgetEmailStep();
     // A new sign-in may be a different person from whoever last used this
     // browser: their per-user state must not carry over (as before).
     clearUserLocalState();
-    if (agreed) {
+    if (agreement) {
       try {
+        // With the sheet's optional third row (Robinhood equities) when it
+        // was ticked: one write, nothing more to wait for.
         await fetch("/api/me/consent", {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ via: "signin" }),
+          body: JSON.stringify(
+            agreement.equities ? { via: "signin", equities: true } : { via: "signin" }
+          ),
           credentials: "same-origin",
         });
       } catch {

@@ -4,7 +4,8 @@
 // consent the sheet collected: a short-lived cookie (see
 // src/components/signin/consentCookie.ts) that is recorded on the account
 // here, server-side, once the account exists, then cleared, but only when its
-// agreement id matches the ?ag= this sign-in came back with. One that cannot
+// agreement id matches the ?ag= this sign-in came back with. A second cookie
+// brings the sheet's optional third row the same way. A sign-in that cannot
 // finish goes back to the front screen with a reason, so it can say what
 // happened.
 //
@@ -15,7 +16,12 @@
 import { cookies } from "next/headers";
 import { createClient } from "@/lib/supabase/server";
 import { NextResponse } from "next/server";
-import { AGREEMENT_PARAM, CONSENT_COOKIE, agreementFrom } from "@/lib/consent-shared";
+import {
+  AGREEMENT_PARAM,
+  CONSENT_COOKIE,
+  CONSENT_EQUITIES_COOKIE,
+  agreementFrom,
+} from "@/lib/consent-shared";
 import { recordConsent } from "@/lib/consent";
 import type { SigninFailure } from "@/components/signin/signinParams";
 import { LINK_VIA, isLinkErrorCode, linkFallbackHref } from "@/components/signin/signinParams";
@@ -90,22 +96,28 @@ export async function GET(request: Request) {
 }
 
 /** Records the agreement given for THIS sign-in: the cookie's agreement id
- *  must equal the ?agreement= the sign-in came back with
+ *  must equal the ?ag= the sign-in came back with
  *  (src/components/signin/consentCookie.ts). A cookie holding another
  *  sign-in's agreement is left alone for that sign-in; no match records
- *  nothing, and the one-time /consent page asks instead. */
+ *  nothing, and the one-time /consent page asks instead.
+ *
+ *  The sheet's optional third row (Robinhood equities) rides in a second
+ *  cookie holding the same agreement id: recorded with this agreement when
+ *  the ids are equal, and not at all otherwise. */
 async function recordPendingConsent(userId: string | undefined, agreement: string | null) {
   const store = await cookies();
   const id = agreementFrom(store.get(CONSENT_COOKIE)?.value)?.id;
   if (!id || !agreement || id !== agreement) return;
+  const equities = store.get(CONSENT_EQUITIES_COOKIE)?.value === id;
   if (userId) {
     try {
-      await recordConsent(userId, "signin");
+      await recordConsent(userId, "signin", { equities });
     } catch (err) {
       console.error("[auth/callback] consent not recorded", err);
     }
   }
   store.delete(CONSENT_COOKIE);
+  store.delete(CONSENT_EQUITIES_COOKIE);
 }
 
 /** A provider or Supabase refusal, which arrives as ?error=&error_code=. */
