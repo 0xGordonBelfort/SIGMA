@@ -412,6 +412,181 @@
   margin-top: 2px;
 }
 
+/* ── Connected apps (founder, 2026-12-21): four tiles, two to a row, in the
+   Platforms step's tile look (#141416, a #2c2c31 hairline, 18px corners),
+   each mark in the PUNCH_TILE above, the name and status in the MAXX AI
+   rows' type. A status stays on one line: the tile's sides and the gap
+   after the mark are 12px and 10px on the 390px phone board and wider,
+   tightening to 8px on narrower phones (as the Platforms tiles do). Only a
+   stored key's "Connected ••••abcd" takes two lines where it must. ── */
+.apps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.app {
+  display: flex;
+  align-items: center;
+  gap: clamp(8px, 6.67vw - 16px, 10px);
+  min-width: 0;
+  min-height: 64px;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px clamp(8px, 20vw - 66px, 12px);
+  border: 1px solid #2c2c31;
+  border-radius: 18px;
+  background: #141416;
+  color: #ffffff;
+  font: inherit;
+  text-align: left;
+}
+
+button.app {
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+@media (hover: hover) {
+  button.app:hover {
+    border-color: #3f3f46;
+  }
+}
+
+/* Locked by MAXX AI: the mark and the name greyed like the app's other
+   locked states (opacity .45); the lock line under them stays readable. */
+.appDim {
+  opacity: 0.45;
+}
+
+/* A maker's mark in the 34px tile, 18px tall like the perk icons. */
+.appMark {
+  display: block;
+  width: auto;
+  height: 18px;
+}
+
+.appText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.appName {
+  font-size: 15px;
+  line-height: 18px;
+  font-weight: 600;
+}
+
+.appStatus {
+  font-size: 13.5px;
+  line-height: 19px;
+  color: #c4c4cc;
+  white-space: nowrap;
+  /* Below about 340px a long status must stop at the tile, not spill out. */
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* "Connected ••••abcd" may break after "Connected". */
+.appWrap {
+  white-space: normal;
+}
+
+.appOn {
+  color: #4ade80;
+}
+
+/* "••••abcd" wraps as one piece. */
+.appKeep {
+  white-space: nowrap;
+}
+
+
+/* The one upgrade prompt: full width, in the tile look, white. */
+.appsUnlock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  height: 56px;
+  box-sizing: border-box;
+  border: 1px solid #2c2c31;
+  border-radius: 18px;
+  background: #141416;
+  color: #ffffff;
+  font: inherit;
+  font-size: 17px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.appsUnlock svg {
+  display: block;
+  flex: none;
+}
+
+@media (hover: hover) {
+  .appsUnlock:hover {
+    border-color: #3f3f46;
+    color: #ffffff;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  button.app,
+  .appsUnlock {
+    transition: none;
+  }
+}
+
+/* The slide's picture: the four marks two by two, each in a large
+   PUNCH_TILE (.tile at the frame's scale). Percentages of the square frame,
+   so it shrinks with the frame. */
+.appsArt {
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 8%;
+  padding: 14%;
+}
+
+.appsArtTile {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: 0;
+  box-sizing: border-box;
+  border-radius: 24%;
+  border: 1.5px solid transparent;
+  background:
+    radial-gradient(120% 120% at 50% 40%, #040404, #0a0e13) padding-box,
+    linear-gradient(180deg, rgba(140, 228, 248, 0.95), rgba(20, 150, 230, 0.95)) border-box;
+  box-shadow: inset 0 -18px 24px -18px rgba(0, 125, 205, 0.6);
+}
+
+.appsArtMark {
+  display: block;
+  width: 36%;
+  aspect-ratio: 1;
+}
+
+.appsArtMark > svg,
+.appsArtMark > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
 /* ── The web layout: the picture left, the card right. ── */
 @media (min-width: 1061px) {
   .glow {

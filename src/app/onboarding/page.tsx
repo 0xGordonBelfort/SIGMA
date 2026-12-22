@@ -24,26 +24,23 @@
 // middleware bounces /login back to /feed while the Supabase session is
 // still valid.
 //
-// THE SCREEN (founder-approved canvas, 2026-12-20) is five steps:
-// Platforms, Connect X, Name and @handle, Picture and banner, Bio
-// (src/components/onboarding/steps/). The @handle is required, the rest
-// optional. When the steps end, finished or skipped, the account is marked
-// onboarded (POST /api/me/onboarded) and goes to the signup award at
-// /welcome?next=<next>.
+// THE SCREEN (founder-approved canvas, 2026-12-20) is four steps:
+// Platforms, Name and @handle, Picture and banner, Bio
+// (src/components/onboarding/steps/). Connect X moved to the welcome tour's
+// Connected Apps slide, right after MAXX AI (founder, 2026-12-21), so this
+// page no longer reads the X link or the X round trip's ?x= result. The
+// @handle is required, the rest optional. When the steps end, finished or
+// skipped, the account is marked onboarded (POST /api/me/onboarded) and goes
+// to the signup award at /welcome?next=<next>.
 
 import { redirect } from "next/navigation";
 import { getAuthUser, getCurrentUser, isFrozenSession } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
-import { isXOAuthConfigured } from "@/lib/marketing/x/oauth";
-import { isXTokenCryptoConfigured } from "@/lib/marketing/x/tokenCrypto";
 import { ProfileSteps } from "@/components/onboarding/steps/ProfileSteps";
 import {
   handleChosenOf,
   platformsOf,
   signInMethodOf,
-  xPictureOf,
 } from "@/components/onboarding/steps/account";
-import { parseXResult } from "@/components/onboarding/steps/steps";
 import {
   ONBOARDING_PATH,
   isOnboarded,
@@ -57,11 +54,6 @@ export const metadata = {
   title: "Sigma: your profile",
 };
 
-/** The first value of a query key (Next hands back an array when it repeats). */
-function first(v: string | string[] | undefined): string | undefined {
-  return Array.isArray(v) ? v[0] : v;
-}
-
 export default async function OnboardingPage({
   searchParams,
 }: {
@@ -71,8 +63,6 @@ export default async function OnboardingPage({
   // the only exit from a mandatory gate — on a URL anyone can construct.
   searchParams: Promise<{
     next?: string | string[];
-    x?: string | string[];
-    x_reason?: string | string[];
   }>;
 }) {
   const sp = await searchParams;
@@ -118,21 +108,10 @@ export default async function OnboardingPage({
     !handleChosenOf(authUser);
   const prefillHandle = neverStarted ? "" : user.username;
 
-  // The X link the profile shows (the same row GET /api/x/me reads). A failed
-  // read only means the card offers Connect X; it never blocks the steps.
-  const xRow = await prisma.xAccount
-    .findUnique({ where: { userId: user.id }, select: { revokedAt: true } })
-    .catch(() => null);
-  const xConnected = !!xRow && !xRow.revokedAt;
-
-  // Back from the X round trip (/api/x/callback appends ?x=<result>): reopen
-  // the Connect X step with the outcome.
-  const xResult = parseXResult(first(sp.x), first(sp.x_reason));
-
   return (
     <ProfileSteps
       next={next}
-      initialStep={xResult ? "connectx" : "platforms"}
+      initialStep="platforms"
       account={{
         username: user.username,
         prefillHandle,
@@ -142,12 +121,6 @@ export default async function OnboardingPage({
         bannerUrl: user.bannerUrl,
         platforms: platformsOf(authUser),
         signInMethod: signInMethodOf(authUser),
-      }}
-      x={{
-        configured: isXOAuthConfigured() && isXTokenCryptoConfigured(),
-        connected: xConnected,
-        pictureUrl: xPictureOf(authUser),
-        result: xResult,
       }}
     />
   );

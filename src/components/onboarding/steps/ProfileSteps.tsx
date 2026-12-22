@@ -1,17 +1,17 @@
 "use client";
 
 // The profile steps after sign-in, at /onboarding (founder-approved canvas,
-// 2026-12-20): 1 Platforms · 2 Connect X · 3 Name and @handle · 4 Picture and
-// banner · 5 Bio, then the signup award at /welcome.
+// 2026-12-20): 1 Platforms · 2 Name and @handle · 3 Picture and banner ·
+// 4 Bio, then the signup award at /welcome. The same four for every account:
+// Connect X moved to the welcome tour's Connected Apps slide, right after
+// MAXX AI (founder, 2026-12-21); ConnectXStep.tsx is no longer mounted.
 //
 // Founder decisions this follows (2026-12-20, "Handle required, rest
 // optional"):
-//   · × (Skip) on Platforms and Connect X goes to the Name step; the Name step
-//     has no ×; × on the picture step or on Bio finishes the steps.
+//   · × (Skip) on Platforms goes to the Name step; the Name step has no ×;
+//     × on the picture step or on Bio finishes the steps.
 //   · A skipped picture or banner gets a preset (graphite picture, Ripple
 //     banner): POST /api/me/onboarded fills them in.
-//   · An account that signed in with X and already has X linked does not see
-//     the Connect X step (spec), so it has four steps.
 //
 // Finishing (after Bio, or × on the picture step or Bio): POST
 // /api/me/bootstrap (best effort), POST /api/me/onboarded, then a full page
@@ -19,11 +19,9 @@
 // the 1,000 Diamond Points.
 //
 // Every step's state lives here, so Back and forward keep what was typed.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { clearUserLocalState } from "@/lib/clearUserLocalState";
-import { noticeFor } from "@/components/marketing/XConnectButton";
-import { ONBOARDING_PATH } from "@/app/onboarding/onboarding-state";
 import { finishOnboarding, saveUserMeta, welcomeHref } from "./api";
 import {
   PLATFORMS_META_KEY,
@@ -34,21 +32,14 @@ import {
   type BannerChoice,
   type PlatformId,
 } from "./presets";
-import { STEP_TITLES, type ProfileStepsProps, type StepId, type XResult } from "./steps";
+import { STEP_IDS, STEP_TITLES, isStepId, type ProfileStepsProps, type StepId } from "./steps";
 import type { StepNav } from "./StepShell";
 import { PlatformsStep } from "./PlatformsStep";
-import { ConnectXStep } from "./ConnectXStep";
 import { NameStep } from "./NameStep";
 import { PhotosStep } from "./PhotosStep";
 import { BioStep } from "./BioStep";
 
 type FinishMessage = { tone: "error" | "note"; text: string } | null;
-
-/** The X round trip's failure in the app's own words (XConnectButton). */
-function xErrorText(result: XResult | null): string | null {
-  if (!result || result.code === "connected") return null;
-  return noticeFor(result.code, null, result.reason)?.text ?? null;
-}
 
 const sameIds = (a: readonly string[], b: readonly string[]) =>
   a.length === b.length && a.every((v, i) => v === b[i]);
@@ -58,19 +49,12 @@ export function ProfileSteps({
   next,
   initialStep = "platforms",
   account,
-  x,
 }: ProfileStepsProps) {
   const preview = mode === "preview";
 
-  const skipConnectX = account.signInMethod === "x" && x.connected;
-  const steps = useMemo<StepId[]>(
-    () => (skipConnectX ? ["platforms", "name", "photos", "bio"] : ["platforms", "connectx", "name", "photos", "bio"]),
-    [skipConnectX]
-  );
-
-  const [step, setStep] = useState<StepId>(() =>
-    steps.includes(initialStep) ? initialStep : initialStep === "connectx" ? "name" : "platforms"
-  );
+  // Anything that is not a step (the retired Connect X id among them) opens
+  // Platforms.
+  const [step, setStep] = useState<StepId>(() => (isStepId(initialStep) ? initialStep : "platforms"));
   // Becomes true on the first move, so each later step takes focus.
   const [entered, setEntered] = useState(false);
 
@@ -80,22 +64,17 @@ export function ProfileSteps({
   const [savingPicks, setSavingPicks] = useState(false);
   const [switching, setSwitching] = useState(false);
 
-  // 2 · Connect X
-  const [xConnected, setXConnected] = useState(x.connected || x.result?.code === "connected");
-  const [xConnecting, setXConnecting] = useState(false);
-  const [xError, setXError] = useState<string | null>(() => xErrorText(x.result));
-
-  // 3 · Name and @handle
+  // 2 · Name and @handle
   const [name, setName] = useState(account.displayName);
   const [savedName, setSavedName] = useState(account.displayName);
   const [handle, setHandle] = useState(account.prefillHandle);
   const [savedHandle, setSavedHandle] = useState(account.username);
 
-  // 4 · Picture and banner
+  // 3 · Picture and banner
   const [banner, setBanner] = useState<BannerChoice>(() => bannerChoiceFrom(account.bannerUrl));
   const [avatar, setAvatar] = useState<AvatarChoice>(() => avatarChoiceFrom(account.avatarUrl));
 
-  // 5 · Bio
+  // 4 · Bio
   const [bio, setBio] = useState(account.bio);
   const [savedBio, setSavedBio] = useState(account.bio);
 
@@ -107,23 +86,11 @@ export function ProfileSteps({
     document.title = STEP_TITLES[step];
   }, [step]);
 
-  // The X round trip lands here with ?x=…; drop it so a reload does not show
-  // the result again. `null` state, so Next's router keeps its own.
-  useEffect(() => {
-    if (preview) return;
-    const url = new URL(window.location.href);
-    if (!url.searchParams.has("x") && !url.searchParams.has("x_reason")) return;
-    url.searchParams.delete("x");
-    url.searchParams.delete("x_reason");
-    window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  }, [preview]);
-
-  // Back from X (or the sign-in page) can restore this page from the
-  // back-forward cache mid-spinner; un-stick it.
+  // A page restored from the back-forward cache can come back mid-spinner;
+  // un-stick it.
   useEffect(() => {
     const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
-      setXConnecting(false);
       setSwitching(false);
       setFinishing(false);
     };
@@ -134,19 +101,18 @@ export function ProfileSteps({
   function go(to: StepId | undefined) {
     if (!to) return;
     setEntered(true);
-    setXError(null);
     setFinishMessage(null);
     setStep(to);
   }
-  const after = (id: StepId) => steps[steps.indexOf(id) + 1];
+  const after = (id: StepId) => STEP_IDS[STEP_IDS.indexOf(id) + 1];
 
-  const locked = finishing || switching || savingPicks || xConnecting;
+  const locked = finishing || switching || savingPicks;
   function navFor(id: StepId, onSkip?: () => void): StepNav {
-    const i = steps.indexOf(id);
+    const i = STEP_IDS.indexOf(id);
     return {
       index: i + 1,
-      count: steps.length,
-      onBack: i > 0 ? () => go(steps[i - 1]) : undefined,
+      count: STEP_IDS.length,
+      onBack: i > 0 ? () => go(STEP_IDS[i - 1]) : undefined,
       onSkip,
       navDisabled: locked,
       focusHeading: entered,
@@ -186,24 +152,7 @@ export function ProfileSteps({
     window.location.replace("/login?switch=1");
   }
 
-  /* ── 2 · Connect X ── */
-
-  function connectX() {
-    setXError(null);
-    if (preview) {
-      setXConnected(true);
-      return;
-    }
-    if (!x.configured) {
-      setXError("X linking isn't available on this deployment yet.");
-      return;
-    }
-    setXConnecting(true);
-    const back = next === "/feed" ? ONBOARDING_PATH : `${ONBOARDING_PATH}?next=${encodeURIComponent(next)}`;
-    window.location.assign(`/api/x/connect?next=${encodeURIComponent(back)}`);
-  }
-
-  /* ── 3 · Name ── */
+  /* ── 2 · Name ── */
 
   function nameSaved(username: string, displayName: string | null) {
     setSavedHandle(username);
@@ -254,19 +203,6 @@ export function ProfileSteps({
           busy={savingPicks}
           onSwitchAccount={switchAccount}
           switching={switching}
-        />
-      );
-    case "connectx":
-      return (
-        <ConnectXStep
-          key="connectx"
-          nav={navFor("connectx", () => go("name"))}
-          method={account.signInMethod}
-          connected={xConnected}
-          connecting={xConnecting}
-          error={xError}
-          onConnect={connectX}
-          onContinue={() => go(after("connectx"))}
         />
       );
     case "name":

@@ -8,6 +8,7 @@ import { getDemoMode } from "@/lib/demoModeServer";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { FeedTabs } from "@/components/feed/FeedTabs";
 import { grantsPaid, isGrantEligible } from "@/lib/grants";
+import { getConnectedAppsState } from "@/lib/connected-apps/state";
 import { TourEntry } from "@/components/tour/TourEntry";
 import { SignupGrantRetry } from "@/components/rewards/SignupGrantRetry";
 
@@ -24,6 +25,12 @@ export default async function FeedPage() {
     me && isGrantEligible(me)
       ? grantsPaid(me.id).catch(() => null)
       : Promise.resolve(null);
+  // The tour's Connected apps slide (founder, 2026-12-21): read only for an
+  // account the tour will show to, chained on the grants read so it also
+  // runs beside the feed query. It never throws; null shows the slide locked.
+  const connectP = grantsP
+    .then((g) => (g && !g.tour && me ? getConnectedAppsState(me) : null))
+    .catch(() => null);
   const { items, nextCursor } = await buildForYouPage({
     viewer: me,
     page: 0,
@@ -32,6 +39,7 @@ export default async function FeedPage() {
     demo: await getDemoMode(),
   });
   const grants = await grantsP;
+  const connect = await connectP;
 
   return (
     // lg:contents — round 33 (item 1): on desktop this wrapper melts away
@@ -39,7 +47,7 @@ export default async function FeedPage() {
     // carousel pins; the feed scrolls in its own internal region).
     <div className="lg:contents">
       {/* The optional tour's way in (its toast), until the tour grant is paid. */}
-      {grants && !grants.tour && <TourEntry />}
+      {grants && !grants.tour && <TourEntry connect={connect} />}
       <FeedTabs
         initialForYou={items}
         initialForYouCursor={nextCursor}

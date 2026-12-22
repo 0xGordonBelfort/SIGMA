@@ -1,14 +1,15 @@
 // The profile steps' shared vocabulary: step ids, the props the server page
-// hands to ProfileSteps, and the X-connect return codes. No "use client" and
-// no imports with side effects, so server components can use the values here
-// (a value exported from a "use client" module is only a client reference on
-// the server).
+// hands to ProfileSteps, and the X-connect return codes (no step reads those
+// since Connect X moved to the welcome tour's Connected Apps slide, founder
+// 2026-12-21; the tour does). No "use client" and no imports with side
+// effects, so server components can use the values here (a value exported
+// from a "use client" module is only a client reference on the server).
 import type { SignInMethod } from "./account";
 import type { PlatformId } from "./presets";
 
-export type StepId = "platforms" | "connectx" | "name" | "photos" | "bio";
+export type StepId = "platforms" | "name" | "photos" | "bio";
 
-export const STEP_IDS: readonly StepId[] = ["platforms", "connectx", "name", "photos", "bio"];
+export const STEP_IDS: readonly StepId[] = ["platforms", "name", "photos", "bio"];
 
 export function isStepId(v: unknown): v is StepId {
   return typeof v === "string" && (STEP_IDS as readonly string[]).includes(v);
@@ -17,7 +18,6 @@ export function isStepId(v: unknown): v is StepId {
 /** The document title per step (the canvas boards' own titles). */
 export const STEP_TITLES: Record<StepId, string> = {
   platforms: "Sigma: platforms you have used",
-  connectx: "Sigma: connect X",
   name: "Sigma: name and handle",
   photos: "Sigma: picture and banner",
   bio: "Sigma: bio",
@@ -57,15 +57,7 @@ export interface ProfileStepsProps {
     avatarUrl: string | null;
     bannerUrl: string | null;
     platforms: PlatformId[];
+    /** No step shows it since Connect X left the steps (2026-12-21). */
     signInMethod: SignInMethod;
-  };
-  x: {
-    /** The deployment can link X (/api/x/connect would not answer 503). */
-    configured: boolean;
-    connected: boolean;
-    /** The X profile picture, when the account signed in with X. */
-    pictureUrl: string | null;
-    /** Set when the page is the X round trip's landing. */
-    result: XResult | null;
   };
 }

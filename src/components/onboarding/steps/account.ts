@@ -3,7 +3,9 @@
 // effects, so the server page can call them and the dev preview can fake them.
 import { cleanPlatformIds, PLATFORMS_META_KEY, type PlatformId } from "./presets";
 
-/** How the account signed in, for the Connect X card ("Google · Signed in"). */
+/** How the account signed in. The Connect X card that showed it ("Google ·
+ *  Signed in") left onboarding on 2026-12-21 (Connect X is on the tour's
+ *  Connected Apps slide now); no step shows it today. */
 export type SignInMethod = "email" | "google" | "apple" | "x";
 
 /** user_metadata flag set once the Name step has saved a handle the person
