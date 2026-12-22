@@ -4,7 +4,8 @@
 // over Home, in the Punch card treatment. The four-block mark pops with its
 // cyan glow while small green diamonds burst out; "You've seen how Sigma
 // works"; the app's DiamondGlyph beside "+1,000" as it counts up; DIAMONDS; all
-// twelve dots; "1,000 more diamonds are in your account."; and Done.
+// thirteen dots (TOUR_SLIDE_COUNT; twelve before Connected Apps joined on
+// 2026-12-21); "1,000 more diamonds are in your account."; and Done.
 //
 // D10, "the diamond counter moves only on recorded points": the counter waits
 // at +0 until the tour grant is recorded (TourEntry's POST), and only then

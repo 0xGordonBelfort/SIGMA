@@ -323,6 +323,11 @@ model User {
   xAccount          XAccount?
   xEngagementScores XEngagementScore[]
 
+  // Connected Apps (founder, 2026-12-21): the Grok and Claude API keys this
+  // account connected, one live row per provider. See AiProviderKey
+  // (prisma/sql/2026-12-21-ai-provider-keys.sql, NOT YET APPLIED).
+  aiProviderKeys AiProviderKey[]
+
   // Platform-audit tables (prisma/sql/2026-11-13-platform-audit-additive.sql).
   followRequestsSent     FollowRequest[]         @relation("FollowRequester")
   followRequestsReceived FollowRequest[]         @relation("FollowTarget")
@@ -5583,6 +5588,46 @@ model XAccount {
 
   @@index([handleLower])
   @@index([lastPolledAt])
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  CONNECTED APPS — the Grok and Claude API keys (founder, 2026-12-21)
+//
+//  ⚠️ NOT YET APPLIED. SQL: prisma/sql/2026-12-21-ai-provider-keys.sql,
+//  hand-applied on the founder's explicit yes (`prisma db push` is retired on
+//  this project). Until it runs, src/lib/connected-apps/store.ts probes with
+//  pgTableExistsStrict: a save answers 503 NOT_MIGRATED, a removal answers
+//  ok (nothing can be stored), and for an account MAXX AI unlocks
+//  GET /api/me/connected-apps reports storage "not_migrated".
+// ═══════════════════════════════════════════════════════════════════════
+
+/// A Grok or Claude API key a MAXX AI member connected on the welcome tour's
+/// Connected Apps slide. One row per (account, provider): saving again
+/// replaces the key in place, and removing it is a soft revoke (revokedAt
+/// stamped, encryptedKey blanked), like XAccount; the row is never deleted.
+/// The key was checked with the provider before it was stored
+/// (src/lib/connected-apps/validate.ts).
+model AiProviderKey {
+  id           String    @id @default(cuid())
+  userId       String
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "grok" | "claude". The SQL's CHECK holds the column to those two.
+  provider     String
+  /// The key as an AES-256-GCM envelope, `sgaik.v1.<iv>.<tag>.<ciphertext>`
+  /// (src/lib/connected-apps/keyCrypto.ts), bound to this row's userId and
+  /// provider; "" once revoked. Never plaintext, never logged, never sent to
+  /// a browser.
+  encryptedKey String
+  /// The key's last four characters, the only part a browser ever sees
+  /// (shown as ••••abcd).
+  keyHint      String
+  /// When the provider last accepted the key (set on every save).
+  validatedAt  DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@unique([userId, provider])
 }
 
 // A ticker's campaign, keyed by `ticker`: registration at token creation (the

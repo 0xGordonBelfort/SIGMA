@@ -25,6 +25,7 @@ import { ExternalLink, Loader2, Unlink, X as XIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { XLogo } from "./XLogo";
 import { XConnectModal } from "./XConnectModal";
+import { noticeFor, type Notice } from "./xConnectNotice";
 
 /** Mirrors GET /api/x/me (spec §6). Redeclared, not imported — the house rule
  *  that no client bundle reaches into a route module. */
@@ -45,34 +46,10 @@ const TILE_IDLE =
   "active:border-green-300 active:bg-green-400/20 active:text-green-300";
 const TILE_HELD = "border-green-300 bg-green-400/20 text-green-300";
 
-export type Notice = { tone: "ok" | "error"; text: string };
-
-/** The callback's ?x= codes, in the user's terms. Unknown codes show nothing
- *  rather than a guessed sentence. Exported so the leaderboard panel — the
- *  other page the callback can land on — reads the same three codes the same
- *  way instead of keeping a second copy. */
-export function noticeFor(code: string, handle: string | null, reason?: string | null): Notice | null {
-  // The callback's companion `x_reason` (pre-launch marketing build,
-  // 2026-10-17): XAccountLink's binding is forever (X_AUTHORIZATION_SPEC
-  // §3.5), so an account bound to one X account cannot switch to another —
-  // say that, rather than the generic "try again" a retry can never fix.
-  if (code === "error" && reason === "bound_to_other_x") {
-    return {
-      tone: "error",
-      text: "This Sigma account is already bound to a different X account, and an account can't switch X accounts.",
-    };
-  }
-  switch (code) {
-    case "connected":
-      return { tone: "ok", text: handle ? `X connected — @${handle}.` : "X connected." };
-    case "already_linked":
-      return { tone: "error", text: "That X account is already linked to another Sigma account." };
-    case "error":
-      return { tone: "error", text: "Couldn't connect X. Try again." };
-    default:
-      return null;
-  }
-}
+// The ?x= codes in the user's terms live in ./xConnectNotice (no imports, so
+// the tour's Connected Apps slide can use them without this button's modal
+// and the dock); re-exported here for the leaderboard panel and Grind.
+export { noticeFor, type Notice };
 
 export function XConnectButton({
   isOwner,

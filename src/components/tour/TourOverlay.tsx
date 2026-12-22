@@ -1,16 +1,19 @@
 "use client";
 
 // The optional Sigma tour (founder, 2026-12-20; boards Tour-01…12 and
-// Web-Tour, then Complete and Web-Complete). Loaded only when the Home toast is
-// tapped (TourEntry). Full screen and above everything: twelve slides, each a
-// real product visual in a Punch frame on Morfi's dotted grid, over (phones) or
-// beside (web) a Punch text card whose notch points at it. Back and Next, a
-// horizontal swipe on touch, the arrow keys; × or Esc leaves the tour (the toast
-// stays). The last slide's "Claim 1,000 Diamonds" opens the finish card, which
-// asks TourEntry to record the grant.
+// Web-Tour, then Complete and Web-Complete; Connected apps added after MAXX AI
+// on 2026-12-21). Loaded only when the Home toast is tapped (TourEntry). Full
+// screen and above everything: thirteen slides, each a real product visual in
+// a Punch frame on Morfi's dotted grid, over (phones) or beside (web) a Punch
+// text card whose notch points at it. Back and Next, a horizontal swipe on
+// touch, the arrow keys; × or Esc leaves the tour (the toast stays). The last
+// slide's "Claim 1,000 Diamonds" opens the finish card, which asks TourEntry
+// to record the grant.
 //
 // While open, the page behind is inert and does not scroll, focus stays inside
-// (Tab wraps), and the slide changes are announced politely.
+// (Tab wraps), and the slide changes are announced politely. While Connected
+// apps' API key sheet is open (a modal <dialog> inside the tour), Esc, Tab,
+// the arrows and swipes are the sheet's, not the tour's.
 import {
   useCallback,
   useEffect,
@@ -22,10 +25,13 @@ import {
 } from "react";
 import { inter } from "@/lib/fonts/inter";
 import { cn } from "@/lib/utils";
+import { FALLBACK_STATE, type ConnectedAppsState } from "@/lib/connected-apps/providers";
+import type { XResult } from "@/components/onboarding/steps/steps";
 import s from "./tour.module.css";
 import { SLIDES, slideStill } from "./tourSlides";
 import { TourVisual } from "./TourVisual";
 import { MaxxBenefits } from "./MaxxBenefits";
+import { ConnectedApps } from "./ConnectedApps";
 import { TourFinish } from "./TourFinish";
 import { CloseIcon, TourDots, useMediaQuery, useReducedMotion } from "./TourBits";
 import {
@@ -36,8 +42,8 @@ import {
 } from "./tour-shared";
 
 export interface TourOverlayProps {
-  /** The slide to open on: 0, or the one after MAXX AI when coming back
-   *  from Subscribe. */
+  /** The slide to open on: 0, or where a trip away left off (Connected apps,
+   *  after Subscribe on MAXX AI, or after Unlock or Connect X on it). */
   initialIndex: number;
   /** The tour grant's claim, owned by TourEntry. */
   claim: ClaimState;
@@ -46,8 +52,17 @@ export interface TourOverlayProps {
   /** Leave: × or Esc on a slide ("tour"), or Done, × or Esc on the finish
    *  card ("finish"). */
   onClose: (stage: TourStage) => void;
-  /** Subscribe was tapped on MAXX AI: remember where to pick up. */
+  /** This tab is leaving for a page that comes back to Home: Subscribe on
+   *  MAXX AI (resumeAt: the slide after it), or Unlock with MAXX AI or
+   *  Connect X on Connected apps (resumeAt: Connected apps itself).
+   *  Remember where to pick up. */
   onSubscribe: (resumeAt: number) => void;
+  /** Connected apps as the server decided it for this account; null when
+   *  it was not read (everything gated stays locked). */
+  connect: ConnectedAppsState | null;
+  /** The X round trip's result (?x= on the way back), shown on Connected
+   *  apps. */
+  xReturn: XResult | null;
 }
 
 const LAST = SLIDES.length - 1;
@@ -57,10 +72,34 @@ const SWIPE_MAX_MS = 800;
 
 const clampIndex = (i: number) => Math.min(LAST, Math.max(0, Math.floor(i) || 0));
 
-export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe }: TourOverlayProps) {
+/** An open modal <dialog> inside the tour (the API key sheet): its keys and
+ *  touches are its own. */
+const hasOpenDialog = (root: HTMLElement | null) => !!root?.querySelector("dialog[open]");
+
+/** A field the arrow keys move the caret in. */
+function isEditable(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.matches("input, textarea, select"))
+  );
+}
+
+export function TourOverlay({
+  initialIndex,
+  claim,
+  onClaim,
+  onClose,
+  onSubscribe,
+  connect,
+  xReturn,
+}: TourOverlayProps) {
   const [index, setIndex] = useState(() => clampIndex(initialIndex));
   const [stage, setStage] = useState<TourStage>("tour");
   const [announcement, setAnnouncement] = useState("");
+  // Connected apps' latest state: the slide is unmounted on the others, so
+  // coming back to it shows what it last knew (a key just saved, the
+  // server's fresher answer), not the page's first answer.
+  const [apps, setApps] = useState<ConnectedAppsState | null>(connect);
   // The canvas's web boards from 600px (charts drawn at the web size, larger
   // frames); the two-column web layout itself starts at 1061px (CSS).
   const wide = useMediaQuery("(min-width: 600px)");
@@ -80,6 +119,7 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
 
   const slide = SLIDES[index];
   const isMaxx = slide.key === "maxx";
+  const isConnect = slide.key === "connect";
   const isLast = index === LAST;
 
   const goNext = useCallback(() => setIndex((i) => Math.min(LAST, i + 1)), []);
@@ -110,11 +150,12 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
     };
   }, []);
 
-  // Esc leaves, Tab wraps inside, ← and → page through the slides.
+  // Esc leaves, Tab wraps inside, ← and → page through the slides; none of
+  // it while the API key sheet is open (Esc closes the sheet only).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const root = rootRef.current;
-      if (!root) return;
+      if (!root || hasOpenDialog(root)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         live.current.onClose(live.current.stage);
@@ -125,6 +166,7 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
         return;
       }
       if (live.current.stage !== "tour" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isEditable(e.target)) return;
       if (e.key === "ArrowRight" && live.current.index < LAST) {
         e.preventDefault();
         goNext();
@@ -160,7 +202,7 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
   }, [index]);
 
   const onTouchStart = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1) {
+    if (e.touches.length !== 1 || hasOpenDialog(rootRef.current)) {
       touchRef.current = null;
       return;
     }
@@ -170,6 +212,7 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
   const onTouchEnd = (e: TouchEvent<HTMLDivElement>) => {
     const start = touchRef.current;
     touchRef.current = null;
+    if (hasOpenDialog(rootRef.current)) return;
     const t = e.changedTouches[0];
     if (!start || !t || e.timeStamp - start.t > SWIPE_MAX_MS) return;
     const dx = t.clientX - start.x;
@@ -225,6 +268,15 @@ export function TourOverlay({ initialIndex, claim, onClaim, onClose, onSubscribe
                       headingId={headingId}
                       headingRef={headingRef}
                       onSubscribe={() => onSubscribe(index + 1)}
+                    />
+                  ) : isConnect ? (
+                    <ConnectedApps
+                      headingId={headingId}
+                      headingRef={headingRef}
+                      state={apps ?? FALLBACK_STATE}
+                      xReturn={xReturn}
+                      onAway={() => onSubscribe(index)}
+                      onStateChange={setApps}
                     />
                   ) : (
                     <>

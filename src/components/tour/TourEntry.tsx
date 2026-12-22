@@ -11,6 +11,12 @@
 // POST is retried once, and the nav total is refreshed (router.refresh) only
 // once the card is closed, so a refresh never pulls the card away mid-count.
 // After a recorded claim the toast does not come back.
+//
+// Connected apps (founder, 2026-12-21): the page hands in the slide's state
+// as the server decided it (`connect`), and this reads the X round trip's
+// result on the way back (?x= and ?x_reason=, which /api/x/callback appends
+// to /feed), keeps it for the slide and takes it out of the address bar. The
+// resume point the slide wrote on its way out reopens the tour on it.
 import {
   Component,
   useCallback,
@@ -24,6 +30,8 @@ import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { parseXResult, type XResult } from "@/components/onboarding/steps/steps";
+import type { ConnectedAppsState } from "@/lib/connected-apps/providers";
 import { inter } from "@/lib/fonts/inter";
 import { cn } from "@/lib/utils";
 import styles from "./tourToast.module.css";
@@ -126,7 +134,22 @@ function removeSession(key: string) {
   }
 }
 
-/** A fresh resume point left by Subscribe, taken once: the slide to open on. */
+/** The X round trip's result in this page's address (?x=, with ?x_reason=
+ *  on errors), taken once: the two parameters are removed with
+ *  replaceState(null, …), not history.state, so Next's router keeps step. */
+function takeXReturn(): XResult | null {
+  const url = new URL(window.location.href);
+  const { searchParams } = url;
+  if (!searchParams.has("x") && !searchParams.has("x_reason")) return null;
+  const result = parseXResult(searchParams.get("x"), searchParams.get("x_reason"));
+  searchParams.delete("x");
+  searchParams.delete("x_reason");
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  return result;
+}
+
+/** A fresh resume point left by a trip away (Subscribe, Unlock, Connect X),
+ *  taken once: the slide to open on. */
 function takeResume(): number | null {
   const raw = readSession(TOUR_RESUME_KEY);
   if (raw === null) return null;
@@ -161,7 +184,13 @@ class TourGuard extends Component<{ onFail: () => void; children: ReactNode }, {
   }
 }
 
-export function TourEntry(): JSX.Element | null {
+export function TourEntry({
+  connect = null,
+}: {
+  /** Connected apps as the server decided it (src/lib/connected-apps/
+   *  state.ts); null or absent: everything gated stays locked. */
+  connect?: ConnectedAppsState | null;
+}): JSX.Element | null {
   const router = useRouter();
   const [mounted, setMounted] = useState(false);
   // Hidden until sessionStorage has been read, so a dismissed toast never flashes.
@@ -170,6 +199,9 @@ export function TourEntry(): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const [startAt, setStartAt] = useState(0);
   const [claim, setClaim] = useState<ClaimState>("idle");
+  // The X round trip's result, for Connected apps; dropped when the tour
+  // closes, so a later tour does not show an old result.
+  const [xReturn, setXReturn] = useState<XResult | null>(null);
   const claimRef = useRef<ClaimState>("idle");
   const refreshWhenClaimedRef = useRef(false);
   const refocusToastRef = useRef(false);
@@ -183,7 +215,12 @@ export function TourEntry(): JSX.Element | null {
   useEffect(() => {
     setMounted(true);
     setDismissed(readSession(TOAST_DISMISSED_KEY) === "1");
-    // Back from Subscribe: the tour carries on where it was.
+    // Only a found result is kept: a second run of this effect (React's
+    // development double mount) finds the address already clean.
+    const xResult = takeXReturn();
+    if (xResult) setXReturn(xResult);
+    // Back from the MAXX AI plan (Subscribe, Unlock) or from X: the tour
+    // carries on where it was.
     const resumeAt = takeResume();
     if (resumeAt !== null) {
       setStartAt(resumeAt);
@@ -249,6 +286,7 @@ export function TourEntry(): JSX.Element | null {
   const closeTour = useCallback(
     (stage: TourStage) => {
       setOpen(false);
+      setXReturn(null);
       // Leaving drops any resume point: a Subscribe tap that opened the plan
       // in another tab (Cmd or Ctrl click) wrote one but left this tab here.
       // A real trip to the plan unmounts this and never reaches closeTour.
@@ -312,6 +350,8 @@ export function TourEntry(): JSX.Element | null {
                 onClaim={startClaim}
                 onClose={closeTour}
                 onSubscribe={rememberResume}
+                connect={connect}
+                xReturn={xReturn}
               />
             </TourGuard>,
             document.body

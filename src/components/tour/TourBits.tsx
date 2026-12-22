@@ -28,7 +28,8 @@ export function CloseIcon() {
 }
 
 /** Morfi's progress (gen.py tour_dots): done dots white, the current one a
- *  22×6 pill, the rest dim. 154×6 for twelve. */
+ *  22×6 pill, the rest dim. 166×6 for thirteen (154×6 when there were
+ *  twelve, before Connected Apps joined after MAXX AI on 2026-12-21). */
 export function TourDots({
   index,
   total = TOUR_SLIDE_COUNT,

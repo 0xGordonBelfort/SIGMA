@@ -1,7 +1,10 @@
-// The twelve tour slides, in the approved canvas order, with their copy word
-// for word (gen.py SLIDES, 2026-12-20), and what each one shows.
+// The thirteen tour slides, in the approved canvas order, with their copy word
+// for word (gen.py SLIDES, 2026-12-20), and what each one shows. The founder
+// added Connected apps directly after MAXX AI on 2026-12-21 (its card is
+// ConnectedApps.tsx).
 //
-// Visuals: slides 1, 2 and 4 are drawn charts (TourCharts.tsx). The rest are
+// Visuals: slides 1, 2 and 5 are drawn charts (TourCharts.tsx); slide 4,
+// Connected apps, draws the four apps' marks (TourVisual.tsx). The rest are
 // captures in public/tour, mapped from gen.py: MAXX_IMG → maxx-signals.webp,
 // LIVE_POSTER → live-room.webp (the live slide is a still: the clip showed
 // the retired sigma glyph), CAPTURES chats/pools/referrals/diamonds/nfts →
@@ -13,6 +16,7 @@ export type SlideKey =
   | "trade"
   | "geo"
   | "maxx"
+  | "connect"
   | "thesis"
   | "live"
   | "chats"
@@ -26,7 +30,8 @@ export type SlideKey =
 export interface TourSlide {
   key: SlideKey;
   title: string;
-  /** Empty on MAXX AI, whose card carries the benefit rows instead. */
+  /** Empty on MAXX AI and Connected apps, whose cards carry the benefit
+   *  rows and the app tiles instead. */
   body: string;
 }
 
@@ -42,6 +47,7 @@ export const SLIDES: readonly TourSlide[] = [
     body: "Sigma checks your region before a perps order goes out. Charts stay open in every region.",
   },
   { key: "maxx", title: "MAXX AI", body: "" },
+  { key: "connect", title: "Connected apps", body: "" },
   {
     key: "thesis",
     title: "Turn a trade into a thesis",
@@ -117,7 +123,13 @@ export interface VaultVisual {
   kind: "vault";
 }
 
-export type TourVisualSpec = ChartVisual | ImageVisual | VaultVisual;
+/** Connected apps: the four apps' marks (X, ChatGPT, Grok, Claude), two by
+ *  two, in a square frame: 300 on phones, 400 on wider screens. */
+export interface AppsVisual {
+  kind: "apps";
+}
+
+export type TourVisualSpec = ChartVisual | ImageVisual | VaultVisual | AppsVisual;
 
 export const VAULT_VIDEO = "/tour/vault.mp4";
 export const VAULT_POSTER = "/tour/vault-poster.webp";
@@ -126,6 +138,7 @@ export const VISUALS: Record<SlideKey, TourVisualSpec> = {
   trade: { kind: "chart", chart: "trade", phone: { w: 358, h: 330 }, web: { w: 560, h: 420 } },
   geo: { kind: "chart", chart: "geo", phone: { w: 358, h: 360 }, web: { w: 520, h: 440 } },
   maxx: { kind: "image", src: "/tour/maxx-signals.webp", w: 576, h: 333, alt: "", phoneW: 300 },
+  connect: { kind: "apps" },
   thesis: { kind: "chart", chart: "thesis", phone: { w: 358, h: 300 }, web: { w: 560, h: 360 } },
   live: {
     kind: "image",
@@ -151,7 +164,8 @@ export const VISUALS: Record<SlideKey, TourVisualSpec> = {
   vault: { kind: "vault" },
 };
 
-/** The still each slide shows first, so the next one can be fetched early. */
+/** The still each slide shows first, so the next one can be fetched early.
+ *  None for the drawn charts and the Connected apps marks. */
 export function slideStill(key: SlideKey): string | null {
   const v = VISUALS[key];
   if (v.kind === "image") return v.src;

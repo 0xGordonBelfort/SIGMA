@@ -11,17 +11,20 @@ export const TOUR_GRANT_AMOUNT = GRANT_AMOUNT;
 /** "1,000": the amount as the toast, the Claim button and the finish card write it. */
 export const TOUR_GRANT_LABEL = TOUR_GRANT_AMOUNT.toLocaleString("en-US");
 
-/** The number of slides; the progress dots read from it. */
-export const TOUR_SLIDE_COUNT = 12;
+/** The number of slides; the progress dots read from it. Thirteen since the
+ *  founder added Connected apps after MAXX AI (2026-12-21). */
+export const TOUR_SLIDE_COUNT = 13;
 
 /** sessionStorage: the toast's × lasts for the browser session, like the
  *  founder banner. The `sigma:` prefix means sign-out and account switches
  *  clear it (src/lib/clearUserLocalState.ts). */
 export const TOAST_DISMISSED_KEY = "sigma:tour-toast-dismissed";
 
-/** sessionStorage: where the tour picks up after Subscribe. The spec: the
+/** sessionStorage: where the tour picks up after a trip away. The spec: the
  *  subscribe page opens and "the tour carries on afterwards", so coming back
- *  to /feed reopens the tour on the slide after MAXX AI. */
+ *  to /feed reopens the tour on the slide after MAXX AI (Connected apps).
+ *  Connected apps leaves too, for the MAXX AI plan (Unlock with MAXX AI) or
+ *  the X round trip (Connect X), and picks up on itself. */
 export const TOUR_RESUME_KEY = "sigma:tour-resume";
 /** A resume point older than this is ignored (half an hour). */
 export const TOUR_RESUME_TTL_MS = 30 * 60 * 1000;

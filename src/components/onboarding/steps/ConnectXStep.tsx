@@ -1,5 +1,10 @@
 "use client";
 
+// NOT MOUNTED since 2026-12-21: Connect X left /onboarding for the welcome
+// tour's Connected Apps slide, right after MAXX AI (founder). Nothing imports
+// this file; it stays as the record of the step. What follows describes it as
+// it was.
+//
 // Step 2 · "Connect your X" (canvas boards ConnectX and Web-ConnectX). The
 // card's first row is how this account signed in (the canvas draws the Google
 // row; email, Apple and X read the same way), with the green "signed in"
