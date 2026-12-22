@@ -19,7 +19,7 @@ export function noticeFor(code: string, handle: string | null, reason?: string |
   if (code === "error" && reason === "bound_to_other_x") {
     return {
       tone: "error",
-      text: "This Sigma account is already bound to a different X account, and an account can't switch X accounts.",
+      text: "This Sigma account is already bound to a different X account, and an account can’t switch X accounts.",
     };
   }
   switch (code) {
@@ -28,7 +28,7 @@ export function noticeFor(code: string, handle: string | null, reason?: string |
     case "already_linked":
       return { tone: "error", text: "That X account is already linked to another Sigma account." };
     case "error":
-      return { tone: "error", text: "Couldn't connect X. Try again." };
+      return { tone: "error", text: "Couldn’t connect X. Try again." };
     default:
       return null;
   }

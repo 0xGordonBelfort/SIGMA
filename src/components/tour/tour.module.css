@@ -484,6 +484,9 @@ button.app {
   line-height: 19px;
   color: #c4c4cc;
   white-space: nowrap;
+  /* Below about 340px a long status must stop at the tile, not spill out. */
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* "Connected ••••abcd" may break after "Connected". */
@@ -500,12 +503,6 @@ button.app {
   white-space: nowrap;
 }
 
-.appsError {
-  margin: 0;
-  font-size: 13.5px;
-  line-height: 19px;
-  color: #f87171;
-}
 
 /* The one upgrade prompt: full width, in the tile look, white. */
 .appsUnlock {

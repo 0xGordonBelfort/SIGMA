@@ -34,6 +34,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { STEP_ERROR_CLASS } from "@/components/signin/tokens";
 import { noticeFor } from "@/components/marketing/xConnectNotice";
 import { Spinner, XGlyph } from "@/components/onboarding/steps/icons";
 import type { XResult } from "@/components/onboarding/steps/steps";
@@ -345,7 +346,8 @@ export function ConnectedApps({
         })}
       </div>
       {tileError ? (
-        <p role="alert" className={s.appsError}>
+        // The sign-in steps' error line, as the key sheet on this slide uses.
+        <p role="alert" className={STEP_ERROR_CLASS}>
           {tileError}
         </p>
       ) : null}

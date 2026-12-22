@@ -216,12 +216,15 @@ export function TourEntry({
     setMounted(true);
     setDismissed(readSession(TOAST_DISMISSED_KEY) === "1");
     // Only a found result is kept: a second run of this effect (React's
-    // development double mount) finds the address already clean.
+    // development double mount) finds the address already clean. And only
+    // when the tour reopens on it: a result whose resume point is gone (× on
+    // the way out, a trip older than the resume window) would otherwise
+    // surface later, out of context, the next time the slide is shown.
     const xResult = takeXReturn();
-    if (xResult) setXReturn(xResult);
     // Back from the MAXX AI plan (Subscribe, Unlock) or from X: the tour
     // carries on where it was.
     const resumeAt = takeResume();
+    if (xResult && resumeAt !== null) setXReturn(xResult);
     if (resumeAt !== null) {
       setStartAt(resumeAt);
       setOpen(true);

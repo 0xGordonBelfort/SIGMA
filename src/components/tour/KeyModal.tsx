@@ -77,9 +77,26 @@ const ROUTE_ERRORS: ReadonlySet<string> = new Set<KeyRouteError>([
 
 const REMOVE_FAILED = "Couldn\u2019t remove the key. Try again.";
 
+/** "Too many tries", with the wait the server gave (its limit runs ten
+ *  minutes, so "a minute" would often be wrong), or none when it gave none
+ *  (the provider's own limit). */
+function rateLimitedText(retryAfterSeconds: number | null): string {
+  if (retryAfterSeconds === null || !(retryAfterSeconds > 0)) {
+    return "Too many tries. Try again in a few minutes.";
+  }
+  const minutes = Math.ceil(retryAfterSeconds / 60);
+  return minutes <= 1
+    ? "Too many tries. Try again in a minute."
+    : `Too many tries. Try again in ${minutes} minutes.`;
+}
+
 /** Why a save failed, in the slide's words. Anything unknown, or no answer
  *  at all, is the plain "Couldn't save". */
-function saveErrorText(provider: KeyProvider, code: KeyRouteError | null): string {
+function saveErrorText(
+  provider: KeyProvider,
+  code: KeyRouteError | null,
+  retryAfterSeconds: number | null = null
+): string {
   const name = APP_LABEL[provider];
   switch (code) {
     case "WRONG_PROVIDER":
@@ -95,7 +112,7 @@ function saveErrorText(provider: KeyProvider, code: KeyRouteError | null): strin
     case "PROVIDER_UNREACHABLE":
       return `Couldn\u2019t reach ${name} to check the key. Try again.`;
     case "RATE_LIMITED":
-      return "Too many tries. Wait a minute and try again.";
+      return rateLimitedText(retryAfterSeconds);
     case "NOT_SUBSCRIBED":
       return `Connecting ${name} needs MAXX AI.`;
     case "NOT_MIGRATED":
@@ -246,7 +263,9 @@ export function KeyModal({ provider, status, open, onClose, onSaved, onRemoved }
       const body = await readJson(res);
       const answered = isRecord(body) && body.ok === true ? body.status : null;
       if (res.ok && isKeyStatus(answered)) saved = answered;
-      message = saveErrorText(provider, saved ? null : routeError(body, res.status));
+      const retryAfter =
+        isRecord(body) && typeof body.retryAfterSeconds === "number" ? body.retryAfterSeconds : null;
+      message = saveErrorText(provider, saved ? null : routeError(body, res.status), retryAfter);
     } catch {
       message = saveErrorText(provider, null);
     }

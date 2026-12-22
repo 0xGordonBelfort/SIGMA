@@ -17,7 +17,7 @@ import { isXOAuthConfigured } from "@/lib/marketing/x/oauth";
 import { isXTokenCryptoConfigured } from "@/lib/marketing/x/tokenCrypto";
 import { getMaxAiAccess } from "./access";
 import { aiKeyCryptoProblem } from "./keyCrypto";
-import { keyStorage, readKeyStatuses } from "./store";
+import { keyStorage, keyTableExists, readKeyStatuses } from "./store";
 import {
   FALLBACK_STATE,
   NO_KEY,
@@ -88,10 +88,15 @@ export async function getConnectedAppsState(
   const storage = await settle<KeyStorage>("storage", () => keyStorage(), FALLBACK_STATE.storage);
   // No table, no rows: skip a query that can only fail. With the encryption
   // key unset ("no_key") rows saved earlier may still be there, so they are
-  // read; the routes still let the member remove them.
-  const keys =
-    storage === "not_migrated"
-      ? noKeys()
-      : await settle("keys", () => readKeyStatuses(userId), noKeys());
+  // read and the key sheet can remove them, but only once the table is
+  // known to exist: keyStorage() answers "no_key" before it probes, and right
+  // after merge (no SQL, no key yet) every admin view would otherwise log a
+  // failed query.
+  const tableReady =
+    storage === "ready" ||
+    (storage === "no_key" && (await settle("table", () => keyTableExists(), false)));
+  const keys = tableReady
+    ? await settle("keys", () => readKeyStatuses(userId), noKeys())
+    : noKeys();
   return { unlocked: true, x, storage, keys };
 }
