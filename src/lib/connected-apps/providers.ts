@@ -3,10 +3,12 @@
 // pre-launch mechanics). ChatGPT, Grok and Claude are the MAXX AI harness:
 // they unlock only for a Max AI subscriber, decided on the server
 // (access.ts) and checked again by every write, never from client state.
-// Until Max AI checkout exists, only admins unlock. ChatGPT reads "Soon"
-// until OpenAI approves Sigma for Sign in with ChatGPT; Grok and Claude take
-// an API key, checked with the provider and stored encrypted (keyCrypto.ts,
-// store.ts).
+// Until Max AI checkout exists, only admins unlock. Every tile reads
+// "Connect" (the action, never the build status: founder, 2026-12-21).
+// ChatGPT's OAuth is not wired until OpenAI registers Sigma's Sign in with
+// ChatGPT client, so its tap answers with an error state; Grok and Claude
+// take an API key, checked with the provider and stored encrypted
+// (keyCrypto.ts, store.ts).
 //
 // This file is the shared vocabulary: no "use client" and no server-only
 // imports, so the tour (client), the routes and the server page all use it.

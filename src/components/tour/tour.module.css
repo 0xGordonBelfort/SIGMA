@@ -495,18 +495,6 @@ button.app {
   color: #4ade80;
 }
 
-.appLocked {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: #8b938b;
-}
-
-.appLocked svg {
-  display: block;
-  flex: none;
-}
-
 /* "••••abcd" wraps as one piece. */
 .appKeep {
   white-space: nowrap;

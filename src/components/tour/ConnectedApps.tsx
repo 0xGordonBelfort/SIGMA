@@ -12,10 +12,19 @@
 //     AI subscriber, as the server decides it (src/lib/connected-apps/
 //     access.ts; every write asks again), never from anything the browser
 //     holds. Until checkout exists only admins unlock. Locked, they are
-//     greyed with a lock, and one prompt leads back to the MAXX AI plan.
-//     ChatGPT reads "Soon" even unlocked: OpenAI has not approved Sigma for
-//     Sign in with ChatGPT, and taking an OpenAI key here would break
-//     OpenAI's terms. Grok and Claude take an API key (KeyModal).
+//     greyed (the mark, the name and "Connect"; no lock, no label: founder,
+//     2026-12-21), and one prompt under the grid leads back to the plan.
+//
+// Every tile reads "Connect" until it is connected (founder, 2026-12-21:
+// "The label describes the action, not the build status"). A flow that
+// cannot finish says so as an error state after the tap, never as a badge:
+//   · ChatGPT: its OAuth is not wired yet (OpenAI has not registered Sigma's
+//     Sign in with ChatGPT client, and taking an OpenAI key here would break
+//     OpenAI's terms), so the tap answers in place, as X does on a
+//     deployment without an X app. The OAuth start goes in connectChatGpt.
+//   · Grok and Claude: the tap opens the API key sheet (KeyModal), also
+//     where keys cannot be saved yet (no table, no encryption key): the
+//     sheet's Save then answers with that error.
 //
 // The page hands in what the server knew. The slide asks again on mount
 // (GET /api/me/connected-apps) and keeps what it has unless the answer is ok
@@ -47,6 +56,8 @@ import { KeyModal, isKeyStatus } from "./KeyModal";
 /** The X link, coming back to Home, where the tour picks up on this slide. */
 const X_CONNECT_HREF = `/api/x/connect?next=${encodeURIComponent("/feed")}`;
 const X_UNAVAILABLE = "X linking isn\u2019t available on this deployment yet.";
+/** ChatGPT's OAuth is not wired yet: the tap's error state, in X's words. */
+const CHATGPT_UNAVAILABLE = "ChatGPT linking isn\u2019t available on this deployment yet.";
 
 const STORAGE_VALUES: ReadonlySet<string> = new Set<KeyStorage>(["ready", "not_migrated", "no_key"]);
 
@@ -146,17 +157,20 @@ function Status({ on, wrap, children }: { on?: boolean; wrap?: boolean; children
   return <span className={cn(s.appStatus, on && s.appOn, wrap && s.appWrap)}>{children}</span>;
 }
 
-/** Locked by MAXX AI: the lock, then "MAXX AI". */
+/** Locked by MAXX AI: the same "Connect" as every tile, greyed with the mark
+ *  and the name, with no lock and no label (founder, 2026-12-21: "Grayed-out
+ *  tiles show only the platform icon and name"). The one prompt under the
+ *  grid says what unlocks them; a screen reader also hears "locked". */
 const LOCKED_STATUS = (
-  <span className={cn(s.appStatus, s.appLocked)}>
-    <Lock size={12} role="img" aria-label="Locked" />
-    MAXX AI
+  <span className={cn(s.appStatus, s.appDim)}>
+    Connect
+    <span className="sr-only"> (locked)</span>
   </span>
 );
 
 /** "Connected ••••abcd": the key's last four, never the key. */
 function keyStatus(key: KeyStatus): ReactNode {
-  if (!key.connected) return <Status>Add API key</Status>;
+  if (!key.connected) return <Status>Connect</Status>;
   return (
     <Status on wrap>
       Connected
@@ -184,7 +198,8 @@ export function ConnectedApps({
 }: ConnectedAppsProps) {
   const [apps, setApps] = useState<ConnectedAppsState>(state);
   const [modal, setModal] = useState<KeyProvider | null>(null);
-  const [xError, setXError] = useState<string | null>(() => xReturnText(xReturn));
+  // The slide's one error line: X's round trip or its tap, or ChatGPT's tap.
+  const [tileError, setTileError] = useState<string | null>(() => xReturnText(xReturn));
   const [leaving, setLeaving] = useState(false);
   // Keys saved or removed here: a server answer already on its way when that
   // happened must not put the old key back.
@@ -245,13 +260,21 @@ export function ConnectedApps({
   function connectX() {
     if (leaving) return;
     if (!apps.x.configured) {
-      setXError(X_UNAVAILABLE);
+      setTileError(X_UNAVAILABLE);
       return;
     }
-    setXError(null);
+    setTileError(null);
     setLeaving(true);
     onAway();
     window.location.assign(X_CONNECT_HREF);
+  }
+
+  // ChatGPT's Connect starts its flow. The OAuth start (Sign in with ChatGPT:
+  // the authorize redirect, like X's) goes here once OpenAI registers Sigma's
+  // client; until then the flow fails at its first step and says so in place.
+  function connectChatGpt() {
+    if (leaving) return;
+    setTileError(CHATGPT_UNAVAILABLE);
   }
 
   function closeSheet(p: KeyProvider) {
@@ -266,7 +289,6 @@ export function ConnectedApps({
   }
 
   const locked = !apps.unlocked;
-  const keysReady = apps.storage === "ready";
 
   return (
     <>
@@ -283,13 +305,19 @@ export function ConnectedApps({
             <TileBody
               id="x"
               busy={leaving}
-              status={<Status>{apps.x.configured ? "Connect" : "Not available"}</Status>}
+              status={<Status>Connect</Status>}
             />
           </button>
         )}
-        <div className={s.app} aria-disabled="true">
-          <TileBody id="chatgpt" dim={locked} status={locked ? LOCKED_STATUS : <Status>Soon</Status>} />
-        </div>
+        {locked ? (
+          <div className={s.app} aria-disabled="true">
+            <TileBody id="chatgpt" dim status={LOCKED_STATUS} />
+          </div>
+        ) : (
+          <button type="button" className={s.app} onClick={connectChatGpt}>
+            <TileBody id="chatgpt" status={<Status>Connect</Status>} />
+          </button>
+        )}
         {KEY_PROVIDERS.map((p) => {
           if (locked) {
             return (
@@ -298,13 +326,8 @@ export function ConnectedApps({
               </div>
             );
           }
-          if (!keysReady) {
-            return (
-              <div key={p} className={s.app} aria-disabled="true">
-                <TileBody id={p} status={<Status>Not ready</Status>} />
-              </div>
-            );
-          }
+          // Opens the key sheet whatever storage says: where a key cannot be
+          // saved yet, the sheet's Save answers with that error.
           return (
             <button
               key={p}
@@ -321,9 +344,9 @@ export function ConnectedApps({
           );
         })}
       </div>
-      {xError ? (
+      {tileError ? (
         <p role="alert" className={s.appsError}>
-          {xError}
+          {tileError}
         </p>
       ) : null}
       {locked ? (

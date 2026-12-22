@@ -288,15 +288,17 @@ export function KeyModal({ provider, status, open, onClose, onSaved, onRemoved }
       ref={ref}
       aria-labelledby={titleId}
       className={sheet.dialog}
+      // While a key is being checked the sheet stays open: closing it could
+      // not stop the save, which would land after the sheet said "cancelled".
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        if (!saving) onClose();
       }}
       onPointerDown={(e) => {
         pressOnDim.current = e.target === e.currentTarget;
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && pressOnDim.current) onClose();
+        if (e.target === e.currentTarget && pressOnDim.current && !saving) onClose();
       }}
     >
       <div className={sheet.inner}>
@@ -359,7 +361,14 @@ export function KeyModal({ provider, status, open, onClose, onSaved, onRemoved }
             >
               {saving ? "Checking\u2026" : "Save key"}
             </button>
-            <button type="button" className={cn(s.textBtn, "self-center")} onClick={onClose}>
+            <button
+              type="button"
+              aria-disabled={saving || undefined}
+              className={cn(s.textBtn, "self-center aria-disabled:cursor-default aria-disabled:opacity-60")}
+              onClick={() => {
+                if (!saving) onClose();
+              }}
+            >
               Cancel
             </button>
           </form>
