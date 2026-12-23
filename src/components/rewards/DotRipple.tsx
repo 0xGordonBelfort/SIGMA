@@ -49,10 +49,24 @@ const smoothstep = (e0: number, e1: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 
-function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint) {
+/** How strongly the rings show while they travel (the still ripple's rings
+ *  are fainter: RING_AMT), and how long one ring takes to reach the next
+ *  ring's place. Slow on purpose: a swell, not a pulse. */
+const MOVING_RING_AMT = 0.62;
+const RING_PERIOD_MS = 2600;
+
+/** `phase` moves the rings outward (radians; one full turn is one ring's
+ *  spacing). Left out, the ripple is the still one the boards draw. */
+function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint, phase?: number) {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  canvas.width = Math.round(s.w * dpr);
-  canvas.height = Math.round(s.h * dpr);
+  const cw = Math.round(s.w * dpr);
+  const ch = Math.round(s.h * dpr);
+  // Sizing a canvas clears it and is slow: only when the size changes.
+  if (canvas.width !== cw || canvas.height !== ch) {
+    canvas.width = cw;
+    canvas.height = ch;
+  }
+  const ringAmt = phase === undefined ? RING_AMT : MOVING_RING_AMT;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -74,13 +88,13 @@ function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint) 
       const x = x0 + i * DOT_SPACING;
       const d = Math.hypot(x - s.cx, (y - s.cy) * s.squash);
       const fall = Math.exp(-((d / s.R) ** 2));
-      const ring = 0.5 + 0.5 * Math.cos((2 * Math.PI * d) / s.lam);
+      const ring = 0.5 + 0.5 * Math.cos((2 * Math.PI * d) / s.lam - (phase ?? 0));
       const v =
         smoothstep(0, s.edge, x) *
         smoothstep(0, s.edge, s.w - x) *
         smoothstep(s.fadeTop[0], s.fadeTop[1], y) *
         (1 - smoothstep(s.fadeBottom[0], s.fadeBottom[1], y));
-      const b = fall * (1 - RING_AMT + RING_AMT * ring * ring) * v;
+      const b = fall * (1 - ringAmt + ringAmt * ring * ring) * v;
       const opacity = BASE * v + GAIN * b;
       if (opacity < MIN_OPACITY) continue;
       ctx.globalAlpha =
@@ -96,18 +110,45 @@ export function DotRipple({
   spec,
   tint = "white",
   className,
+  animate = false,
 }: {
   spec: RippleSpec;
   tint?: RippleTint;
   className?: string;
+  /** The rings travel outward from the centre (the phone's after-trade
+   *  screen; founder, 2026-12-23: "the grid ... behind the sigma symbol could
+   *  have some type of ripple effect"). Off, and under reduced motion, it is
+   *  the still ripple every other surface draws. */
+  animate?: boolean;
 }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [drawn, setDrawn] = useState(false);
   useEffect(() => {
-    if (!ref.current) return;
-    drawRipple(ref.current, spec, tint);
+    const canvas = ref.current;
+    if (!canvas) return;
+    const still =
+      !animate ||
+      (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    if (still) {
+      drawRipple(canvas, spec, tint);
+      setDrawn(true);
+      return;
+    }
+    let raf = 0;
+    let last = 0;
+    const t0 = performance.now();
+    const frame = (now: number) => {
+      raf = requestAnimationFrame(frame);
+      // About thirty frames a second is plenty for a slow swell.
+      if (now - last < 32) return;
+      last = now;
+      drawRipple(canvas, spec, tint, ((now - t0) / RING_PERIOD_MS) * 2 * Math.PI);
+    };
+    drawRipple(canvas, spec, tint, 0);
     setDrawn(true);
-  }, [spec, tint]);
+    raf = requestAnimationFrame(frame);
+    return () => cancelAnimationFrame(raf);
+  }, [spec, tint, animate]);
   return (
     <canvas
       ref={ref}

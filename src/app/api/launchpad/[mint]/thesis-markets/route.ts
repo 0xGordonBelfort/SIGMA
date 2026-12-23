@@ -24,8 +24,9 @@
 // cards, the live cards) excludes rows with a tokenMint — the market is
 // reachable from the token it is about, and from its own /prediction-
 // markets/<slug> page, nowhere else (review 2026-10-23). The mint must name
-// a token Sigma knows (a launch or an indexed pair): a demo fixture mint
-// can never seed a real market.
+// a token Sigma knows (a launch or an indexed pair) or another asset a thesis
+// can be about (a registry stock, a listed perp: see knownToken): a demo
+// fixture mint can never seed a real market.
 //
 // Paper (AMM) markets only — an on-chain parimutuel market is created
 // elsewhere and never through here.
@@ -43,7 +44,9 @@ import {
   recentPaperBetCount,
   serializableTransaction,
 } from "@/lib/prediction-markets/paperBet";
-import { resolveExternalToken } from "@/lib/communities/externalCommunity";
+import { resolveExternalToken, splitMint } from "@/lib/communities/externalCommunity";
+import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
 import { getDemoMode } from "@/lib/demoModeServer";
@@ -71,11 +74,25 @@ function slugFor(question: string): string {
 /** The token a market may be about: a Sigma launch (its mint) or an indexed
  *  pair (its "chain:address", or a bare address that resolves to one). The
  *  stored tokenMint is the form the token page reads under — the mint as
- *  given, since that is what the page's GET asks for. */
+ *  given, since that is what the page's GET asks for.
+ *
+ *  And, since 2026-12-23, anything else a THESIS can be about (founder: "You
+ *  should always be able to add a market to any thesis"; his 2026-12-07 list,
+ *  item 1: "Anyone can click a blue add-market icon on any thesis"):
+ *    • a registry stock, under the `chain:address` its thesis is keyed by
+ *      (lib/thesis/postTradeAssets) — the registry's own tokens only;
+ *    • a perp, under `perp:<COIN>` — a coin the main venue lists, asked of
+ *      the same resolver Create Thesis asks (lib/thesis/assets).
+ *  The phone's Create Thesis drawer posts those two. Neither has a token
+ *  page that lists its markets yet; like every thesis market they are on
+ *  /api/thesis-markets and on their own /prediction-markets/<slug> page. */
 async function knownToken(mint: string): Promise<boolean> {
   const launch = await prisma.tokenLaunch.findUnique({ where: { mint }, select: { id: true } });
   if (launch) return true;
-  return (await resolveExternalToken(mint)) !== null;
+  if ((await resolveExternalToken(mint)) !== null) return true;
+  const { chain, address } = splitMint(mint);
+  if (chain === "perp") return (await resolveThesisAsset("PERP", address)) !== null;
+  return chain !== null && stockTokenFor(chain, address) !== null;
 }
 
 export async function GET(

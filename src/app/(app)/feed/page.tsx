@@ -4,6 +4,7 @@
 // serve identical item shapes. Following + Clips populate lazily on
 // tab switch inside FeedTabs.
 import { getCurrentUser } from "@/lib/auth";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { FeedTabs } from "@/components/feed/FeedTabs";
@@ -52,6 +53,10 @@ export default async function FeedPage() {
         initialForYou={items}
         initialForYouCursor={nextCursor}
         viewerUserId={me?.id}
+        // What the phone homepage's Max AI orb opens: the conversation for an
+        // account the server unlocks, the MAXX AI offer for everyone else.
+        // Asked here, on the server, by the rule the Connected Apps slide uses.
+        maxAiUnlocked={(await getMaxAiAccess(me)).unlocked}
       />
       {/* The signup award's write failed on /welcome: ask again, silently. */}
       {grants && !grants.signup && <SignupGrantRetry />}

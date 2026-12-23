@@ -186,6 +186,9 @@ export interface Tv2HolderRow {
   supply: string; // "2.83%"
   supplyPct: number;
   balance: string; // "28.3M"
+  /** The same balance as a number of tokens, for a surface that prices it
+   *  (the phone token page shows each holder's dollars: amount × price). */
+  amount: number;
   /** No Position/Holding model and no balance snapshots exist — see route. */
   entry: null;
   pnlUsd: null;
@@ -245,6 +248,7 @@ export function useTv2Holders(mint: string) {
         supply: `${h.pct.toFixed(2)}%`,
         supplyPct: h.pct,
         balance: tv2Compact(h.amount),
+        amount: h.amount,
         entry: null,
         pnlUsd: null,
         pnlPct: null,

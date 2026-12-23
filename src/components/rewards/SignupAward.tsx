@@ -46,8 +46,14 @@ const COUNT_MS = 1500;
 // SigmaMark draws its image at this share of `size` (HEIGHT_RATIO in
 // SigmaMark.tsx). These sizes give the canvas's mark heights: 117 px on the
 // phone and 129 on the web. (The web lockup is the shared SigninLockup.)
+// PHONE_MARK and the celebration's parts further down (the keyframes, the
+// counter, the phone ripple, the sparks, the confetti and the reduced-motion
+// read) are exported for the phone's after-trade screen
+// (token/phone/TradeDone.tsx), which is this board's look on a trade: the
+// founder, 2026-12-23, "a confetti screen with the sigma logo and soft
+// glowing grid behind it ... Honor our new current design".
 const MARK_RATIO = (0.84 * 296) / 290;
-const PHONE_MARK = 117 / MARK_RATIO;
+export const PHONE_MARK = 117 / MARK_RATIO;
 const WEB_MARK = 129 / MARK_RATIO;
 
 /** A length that grows with the window from its phone value (a 390 px
@@ -61,7 +67,7 @@ const HERO_H = fluid(190, 205);
 const ERROR_LINE =
   "We couldn\u2019t add your diamonds yet. We\u2019ll try again on your home screen.";
 
-const AWARD_CSS = `
+export const AWARD_CSS = `
 @keyframes awFall{0%{transform:translateY(-900px);opacity:1}62%{transform:translateY(0);opacity:1}100%{transform:translateY(620px);opacity:0}}
 @keyframes awSpin{from{transform:rotate(calc(var(--r) - 540deg))}}
 @keyframes awGemPop{from{transform:scale(.55)}70%{transform:scale(1.12)}}
@@ -116,24 +122,24 @@ async function claimSignupGrant(): Promise<Exclude<Phase, "pending">> {
 
 const REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
 
-function subscribeReduced(onChange: () => void): () => void {
+export function subscribeReduced(onChange: () => void): () => void {
   if (typeof window === "undefined" || !window.matchMedia) return () => {};
   const mq = window.matchMedia(REDUCED_QUERY);
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 }
-const reducedNow = () =>
+export const reducedNow = () =>
   typeof window !== "undefined" &&
   !!window.matchMedia &&
   window.matchMedia(REDUCED_QUERY).matches;
-const reducedOnServer = () => false;
+export const reducedOnServer = () => false;
 
 // ── The counter ──────────────────────────────────────────────────────────
 
 /** "+0" … "+1,000" over 1.5 s, ease-out cubic, from when it mounts (the
  *  moment the grant is recorded). Reduced motion: the amount at once. Its own
  *  component, so the count re-renders only this text. */
-function CountUp({ to, reduced }: { to: number; reduced: boolean }) {
+export function CountUp({ to, reduced }: { to: number; reduced: boolean }) {
   const [n, setN] = useState(0);
   useEffect(() => {
     let raf = 0;
@@ -153,7 +159,7 @@ function CountUp({ to, reduced }: { to: number; reduced: boolean }) {
 
 // RIPPLE_M at 390×640 (centre 195, 250) and RIPPLE_W at 1000×620 (centre
 // 500, 250), as the Reward and Web-Reward boards draw them.
-const PHONE_RIPPLE: RippleSpec = {
+export const PHONE_RIPPLE: RippleSpec = {
   w: 390, h: 640, cx: 195, cy: 250, R: 190, lam: 90, squash: 1.22, edge: 70,
   fadeTop: [0, 70], fadeBottom: [470, 620],
 };
@@ -164,20 +170,20 @@ const WEB_RIPPLE: RippleSpec = {
 /** How far below the mark's centre each board puts the ripple's centre (px):
  *  35 on Reward, 49 on Web-Reward at 1280×800. The ripple hangs from the
  *  hero, so it stays with the mark at every window height. */
-const PHONE_RIPPLE_DROP = 35;
+export const PHONE_RIPPLE_DROP = 35;
 const WEB_RIPPLE_DROP = 49;
 // ── Sparks and confetti ──────────────────────────────────────────────────
 
 /** The 24 white sparks that fly out from behind the mark (px from its centre;
  *  the same on the web board). */
-const SPARKS: readonly (readonly [number, number])[] = [
+export const SPARKS: readonly (readonly [number, number])[] = [
   [141, -9], [142, 33], [93, 58], [127, 100], [66, 101], [19, 135],
   [-11, 137], [-34, 110], [-86, 139], [-110, 109], [-97, 51], [-142, 29],
   [-107, 5], [-129, -47], [-138, -90], [-112, -124], [-83, -136], [-46, -162],
   [10, -111], [21, -118], [80, -108], [91, -86], [114, -65], [138, -42],
 ];
 
-const SPARK_PATH =
+export const SPARK_PATH =
   "M12 1.5 C12.9 8.4 15.6 11.1 22.5 12 C15.6 12.9 12.9 15.6 12 22.5 C11.1 15.6 8.4 12.9 1.5 12 C8.4 11.1 11.1 8.4 12 1.5 Z";
 
 /** A small seeded generator, so the confetti is the same on every visit. */
@@ -233,7 +239,7 @@ const CONFETTI: readonly Piece[] = (() => {
   });
 })();
 
-function Confetti() {
+export function Confetti() {
   return (
     <div
       aria-hidden="true"

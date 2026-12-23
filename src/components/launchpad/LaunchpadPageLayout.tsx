@@ -53,6 +53,7 @@ import {
   TrendingUp,
   Users,
 } from "lucide-react";
+import { DEX_VIEW_EVENT } from "@/components/nav/dexView";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import {
   DOCK_MIN_WIDTH_PX,
@@ -701,6 +702,35 @@ export function LaunchpadPageLayout({
     router.replace(`/launchpad?tab=${activeTab}`, { scroll: false });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams]);
+  // THE PHONE'S BOTTOM BAR reaches this page's four trading surfaces (founder
+  // 2026-12-22: the Sigma button's stack is DEX, Perps, Swap and Thesis
+  // Markets). Three of them are tabs and ride ?tab=. Swap is not a tab: it is
+  // the Swap view the "Swap" button opens over the board, held in state. So:
+  //   • ?swap=1 opens it on arrival from another page, then leaves the URL;
+  //   • while this page is already up, the bar says which surface it is
+  //     opening (DEX_VIEW_EVENT), because a tap on DEX from the Swap view is
+  //     a push to the URL the page is already on and would change nothing.
+  useEffect(() => {
+    if (searchParams.get("swap") !== "1") return;
+    setLiquidityTab("swap");
+    setLiquidityOpen(true);
+    // The board under the Swap view is the DEX board; the bar's link names it.
+    router.replace("/launchpad?tab=dex", { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
+  useEffect(() => {
+    const onView = (e: Event) => {
+      const view = (e as CustomEvent<string>).detail;
+      if (view === "swap") {
+        setLiquidityTab("swap");
+        setLiquidityOpen(true);
+      } else {
+        setLiquidityOpen(false);
+      }
+    };
+    window.addEventListener(DEX_VIEW_EVENT, onView);
+    return () => window.removeEventListener(DEX_VIEW_EVENT, onView);
+  }, []);
 
   // Flip the whole shell (nav, bottom bar, Create button, accents) blue
   // while the Liquidity view is open; revert to green when it closes.

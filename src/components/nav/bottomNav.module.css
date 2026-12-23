@@ -1,0 +1,252 @@
+/* The phone's bottom bar: see BottomMobileNav.tsx. The glass, the pill, the
+   plus, its stack and the wash are the founder's Home board on the "Sign-in
+   and onboarding flow" canvas (2026-12-20), value for value. The Sigma button
+   and its stack are his redesign of 2026-12-22, in that same glass. */
+
+.root {
+  /* 26px off the bottom, as drawn on the 390 x 844 board; on a screen with a
+     home indicator the bar keeps 12px above it. */
+  --nav-bottom: max(26px, calc(env(safe-area-inset-bottom) + 12px));
+}
+
+/* The frosted glass of the pill, the plus and the create bubbles. */
+.glass {
+  box-sizing: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: blur(22px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+/* The pill and the plus, side by side. They leave while the page scrolls and
+   come back when it is still or touched. */
+.chrome {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: var(--nav-bottom);
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+}
+
+.chromeHidden {
+  opacity: 0;
+  transform: translateY(28px);
+  pointer-events: none;
+}
+
+.pill {
+  flex: 1;
+  min-width: 0;
+  height: 59px;
+  border-radius: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 4px;
+}
+
+.item {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 26px;
+  color: #d4d4d8;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.12s ease;
+}
+
+.item[aria-current="page"] {
+  color: #ffffff;
+}
+
+.item:active,
+.plus:active,
+.bubble:active {
+  transform: scale(0.96);
+}
+
+.item:focus-visible,
+.plus:focus-visible,
+.bubble:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+.plus {
+  flex: none;
+  width: 59px;
+  height: 59px;
+  border-radius: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #ffffff;
+  cursor: pointer;
+  /* A press that is held, or swiped upward, opens the stack: the page must not
+     take that drag, and there is no callout or selection while the finger is
+     down. */
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.12s ease;
+}
+
+.plusMark {
+  display: flex;
+  transition: transform 0.2s ease;
+}
+
+.plusOpen .plusMark {
+  transform: rotate(45deg);
+}
+
+/* Open: the page dims, a black frosted wash sits behind the stack and fades
+   at its edges, and the four bubbles stand above the plus. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 98;
+  background: rgba(0, 0, 0, 0.58);
+  touch-action: none;
+  animation: fade 0.18s ease both;
+}
+
+.wash {
+  position: fixed;
+  right: 0;
+  bottom: calc(var(--nav-bottom) - 26px);
+  z-index: 99;
+  width: 300px;
+  height: 560px;
+  pointer-events: none;
+  background: radial-gradient(
+    220px 300px at 258px 339px,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.5) 55%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  -webkit-backdrop-filter: blur(18px) saturate(115%);
+  backdrop-filter: blur(18px) saturate(115%);
+  -webkit-mask-image: radial-gradient(220px 300px at 258px 339px, #000 45%, transparent 100%);
+  mask-image: radial-gradient(220px 300px at 258px 339px, #000 45%, transparent 100%);
+  animation: fade 0.18s ease both;
+}
+
+/* Centred on the plus (52 wide over 59), 14px above it. */
+.stack {
+  position: absolute;
+  right: 3.5px;
+  bottom: 73px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.bubble {
+  flex: none;
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  color: #ffffff;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 0.12s ease;
+  /* It unfolds upward from the plus: the nearest bubble first. */
+  animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+  animation-delay: calc(var(--i, 0) * 35ms);
+}
+
+/* ── The Sigma button (founder, 2026-12-22): alone on the left, as the plus is
+   alone on the right, and the centrepiece. The same glass circle as the plus,
+   lit with the sign-in pass's own light (the Punch card's shadow: cyan above,
+   blue below). It is light around the glass, not a rim drawn on the mark. ── */
+.trade {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 10px 30px rgba(0, 0, 0, 0.45),
+    0 0 22px rgba(0, 212, 243, 0.3),
+    0 14px 30px -14px rgba(10, 150, 235, 0.85),
+    -10px -10px 24px -16px rgba(110, 215, 240, 0.6),
+    10px -10px 24px -18px rgba(90, 180, 215, 0.45);
+}
+
+/* Its stack: the bubbles above it, nearest first. */
+.stackLeft {
+  position: absolute;
+  left: 3.5px;
+  bottom: 73px;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+/* The same black frosted wash, on the left. */
+.washLeft {
+  right: auto;
+  left: 0;
+  background: radial-gradient(
+    220px 300px at 42px 339px,
+    rgba(0, 0, 0, 0.72) 0%,
+    rgba(0, 0, 0, 0.5) 55%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  -webkit-mask-image: radial-gradient(220px 300px at 42px 339px, #000 45%, transparent 100%);
+  mask-image: radial-gradient(220px 300px at 42px 339px, #000 45%, transparent 100%);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chrome,
+  .plusMark,
+  .item,
+  .plus,
+  .bubble {
+    transition: none;
+  }
+
+  .scrim,
+  .wash,
+  .bubble {
+    animation: none;
+  }
+}

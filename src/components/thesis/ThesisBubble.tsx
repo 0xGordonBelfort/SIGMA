@@ -24,6 +24,7 @@
 // never overflows. The phone layout gets its own pass later.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
@@ -75,16 +76,15 @@ export function ThesisAssetArt({
   return (
     <span className="relative inline-block flex-none" style={{ width: size, height: size }}>
       {showImage ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={imageUrl!}
-          alt=""
-          onError={() => setBroken(true)}
-          className="absolute inset-0 h-full w-full object-cover"
-          // The tile's fill behind the picture, so a round coin logo still
-          // sits on a square tile.
+        // The tile clips the picture to its own rounded square. A round coin
+        // logo is enlarged until its disc covers the tile (ArtImg), so the
+        // picture is a rounded square too, never a circle on a tile.
+        <span
+          className="absolute inset-0 overflow-hidden"
           style={{ borderRadius: radius, background: tileFill(ticker || name), boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
-        />
+        >
+          <ArtImg src={imageUrl!} onError={() => setBroken(true)} className="h-full w-full object-cover" />
+        </span>
       ) : (
         <span
           aria-hidden

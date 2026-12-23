@@ -196,9 +196,10 @@ export function AppShell({
     preloadDiamondLeaderboard,
   ]);
 
-  // /feed renders its own combined Sigma + Tabs sticky row inside
-  // FeedTabs, so MobileTopBar self-suppresses there. Mirror that here:
-  // skip the 64px top padding on /feed so the page doesn't gap.
+  // /feed has no top bar on a phone: MobileTopBar self-suppresses there, and
+  // the page's own Sigma + Tabs row was removed (founder 2026-12-22, see
+  // FeedTabs). Nothing to stand clear of, so skip the 64px top padding on
+  // /feed and let the page start at the top.
   /* pathnameOverride lands here too, not just on the width decision: the
      dock and fixed-pane branches are route-keyed as well, and a preview that
      was full-width but non-dock would be a THIRD layout that exists nowhere
@@ -400,6 +401,7 @@ export function AppShell({
 
                   <BottomMobileNav
                     username={username}
+                    avatarUrl={avatarUrl}
                     onCompose={openCompose}
                   />
 
@@ -552,7 +554,10 @@ function MainColumn({
         // is mounted on a window narrower than it is designed for, and is 1
         // otherwise. So on every other page these are px-4, lg:pt-4 and
         // lg:pb-6 exactly, and on Perps the whole terminal shrinks as one.
-        "flex-1 min-w-0 w-full px-[calc(1rem*var(--perps-k,1))] pb-[calc(5rem_+_env(safe-area-inset-bottom))] lg:pt-[calc(1rem*var(--perps-k,1))] lg:border-l lg:border-ink-700/60",
+        // The phone's bottom padding clears the floating bar (BottomMobileNav:
+        // 59px tall, 26px off the bottom) with room to spare, so the last row
+        // of a page can be scrolled clear of the glass.
+        "flex-1 min-w-0 w-full px-[calc(1rem*var(--perps-k,1))] pb-[calc(6.5rem_+_env(safe-area-inset-bottom))] lg:pt-[calc(1rem*var(--perps-k,1))] lg:border-l lg:border-ink-700/60",
         // Fixed panes: the column is exactly the row's height and never
         // scrolls itself — the page content's internal region does. The
         // lg bottom padding goes to 0 so the scroll region reaches the

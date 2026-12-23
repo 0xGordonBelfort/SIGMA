@@ -11,6 +11,7 @@
 // FAILS CLOSED — a missing or non-finite value prints an em dash, never
 // $0 and never a fabricated number.
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import { cn } from "@/lib/utils";
 import type { BoardToken } from "./useWorkspaceTokens";
 
@@ -73,19 +74,22 @@ export function pct(n: number | null | undefined): string {
  *  or fails we show the symbol's first characters rather than a broken
  *  image or someone else's logo. */
 function TokenArt({ token }: { token: BoardToken }) {
+  // A round coin logo is enlarged until its disc covers the tile, so the
+  // picture is the tile's rounded square and never a circle inside one
+  // (ui/ArtImg; the tile clips).
   return (
     <span className="relative shrink-0">
       {token.imageUrl ? (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={token.imageUrl}
-          alt=""
-          aria-hidden
-          loading="lazy"
-          width={36}
-          height={36}
-          className="h-[42.5px] w-[42.5px] shrink-0 rounded-xl object-cover ring-1 ring-inset ring-ink-700"
-        />
+        <span className="block h-[42.5px] w-[42.5px] shrink-0 overflow-hidden rounded-xl ring-1 ring-inset ring-ink-700">
+          <ArtImg
+            src={token.imageUrl}
+            aria-hidden
+            loading="lazy"
+            width={36}
+            height={36}
+            className="h-full w-full object-cover"
+          />
+        </span>
       ) : (
         <span
           aria-hidden
@@ -103,17 +107,25 @@ export function TokenRow({
   selected,
   onOpen,
   figure = "marketCap",
+  move,
 }: {
   token: BoardToken;
   selected: boolean;
   onOpen: (token: BoardToken) => void;
+  /** The move to print in place of the token's 24h one — the phone homepage
+   *  passes the move over the window its Filters sheet sorts by, so a list
+   *  ranked by the last hour does not show a day's change beside each row.
+   *  The token itself is untouched (it is what the click hands the docking
+   *  station). Absent everywhere else: the row prints the 24h move as before.
+   *  Null prints the em dash, as an unknown 24h move does. */
+  move?: number | null;
   /** The headline figure. "marketCap" (the default, so every Memes row
    *  renders exactly as before) is the market cap with its muted "MC";
    *  "price" (the Stocks board) is the price, bare. See the note at the
    *  figures below. */
   figure?: "marketCap" | "price";
 }) {
-  const change = token.change24hPct;
+  const change = move !== undefined ? move : token.change24hPct;
   const hasChange = typeof change === "number" && Number.isFinite(change);
 
   return (

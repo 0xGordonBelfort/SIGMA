@@ -50,7 +50,7 @@
 // rather than noise. If a future pass wants chain back on the token rows, it
 // has to go through the founder, not through this file.
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import {
   Check,
@@ -70,10 +70,11 @@ import { PanelEmpty, PanelNotice, SampleDataBanner, StaleBanner } from "./PanelS
 import { AlertsPanel } from "./AlertsPanel";
 import {
   equityFavoriteKey,
-  equityFixtureRows,
+  equityBoardRows,
   isEquityFixtureKey,
   type EquityFixtureRow,
 } from "@/lib/stocks/equityFixture";
+import { useStockMarks } from "@/lib/stocks/useStockMarks";
 import {
   useBlockers,
   useCollections,
@@ -100,13 +101,22 @@ import { collectionHref } from "@/lib/collections/href";
  *  Rendering an empty list would read as "no tokens match", which is a claim
  *  about the market rather than about us.
  *
- *  Only ONE entry survives from the v1 rail — `crypto`, `graduated` and
- *  `sigmadex` went with the chips themselves (see ../panelLayout.ts). The
- *  Sigma-only side of New pairs is the same class of gap but is driven by a
- *  dropdown rather than a chip, so it is handled separately below. */
+ *  `mostheld` survives from the v1 rail; `graduated` and `sigmadex` went with
+ *  the chips themselves (see ../panelLayout.ts). The Sigma-only side of New
+ *  pairs is the same class of gap but is driven by a dropdown rather than a
+ *  chip, so it is handled separately below.
+ *
+ *  `crypto` is back for the PHONE HOMEPAGE's Crypto tab (founder 2026-12-22,
+ *  feed/home/HomeBoard) and is not on the desktop rail. It is still unbacked,
+ *  for the reason it was in v1: the market feed carries no category, and the
+ *  hand-curated asset registry knows four of the board's ~330 tokens as
+ *  crypto (measured that day: RAY, WETH, HYPE, UNI — not cbBTC, not SOL), so
+ *  a list built from it would leave out the very majors the label promises. */
 const MEMES_UNBACKED: Record<string, string> = {
   mostheld:
     "Holder counts aren’t available from the market feed for these tokens.",
+  crypto:
+    "The market feed doesn’t say which tokens are crypto majors yet.",
 };
 
 /** Which new pairs the dropdown is asking for. */
@@ -152,6 +162,14 @@ function memesView(
         .filter((x) => Number.isFinite(x.t))
         .sort((a, b) => b.t - a.t)
         .map((x) => x.r);
+    case "gainers":
+      // The phone homepage's Top Gainers tab (founder 2026-12-22): the biggest
+      // 24h rise first. REAL — the feed's own change24hPct. A row with no move
+      // on record, or one that fell or stood still, is not a gainer and is
+      // dropped rather than listed at the foot.
+      return rows
+        .filter((r) => (num(r.change24hPct) ?? 0) > 0)
+        .sort((a, b) => (b.change24hPct as number) - (a.change24hPct as number));
     case "trending":
     default:
       return by((r) => r.volume24hUsd);
@@ -262,19 +280,39 @@ export function MemesPanel({
   chip,
   selectedKey,
   onOpen,
+  listFor,
+  filteredEmpty,
+  moveOf,
 }: {
   chip: string;
   selectedKey: string | null;
   onOpen: (token: BoardToken) => void;
+  /** A HOST'S OWN LIST FOR A CHIP. The phone homepage (feed/home/HomeBoard)
+   *  runs Trending and Top Gainers through Sigma Filters and its Filters
+   *  sheet's sort; it is handed the board's rows and the chip and returns the
+   *  rows to draw, or null to leave the chip to this board. Everything around
+   *  the list stays this board's: the spinner, the banners, the failed and
+   *  empty states. Absent on the desktop board, which is unchanged. */
+  listFor?: (rows: BoardToken[], chip: string) => BoardToken[] | null;
+  /** Drawn when `listFor` returned no rows although the board has some: the
+   *  host's filters hid them all, which is not "nothing here". */
+  filteredEmpty?: ReactNode;
+  /** The move a row prints, when the host's list is ranked over a window
+   *  other than 24h (see TokenRow `move`). */
+  moveOf?: (token: BoardToken) => number | null | undefined;
 }) {
   const { rows, loading, failed, loaded, usingFallback, stale, reload } =
     useWorkspaceTokens();
   const { mints: favorites } = useLocalFavorites();
   const [scope, setScope] = useState<PairScope>("global");
 
+  const hosted = useMemo(
+    () => (listFor ? listFor(rows, chip) : null),
+    [listFor, rows, chip]
+  );
   const list = useMemo(
-    () => memesView(rows, chip, favorites, scope),
-    [rows, chip, favorites, scope]
+    () => hosted ?? memesView(rows, chip, favorites, scope),
+    [hosted, rows, chip, favorites, scope]
   );
 
   // ALERTS FIRST, before the market-data gates. The alert list has its own
@@ -319,7 +357,9 @@ export function MemesPanel({
         <PanelNotice onRetry={reload}>Live updates paused.</PanelNotice>
       )}
 
-      {list.length === 0 ? (
+      {list.length === 0 && hosted !== null && rows.length > 0 && !failed && filteredEmpty ? (
+        filteredEmpty
+      ) : list.length === 0 ? (
         newPairs && scope === "sigma" ? (
           // ⚠️ THE ONE EMPTY STATE THAT MUST NOT BECOME A LIST. Falling
           // through to the global pairs here would present external
@@ -351,14 +391,18 @@ export function MemesPanel({
                 ? "Couldn't load the market"
                 : chip === "watchlist"
                   ? "Nothing on your watchlist"
-                  : "Nothing here"
+                  : chip === "gainers" && rows.length > 0
+                    ? "No gainers right now"
+                    : "Nothing here"
             }
             body={
               failed
                 ? "The market feed didn't answer."
                 : chip === "watchlist"
                   ? "Star a token to keep an eye on it here."
-                  : "The market sync hasn't run yet."
+                  : chip === "gainers" && rows.length > 0
+                    ? "Nothing on the board is up over the last 24 hours."
+                    : "The market sync hasn't run yet."
             }
             action={
               failed
@@ -374,6 +418,7 @@ export function MemesPanel({
             token={token}
             selected={selectedKey === token.key}
             onOpen={onOpen}
+            move={moveOf?.(token)}
           />
         ))
       )}
@@ -382,8 +427,11 @@ export function MemesPanel({
 }
 
 /* ═══════════════════════════════════════════════════════════════════════
-   STOCKS — the real tickers; sample prices with the demo switch on only
-   (founder 2026-10-19: switch off → "—" and "Equity prices coming soon")
+   STOCKS — the real tickers at their real prices (founder 2026-12-23: "put
+   real prices on the stocks list"): each token's venue mark, from
+   /api/stocks/marks. The fixture's sample prices (demo switch on) and its
+   dashes (switch off) are what the board falls back to when that feed has
+   not answered at all.
    ═══════════════════════════════════════════════════════════════════════ */
 
 /** A registry equity dressed as the BoardToken ../TokenRow reads — which is
@@ -419,7 +467,9 @@ function stockBoardToken(r: EquityFixtureRow): BoardToken {
     imageUrl: null,
     dexUrl: null,
     priceUsd: r.priceUsd,
-    marketCapUsd: null,
+    // A live row carries the venue's market cap; a sample or unpriced row
+    // carries none (null fails closed where 0 would read as a measurement).
+    marketCapUsd: r.marketCapUsd ?? null,
     volume24hUsd: null,
     liquidityUsd: null,
     change24hPct: r.change24hPct,
@@ -457,10 +507,13 @@ export function StocksPanel({
   // on this board writes to it: a stock is starred from the docking station
   // ticket's ★, which writes the same `solana:<mint>` key read below.
   const { mints: favorites } = useLocalFavorites();
-  // The viewer's demo switch: ON → today's sample prices, OFF → the same real
-  // tickers with a null price and 24h move (the em dash).
+  // The venue's own prices for every ticker (lib/stocks/useStockMarks). The
+  // viewer's demo switch only matters when that feed has never answered: ON →
+  // the fixture's sample prices, OFF → a null price and 24h move (the em dash).
   const demo = useDemoMode();
-  const all = equityFixtureRows(demo);
+  const marks = useStockMarks();
+  const all = useMemo(() => equityBoardRows(demo, marks), [demo, marks]);
+  const loadingMarks = marks === "loading";
 
   const list = useMemo(() => {
     if (chip === "watchlist") {
@@ -496,18 +549,27 @@ export function StocksPanel({
   // live feed replaces the fixture, these keys lose the prefix and the banner
   // disappears on its own, with no second edit to remember.
   const sample = list.length > 0 && list.every((r) => isEquityFixtureKey(r.key));
-  // Asked of the rendered rows the same way: any row with no price (the
-  // switch off — there is no equity feed yet) gets the note, not just dashes.
-  const unpriced = list.some((r) => r.priceUsd == null);
+  // Asked of the rendered rows the same way: a list with no price at all (the
+  // feed never answered, and the switch is off) gets the note, not just
+  // dashes. One stock the venue cannot mark on a live list is its own em dash.
+  const unpriced = !loadingMarks && list.every((r) => r.priceUsd == null);
 
   if (list.length === 0) {
     // Trending ranks by the 24h move. With no prices there is nothing to rank
     // — a claim about us, not about the registry, so it is not "No tickers".
     if (chip === "trending" && all.length > 0) {
+      // The first answer is still on its way: nothing to say yet.
+      if (loadingMarks) {
+        return (
+          <div className="flex h-full items-center justify-center text-ink-400">
+            <Loader2 size={16} className="animate-spin" />
+          </div>
+        );
+      }
       return (
         <PanelEmpty
-          title="Equity prices coming soon"
-          body="Trending ranks tickers by their 24h move, and there is no equity price feed yet."
+          title="Couldn't load stock prices"
+          body="Trending ranks tickers by their 24h move, and the price feed didn't answer."
         />
       );
     }
@@ -529,13 +591,122 @@ export function StocksPanel({
   return (
     <div className="flex flex-col gap-0.5 px-1.5 pb-2">
       {sample && (
-        <SampleDataBanner label="Sample prices — equity feed not wired yet" />
+        <SampleDataBanner label="Sample prices — stock price feed unavailable" />
       )}
-      {unpriced && <PanelNotice>Equity prices coming soon.</PanelNotice>}
+      {unpriced && <PanelNotice>{"Stock prices didn't load."}</PanelNotice>}
       {/* THE MEMES ROW, NOT A LOOKALIKE: the same TokenRow, the same list
           container, the same click into the docking station. Only the
           headline figure differs (the price, bare — see TokenRow). */}
       {tokens.map(({ token, dock }) => (
+        <TokenRow
+          key={token.key}
+          token={token}
+          figure="price"
+          selected={selectedKey === token.key}
+          onOpen={() => onOpen(dock)}
+        />
+      ))}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════════════════════════════
+   WATCHLIST — every starred token and stock on ONE list
+   ═══════════════════════════════════════════════════════════════════════ */
+
+/** The phone homepage's Watchlist tab (founder 2026-12-22, feed/home/
+ *  HomeBoard). On the desktop each board keeps its own Watchlist chip; a phone
+ *  has ONE Watchlist tab (FOMO's first row: Watchlist, Tokens, Perps), so the
+ *  two lists that can be starred — the market board's tokens and the
+ *  registry's stocks — are read from the ONE favourites store and drawn as one
+ *  list, tokens first.
+ *
+ *  It lives here for the reason the three boards do: it is the same store,
+ *  the same row, the same click into the docking station, and the same two
+ *  honesty rules — a starred stock still hands the dock a token with its
+ *  sample figures stripped (dockTokenFor), and sample figures on screen still
+ *  wear their banner.
+ *
+ *  Collections are not on it: nothing in the app can star one any more (see
+ *  the note on the NFTs row below). */
+export function WatchlistPanel({
+  selectedKey,
+  onOpen,
+}: {
+  selectedKey: string | null;
+  onOpen: (token: BoardToken) => void;
+}) {
+  const { rows, loading, failed, loaded, usingFallback, reload } =
+    useWorkspaceTokens();
+  const { mints: favorites } = useLocalFavorites();
+  const demo = useDemoMode();
+  // The Stocks board's own rows: live prices, the fixture only as its fallback.
+  const marks = useStockMarks();
+
+  const tokens = useMemo(
+    () => memesView(rows, "watchlist", favorites, "global"),
+    [rows, favorites]
+  );
+  const stocks = useMemo(
+    () =>
+      equityBoardRows(demo, marks)
+        .filter((r) => favorites.has(equityFavoriteKey(r.mint)))
+        .map((r) => ({ row: r, token: stockBoardToken(r), dock: dockTokenFor(r) })),
+    [demo, marks, favorites]
+  );
+
+  // A starred token's row comes from the market feed: until that has answered
+  // once, "nothing on your watchlist" is not something this list knows.
+  if (!loaded && loading && stocks.length === 0) {
+    return (
+      <div className="flex h-full items-center justify-center text-ink-400">
+        <Loader2 size={16} className="animate-spin" />
+      </div>
+    );
+  }
+
+  if (tokens.length === 0 && stocks.length === 0) {
+    return (
+      <PanelEmpty
+        icon={<Star size={18} />}
+        title={failed ? "Couldn't load the market" : "Nothing on your watchlist"}
+        body={
+          failed
+            ? "The market feed didn't answer."
+            : "Star a token to keep an eye on it here."
+        }
+        action={
+          failed
+            ? { label: "Retry", icon: <RotateCw size={13} />, onClick: reload }
+            : undefined
+        }
+      />
+    );
+  }
+
+  // Asked of the rows on screen, as on the boards themselves.
+  const sampleStocks = stocks.some(
+    ({ row }) => isEquityFixtureKey(row.key) && row.priceUsd != null
+  );
+
+  return (
+    <div className="flex flex-col gap-0.5 px-1.5 pb-2">
+      {usingFallback && tokens.length > 0 && <SampleDataBanner onRetry={reload} />}
+      {failed && !usingFallback && tokens.length > 0 && (
+        <PanelNotice onRetry={reload}>Live updates paused.</PanelNotice>
+      )}
+      {tokens.map((token) => (
+        <TokenRow
+          key={token.key}
+          token={token}
+          selected={selectedKey === token.key}
+          onOpen={onOpen}
+        />
+      ))}
+      {sampleStocks && (
+        <SampleDataBanner label="Sample prices — stock price feed unavailable" />
+      )}
+      {stocks.map(({ token, dock }) => (
         <TokenRow
           key={token.key}
           token={token}

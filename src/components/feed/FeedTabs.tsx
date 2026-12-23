@@ -71,9 +71,13 @@ import {
 } from "./LiveSpacesGrid";
 import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
 import { CreatorsWorkspace } from "@/components/feed/creators/CreatorsWorkspace";
+import { HomeBalanceHeader } from "@/components/feed/home/HomeBalanceHeader";
+import { HomeBoard } from "@/components/feed/home/HomeBoard";
+import { PhoneGround } from "@/components/feed/home/PhoneGround";
+import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { DEX_HOME_EVENT } from "@/components/nav/dexView";
 import { Avatar } from "@/components/ui/Avatar";
-import { SigmaMark } from "@/components/ui/SigmaMark";
-import { useNavDrawer } from "@/components/nav/NavDrawerContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { ThesisMarketsPanel } from "@/components/feed/ThesisMarketsPanel";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
@@ -137,7 +141,6 @@ import { demoQCards } from "@/components/feed/phase2DemoQCards";
 // The viewer's demo switch (beta header toggle) gates the WHOLE demo seed —
 // pinned Q-cards, the fixture timeline, the Discover deck and Following.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { cn } from "@/lib/utils";
 
@@ -465,6 +468,7 @@ export function FeedTabs({
   initialForYouCursor = null,
   viewerUserId,
   railColumns,
+  maxAiUnlocked = false,
 }: {
   /** The server's first ranked page. READ AGAIN as of 2026-10-11 — these
    *  were accepted-and-ignored while the Feed tab was gone, so /feed has
@@ -483,13 +487,28 @@ export function FeedTabs({
    *  value exactly as before. Used by the dev-only /preview route so the
    *  carousel renders populated without flipping NEXT_PUBLIC_DEMO_MODE. */
   railColumns?: TerminalColumns;
+  /** Whether this account may open Max AI from the phone homepage's orb: the
+   *  SERVER's answer (getMaxAiAccess), asked by the feed page. Absent means
+   *  no, and the orb shows the MAXX AI offer instead (home/HomeBalanceHeader). */
+  maxAiUnlocked?: boolean;
 }) {
-  const drawer = useNavDrawer();
   // From the (app) layout's provider, so the SSR render and the hydrating
   // client agree — safe to read inside the useState initializer below.
   const demoOn = useDemoMode();
   // Trenches opens the page (founder 2026-10-06).
   const [tab, setTab] = useState<Tab>("creators");
+  // THE PHONE HOMEPAGE (founder 2026-12-22). Under `lg` this page is a
+  // different arrangement, not a narrower one: a balance header, the trending
+  // carousel as wide banners, one row of category tabs and flat rows, where a
+  // desktop has the alternating rail and the centre docking station. The two
+  // arrangements keep their own data hooks and polls, so only one stays
+  // mounted: `phone` is true under `lg`, false from it up, and NULL on the
+  // server and the hydrating first paint, when BOTH render behind their CSS
+  // classes so the right one is on screen from the first paint (see
+  // home/usePhoneLayout). Everything from `lg` up is as it was.
+  const phone = usePhoneLayout();
+  const desktopTree = phone !== true;
+  const phoneTree = phone !== false;
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
@@ -766,87 +785,62 @@ export function FeedTabs({
     };
   }, [tab, feedMode]);
 
+  // THE PHONE BAR'S SIGMA BUTTON OPENS THE DEX, AND ON A PHONE THE DEX IS THIS
+  // PAGE'S LANDING SURFACE (founder 2026-12-22: "That first landing page we
+  // have been working on is the Dex page itself"; nav/dexView.ts). Arriving
+  // from another page, the page mounts on it. Already here, the push to /feed
+  // changes nothing, and the swipe above may have left the page on Feed or
+  // Thesis with no strip to come back by: so the bar says so, and the page
+  // returns to the landing surface, at its top.
+  useEffect(() => {
+    const onDexHome = () => {
+      setTab("creators");
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener(DEX_HOME_EVENT, onDexHome);
+    return () => window.removeEventListener(DEX_HOME_EVENT, onDexHome);
+  }, []);
+
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
     // shell's height chain (AppShell caps the page at the viewport on
     // /feed), the tab strip + carousel pin as normal flex rows, and the
     // tab content below scrolls in its own internal region. Mobile keeps
     // the flowing page (all lg:-scoped).
-    // `pt-14` reserves the mobile tab bar's height. The bar below is `fixed`
-    // (out of flow) and AppShell suppresses its own MobileTopBar padding on
-    // /feed, so without this the first row renders at top=0 — underneath
-    // the bar's 0–56px band. `lg:pt-0` keeps desktop untouched.
+    // No top padding under `lg`: there is no bar to stand clear of since the
+    // phone strip was removed (2026-12-22, below). AppShell suppresses its own
+    // MobileTopBar padding on /feed, so a phone's first row starts at the top.
     <div
       ref={swipeRef}
-      className="pt-14 lg:pt-0 lg:flex lg:flex-1 lg:min-h-0 lg:flex-col"
+      className="lg:flex lg:flex-1 lg:min-h-0 lg:flex-col"
     >
-      {/* Mobile fixed header — Sigma logo on the far left, the tabs
-          filling the remaining width on the same horizontal eyeline.
-          Replaces the standalone MobileTopBar on this page (it
-          self-suppresses on /feed). Uses `fixed` (not sticky) so the bar
-          stays anchored at the top of the viewport on every mobile browser,
-          including iOS Safari which has historically mishandled
-          sticky-inside-flex layouts.
-
-          ⚠️ grid-cols-3, COUNTED BY HAND — Trenches / Feed / Thesis.
-          Tailwind cannot derive this from the Tab union; the count is a
-          literal in the class string, and it is wrong in BOTH directions:
-          a stale 3 with two tiles leaves a phantom column, a stale 2 with
-          three tiles overflows. It went 3 -> 2 when the Feed tile was
-          removed and back to 3 now. The desktop strip below is the second
-          copy — change both. */}
-      <div className="lg:hidden fixed top-0 inset-x-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600 h-14 flex items-stretch">
-        <button
-          type="button"
-          onClick={() => drawer?.openDrawer()}
-          aria-label="Open navigation"
-          className="shrink-0 self-center ml-2 h-10 w-10 rounded-2xl hover:bg-ink-700 inline-flex items-center justify-center transition"
-        >
-          <SigmaMark size={26} />
-        </button>
-        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
-          <TabButton
-            active={tab === "creators"}
-            onClick={() => setTab("creators")}
-            icon={<Coins size={13} />}
-            label="Trenches"
-            dense
-          />
-          <FeedTabButton
-            active={onFeed}
-            mode={feedMode}
-            open={feedMenuOpen}
-            onOpenChange={setFeedMenuOpen}
-            onPick={(m: FeedMode) => {
-              setFeedMode(m);
-              setTab(m === "following" ? "following" : "foryou");
-            }}
-            dense
-          />
-          <TabButton
-            active={tab === "thesis"}
-            onClick={() => setTab("thesis")}
-            icon={<ThesisMarketGlyph size={13} />}
-            label="Thesis"
-            dense
-          />
-        </div>
-        {/* Beta controls (demo switch + feedback pad) — MobileTopBar hides
-            itself on /feed, so this bar carries its own copy. Outside the
-            grid, so the hand-counted grid-cols-3 above is unchanged.
-            empty:hidden: the control renders null off a beta build, and the
-            wrapper must not leave its margin behind. */}
-        <div className="shrink-0 self-center mr-2 empty:hidden">
-          <BetaHeaderControls variant="mobile" />
-        </div>
-      </div>
+      {/* A phone's ground here is the sign-in flow's black (PhoneGround has
+          his words). Only once the layout is known to be a phone's. */}
+      {phone === true ? <PhoneGround /> : null}
+      {/* NO TOP STRIP UNDER `lg` ANY MORE. The phone bar that stood here (the
+          Sigma mark that opened the navigation drawer, the Trenches / Feed /
+          Thesis tiles and the beta controls) was removed on the founder's
+          word, 2026-12-22: "Remove the top header strip entirely — the
+          Trenches, Feed, Thesis tabs, the second Sigma symbol, and the beaker
+          icon. That real estate goes back to the feed." A phone's page now
+          starts at the balance header. What that takes away from /feed on a
+          phone, and was said to him: the three tiles (the swipe below still
+          cycles the three surfaces, with nothing on screen to show it), the
+          drawer's opener and the demo switch — MobileTopBar hides itself on
+          this page, so nothing else here carries them. */}
 
       {/* Desktop tab strip — profile-page TILES (the StatTile recipe from
           ProfileHeader: rounded-xl bg-ink-950 + ink-700/70 hairline →
           green-tinted border + ink-800 fill + 1px lift on hover). The
           LeftSidebar owns page-level navigation; this strip switches the
-          surfaces in place. Same hand-counted grid-cols note as the mobile
-          bar above. */}
+          surfaces in place.
+
+          ⚠️ grid-cols-3, COUNTED BY HAND — Trenches / Feed / Thesis Markets.
+          Tailwind cannot derive this from the Tab union; the count is a
+          literal in the class string, and it is wrong in BOTH directions: a
+          stale 3 with two tiles leaves a phantom column, a stale 2 with three
+          tiles overflows. It went 3 -> 2 when the Feed tile was removed and
+          back to 3 on 2026-10-11. This is the only copy now. */}
       <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
         <TabButton
           active={tab === "creators"}
@@ -880,14 +874,36 @@ export function FeedTabs({
           ResizeObserver sizes the wrapper to <main>'s border box and
           offsets it out of BOTH the centered 680px dock-page cap and
           main's px-4. */}
+      {/* PHONE: the balance header leads the homepage. The homepage is the
+          Trenches tab, so Feed and Thesis open without it. */}
+      {phoneTree && tab === "creators" && (
+        <div className="lg:hidden">
+          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} />
+        </div>
+      )}
+
       <div className="lg:shrink-0">
-        <FullMainBleed>
-          {/* No category prop — the carousel reads the app-wide trending
-              store the shell bar's default dropdown writes (round 32).
-              `columns` is undefined everywhere but the dev /preview route,
-              where it hands the rail a fixture instead of live board data. */}
-          <PageRailAlternator columns={railColumns} />
-        </FullMainBleed>
+        {desktopTree && (
+          // `lg:contents`: from `lg` up the wrapper is not a box at all, so
+          // the bleed below measures and lays out exactly as it always did.
+          <div className="max-lg:hidden lg:contents">
+            <FullMainBleed>
+              {/* No category prop — the carousel reads the app-wide trending
+                  store the shell bar's default dropdown writes (round 32).
+                  `columns` is undefined everywhere but the dev /preview
+                  route, where it hands the rail a fixture instead of live
+                  board data. */}
+              <PageRailAlternator columns={railColumns} />
+            </FullMainBleed>
+          </div>
+        )}
+        {phoneTree && (
+          // PHONE: the same carousel slot, as one wide banner a page. It
+          // stays above all three tabs, as the rail does.
+          <div className="lg:hidden">
+            <TrendingBanners columns={railColumns} />
+          </div>
+        )}
       </div>
 
       {/* Round 33 (item 1): the ONLY scrolling region on the desktop
@@ -969,7 +985,23 @@ export function FeedTabs({
           //
           // It takes NO props: `viewerUserId` existed for the Feed panel it no
           // longer contains (see CreatorsWorkspace).
-          <CreatorsWorkspace />
+          //
+          // UNDER `lg` THE WORKSPACE GIVES WAY TO THE PHONE BOARD (founder
+          // 2026-12-22): one row of category tabs and flat rows, no panel
+          // (home/HomeBoard). `lg:contents` again, so the workspace is still
+          // this scroller's direct flex child from `lg` up.
+          <>
+            {desktopTree && (
+              <div className="max-lg:hidden lg:contents">
+                <CreatorsWorkspace />
+              </div>
+            )}
+            {phoneTree && (
+              <div className="lg:hidden">
+                <HomeBoard />
+              </div>
+            )}
+          </>
         )}
       </div>
     </div>

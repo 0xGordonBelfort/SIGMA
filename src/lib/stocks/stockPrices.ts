@@ -33,6 +33,10 @@ export type StockMark = {
   priceUsd: number;
   /** DexScreener's 24h move for that pair, or null when it reports none. */
   change24hPct: number | null;
+  /** The token's market cap as that venue reports it (its fully diluted
+   *  value where it reports no market cap), or null. The phone token page
+   *  reads it (founder, 2026-12-23: "Every token has a known market cap"). */
+  marketCapUsd: number | null;
 };
 
 type DsPair = {
@@ -41,12 +45,16 @@ type DsPair = {
   priceUsd?: string | number;
   priceChange?: { h24?: number | string | null } | null;
   liquidity?: { usd?: number | string | null } | null;
+  marketCap?: number | string | null;
+  fdv?: number | string | null;
 };
 
 const cache = new Map<string, { at: number; mark: StockMark | null }>();
 
 const keyOf = (chain: string, address: string) =>
   chain === "solana" ? `solana:${address}` : `${chain}:${address.toLowerCase()}`;
+
+const positive = (n: number | null): number | null => (n !== null && n > 0 ? n : null);
 
 function num(v: unknown): number | null {
   const n = typeof v === "string" ? Number(v) : typeof v === "number" ? v : NaN;
@@ -102,7 +110,11 @@ export async function stockMarks(
       const price = best ? num(best.pair.priceUsd) : null;
       const mark =
         best && price !== null && price > 0 && best.liq >= MIN_MARK_LIQ_USD
-          ? { priceUsd: price, change24hPct: num(best.pair.priceChange?.h24) }
+          ? {
+              priceUsd: price,
+              change24hPct: num(best.pair.priceChange?.h24),
+              marketCapUsd: positive(num(best.pair.marketCap)) ?? positive(num(best.pair.fdv)),
+            }
           : null;
       cache.set(keyOf(chain, a), { at: now, mark });
       if (mark) out.set(keyOf(chain, a), mark);
