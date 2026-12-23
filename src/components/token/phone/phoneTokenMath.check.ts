@@ -23,6 +23,7 @@ import {
   usdFull,
   usdPrice,
   type ChartPoint,
+  holderEntry,
 } from "./phoneTokenMath";
 
 let failed = 0;
@@ -137,6 +138,27 @@ check("sample handles are plain handles, each once", SAMPLE_HANDLES.every((h) =>
   const withOne = Array.from({ length: 24 }, (_, i) => sampleThesis("mint-a", i)).filter(Boolean).length;
   check("about half of the rest have one", withOne >= 6 && withOne <= 20, withOne);
   check("the same row, the same thesis", JSON.stringify(sampleThesis("mint-a", 3)) === JSON.stringify(sampleThesis("mint-a", 3)), sampleThesis("mint-a", 3));
+}
+
+// ── A real holder's entry, from the ledger's ratio ───────────────────────
+{
+  const close = (a: number | null, b: number) => a !== null && Math.abs(a - b) <= Math.abs(b) * 1e-9 + 1e-9;
+  const half = holderEntry(0.5, 1_000_000_000);
+  check("entered at half today's price: half the cap, up 100%", close(half.entryCapUsd, 500_000_000) && close(half.movePct, 100), half);
+  const twice = holderEntry(2, 1_000_000_000);
+  check("entered at twice today's price: twice the cap, down 50%", close(twice.entryCapUsd, 2_000_000_000) && close(twice.movePct, -50), twice);
+  const flat = holderEntry(1, 740_000_000);
+  check("entered at today's price: today's cap, no move", close(flat.entryCapUsd, 740_000_000) && close(flat.movePct, 0), flat);
+  const noCap = holderEntry(0.8, null);
+  check("no market cap today: the move is still known, the entry cap is not", noCap.entryCapUsd === null && close(noCap.movePct, 25), noCap);
+  check(
+    "no ratio, no figures",
+    [null, undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY].every((r) => {
+      const e = holderEntry(r, 1_000_000);
+      return e.entryCapUsd === null && e.movePct === null;
+    }),
+    holderEntry(null, 1_000_000)
+  );
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

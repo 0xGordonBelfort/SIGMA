@@ -297,6 +297,20 @@ export const SAMPLE_HANDLES = [
   "longonly",
 ] as const;
 
+/** A real holder's entry, from the holders route's ratio (the wallet's
+ *  average entry ÷ the price of the launch's latest trade, replayed from the
+ *  trade ledger): the market cap they came in at, read at today's market cap,
+ *  and their move since. Founder, 2026-12-23: "Build the avg entry on the
+ *  holder rows too". Both null with no ratio: a wallet with no recorded buy
+ *  still held (tokens sent in or granted, the creator's own allocation). */
+export function holderEntry(ratio: number | null | undefined, capUsd: number | null): { entryCapUsd: number | null; movePct: number | null } {
+  if (ratio == null || !Number.isFinite(ratio) || ratio <= 0) return { entryCapUsd: null, movePct: null };
+  return {
+    entryCapUsd: capUsd != null && Number.isFinite(capUsd) && capUsd > 0 ? capUsd * ratio : null,
+    movePct: (1 / ratio - 1) * 100,
+  };
+}
+
 /** Sample holder `i` of a token: the dollars they hold, the market cap they
  *  came in at, and their move since. The book falls away from the largest
  *  holder the way the reference's does ($7,863.55, $5,899.40, $4,150.28).

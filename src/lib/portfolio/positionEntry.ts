@@ -39,7 +39,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
-import { averageEntry, type EntryFill } from "./averageEntry";
+import { averageEntry, averageEntryByOwner, type EntryFill } from "./averageEntry";
 
 export interface PositionEntry {
   /** Tokens the records leave the account holding, in whole tokens. */
@@ -64,6 +64,75 @@ const NONE: PositionEntry = { tokens: 0, avgRatio: null, avgEntryUsd: null, incl
 /** quote ÷ tokens of one fill, or null when it cannot price. */
 const rate = (quote: number, tokens: number): number | null =>
   Number.isFinite(quote) && Number.isFinite(tokens) && tokens > 0 && quote > 0 ? quote / tokens : null;
+
+/** The price of a Solana launch's latest trade, lamports per raw token, on
+ *  whichever tape (the curve's or the pool's) is newer. Null with no trade. */
+async function latestSolanaRate(mint: string): Promise<number | null> {
+  const [lastCurve, lastPool] = await Promise.all([
+    prisma.tokenTrade.findFirst({
+      where: { mint },
+      select: { solLamports: true, tokensRaw: true, createdAt: true },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.dexSwap.findFirst({
+      where: { mint },
+      select: { solLamports: true, tokensRaw: true, createdAt: true },
+      orderBy: { createdAt: "desc" },
+    }),
+  ]);
+  const newest = [lastCurve, lastPool]
+    .filter((r): r is NonNullable<typeof r> => r !== null)
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .map((r) => rate(Number(r.solLamports), Number(r.tokensRaw)))
+    .find((r) => r !== null);
+  return newest ?? null;
+}
+
+/** Every recorded fill of the given wallets in one Solana launch, on both
+ *  tapes, with the wallet and the transaction each belongs to. `whole` is
+ *  false when a tape returned as many rows as were asked for: the history
+ *  may be cut short, and an average over part of one is not an average. */
+async function solanaFills(
+  mint: string,
+  owners: readonly string[],
+  cap: number
+): Promise<{ fills: (EntryFill & { owner: string; tx: string })[]; whole: boolean }> {
+  const [curve, pool] = await Promise.all([
+    prisma.tokenTrade.findMany({
+      where: { mint, traderAddress: { in: [...owners] } },
+      select: { traderAddress: true, side: true, solLamports: true, tokensRaw: true, createdAt: true, txHash: true },
+      orderBy: { createdAt: "asc" },
+      take: cap,
+    }),
+    prisma.dexSwap.findMany({
+      where: { mint, traderAddress: { in: [...owners] } },
+      select: { traderAddress: true, solToToken: true, solLamports: true, tokensRaw: true, createdAt: true, txSig: true },
+      orderBy: { createdAt: "asc" },
+      take: cap,
+    }),
+  ]);
+  return {
+    whole: curve.length < cap && pool.length < cap,
+    fills: [
+      ...curve.map((t) => ({
+        owner: t.traderAddress,
+        tx: t.txHash,
+        side: t.side === "BUY" ? ("buy" as const) : ("sell" as const),
+        quote: Number(t.solLamports),
+        tokens: Number(t.tokensRaw),
+        at: t.createdAt.getTime(),
+      })),
+      ...pool.map((s) => ({
+        owner: s.traderAddress,
+        tx: s.txSig,
+        side: s.solToToken ? ("buy" as const) : ("sell" as const),
+        quote: Number(s.solLamports),
+        tokens: Number(s.tokensRaw),
+        at: s.createdAt.getTime(),
+      })),
+    ],
+  };
+}
 
 export async function readPositionEntry(
   userId: string,
@@ -119,56 +188,14 @@ export async function readPositionEntry(
     const owners = wallets.map((w) => w.address);
     if (owners.length === 0) return NONE;
     const mint = asset.address;
-    const [curve, pool, lastCurve, lastPool] = await Promise.all([
-      prisma.tokenTrade.findMany({
-        where: { mint, traderAddress: { in: owners } },
-        select: { side: true, solLamports: true, tokensRaw: true, createdAt: true, txHash: true },
-        orderBy: { createdAt: "asc" },
-        take: MAX_FILLS,
-      }),
-      prisma.dexSwap.findMany({
-        where: { mint, traderAddress: { in: owners } },
-        select: { solToToken: true, solLamports: true, tokensRaw: true, createdAt: true, txSig: true },
-        orderBy: { createdAt: "asc" },
-        take: MAX_FILLS,
-      }),
-      prisma.tokenTrade.findFirst({
-        where: { mint },
-        select: { solLamports: true, tokensRaw: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-      }),
-      prisma.dexSwap.findFirst({
-        where: { mint },
-        select: { solLamports: true, tokensRaw: true, createdAt: true },
-        orderBy: { createdAt: "desc" },
-      }),
-    ]);
-    const fills: EntryFill[] = [
-      ...curve.map((t): EntryFill => ({
-        side: t.side === "BUY" ? "buy" : "sell",
-        quote: Number(t.solLamports),
-        tokens: Number(t.tokensRaw),
-        at: t.createdAt.getTime(),
-      })),
-      ...pool.map((s): EntryFill => ({
-        side: s.solToToken ? "buy" : "sell",
-        quote: Number(s.solLamports),
-        tokens: Number(s.tokensRaw),
-        at: s.createdAt.getTime(),
-      })),
-    ];
+    // One account's wallets as ONE position, as the portfolio counts them.
+    const [{ fills }, newest] = await Promise.all([solanaFills(mint, owners, MAX_FILLS), latestSolanaRate(mint)]);
     const pos = averageEntry(fills);
-    // The asset's latest trade, on whichever tape is newer.
-    const newest = [lastCurve, lastPool]
-      .filter((r): r is NonNullable<typeof r> => r !== null)
-      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-      .map((r) => rate(Number(r.solLamports), Number(r.tokensRaw)))
-      .find((r) => r !== null);
     return {
       tokens: pos.tokens / 10 ** SOLANA_DECIMALS,
-      avgRatio: pos.avg !== null && newest != null ? pos.avg / newest : null,
+      avgRatio: pos.avg !== null && newest !== null ? pos.avg / newest : null,
       avgEntryUsd: null,
-      included: sig !== null && (curve.some((t) => t.txHash === sig) || pool.some((s) => s.txSig === sig)),
+      included: sig !== null && fills.some((f) => f.tx === sig),
     };
   }
 
@@ -216,4 +243,39 @@ export async function readPositionEntry(
   }
 
   return NONE;
+}
+
+/** Every listed wallet's fills in one launch are read in one go; past this
+ *  many rows on a tape the read is not trusted (see solanaFills). */
+const MAX_HOLDER_FILLS = 20_000;
+
+/** The average entry of each of a Solana launch's holders, by wallet, as the
+ *  ratio `avgRatio` above is: the wallet's average entry over the price of
+ *  the launch's latest trade (0.5 is an entry at half today's price). The
+ *  token page's holder rows read it (founder, 2026-12-23: "Build the avg
+ *  entry on the holder rows too"): a row's entry market cap is today's cap
+ *  times it, and its move since entry is 1 over it, less one.
+ *
+ *  A wallet is ABSENT when its fills leave nothing held: it never bought
+ *  here (the creator's own allocation, tokens sent in or granted), or it sold
+ *  what it bought. The page draws an em dash for it.
+ *  ⚠️ A wallet that bought some and was SENT more is averaged over what it
+ *  bought only; the record has no cost for the rest.
+ *
+ *  Null (no figures at all) when the launch has no trade to compare with or
+ *  a tape was too long to read whole. Each wallet is its own position here:
+ *  the list is of wallets, not of accounts. */
+export async function readHolderEntryRatios(mint: string, owners: readonly string[]): Promise<Map<string, number> | null> {
+  const wallets = [...new Set(owners)];
+  if (wallets.length === 0) return new Map();
+  const [{ fills, whole }, newest] = await Promise.all([
+    solanaFills(mint, wallets, MAX_HOLDER_FILLS),
+    latestSolanaRate(mint),
+  ]);
+  if (!whole || newest === null) return null;
+  const out = new Map<string, number>();
+  for (const [owner, pos] of averageEntryByOwner(fills)) {
+    if (pos.avg !== null) out.set(owner, pos.avg / newest);
+  }
+  return out;
 }

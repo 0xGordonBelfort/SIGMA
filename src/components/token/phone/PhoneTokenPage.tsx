@@ -39,8 +39,10 @@
 // "Stick exactly" means every element of the reference is on the page. Sigma
 // records no source for some of them. Those are drawn in their place and say
 // so the only honest way a number can: an em dash. He has the list:
-//   • a holder's average entry and their profit ("Avg. entry: —", "—"):
-//     there is no position or balance-history model (see useTv2Tables);
+//   • a holder's average entry and their move, for a wallet with no recorded
+//     buy on Sigma (tokens sent in or granted, the creator's own allocation),
+//     and on a token that did not launch here: "Avg. entry: —", "—". Every
+//     other holder's is read from the trade ledger (see below);
 //   • a thesis's repost, reply and view counts: only hearts are counted;
 //   • the Following switch and the Closed half of Open / Closed: the holders
 //     read knows neither who the viewer follows nor who has sold out. They
@@ -50,8 +52,9 @@
 // (The chart's "Avg. entry" switch was on this list. It now draws the
 // account's own average entry wherever its trades are on record, a Sigma
 // launch or a registry stock: lib/portfolio/positionEntry.ts. A HOLDER's
-// average entry, the first item above, could be read off the same tapes by
-// wallet; that is not built.)
+// average entry was on it too: the holders route now replays each listed
+// wallet's fills (readHolderEntryRatios) and the rows show the market cap
+// they came in at and their move since.)
 // The reference's "Long press to see who liked this" bubble is NOT drawn: it
 // is a one-time tip for a gesture this page does not have.
 // When a source arrives, this is the file to feed. Do not fill any of these
@@ -155,6 +158,7 @@ import {
   countCompact,
   movePct,
   pctAbs,
+  holderEntry,
   sampleHolding,
   sampleThesis,
   usdCompact,
@@ -1054,8 +1058,10 @@ function HoldersTab({
           // anywhere."
           // ── REAL ROWS never take that path ──
           // A real holder is their @handle (or their wallet), their tokens at
-          // today's price, and an em dash for entry and move: nothing records
-          // those yet.
+          // today's price, and their average entry and move since, replayed
+          // from the launch's trade ledger by the holders route (holderEntry).
+          // A wallet with no recorded buy still held (tokens sent in, the
+          // creator's allocation) keeps its em dashes.
           const sampleCall = holders.sample ? callouts[i] : undefined;
           const sample = holders.sample
             ? sampleHolding(mint, i, capUsd, sampleCall?.calledAtMcUsd ?? null)
@@ -1065,8 +1071,9 @@ function HoldersTab({
             : h.handle;
           const name = handle ? atHandle(handle) : h.wallet;
           const value = sample ? sample.valueUsd : priceUsd > 0 ? h.amount * priceUsd : null;
-          const entry = sample?.entryCapUsd ?? null;
-          const since = sample?.movePct ?? null;
+          const real = sample ? null : holderEntry(h.entryRatio, capUsd);
+          const entry = sample ? sample.entryCapUsd : (real?.entryCapUsd ?? null);
+          const since = sample ? sample.movePct : (real?.movePct ?? null);
           // A sample holder's thesis is the token's own sample one when it
           // has any, else a line from the sample book. Its id is a demo id,
           // so a heart on it is never sent (lib/hearts/postCalloutHeart).

@@ -73,3 +73,22 @@ export function averageEntry(fills: readonly EntryFill[]): EntryPosition {
   }
   return { tokens, cost, avg: tokens > 0 ? cost / tokens : null };
 }
+
+/** Many wallets' fills in one asset, each wallet costed as its own position.
+ *  A wallet whose fills leave nothing held (it sold out, or only ever sold)
+ *  is absent. The holders list reads this (positionEntry
+ *  .readHolderEntryRatios): one read of the ledger for every wallet shown. */
+export function averageEntryByOwner(fills: readonly (EntryFill & { owner: string })[]): Map<string, EntryPosition> {
+  const byOwner = new Map<string, EntryFill[]>();
+  for (const f of fills) {
+    const list = byOwner.get(f.owner);
+    if (list) list.push(f);
+    else byOwner.set(f.owner, [f]);
+  }
+  const out = new Map<string, EntryPosition>();
+  for (const [owner, list] of byOwner) {
+    const pos = averageEntry(list);
+    if (pos.avg !== null && pos.avg > 0) out.set(owner, pos);
+  }
+  return out;
+}
