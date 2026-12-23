@@ -69,8 +69,27 @@
 //                 market". It posts to the composer's own route
 //                 (/api/launchpad/[mint]/thesis-markets): the PAPER ledger,
 //                 play money, said by the house's badge. A thesis already
-//                 written and ready is posted with it. Only a Sigma launch
-//                 has a market composer, as on the desktop.
+//                 written and ready is posted with it. EVERY thesis has
+//                 the square, a stock's and a perp's too (founder,
+//                 2026-12-23: "You should always be able to add a market to
+//                 any thesis"; his 2026-12-07 list, item 1: "Anyone can
+//                 click a blue add-market icon on any thesis"). It is BLUE
+//                 here, as that list draws it and as the timeline's own icon
+//                 is until a market is live (ThesisBubble's ThesisMarketIcon).
+//   Closes        in the market: 24 hours, 7 days or 30 days (the list's
+//                 presets, item 6). The question's own words follow it.
+//
+// A PERP'S THESIS is drawn as that list settles it (item 4: "No leverage
+// field on a thesis. A thesis spawned from a completed trade shows the
+// trade's leverage as read-only text ... The direction buttons follow the
+// spawning trade: a short greys out LONG, a long greys out SHORT", and item
+// 3: "leverage (3×) sits next to LONG"). So: LONG and SHORT, the trade's own
+// side lit and the other greyed out, the leverage as text beside the side's
+// word, the entry on the grey line above the bubble, and the Exit to fill in
+// (founder, 2026-12-23: "you get to fill in your exit along with your
+// thesis"). An earlier draft of this sheet drew three tiles (Entry, Leverage,
+// Side) in their place; he sent it back: "check and see how the perps thesis
+// looked. And get those correct".
 //   Skip          closes the screen. Nothing is posted.
 // ⚠️ A thesis and a market are two records with no link between them today
 // (lib/thesis/types.ts: "Attaching a market is a later pass"). Told to him.
@@ -138,7 +157,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { parseAbbrev } from "@/lib/filters/parse";
 import { inter } from "@/lib/fonts/inter";
 import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
-import { marketFor, type PromptAsset } from "@/lib/thesis/postTradePrompt";
+import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import type { CreateThesisBody, ThesisFill, ThesisStance } from "@/lib/thesis/types";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
@@ -568,8 +587,13 @@ const CHIP =
   "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em]";
 const LABEL = "flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]";
 /** A fact of the trade, read only: its name over its value. */
-const TILE = "box-border flex h-[52px] min-w-0 flex-col justify-center rounded-[10px] px-3";
-const TILE_LABEL = "text-[11px] font-semibold leading-4 text-[#8b938b]";
+/** How long a market stays open: the list's three presets (item 6), with the
+ *  words the question uses. The route takes the hours. */
+const CLOSES = [
+  { hours: 24, chip: "24h", words: "24 hours" },
+  { hours: 168, chip: "7d", words: "7 days" },
+  { hours: 720, chip: "30d", words: "30 days" },
+] as const;
 
 function ThesisSheet({
   asset,
@@ -623,6 +647,7 @@ function ThesisSheet({
   const [side, setSide] = useState<"YES" | "NO">("YES");
   // The question is written from the thesis until the trader rewrites it.
   const [rewritten, setRewritten] = useState(false);
+  const [closes, setCloses] = useState<number>(168);
   const [seedOpen, setSeedOpen] = useState(false);
 
   const body = text.trim();
@@ -728,22 +753,28 @@ function ThesisSheet({
     if (ok) onClose();
   }
 
+  /** A binary market around the thesis, in the app's own words for one:
+   *  with a target, whether the asset gets there by the close; without one,
+   *  whether it trades the thesis's way. */
+  function writtenQuestion(hours: number): string {
+    const name = asset.ticker.trim() || asset.name.trim();
+    const words = CLOSES.find((c) => c.hours === hours)?.words ?? "7 days";
+    const down = stance === "SHORT";
+    if (priceUsd == null) return `Will ${name} trade ${down ? "lower" : "higher"} in ${words}?`;
+    return capTyped != null
+      ? `Will ${name} trade ${down ? "below" : "above"} a ${usdCompact(capTyped, 2)} market cap in ${words}?`
+      : `Will ${name} trade ${down ? "below" : "above"} ${fmtUsd(priceUsd)} in ${words}?`;
+  }
+
   function openMarket() {
     if (!marketMint) return;
-    if (!rewritten) {
-      // A binary market around the thesis: with a target, whether the token
-      // gets there; without one, the question the after-trade toast writes.
-      const m = marketFor({ kind: "spot", id: "phone", asset, side: stance });
-      const way = stance === "SHORT" ? "below" : "above";
-      setQuestion(
-        priceUsd != null
-          ? capTyped != null
-            ? `Will ${asset.ticker} trade ${way} a ${usdCompact(capTyped, 2)} market cap in 3 days?`
-            : `Will ${asset.ticker} trade ${way} ${fmtUsd(priceUsd)} in 3 days?`
-          : (m?.question ?? "")
-      );
-    }
+    if (!rewritten) setQuestion(writtenQuestion(closes));
     setView("market");
+  }
+
+  function pickCloses(hours: number) {
+    setCloses(hours);
+    if (!rewritten) setQuestion(writtenQuestion(hours));
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
@@ -765,7 +796,7 @@ function ThesisSheet({
         res = await fetch(thesisMarketsEndpoint(marketMint), {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ question: question.trim(), side, stakeUsdc: usd }),
+          body: JSON.stringify({ question: question.trim(), side, stakeUsdc: usd, closesInHours: closes }),
         });
       } catch {
         toast("Couldn't reach Sigma. Try again.");
@@ -846,6 +877,24 @@ function ThesisSheet({
             ))}
           </div>
         </div>
+        <div className="mt-3 flex items-center gap-3">
+          <span className={cn(LABEL, "w-[68px]")}>Closes</span>
+          <div role="radiogroup" aria-label="Closes in" className="grid flex-1 grid-cols-3 gap-3">
+            {CLOSES.map((c) => (
+              <button
+                key={c.hours}
+                type="button"
+                role="radio"
+                aria-checked={closes === c.hours}
+                aria-label={c.words}
+                onClick={() => pickCloses(c.hours)}
+                className={cn(CHIP, "normal-case", closes === c.hours ? "border-0 bg-white/[0.14] text-white" : cn(PANE, "text-[#8b938b]"))}
+              >
+                {c.chip}
+              </button>
+            ))}
+          </div>
+        </div>
         <div className="flex items-center gap-3 pt-4">
           <button
             type="button"
@@ -915,56 +964,46 @@ function ThesisSheet({
           </FitWidth>
         </div>
 
-        {perp ? (
-          // A perp: its entry and its leverage as the fill has them, and its
-          // side as text (the fill's, not a choice).
-          <div className="grid grid-cols-[1.25fr_1fr_0.9fr] gap-2">
-            <div className={cn(TILE, PANE)}>
-              <span className={TILE_LABEL}>Entry</span>
-              <span className="truncate text-[15px] font-bold leading-5 tabular-nums text-white">{fmtUsd(perp.fill.entryUsd)}</span>
-            </div>
-            <div className={cn(TILE, PANE)}>
-              <span className={TILE_LABEL}>Leverage</span>
-              <span className="text-[15px] font-bold leading-5 tabular-nums text-white">
-                {perp.leverage != null ? `${perp.leverage}\u00d7` : "\u2014"}
-              </span>
-            </div>
-            <div className={cn(TILE, PANE)}>
-              <span className={TILE_LABEL}>Side</span>
-              <span className={cn("text-[15px] font-extrabold leading-5", stance === "LONG" ? "text-[#4ade80]" : "text-[#fb7185]")}>
-                {stance === "LONG" ? "Long" : "Short"}
-              </span>
-            </div>
-          </div>
-        ) : (
-          // A buy or a sell is Bullish or Bearish, never Long or Short.
-          <div role="radiogroup" aria-label="Stance" className="grid grid-cols-2 gap-3">
-            {(["LONG", "SHORT"] as const).map((st) => {
-              const on = stance === st;
-              const Icon = st === "LONG" ? ArrowUp : ArrowDown;
-              return (
-                <button
-                  key={st}
-                  type="button"
-                  role="radio"
-                  aria-checked={on}
-                  onClick={() => setStance(st)}
-                  className={cn(
-                    CHIP,
-                    on
-                      ? st === "LONG"
-                        ? "border-0 bg-[#4ade80] text-[#052e16]"
-                        : "border-0 bg-[#fb7185] text-[#4c0519]"
+        {/* The direction. From a perp trade it is the trade's own: LONG or
+            SHORT, the other greyed out, the leverage as read-only text beside
+            the side's word. A buy or a sell is Bullish or Bearish, never Long
+            or Short, and may be turned round. */}
+        <div role="radiogroup" aria-label="Stance" className="grid grid-cols-2 gap-3">
+          {(["LONG", "SHORT"] as const).map((st) => {
+            const on = stance === st;
+            const locked = perp !== null && !on;
+            const Icon = st === "LONG" ? ArrowUp : ArrowDown;
+            return (
+              <button
+                key={st}
+                type="button"
+                role="radio"
+                aria-checked={on}
+                aria-disabled={locked || undefined}
+                tabIndex={locked ? -1 : undefined}
+                onClick={() => {
+                  if (!perp) setStance(st);
+                }}
+                className={cn(
+                  CHIP,
+                  on
+                    ? st === "LONG"
+                      ? "border-0 bg-[#4ade80] text-[#052e16]"
+                      : "border-0 bg-[#fb7185] text-[#4c0519]"
+                    : locked
+                      ? cn(PANE, "cursor-not-allowed text-[#4b524b]")
                       : cn(PANE, "text-[#8b938b]")
-                  )}
-                >
-                  <Icon size={13} strokeWidth={2} aria-hidden />
-                  {st === "LONG" ? "Bullish" : "Bearish"}
-                </button>
-              );
-            })}
-          </div>
-        )}
+                )}
+              >
+                <Icon size={13} strokeWidth={2} aria-hidden />
+                {perp ? (st === "LONG" ? "Long" : "Short") : st === "LONG" ? "Bullish" : "Bearish"}
+                {perp && on && perp.leverage != null ? (
+                  <span className="font-bold tabular-nums tracking-normal">{`${perp.leverage}\u00d7`}</span>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
 
         <div className="flex items-center gap-3">
           <div className={FIELD}>
@@ -1025,8 +1064,9 @@ function ThesisSheet({
             aria-label="Add a market"
             aria-haspopup="dialog"
             onClick={openMarket}
-            // As tall as the slide beside it, with the slide's corners.
-            className={cn(SQUARE, "h-14 w-14 rounded-[14px] border-[#328550] bg-[#1a2c20] text-[#4ade80]")}
+            // As tall as the slide beside it, with the slide's corners. Blue:
+            // no market is attached yet (ThesisMarketIcon's own blue).
+            className={cn(SQUARE, "h-14 w-14 rounded-[14px] border-[#3e6693] bg-[#1c262c] text-[#60a5fa]")}
           >
             <HollowDollarIcon size={30} />
           </button>

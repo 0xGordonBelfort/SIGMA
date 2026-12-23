@@ -634,8 +634,10 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           title={title}
           asset={done.sample ? null : doneAsset}
           imageUrl={launch.imageUrl ?? null}
-          // Only a Sigma launch has a market composer, as on the desktop.
-          marketMint={!done.sample && doneAsset?.assetClass === "MEME" ? doneAsset.key : null}
+          // Every thesis can have a market: a launch or a board token under its
+          // mint, a stock under its `chain:address`, a perp under `perp:<COIN>`
+          // (the keys /api/launchpad/[mint]/thesis-markets takes).
+          marketMint={!done.sample && doneAsset ? (doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key) : null}
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
           seededPreview={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
