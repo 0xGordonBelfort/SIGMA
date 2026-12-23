@@ -184,6 +184,7 @@ import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
+import { targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
 import { useTokenTarget } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
@@ -434,6 +435,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       ? {
           value: cap * (kept.target.priceUsd / priceNow),
           label: kept.target.kind === "re-entry" ? "Re-entry" : kept.target.kind === "exit" ? "Exit" : "Target",
+          // Written at the plot's edge when the level is out of the chart's view.
+          text: targetUsdText(kept.target.priceUsd),
         }
       : null;
   // Buy and sell marks are a Sigma launch's own tape. An outside token has

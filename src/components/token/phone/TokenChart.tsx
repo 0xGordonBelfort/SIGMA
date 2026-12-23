@@ -208,9 +208,12 @@ export function TokenChart({
   axisText?: (v: number, step: number) => string;
   tagText?: (v: number) => string;
   /** A level the reader has set for this token (useTokenTarget: a target, an
-   *  exit, a re-entry), in the chart's own unit: a dashed line with its name,
-   *  drawn like the average entry and, like it, only where it is in view. */
-  level?: { value: number; label: string } | null;
+   *  exit, a re-entry), in the chart's own unit. In view, it is a dashed line
+   *  with its name, drawn like the average entry. Out of view (a target far
+   *  over the last hour's candles, a re-entry far under them) the chart is
+   *  NOT stretched to reach it: its name, its figure (`text`) and an arrow
+   *  stand at the plot's top or foot, the side it lies on. */
+  level?: { value: number; label: string; text?: string } | null;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 390, h: fixedHeight ?? HEIGHT });
@@ -644,13 +647,21 @@ export function TokenChart({
             </g>
           ) : null}
 
-          {level && level.value >= drawn.min && level.value <= drawn.max ? (
-            <g>
-              <line x1="0" x2={plotRight} y1={drawn.vy(level.value)} y2={drawn.vy(level.value)} stroke={ACCENT} strokeWidth="1" strokeDasharray="5 4" opacity="0.9" />
-              <text x="6" y={drawn.vy(level.value) - 5} fontSize="10" fill={ACCENT}>
+          {level ? (
+            level.value >= drawn.min && level.value <= drawn.max ? (
+              <g>
+                <line x1="0" x2={plotRight} y1={drawn.vy(level.value)} y2={drawn.vy(level.value)} stroke={ACCENT} strokeWidth="1" strokeDasharray="5 4" opacity="0.9" />
+                <text x="6" y={drawn.vy(level.value) - 5} fontSize="10" fill={ACCENT}>
+                  {level.label}
+                </text>
+              </g>
+            ) : (
+              <text x="6" y={level.value > drawn.max ? PLOT_TOP + 9 : plotBottom - 6} fontSize="10" fontWeight="600" fill={ACCENT}>
                 {level.label}
+                {level.text ? ` ${level.text}` : ""}
+                {level.value > drawn.max ? " \u25B2" : " \u25BC"}
               </text>
-            </g>
+            )
           ) : null}
 
           <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
