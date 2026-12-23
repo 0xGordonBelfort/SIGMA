@@ -31,8 +31,12 @@ const STEP = 25 / 3;
 const DOT = 0.75;
 /** Where the first column stands, from the left edge. */
 const LEFT = 5;
-/** A dot's strength at the middle of the chart. */
-const ALPHA = 0.085;
+/** A dot's strength at the middle of the chart. The reference's measures
+ *  8.5%. It stands at half as much again by the founder's word once he had
+ *  the measured grid on his phone (2026-12-23: "Make the grid a little more
+ *  pronounced behind the charts"). The spacing, the dot's size and the fade
+ *  are still the reference's. */
+const ALPHA = 0.13;
 /** How far the fade reaches, in the box's own half-widths (0.5 is an edge):
  *  0.725 leaves 31% at the middle of an edge and nothing at the corners. */
 const REACH = 0.725;
