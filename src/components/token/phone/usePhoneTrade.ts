@@ -1,0 +1,614 @@
+"use client";
+
+// usePhoneTrade — the phone token page's buy and sell, on the SAME engines as
+// the desktop ticket (TradePanel in tradeViewV2/TradeViewV2.tsx), routed the
+// same way and with the same checks in the same order:
+//
+//   a registry stock      useStockBuy: priced first (a dry run, nothing
+//                         locked), then bought at that exact all-in total,
+//                         from the USD balance. No Sell from Sigma.
+//   a Robinhood launch    useEvmTrade: the Sigma wallet's ETH, dollars turned
+//                         to wei at the live rate past the submit only.
+//   everything else       useTokenTrade: the bonding curve or the Sigma pool
+//                         by the launch's phase, the Sigma wallet's SOL.
+//
+// Nothing here decides what can be traded: a token the engine refuses is
+// refused by the engine, exactly as on the desktop ticket. Founder,
+// 2026-12-23: "buying and selling both work just fine".
+//
+// LAUNCHED WITH US, OR JUST TRADED WITH US (his D3, the decisions register).
+// A Sigma launch pays 1.30% on its curve and its pool (0.30% past the size
+// line on Solana); a token that did not launch here is the lower tier (0.70%
+// on Solana, FEE-MAP.md), and a stock counts as not launched with us and
+// buys through the USD balance. The tier is the program's and the server's
+// to charge: this screen shows no fee of its own, as the desktop ticket
+// shows none, except a stock's all-in total, which is confirmed before it is
+// spent. Today no order for an outside token that is not a stock can reach a
+// venue (FEE-MAP.md: "Nothing executes"), so the engine's answer for one is
+// a refusal; this file only words that refusal as the DEX screener already
+// does, instead of the shared guard's sentence about another chain, and
+// never sends anyone to add funds or connect a wallet for it first.
+//
+// THE ONE ADDITION is a demo token (a fixture off terminalData): the dock's
+// rule for it is a SAMPLE fill, nothing sent and nothing charged, said in
+// words. The phone does the same, so the flow can be walked with the Demo
+// switch on, and its after-trade screen says it is a sample.
+//
+// DIAMONDS. The founder's locked rule D9 (2026-12-11; the decisions register):
+// "The meme-token buy rate equals the perps and stock rate, the same per
+// dollar on buys and sells. Only meme-token sells earn the lighter rate."
+// Restated by him on 2026-12-23: "diamonds are on all trades and
+// transactions". So every real buy and sell reports the diamonds its dollars
+// come to at the points engine's own rates (phoneTradeMath.tradeDiamonds).
+// The same register's D10 holds too: "The diamond counter moves only on
+// recorded points", so nothing here touches the counter; the after-trade
+// screen states the trade's diamonds and the counter follows the engine.
+// ⚠️ What the engine RECORDS today is narrower than D9 (the register's own
+// "D9 status" list and FEE-MAP.md say so): src/lib/points.ts adds up
+// TokenTrade (bonding-curve trades) and the perps fill ledger, and reads
+// neither DexSwap (a graduated token's pool) nor anything for Robinhood or
+// stock trades. That is points-engine work, not this file's.
+//
+// The amount is DOLLARS everywhere on the page. SOL and ETH exist only past
+// the submit, converted at the live rate, and a missing rate refuses the
+// order instead of guessing one.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { PublicKey } from "@solana/web3.js";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
+import { useTv2Display, useTv2Launch } from "@/components/launchpad/tradeViewV2/tokenContext";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
+import { venueRefusal } from "@/lib/evm/evmTradeCore";
+import { useEvmTrade } from "@/lib/evm/useEvmTrade";
+import { launchTradeChain } from "@/lib/launchpad/tradeChainGuard";
+import { getActivePreset } from "@/lib/launchpad/tradePresets";
+import { useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
+import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
+import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { useTokenTrade } from "@/lib/solana/useTokenTrade";
+import { getConnection } from "@/lib/solanaConfig";
+import type { StockToken } from "@/lib/stocks/spotEquities";
+import {
+  maxStockNotionalUsdFor,
+  stockDemoRefusal,
+  stockLateFillSentence,
+  stockPendingSentence,
+  stockSellRefusal,
+  stockUnconfirmedSentence,
+  ticketRefusal,
+} from "@/lib/stocks/stockBuyCopy";
+import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { toast } from "@/lib/ui/toast";
+import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
+
+export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
+
+/** A trade that happened (or a demo token's sample of one). */
+export interface TradeDone {
+  side: TradeSide;
+  /** Dollars, as the order was sized. */
+  usd: number;
+  /** The signature, hash or order id. Empty for a sample. */
+  id: string;
+  /** A demo token's sample fill: nothing was sent and nothing was charged. */
+  sample: boolean;
+  /** Diamonds this trade comes to; null where there is nothing to say (a
+   *  sample, or a sell whose dollars are not known). */
+  diamonds: number | null;
+}
+
+export type TradeOutcome =
+  | { status: "done"; done: TradeDone }
+  /** A stock's first slide: the all-in total to confirm. Nothing is locked. */
+  | { status: "priced"; totalMicro: bigint }
+  /** Sent, and not filled yet (a stock order still working). */
+  | { status: "pending"; message: string }
+  /** Nothing was sent. */
+  | { status: "refused"; message: string }
+  /** The slide did something else first: sign-in, funding, a wallet connect. */
+  | { status: "handled" };
+
+/** Why a side cannot be traded right now: the bar's words, what a tap does
+ *  instead (when there is something to do), and the longer sentence. */
+export interface TradeGate {
+  label: string;
+  act?: () => void;
+  notice?: string;
+}
+
+export interface PhoneTrade {
+  kind: TradeKind;
+  /** A practice run (development only, see practiceTrade): nothing is sent,
+   *  so no gate stands in the way and cash limits nothing. */
+  practice?: boolean;
+  gate: (side: TradeSide) => TradeGate | null;
+  /** Dollars the buy side can spend. Null while it is not known. */
+  availableUsd: number | null;
+  /** What "100%" of it means, with the fee reserve held back. */
+  maxBuyUsd: number | null;
+  /** The viewer's position, in tokens and in dollars. Null while unknown. */
+  heldTokens: number | null;
+  heldUsd: number | null;
+  /** Something of this token is held, and it can be sold from here. */
+  canSell: boolean;
+  deposit: () => void;
+  buy: (usd: number, opts?: { slippagePct?: number; confirmTotalMicro?: bigint }) => Promise<TradeOutcome>;
+  sell: (sizing: { pct: number } | { usd: number }, opts?: { slippagePct?: number }) => Promise<TradeOutcome>;
+}
+
+/** How long a practice fill takes, so the bar's "Buying…" is seen. */
+const PRACTICE_MS = 650;
+
+/** DEVELOPMENT ONLY: the same trade with nothing behind it, for walking the
+ *  flow on the preview. Founder, 2026-12-23, of the old preview link that
+ *  opened the success screen with the page: "it rushes me straight through
+ *  looking at the chart and pretends I buy right away. I should have to hit
+ *  buy then based on my setting for quick buy or regular I should have to
+ *  potentially go through the longer two step buy modal then see the
+ *  confetti and the diamond pts and create thesis button."
+ *
+ *  So on a practice run every step is the real screen and the last one sends
+ *  NOTHING: no gate (the preview has no wallet to connect or fund), and the
+ *  slide answers after a moment as a filled trade of the dollars typed, with
+ *  the diamonds those dollars come to. The page decides when (its
+ *  practiceOn: a development build that was asked); a production build never
+ *  calls this. */
+export function practiceTrade(live: PhoneTrade): PhoneTrade {
+  const asset = live.kind === "stock" ? "stock" : "meme";
+  const fill = (side: TradeSide, usd: number) =>
+    new Promise<TradeOutcome>((resolve) => {
+      window.setTimeout(
+        () => resolve({ status: "done", done: { side, usd, id: "practice", sample: false, diamonds: tradeDiamonds(side, usd, asset) } }),
+        PRACTICE_MS
+      );
+    });
+  const none: TradeOutcome = { status: "refused", message: "Enter an amount first." };
+  return {
+    ...live,
+    practice: true,
+    gate: () => null,
+    buy: (usd) => (usd > 0 ? fill("buy", usd) : Promise.resolve(none)),
+    sell: (sizing) => {
+      const usd = "usd" in sizing ? sizing.usd : ((live.heldUsd ?? 0) * sizing.pct) / 100;
+      return usd > 0 ? fill("sell", usd) : Promise.resolve(none);
+    },
+  };
+}
+
+/** ETH the Robinhood 100% holds back for network fees (the ticket's own
+ *  client-side estimate; gas policy never lives in a contract). */
+const EVM_MAX_GAS_RESERVE_ETH = 0.001;
+/** SOL the 100% leaves behind for fees, as the ticket's MAX does. */
+const SOL_FEE_RESERVE = 0.01;
+
+/** The Whitelist-Only Bonding Curve gate every swap surface asks before a
+ *  curve buy. Fails OPEN on an outage: the program is the final arbiter. */
+async function checkCurveWhitelist(mint: string, wallet: string): Promise<{ allowed: boolean; reason: string }> {
+  try {
+    const res = await fetch(
+      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(mint)}&wallet=${encodeURIComponent(wallet)}`
+    );
+    if (!res.ok) return { allowed: true, reason: "" };
+    const body = (await res.json()) as { allowed?: boolean; reason?: string };
+    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
+  } catch {
+    return { allowed: true, reason: "" };
+  }
+}
+
+const refused = (message: string): TradeOutcome => ({ status: "refused", message });
+
+/** The DEX screener's own words for an order no venue can take yet. */
+const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't live yet. Nothing was charged.";
+/** The Solana engines' ways of saying there is no Sigma market for a mint. */
+const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
+
+export function usePhoneTrade(stock: StockToken | null): PhoneTrade {
+  const launch = useTv2Launch();
+  const router = useRouter();
+  const demo = useDemoMode();
+  const wallet = useSigmaWallet();
+  const session = useSigmaSessionWallet();
+  const { price: solUsd } = useSolUsd();
+  const referrer = useReferrerWallet();
+
+  // Fixture first, then the chain (the dock's order: a fixture's mint fails
+  // every parser, and must never be described as a real market).
+  const fixture = useMemo(() => getTerminalEntryByMint(launch.mint) !== null, [launch.mint]);
+  const kind: TradeKind = stock ? "stock" : fixture ? "demo" : launch.chain === "robinhood" ? "robinhood" : "solana";
+  const isEvm = kind === "robinhood";
+  const isStock = kind === "stock";
+  // A token Sigma did not launch (and that is not a stock): the engines are
+  // still asked, since a failed join can mark a real launch this way; only
+  // their "no market for this mint" answers are reworded.
+  const { isSigma } = useTv2Display();
+  const outside = kind === "solana" && !isSigma;
+  // Whether the Solana engines can take this mint at all (an 0x address on
+  // another chain, or a `chain:address` row identity, cannot).
+  const solanaMint = launchTradeChain(launch.mint) === "solana";
+  // A fixed-raise presale's buy is a contribution with no tokens-out leg.
+  const isPresale = launch.kind === "max" && launch.phase === "presale";
+
+  // Every engine is called on every render (the rules of hooks). Each is
+  // inert until used: the EVM hook is `enabled: false` off Robinhood, and the
+  // USD balance read is off unless this is a stock.
+  const trade = useTokenTrade(launch);
+  const evm = useEvmTrade({ mint: launch.mint, ticker: launch.ticker, enabled: isEvm });
+  const { price: ethUsd } = useNativeUsd(isEvm ? "robinhood" : "solana");
+  const stockEngine = useStockBuy();
+  const ledger = useLedgerBalance({ enabled: isStock });
+  const refreshLedger = ledger.refresh;
+  useEffect(() => {
+    if (!isStock) return;
+    const onMoved = () => void refreshLedger();
+    window.addEventListener(STOCK_LEDGER_MOVED, onMoved);
+    return () => window.removeEventListener(STOCK_LEDGER_MOVED, onMoved);
+  }, [isStock, refreshLedger]);
+
+  // ── The position (Solana): the wallet's token account, as the ticket reads
+  // it. Null while loading or after a failed read; a real zero when the
+  // wallet never held any. ──
+  const [position, setPosition] = useState<{ raw: bigint; decimals: number } | null>(null);
+  const [positionVersion, setPositionVersion] = useState(0);
+  useEffect(() => {
+    let cancelled = false;
+    setPosition(null);
+    if (kind !== "solana" || !wallet.address || !launch.mint) return;
+    (async () => {
+      try {
+        const ata = await associatedTokenAddressFor(
+          getConnection(),
+          new PublicKey(launch.mint),
+          new PublicKey(wallet.address as string)
+        );
+        const info = await getConnection().getAccountInfo(ata, "confirmed");
+        if (cancelled) return;
+        if (!info) {
+          setPosition({ raw: 0n, decimals: 0 });
+          return;
+        }
+        const bal = await getConnection().getTokenAccountBalance(ata, "confirmed");
+        if (cancelled) return;
+        setPosition({ raw: BigInt(bal.value.amount), decimals: bal.value.decimals });
+      } catch {
+        // Not a Solana mint, or the read failed: no position to state.
+        if (!cancelled) setPosition(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [kind, wallet.address, launch.mint, positionVersion]);
+
+  // ── Balances, in dollars. Withheld (null) until the rate answers: never
+  // valued at a guessed rate, never a false $0.00. ──
+  const solBalance = wallet.solBalance;
+  const hasSol = (solBalance ?? 0) > 0;
+  const ethBalance = evm.nativeBalanceWei == null ? null : Number(evm.nativeBalanceWei) / 1e18;
+  const ledgerUsd =
+    session.status === "no-session" || ledger.loading || ledger.error !== null || ledger.balance === null
+      ? null
+      : microUsdToDisplay(ledger.balance.available);
+  const availableUsd: number | null = isStock
+    ? ledgerUsd
+    : isEvm
+      ? ethBalance == null || ethUsd == null
+        ? null
+        : ethBalance * ethUsd
+      : solBalance == null || solUsd == null
+        ? null
+        : solBalance * solUsd;
+  const maxBuyUsd: number | null = isStock
+    ? stock && ledger.balance !== null && ledgerUsd !== null
+      ? maxStockNotionalUsdFor(stock.chain, ledger.balance.available)
+      : null
+    : isEvm
+      ? ethBalance == null || !ethUsd || ethUsd <= 0
+        ? null
+        : Math.min(MAX_ORDER_USD, Math.floor(Math.max(0, ethBalance - EVM_MAX_GAS_RESERVE_ETH) * ethUsd))
+      : solBalance == null || !solUsd || solUsd <= 0
+        ? null
+        : Math.min(MAX_ORDER_USD, Math.floor(Math.max(0, solBalance - SOL_FEE_RESERVE) * solUsd));
+
+  const heldTokens: number | null = isStock || kind === "demo"
+    ? null
+    : isEvm
+      ? evm.tokenBalanceRaw == null
+        ? null
+        : Number(evm.tokenBalanceRaw) / 10 ** evm.tokenDecimals
+      : position
+        ? Number(position.raw) / 10 ** position.decimals
+        : null;
+  const priceUsd = launch.priceUsd > 0 && Number.isFinite(launch.priceUsd) ? launch.priceUsd : null;
+  const heldUsd = heldTokens != null && priceUsd != null ? heldTokens * priceUsd : null;
+  const canSell = !isStock && kind !== "demo" && (heldTokens ?? 0) > 0;
+
+  const signIn = useCallback(() => {
+    router.push(`/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
+  }, [router]);
+  const deposit = useCallback(() => {
+    if (isEvm) openFundingSheet({ chain: "robinhood" });
+    else openFundingSheet();
+  }, [isEvm]);
+
+  // ── Why a side cannot trade right now (the ticket's own states) ──
+  const evmNotice: string | null = !isEvm
+    ? null
+    : !evm.configured
+      ? "Robinhood trading isn't available in this environment."
+      : !evm.walletAddress
+        ? evm.walletStatus === "unavailable"
+          ? "Robinhood trading needs your Sigma wallet, which couldn't load. Refresh the page."
+          : evm.walletStatus === "signed-out"
+            ? "Sign in to trade. Robinhood trades are signed by your Sigma wallet."
+            : "Your Sigma wallet is still being set up. Try again in a moment."
+        : null;
+  const gate = useCallback(
+    (side: TradeSide): TradeGate | null => {
+      if (kind === "demo") return null;
+      if (isStock) {
+        if (side === "buy" && session.status === "no-session") return { label: "Sign in to trade", act: signIn };
+        return null;
+      }
+      if (isEvm) {
+        if (!evm.configured) return { label: "Not available here", notice: evmNotice ?? undefined };
+        if (!evm.walletAddress) {
+          if (evm.walletStatus === "signed-out") return { label: "Sign in to trade", act: signIn };
+          return {
+            label: evm.walletStatus === "unavailable" ? "Wallet unavailable" : "Setting up your wallet…",
+            notice: evmNotice ?? undefined,
+          };
+        }
+        if (evm.venue === null) return { label: "Loading market…" };
+        const paused = evm.venue.kind === "curve" && side === "buy" && evm.venue.buysPaused;
+        if (paused) return { label: "Buys are paused", notice: "Buys are paused right now. Selling still works." };
+        if (evm.venue.kind === "graduating") {
+          return { label: "Pool opening", notice: "Pool opening. Trading resumes when it's live." };
+        }
+        if (evm.venue.kind === "pool") {
+          const no = venueRefusal(evm.venue, side);
+          return no ? { label: "Not available right now", notice: no.message } : null;
+        }
+        if (evm.venue.kind === "unavailable") return { label: "Not available here", notice: evm.venue.reason };
+        return null;
+      }
+      // A mint the Solana engines cannot take has nothing to fund or connect
+      // for: the slide answers it.
+      if (!solanaMint) return null;
+      // Solana. A buy needs SOL; with none the bar leads to it.
+      if (side === "buy" && !hasSol) {
+        if (!wallet.address) {
+          if (session.status === "no-session") return { label: "Sign in to trade", act: signIn };
+          return { label: wallet.ready || session.status === "error" ? "Wallet not connected" : "Setting up your wallet…" };
+        }
+        return { label: "Add funds", act: deposit };
+      }
+      if (!trade.ready) {
+        return {
+          label: "Connect wallet to trade",
+          act: () => {
+            void trade.connect().catch((e: unknown) => {
+              toast(e instanceof Error ? `Wallet connect failed: ${e.message}` : "Wallet connect failed.");
+            });
+          },
+        };
+      }
+      return null;
+    },
+    [kind, isStock, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, wallet.address, wallet.ready, deposit, trade]
+  );
+
+  // A late answer about an order nobody is looking at any more is dropped.
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  const done = useCallback(
+    (side: TradeSide, usd: number | null, id: string): TradeOutcome => ({
+      status: "done",
+      done: {
+        side,
+        usd: usd ?? 0,
+        id,
+        sample: false,
+        diamonds: usd == null ? null : tradeDiamonds(side, usd, isStock ? "stock" : "meme"),
+      },
+    }),
+    [isStock]
+  );
+
+  const buy = useCallback<PhoneTrade["buy"]>(
+    async (usd, opts) => {
+      if (!(usd > 0)) return refused("Enter an amount first.");
+      const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
+
+      // ── A demo token: the dock's sample fill. Nothing is sent. ──
+      if (kind === "demo") {
+        return { status: "done", done: { side: "buy", usd, id: "", sample: true, diamonds: null } };
+      }
+
+      // ── A registry stock: priced, then bought at that exact total ──
+      if (stock) {
+        const symbol = stock.symbol;
+        if (session.status === "no-session") {
+          signIn();
+          return { status: "handled" };
+        }
+        // Never a real buy beside a sample price: the viewer's own switch.
+        if (demo) return refused(stockDemoRefusal(symbol));
+        if (opts?.confirmTotalMicro === undefined) {
+          let p: StockPreview;
+          try {
+            p = await stockEngine.preview(stock, usd, slippagePct);
+          } catch {
+            p = { ok: false, code: "PREVIEW_FAILED", detail: "" };
+          }
+          if (!p.ok) return refused(ticketRefusal(symbol, p.detail));
+          return { status: "priced", totalMicro: p.notionalMicroUsd + p.sigmaFeeMicroUsd };
+        }
+        try {
+          const r = await stockEngine.buy(stock, usd, slippagePct, {
+            onLate: (late) => toast(late.ok ? stockLateFillSentence(symbol, usd) : late.detail),
+            // The total the second slide confirmed: a quote above it is never signed.
+            expectTotalMicroUsd: opts.confirmTotalMicro,
+          });
+          if (r.ok) {
+            return r.state === "filled"
+              ? done("buy", usd, r.txId)
+              : { status: "pending", message: stockPendingSentence(symbol, usd) };
+          }
+          // "Nothing was charged" is said only where it is true: before the lock.
+          return refused(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
+        } catch {
+          // Whether the order went out is unknown: say only that.
+          return refused(stockUnconfirmedSentence(symbol));
+        } finally {
+          void refreshLedger();
+        }
+      }
+
+      // ── A Robinhood launch ──
+      if (isEvm) {
+        const g = gate("buy");
+        if (g) {
+          if (g.act) {
+            g.act();
+            return { status: "handled" };
+          }
+          return refused(g.notice ?? g.label);
+        }
+        const wei = usdToWei(usd, ethUsd);
+        if (wei === null) return refused("Live price unavailable. Try again in a moment.");
+        if (wei <= 0n) return refused("That amount is too small to trade.");
+        try {
+          const { hash } = await evm.buy(wei, slippagePct);
+          evm.refresh();
+          return done("buy", usd, hash);
+        } catch (e) {
+          // useEvmTrade words every failure as a sentence.
+          return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+        }
+      }
+
+      // ── The bonding curve or the Sigma pool ──
+      if (outside && !solanaMint) return refused(OUTSIDE_NOT_LIVE);
+      const g = gate("buy");
+      if (g) {
+        if (g.act) {
+          g.act();
+          return { status: "handled" };
+        }
+        return refused(g.notice ?? g.label);
+      }
+      if (!trade.configured) return refused("Trading isn't set up in this environment.");
+      try {
+        if (!trade.isAmm && trade.walletAddress) {
+          const allow = await checkCurveWhitelist(launch.mint, trade.walletAddress);
+          if (!allow.allowed) return refused(allow.reason || "This coin's bonding curve is whitelist-only.");
+        }
+        if (!solUsd || solUsd <= 0) return refused("Live price unavailable. Try again in a moment.");
+        // A presale contribution has no tokens-out leg, so no slippage guard.
+        const result = await trade.buy(usd / solUsd, slippagePct, isPresale ? { minTokensOut: 0n } : { referrer });
+        if (alive.current) setPositionVersion((v) => v + 1);
+        if (isPresale) {
+          // A contribution, not a fill: it earns nothing until there is one.
+          return { status: "done", done: { side: "buy", usd, id: result.signature, sample: false, diamonds: null } };
+        }
+        return done("buy", usd, result.signature);
+      } catch (e) {
+        if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
+        if (e instanceof TxError) {
+          if (outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
+          return refused(e.message || "Trade failed.");
+        }
+        return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+      }
+    },
+    [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, solUsd, referrer, outside, solanaMint, isPresale]
+  );
+
+  const sell = useCallback<PhoneTrade["sell"]>(
+    async (sizing, opts) => {
+      const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
+      if (stock) return refused(stockSellRefusal(stock.symbol));
+      if (kind === "demo") {
+        const usd = "usd" in sizing ? sizing.usd : 0;
+        return { status: "done", done: { side: "sell", usd, id: "", sample: true, diamonds: null } };
+      }
+      const g = gate("sell");
+      if (g) {
+        if (g.act) {
+          g.act();
+          return { status: "handled" };
+        }
+        return refused(g.notice ?? g.label);
+      }
+      // The dollars this sale comes to, for the after-trade screen: the typed
+      // amount, or the share of the position at today's price.
+      const usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
+
+      if (isEvm) {
+        try {
+          let tokensRaw: bigint;
+          const held = evm.tokenBalanceRaw;
+          if ("pct" in sizing) {
+            if (held === null) return refused("Still loading your balance. Try again in a moment.");
+            if (held <= 0n) return refused(`You don't hold any ${launch.ticker} in your Sigma wallet.`);
+            tokensRaw = (held * BigInt(Math.round(sizing.pct))) / 100n;
+          } else {
+            const wei = usdToWei(sizing.usd, ethUsd);
+            if (wei === null) return refused("Live price unavailable. Try again in a moment.");
+            tokensRaw = wei > 0n ? await evm.tokensForWei(wei) : 0n;
+            // Never more than is held: a typed figure a hair over the
+            // position sells the position.
+            if (held !== null && tokensRaw > held) tokensRaw = held;
+          }
+          if (tokensRaw <= 0n) return refused("That amount is too small to sell.");
+          const { hash } = await evm.sell(tokensRaw, slippagePct);
+          evm.refresh();
+          return done("sell", usd, hash);
+        } catch (e) {
+          return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+        }
+      }
+
+      if (outside && !solanaMint) return refused(OUTSIDE_NOT_LIVE);
+      if (!trade.configured) return refused("Trading isn't set up in this environment.");
+      try {
+        let tokensRaw: bigint;
+        if ("pct" in sizing) {
+          if (!position || position.raw <= 0n) return refused(`You don't hold any ${launch.ticker} in this wallet.`);
+          tokensRaw = (position.raw * BigInt(Math.round(sizing.pct))) / 100n;
+        } else {
+          if (!solUsd || solUsd <= 0) return refused("Live price unavailable. Try again in a moment.");
+          tokensRaw = await trade.tokensForSol(sizing.usd / solUsd);
+          if (position && tokensRaw > position.raw) tokensRaw = position.raw;
+        }
+        if (tokensRaw <= 0n) return refused("No live market for this token yet, or the amount is too small.");
+        const result = await trade.sell(tokensRaw, slippagePct, { referrer });
+        if (alive.current) setPositionVersion((v) => v + 1);
+        return done("sell", usd, result.signature);
+      } catch (e) {
+        if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
+        if (e instanceof TxError) {
+          if (outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
+          return refused(e.message || "Trade failed.");
+        }
+        return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+      }
+    },
+    [stock, kind, gate, heldUsd, isEvm, evm, launch.ticker, ethUsd, done, trade, position, solUsd, referrer, outside, solanaMint]
+  );
+
+  return { kind, gate, availableUsd, maxBuyUsd, heldTokens, heldUsd, canSell, deposit, buy, sell };
+}

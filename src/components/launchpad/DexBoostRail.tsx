@@ -32,8 +32,10 @@ function fmtCompact(n: number): string {
 
 /** Rank the candidate tokens by Boost Score (descending) and take the boosted
  *  Top 10. Boost Score is keyed by ticker so it lines up with the golden rows
- *  in the main DEX table. Pure over the entries + boost store it's given. */
-function computeBoosted(
+ *  in the main DEX table. Pure over the entries + boost store it's given.
+ *  Exported for the phone homepage's banner carousel (feed/home/
+ *  TrendingBanners), which carries this same Top 10 after the trending set. */
+export function computeBoosted(
   all: TerminalEntry[],
   boosts: DexBoostsApi
 ): TerminalEntry[] {

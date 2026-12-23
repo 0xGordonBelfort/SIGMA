@@ -19,6 +19,12 @@
 //     NFT collection have no market-creation surface today, and a button that
 //     leads nowhere is not offered.
 //
+//   • A surface with its own after-trade screen holds the toast off while it
+//     is up (holdPostTradePrompt): the phone token page shows the same two
+//     actions on that screen, so the toast would say them twice. A trade
+//     that lands while held is remembered like any other, and never prompts
+//     later.
+//
 // The shell registers the host (registerPostTradeHost: the toast and the two
 // doors) from ThesisComposeProvider. With no host (a preview route outside
 // the shell), nothing is shown. This module imports nothing, so it can be
@@ -96,6 +102,19 @@ let host: PostTradeHost | null = null;
 let dismissCurrent: (() => void) | null = null;
 const seen = new Set<string>();
 let pendingMarket: MarketPrefill | null = null;
+let holds = 0;
+
+/** Hold the toast off for as long as a surface shows its own after-trade
+ *  screen. Returns the release (calling it twice does nothing more). */
+export function holdPostTradePrompt(): () => void {
+  holds += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    holds -= 1;
+  };
+}
 
 /** The shell's host. Returns the unregister function. */
 export function registerPostTradeHost(h: PostTradeHost): () => void {
@@ -139,6 +158,8 @@ export function promptAfterTrade(trade: PostTrade): boolean {
     if (seen.has(key)) return false;
     seen.add(key);
     if (seen.size > SEEN_MAX) seen.delete(seen.values().next().value as string);
+    // Held: the surface that holds it is showing this trade's actions itself.
+    if (holds > 0) return false;
 
     dismissCurrent?.();
     dismissCurrent = null;
@@ -194,4 +215,5 @@ export function resetPostTradePromptForTests(): void {
   dismissCurrent = null;
   seen.clear();
   pendingMarket = null;
+  holds = 0;
 }

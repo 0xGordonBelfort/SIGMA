@@ -434,7 +434,16 @@ function ensureSessionWallet(): void {
   if (sessionWalletStarted) return;
   sessionWalletStarted = true;
 
-  if (!hasSupabaseSessionCookie()) {
+  // A DEVELOPMENT build asks even without the cookie. The dev preview session
+  // (lib/auth.ts, SIGMA_DEV_PREVIEW_SESSION) signs the SERVER in with no
+  // Supabase cookie in the browser, so this gate turned every local preview
+  // into "no wallet" for an account that has one: no address, no balance,
+  // an em dash on every wallet surface that beta fills in (the phone
+  // homepage's balance could not be reviewed for it, 2026-12-22). Signed out
+  // in development the read answers 401 and lands exactly where a stale
+  // cookie lands in production: "resolved", no address. Compiled out of every
+  // other build, where the cookie still decides.
+  if (!hasSupabaseSessionCookie() && process.env.NODE_ENV !== "development") {
     setSessionWallet({ status: "no-session", address: null, field: null });
     return;
   }

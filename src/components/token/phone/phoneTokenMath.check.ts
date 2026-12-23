@@ -1,0 +1,143 @@
+// Self-check for the phone token page's numbers (phoneTokenMath.ts).
+// Run:
+//   npx tsx src/components/token/phone/phoneTokenMath.check.ts
+// Pure: fetches nothing, stores nothing. The expected strings are the ones on
+// the founder's reference screenshots.
+import {
+  RANGES,
+  SAMPLE_HANDLES,
+  chartScale,
+  countCompact,
+  movePct,
+  pctAbs,
+  respread,
+  sampleHolding,
+  sampleThesis,
+  scalePoints,
+  studyReadout,
+  timeLabel,
+  unitOf,
+  usdAxis,
+  usdCompact,
+  usdCompact3,
+  usdFull,
+  usdPrice,
+  type ChartPoint,
+} from "./phoneTokenMath";
+
+let failed = 0;
+let passed = 0;
+function check(name: string, ok: boolean, got: unknown) {
+  if (ok) passed += 1;
+  else failed += 1;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name} — ${JSON.stringify(got)}`);
+}
+
+const pt = (t: number, c: number, o = c): ChartPoint => ({ t, o, h: Math.max(o, c), l: Math.min(o, c), c, v: 0 });
+
+// ── The reference's own figures ─────────────────────────────────────────────
+check("price with leading zeros", usdPrice(0.000397) === "$0.000397", usdPrice(0.000397));
+check("price in cents", usdPrice(0.0171) === "$0.0171", usdPrice(0.0171));
+check("price in dollars", usdPrice(47164.11) === "$47,164.11", usdPrice(47164.11));
+check("no price is not $0.00", usdPrice(0) === "—" && usdPrice(null) === "—", [usdPrice(0), usdPrice(null)]);
+check("headline cap, three figures", usdCompact3(383_600) === "$384K", usdCompact3(383_600));
+check("headline cap in billions keeps its decimals", usdCompact3(2_330_000_000) === "$2.33B", usdCompact3(2_330_000_000));
+check("headline cap in tens of millions", usdCompact3(16_500_000) === "$16.5M", usdCompact3(16_500_000));
+check("pinned cap, one decimal", `${usdCompact(383_600, 1)} MC` === "$383.6K MC", usdCompact(383_600, 1));
+check("an entry cap drops a trailing zero", usdCompact(484_000, 1) === "$484K", usdCompact(484_000, 1));
+check("axis labels on a wide range stay short", usdAxis(500_000, 50_000) === "$500K" && usdAxis(450_000, 50_000) === "$450K", [usdAxis(500_000, 50_000), usdAxis(450_000, 50_000)]);
+// Exact, too: at three places these read $2.330B, $2.333B, $2.335B, which
+// are apart but uneven (the middle one is $2.3325B).
+check("axis labels on a tight range tell themselves apart", usdAxis(2_330_000_000, 2_500_000) === "$2.3300B" && usdAxis(2_332_500_000, 2_500_000) === "$2.3325B" && usdAxis(2_335_000_000, 2_500_000) === "$2.3350B", [usdAxis(2_330_000_000, 2_500_000), usdAxis(2_332_500_000, 2_500_000), usdAxis(2_335_000_000, 2_500_000)]);
+check("a step of five or one keeps the short form", usdAxis(2_330_000_000, 5_000_000) === "$2.330B" && usdAxis(2_330_000_000, 10_000_000) === "$2.33B", [usdAxis(2_330_000_000, 5_000_000), usdAxis(2_330_000_000, 10_000_000)]);
+check("unknown cap is a dash", usdCompact(null) === "—" && usdCompact3(Number.NaN) === "—", [usdCompact(null), usdCompact3(Number.NaN)]);
+check("a holder's dollars in full", usdFull(7863.55) === "$7,863.55", usdFull(7863.55));
+check("an unknown holding is a dash", usdFull(null) === "—", usdFull(null));
+check("a move carries no sign", pctAbs(-28.6) === "28.60%" && pctAbs(51.44) === "51.44%" && pctAbs(29042.56) === "29,042.56%", [pctAbs(-28.6), pctAbs(51.44), pctAbs(29042.56)]);
+check("an unknown move is a dash", pctAbs(null) === "—", pctAbs(null));
+check("holder count", countCompact(1_600) === "1.6K" && countCompact(188_402) === "188.4K" && countCompact(42) === "42", [countCompact(1_600), countCompact(188_402), countCompact(42)]);
+
+// ── The chart ───────────────────────────────────────────────────────────────
+{
+  const down = [pt(0, 500_000), pt(1, 450_000), pt(2, 384_000)];
+  const m = movePct(down);
+  check("the move is first to last", m != null && Math.abs(m - -23.2) < 0.01, m);
+  check("one point has no move", movePct([pt(0, 5)]) === null, movePct([pt(0, 5)]));
+  check("a series from nothing has no move", movePct([pt(0, 0), pt(1, 5)]) === null, movePct([pt(0, 0), pt(1, 5)]));
+  const s = chartScale(down);
+  check("the scale holds every candle with air", s.min < 384_000 && s.max > 500_000 && s.min >= 0, s);
+  check("the token page's three labels, as its reference", s.ticks.join() === "400000,450000,500000", s.ticks);
+  const flat = chartScale([pt(0, 100), pt(1, 100)]);
+  check("a flat series still has a band", flat.max > flat.min, flat);
+  check("no candles, no labels", chartScale([]).ticks.length === 0, chartScale([]));
+  // The indicator lines are drawn over the candles: the scale holds them too.
+  const banded = chartScale(down, 230, [620_000, 310_000]);
+  check("the scale makes room for the indicator lines", banded.max > 620_000 && banded.min < 310_000 && banded.min >= 0, banded);
+  check("an indicator inside the candles' range changes nothing", JSON.stringify(chartScale(down, 230, [450_000, Number.NaN])) === JSON.stringify(s), chartScale(down, 230, [450_000]));
+  // The expanded view's reference: a 317px plot from about $350K to $484K
+  // carries its labels twenty-five thousand apart.
+  const tall = chartScale([pt(0, 360_000), pt(1, 475_000)], 317);
+  check("the expanded view's labels stand twenty-five thousand apart, as its reference", tall.ticks.join() === "375000,400000,425000,450000,475000", tall.ticks);
+  // Whatever the plot's height, labels never stand closer than the gap.
+  let tight = 0;
+  for (const px of [60, 110, 230, 317, 449, 700]) {
+    for (const [a, b] of [[1, 1.004], [384_000, 500_000], [0.000012, 0.000031], [2.31e9, 2.345e9], [7, 9_000]] as const) {
+      const sc = chartScale([pt(0, a), pt(1, b)], px);
+      const gapPx = sc.ticks.length > 1 ? ((sc.ticks[1] - sc.ticks[0]) / (sc.max - sc.min)) * px : Infinity;
+      if (gapPx < 50 - 1e-6 && px >= 50) tight += 1;
+      if (sc.ticks.some((v) => v < sc.min - 1e-9 * sc.max || v > sc.max * (1 + 1e-9))) tight += 100;
+    }
+  }
+  check("labels stand at least the gap apart, and inside the range", tight === 0, tight);
+  check("a step of two and a half keeps its last figure", usdAxis(2_317_500_000, 2_500_000) === "$2.3175B" && usdAxis(2_320_000_000, 2_500_000) === "$2.3200B" && usdAxis(475_000, 25_000) === "$475K" && usdAxis(2_500, 2_500) === "$2.5K", [usdAxis(2_317_500_000, 2_500_000), usdAxis(475_000, 25_000), usdAxis(2_500, 2_500)]);
+}
+{
+  check("a reading in the hundreds and thousands is whole", studyReadout(-524) === "-524" && studyReadout(-5465) === "-5,465" && studyReadout(-4941.4) === "-4,941", [studyReadout(-524), studyReadout(-5465)]);
+  check("a reading past five figures is compact", studyReadout(857_160) === "857.16K" && studyReadout(-451_870) === "-451.87K" && studyReadout(2_330_000_000) === "2.33B", [studyReadout(857_160), studyReadout(-451_870)]);
+  check("a small reading keeps its figures", studyReadout(12.345) === "12.35" && studyReadout(-0.00042) === "-0.000420" && studyReadout(0.25) === "0.250", [studyReadout(12.345), studyReadout(-0.00042), studyReadout(0.25)]);
+  check("zero is zero, and nothing is a dash", studyReadout(0) === "0" && studyReadout(-0) === "0" && studyReadout(null) === "—" && studyReadout(Number.NaN) === "—", [studyReadout(0), studyReadout(null)]);
+}
+{
+  const raw = [
+    { t: "2026-12-22T23:00:00Z", o: 2, h: 3, l: 1, c: 2 },
+    { t: "2026-12-22T23:30:00Z", o: 2, h: 5, l: 2, c: 4 },
+  ];
+  const scaled = scalePoints(raw, 384_000);
+  check("the last close is today's cap", scaled != null && scaled[1].c === 384_000 && scaled[0].c === 192_000, scaled);
+  check("times become milliseconds", scaled != null && scaled[0].t === Date.parse(raw[0].t), scaled?.[0].t);
+  check("nothing to hang the series from", scalePoints(raw, null) === null && scalePoints(raw, 0) === null, [scalePoints(raw, null), scalePoints(raw, 0)]);
+  check("no candles in, none out", (scalePoints([], 5) ?? [1]).length === 0, scalePoints([], 5));
+  const spread = respread(scaled ?? [], 3_600_000, 10_000_000);
+  check("sample candles end now and span the window", spread[1].t === 10_000_000 && spread[0].t === 10_000_000 - 3_600_000, spread.map((p) => p.t));
+}
+check("the four ranges, in the reference's order", RANGES.map((r) => r.label).join() === "LIVE,1H,4H,ALL", RANGES.map((r) => r.label));
+check("a clock time inside a day", /\d{1,2}:\d{2}\s?(AM|PM)/.test(timeLabel(Date.UTC(2026, 11, 22, 23, 21), 3_600_000)), timeLabel(Date.UTC(2026, 11, 22, 23, 21), 3_600_000));
+check("a date beyond a day", /^[A-Z][a-z]{2} \d{1,2}$/.test(timeLabel(Date.UTC(2026, 11, 22, 12), 30 * 86_400_000)), timeLabel(Date.UTC(2026, 11, 22, 12), 30 * 86_400_000));
+
+// ── The sample book (Demo content only) ─────────────────────────────────────
+{
+  const a = sampleHolding("mint-a", 0, 2_330_000_000);
+  const again = sampleHolding("mint-a", 0, 2_330_000_000);
+  check("a sample row is the same row every time", a.valueUsd === again.valueUsd && a.entryCapUsd === again.entryCapUsd, a);
+  check("the largest sample holder holds thousands, not millions", a.valueUsd > 6_000 && a.valueUsd < 10_000, a.valueUsd);
+  const book = Array.from({ length: 12 }, (_, i) => sampleHolding("mint-a", i, 2_330_000_000).valueUsd);
+  check("the book falls away from the top", book.every((v, i) => i === 0 || v < book[i - 1] * 1.05) && book[11] < book[0] / 5, book);
+  check("to the cent", book.every((v) => Math.round(v * 100) === v * 100 || Math.abs(Math.round(v * 100) - v * 100) < 1e-6), book.slice(0, 3));
+  check("the move agrees with the entry", a.entryCapUsd != null && a.movePct != null && Math.abs(a.movePct - ((2_330_000_000 - a.entryCapUsd) / a.entryCapUsd) * 100) < 1e-9, a);
+  const called = sampleHolding("mint-a", 1, 1_840_000_000, 780_000_000);
+  check("a thesis writer's own call is their entry", called.entryCapUsd === 780_000_000 && called.movePct != null && Math.abs(called.movePct - 135.897) < 0.01, called);
+  check("no cap, no entry and no move", sampleHolding("mint-a", 2, null).entryCapUsd === null && sampleHolding("mint-a", 2, null).movePct === null, sampleHolding("mint-a", 2, null));
+  check("another token has another book", sampleHolding("mint-b", 0, 2_330_000_000).valueUsd !== a.valueUsd, sampleHolding("mint-b", 0, 2_330_000_000).valueUsd);
+}
+check("unitOf stays in range", [unitOf(""), unitOf("a"), unitOf("a very long seed string")].every((u) => u >= 0 && u < 1), [unitOf(""), unitOf("a")]);
+check("sample handles are plain handles, each once", SAMPLE_HANDLES.every((h) => /^[a-z0-9_]+$/.test(h)) && new Set(SAMPLE_HANDLES).size === SAMPLE_HANDLES.length, SAMPLE_HANDLES.length);
+{
+  const first = sampleThesis("mint-a", 0);
+  check("the largest sample holder always has a thesis", first != null && first.text.length > 20 && first.hoursAgo >= 1 && first.hearts >= 2, first);
+  const withOne = Array.from({ length: 24 }, (_, i) => sampleThesis("mint-a", i)).filter(Boolean).length;
+  check("about half of the rest have one", withOne >= 6 && withOne <= 20, withOne);
+  check("the same row, the same thesis", JSON.stringify(sampleThesis("mint-a", 3)) === JSON.stringify(sampleThesis("mint-a", 3)), sampleThesis("mint-a", 3));
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+if (failed > 0) process.exit(1);

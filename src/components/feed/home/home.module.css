@@ -1,0 +1,564 @@
+/* The phone homepage (Trenches under `lg`), founder 2026-12-22:
+   balance header, Morphi-style banner carousel, one row of category tabs,
+   flat rows on the page's own black. Glass and hairlines are the bottom
+   bar's (nav/bottomNav.module.css); the green is the sign-in pass's action
+   green (signin/tokens.ts), used on the one action here, Deposit. */
+
+/* ── Balance header ─────────────────────────────────────────────────── */
+
+/* FOMO's header block, measured off the founder's screenshot (a 369px-wide
+   screen, so every figure below is that measure x 390/369):
+     the logo's foot to the "$"'s head        27.5
+     the figure                               27px bold; cents the same size,
+                                              in the dark grey FOMO sets them
+     the figure's foot to the 24h line's head 14
+     the 24h line                             13px; "24h" in grey, the move in
+                                              green or red
+     Deposit                                  138 x 46, 12px corners, 15px
+                                              label, at the right margin, its
+                                              head 4px above the "$"'s
+   The colours are Sigma's own: the sign-in pass's action green on the one
+   action, the rows' green and red on the move. */
+
+.balance {
+  padding: 14px 0 8px;
+}
+
+/* Bled to the screen's edges and clipped there: the orb's glow reaches past
+   its own box, and on a phone anything past the screen's edge makes the whole
+   page scroll sideways. It may glow up to the edge and no further. */
+.markRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 -16px;
+  padding: 0 16px;
+  overflow-x: clip;
+}
+
+/* The Max AI orb, opposite the mark and over Deposit. The orb paints its own
+   glow; the button around it is bare. */
+.orb {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orb:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.balanceRow {
+  margin-top: 21px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.figure {
+  min-width: 0;
+}
+
+/* Whole dollars in white, the cents a step back. Tabular so a tick does not
+   shift the row. */
+.amount {
+  margin: 0;
+  font-size: 27px;
+  line-height: 32px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.cents {
+  color: #52525b;
+}
+
+.unknown {
+  color: #52525b;
+}
+
+.day {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 16px;
+  font-weight: 500;
+  color: #9999a0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dayUp {
+  color: #4ade80;
+}
+
+.dayDown {
+  color: #fb7185;
+}
+
+.deposit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 138px;
+  height: 46px;
+  padding: 0 20px;
+  border-radius: 12px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  /* Flat, as the sign-in pass's green button is: no glow around it. */
+  transition:
+    background-color 0.15s ease,
+    transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.deposit:hover {
+  background: #5ee38f;
+}
+
+.deposit:active {
+  transform: scale(0.98);
+}
+
+.deposit:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* ── The Max AI offer (MaxSubscribeDrawer) ───────────────────────────── */
+
+/* The sign-in pass's bottom sheet, as its consent sheet draws it
+   (signin/consent.module.css): full width, 28px top corners, #111113 with a
+   #2c2c31 hairline, a 40 x 5 handle, over a 62% dim. It slides up. */
+.offerScrim {
+  position: fixed;
+  inset: 0;
+  /* Above the phone token page (130) and its buy sheet (141): the orb sits
+     on that page too. */
+  z-index: 150;
+  background: rgba(0, 0, 0, 0.62);
+  animation: offerFade 0.2s ease-out;
+}
+
+.offer {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 151;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  max-height: calc(100dvh - 16px);
+  padding: 12px 24px calc(34px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #2c2c31;
+  border-radius: 28px 28px 0 0;
+  background: #111113;
+  color: #fff;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  animation: offerRise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.offer::-webkit-scrollbar {
+  display: none;
+}
+
+.offerHandle {
+  flex: none;
+  align-self: center;
+  width: 40px;
+  height: 5px;
+  border-radius: 3px;
+  background: #3f3f46;
+}
+
+@keyframes offerFade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes offerRise {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+/* ── Banner carousel ────────────────────────────────────────────────── */
+
+/* Bleeds out of <main>'s 16px gutter so the track is the screen's width and a
+   banner can travel off its edge. It carries its own air above and below: on
+   the Feed and Thesis surfaces nothing else stands between it and the top of
+   the screen. */
+.banners {
+  margin: 0 -16px;
+  padding: 12px 0;
+}
+
+.track {
+  display: flex;
+  gap: 16px;
+  padding: 0 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 16px;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.track::-webkit-scrollbar {
+  display: none;
+}
+
+/* One banner a page: the screen less the two 16px margins (Morphi's 358 on a
+   390 screen). The slide is the size container, so the card inside can scale
+   every one of its own dimensions from it. */
+.slide {
+  flex: 0 0 100%;
+  min-width: 0;
+  scroll-snap-align: start;
+  container-type: inline-size;
+}
+
+/* ONE scale factor for the whole banner (the app-wide rule): --u is one design
+   pixel of a 358-wide banner, never over 1px, so a narrower phone gets the
+   same banner smaller and a wider one keeps the canonical type. */
+.card {
+  --u: min(1px, calc(100cqw / 358));
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 358 / 150;
+  overflow: hidden;
+  border-radius: calc(var(--u) * 18);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: #08080a;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  /* Safari clips a rounded, overflow-hidden box's children only once it is
+     its own layer. */
+  isolation: isolate;
+}
+
+.card:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A token with no art: its emoji, set to the right as a banner's subject
+   would be, on the sign-in pass's card ground (a black centre, the blue-cyan
+   wash rising from the foot, a little of it in the top corners). */
+.artFallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-right: calc(var(--u) * 30);
+  font-size: calc(var(--u) * 74);
+  line-height: 1;
+  background:
+    radial-gradient(92% 72% at 50% 122%, rgba(0, 190, 255, 0.5), rgba(0, 120, 255, 0.16) 46%, rgba(0, 0, 0, 0) 74%),
+    radial-gradient(42% 58% at 0% 0%, rgba(80, 200, 255, 0.15), rgba(0, 0, 0, 0) 70%),
+    radial-gradient(42% 58% at 100% 0%, rgba(80, 200, 255, 0.11), rgba(0, 0, 0, 0) 70%), #050507;
+}
+
+/* Legibility over art: a touch at the top for the chip, the weight at the
+   foot for the ticker and the market cap. */
+.shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.42) 0%,
+    rgba(0, 0, 0, 0.06) 32%,
+    rgba(0, 0, 0, 0.14) 52%,
+    rgba(0, 0, 0, 0.88) 100%
+  );
+}
+
+/* Over the card ground there is no photo to quieten: only the left third is
+   darkened a little, under the text, and the wash is left to show. */
+.shadeSoft {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.34) 0%, rgba(0, 0, 0, 0) 58%);
+}
+
+.chip {
+  position: absolute;
+  left: calc(var(--u) * 12);
+  top: calc(var(--u) * 12);
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  height: calc(var(--u) * 26);
+  padding: 0 calc(var(--u) * 10);
+  border-radius: calc(var(--u) * 13);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(12, 12, 14, 0.55);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
+  font-size: calc(var(--u) * 12.5);
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.chipDot {
+  width: calc(var(--u) * 6);
+  height: calc(var(--u) * 6);
+  border-radius: calc(var(--u) * 3);
+  background: currentColor;
+}
+
+.identity {
+  position: absolute;
+  left: calc(var(--u) * 14);
+  right: calc(var(--u) * 14);
+  bottom: calc(var(--u) * 13);
+  pointer-events: none;
+}
+
+.ticker {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(var(--u) * 14);
+  line-height: calc(var(--u) * 18);
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #fff;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+.cap {
+  display: block;
+  margin-top: calc(var(--u) * 3);
+  font-size: calc(var(--u) * 25);
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 5px rgba(0, 0, 0, 0.9);
+}
+
+/* ── The two tab rows ───────────────────────────────────────────────── */
+
+/* FOMO's two rows, measured off the founder's screenshot (x 390/369):
+     row 1   three equal tabs across the screen, 46 tall, 15px labels each
+             centred in its third (Watchlist with its 17px star, 10 away);
+             the one in use is white over a 2px line the width of its third,
+             sitting on a hairline that runs the whole screen.
+     row 2   12 under that hairline, 35 tall: the filter control (37 x 35),
+             then pills 8 apart with 15px labels and 10-11 of padding; the one
+             in use is filled, the rest carry a faint outline.
+   The colours are Sigma's: the line is the logo's own cyan-to-blue, the
+   filled pill is the bottom bar's glass. */
+
+.views {
+  margin: 6px -16px 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.view {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  height: 46px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  color: #6f6f78;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.view:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -3px;
+}
+
+.view[aria-selected="true"] {
+  color: #fff;
+}
+
+.view[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #4de6fb, #2aa7de);
+}
+
+.tabsRow {
+  margin: 12px -16px 0;
+  display: flex;
+  align-items: center;
+}
+
+/* The filter control leads the row and stays put while the pills travel under
+   their fade. */
+.filter {
+  flex: none;
+  margin-left: 16px;
+  display: grid;
+  place-items: center;
+  width: 37px;
+  height: 35px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: #b4b4bd;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.filter:disabled {
+  color: #6b6b74;
+  border-color: rgba(255, 255, 255, 0.08);
+  cursor: default;
+}
+
+.filter:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.filterIcon {
+  position: relative;
+  display: inline-flex;
+}
+
+/* The DEX Filter button's dot: lit while the set holds any constraint, solid
+   while the filters are on, hollow while the master switch is off. */
+.filterDot {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: #4ade80;
+}
+
+.filterDotOff {
+  background: transparent;
+  border: 1px solid #4ade80;
+}
+
+.tabs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 0 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+  /* A pill cut by an edge reads as "more this way", which a hard crop does not. */
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 8px, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0, #000 8px, #000 calc(100% - 22px), transparent 100%);
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.tab {
+  flex: none;
+  height: 35px;
+  padding: 0 9px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  color: #93939d;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tab:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+
+/* The pill in use: the bottom bar's glass, at pill size. */
+.tab[aria-selected="true"] {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* ── The list ───────────────────────────────────────────────────────── */
+
+/* Rows sit straight on the page: no panel, no fill, no border. The boards'
+   own list containers carry 14px of inset (6 + 8), cancelled here so a row's
+   art lines up with the balance figure at the screen's 16px margin. */
+.list {
+  margin: 12px -14px 0;
+  min-height: 52svh;
+  display: flex;
+  flex-direction: column;
+  /* A tapped row flashes no box of the browser's own. */
+  -webkit-tap-highlight-color: transparent;
+}
+
+.list > * {
+  flex: 1 1 auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deposit,
+  .view,
+  .tab {
+    transition: none;
+  }
+
+  .offerScrim,
+  .offer {
+    animation: none;
+  }
+}

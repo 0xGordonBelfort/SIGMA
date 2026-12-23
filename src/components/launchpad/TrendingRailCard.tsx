@@ -30,7 +30,9 @@ import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useDexBoosts } from "@/lib/launchpad/useDexBoosts";
 import type { TerminalEntry } from "./terminalData";
 
-function fmtCompact(n: number): string {
+/** Exported for the phone homepage's banners (feed/home/TrendingBanners),
+ *  which print the same market cap in the same grammar. */
+export function fmtCompact(n: number): string {
   if (!Number.isFinite(n)) return "—";
   if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;

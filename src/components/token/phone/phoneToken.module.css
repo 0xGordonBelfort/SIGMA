@@ -1,0 +1,1060 @@
+/* The phone token page. Every size below is measured off the founder's two
+   reference screenshots of FOMO's token screen (2026-12-22: "Follow these
+   screenshots exactly"), taken on a 393px-wide phone. Distances are from the
+   top of the page, under the phone's own status bar.
+
+   What is Sigma's, not the reference's: the colours (the app's ground, its
+   up green and down rose, its green action button, its cyan accent where the
+   reference is blue), the typeface, and the picture shapes (rounded squares:
+   "our graphics are square rounded corner"). */
+
+.root {
+  /* The sign-in flow's black, the ground the DEX page behind stands on too
+     (feed/home/PhoneGround has his words). */
+  --token-ground: #000000;
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  flex-direction: column;
+  background: var(--token-ground);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  animation: tokenIn 0.2s ease-out;
+}
+
+@keyframes tokenIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    animation: none;
+  }
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  /* Room for the Buy bar, which floats over the end of the list. */
+  padding-bottom: 150px;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── The top: back, the three tools, the token ──
+   Back and the tools sit 8px down and are 36px tall; the token row is 48px
+   tall and starts 16px under them. It all stays put while the page scrolls. */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  /* 108px of content and 3px under it: pinned, the range row then sits 17px
+     under the token row, as the reference's scrolled page has it. */
+  height: 111px;
+  padding: 8px 16px 0;
+  background: var(--token-ground);
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+}
+
+.back,
+.tools {
+  background: #090a09;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.back {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  color: #fff;
+}
+
+.tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 128px;
+  height: 36px;
+  padding: 0 4px;
+  border-radius: 18px;
+}
+
+/* The tools, then the Max AI orb in the corner. The tools stand where they
+   stood, moved left by the orb and its gap. */
+.barRight {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.orb {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orb:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.tool {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 34px;
+  color: #fff;
+}
+
+.toolOn {
+  color: #facc15;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  margin-top: 16px;
+}
+
+/* A rounded square, never a circle: the one stated departure from the
+   reference. */
+.logo {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  margin-right: 12.5px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: #1b1e1b;
+}
+
+.logo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.logoBlank {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  font-size: 20px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.names {
+  flex: 1;
+  min-width: 0;
+}
+
+.titleRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+}
+
+.title {
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 20px;
+  margin-top: 2px;
+}
+
+.sub {
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 20px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 -4px;
+  color: #6b6c76;
+}
+
+/* The market cap and move that take the right of the token row once the big
+   price has scrolled away. */
+.pinned {
+  flex: none;
+  margin-left: 10px;
+  text-align: right;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.pinnedOn {
+  opacity: 1;
+}
+
+.pinnedCap {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.pinnedMove {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+/* ── Price and chart ── */
+.hero {
+  padding: 0 16px;
+}
+
+.priceRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-top: 19px;
+}
+
+.price {
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+}
+
+.move {
+  margin-top: 2px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.moveWindow {
+  margin-left: 5px;
+  color: #6b6c76;
+}
+
+.up {
+  color: #4ade80;
+}
+
+.down {
+  color: #fb7185;
+}
+
+.flat {
+  color: #6b6c76;
+}
+
+.stat {
+  flex: none;
+  padding-top: 10px;
+  text-align: right;
+}
+
+.statValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.01em;
+}
+
+.statValue svg {
+  color: #6b6c76;
+}
+
+.statLabel {
+  display: block;
+  margin-top: 0;
+  font-size: 14px;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.chart {
+  margin: 18px -16px 0;
+}
+
+.handle {
+  width: 28px;
+  height: 4px;
+  margin: 9px auto 0;
+  border-radius: 2px;
+  background: #23262b;
+}
+
+/* ── The range row and the tabs: they pin under the token row ── */
+.bar2 {
+  position: sticky;
+  top: 111px;
+  z-index: 2;
+  padding-top: 14px;
+  background: var(--token-ground);
+}
+
+.ranges {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 20px;
+  padding-right: 29.7px;
+}
+
+/* The row's eight pieces sit at measured distances from one another (LIVE,
+   1H, 4H, ALL, a hairline, then the three chart tools). Each label is only
+   as wide as its letters; its pill and its touch area are drawn around it. */
+.ranges > :nth-child(2) {
+  margin-left: 26.5px;
+}
+
+.ranges > :nth-child(3) {
+  margin-left: 26.6px;
+}
+
+.ranges > :nth-child(4) {
+  margin-left: 25.3px;
+}
+
+.ranges > :nth-child(5) {
+  margin-left: 14.7px;
+}
+
+.ranges > :nth-child(6) {
+  margin-left: 11px;
+}
+
+.ranges > :nth-child(7) {
+  margin-left: 14px;
+}
+
+.ranges > :nth-child(8) {
+  margin-left: 12.3px;
+}
+
+.range {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  color: #6b6c76;
+}
+
+.range::after,
+.chartTool::after {
+  content: "";
+  position: absolute;
+  inset: -12px -9px;
+}
+
+.rangeOn {
+  color: #fff;
+}
+
+.rangeOn::before {
+  content: "";
+  position: absolute;
+  inset: 0 -8px;
+  z-index: -1;
+  border-radius: 6px;
+  background: #1e211e;
+}
+
+.liveDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 3px;
+  background: #4de6fb;
+}
+
+.divider {
+  width: 1px;
+  height: 16px;
+  background: #2a2d2a;
+}
+
+.chartTool {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 20px;
+  color: #6b6c76;
+}
+
+.chartToolOn {
+  color: #fff;
+}
+
+.tabs {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  padding-right: 15px;
+  border-bottom: 2px solid #1b1e1b;
+}
+
+.tab {
+  position: relative;
+  height: 38px;
+  padding: 0 12.7px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 38px;
+  color: #6b6c76;
+  white-space: nowrap;
+}
+
+.tabOn {
+  color: #fff;
+}
+
+.tabOn::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -2px;
+  left: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #4de6fb, #2aa7de);
+}
+
+/* ── Holders ── */
+.controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+  margin-top: 16px;
+  padding: 0 16px;
+}
+
+.follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  border: 1px solid #262a26;
+  border-radius: 12px;
+  background: #171a17;
+}
+
+.knob {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 9px;
+  background: #f6f6f6;
+}
+
+.seg {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 2px;
+  border: 1px solid #262a26;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.segItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 7px;
+  color: #6b6c76;
+}
+
+.segOn {
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+.segDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 3px;
+  background: currentColor;
+}
+
+.list {
+  margin-top: 25px;
+  padding: 0 16px;
+}
+
+.holder {
+  margin-bottom: 33px;
+}
+
+.holderHead {
+  display: flex;
+  align-items: flex-start;
+}
+
+.holderPic {
+  flex: none;
+  margin-right: 14px;
+}
+
+.holderNames {
+  flex: 1;
+  min-width: 0;
+  margin-top: -4px;
+}
+
+.holderName {
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holderSub {
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 18px;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.holderRight {
+  flex: none;
+  margin-top: -4px;
+  margin-left: 10px;
+  text-align: right;
+}
+
+.holderValue {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: -0.01em;
+}
+
+.holderMove {
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+/* A holder's thesis hangs from their picture by an elbow line. */
+.thesis {
+  position: relative;
+  margin: 17px 0 0 48.5px;
+}
+
+.thesis::before {
+  content: "";
+  position: absolute;
+  top: -12.5px;
+  left: -32.5px;
+  width: 22px;
+  height: 22px;
+  border-bottom: 2px solid #262a26;
+  border-left: 2px solid #262a26;
+  border-bottom-left-radius: 10px;
+}
+
+.thesisText {
+  margin: 0;
+  font-size: 15px;
+  line-height: 21px;
+  color: #f4f4f5;
+  overflow-wrap: anywhere;
+}
+
+.more {
+  margin-left: 6px;
+  color: #6b6c76;
+}
+
+.thesisTime {
+  margin: 8px 0 0;
+  font-size: 13px;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  height: 16px;
+  margin-top: 12px;
+  padding-left: 4.5px;
+  font-size: 12px;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 66px;
+}
+
+.actionLit {
+  color: #fb7185;
+}
+
+.actionEnd {
+  min-width: 0;
+  margin-right: 9px;
+  margin-left: auto;
+}
+
+/* ── Activity and About ── */
+.trade {
+  display: flex;
+  align-items: center;
+  margin-bottom: 22px;
+}
+
+.tradeNames {
+  flex: 1;
+  min-width: 0;
+}
+
+.fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 44px;
+  border-bottom: 1px solid #1b1e1b;
+  font-size: 14px;
+}
+
+.factLabel {
+  color: #9899a3;
+}
+
+.factValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.about {
+  margin: 0 0 18px;
+  font-size: 15px;
+  line-height: 21px;
+  color: #f4f4f5;
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  margin: 40px 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: #6b6c76;
+  text-align: center;
+}
+
+/* ── The Buy bar: it floats over the end of the list, which fades under it ── */
+.buyBar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  padding: 34px 16px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent 0, var(--token-ground) 44px);
+  pointer-events: none;
+}
+
+.buyBar > * {
+  pointer-events: auto;
+}
+
+.unverified {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 20px;
+  margin-bottom: 14.5px;
+  font-size: 14px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.unverifiedInfo {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: #6b6c76;
+}
+
+.buyRow {
+  display: flex;
+  gap: 8px;
+}
+
+.buy {
+  flex: 1;
+  height: 48px;
+  border-radius: 14px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.buy:active {
+  background: #5ee38f;
+}
+
+.bolt {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  color: #fff;
+}
+
+/* ── The buy ticket's sheet ── */
+.sheetScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+.sheet {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 141;
+  max-height: 88dvh;
+  overflow-y: auto;
+  padding: 10px 12px calc(14px + env(safe-area-inset-bottom));
+  border-radius: 22px 22px 0 0;
+  background: #111311;
+  animation: sheetUp 0.22s ease-out;
+}
+
+@keyframes sheetUp {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+.sheetHandle {
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 10px;
+  border-radius: 2px;
+  background: #3f3f46;
+}
+
+/* ── The expanded chart (his reference: the chart alone) ──
+   One row for close, the token and its cap; the chart takes what height the
+   screen has; the range row; a dotted rule; three round buttons; the Buy
+   bar, standing here rather than floating. */
+.exp {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.expHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 48px;
+  margin-top: 4px;
+  padding: 0 16px;
+}
+
+.expClose {
+  flex: none;
+  margin-right: 8px;
+}
+
+.expChart {
+  position: relative;
+  flex: 1;
+  min-height: 200px;
+  margin-top: 14px;
+}
+
+.expRanges {
+  flex: none;
+  margin-top: 8px;
+}
+
+.expRule {
+  flex: none;
+  margin-top: 6px;
+  border-top: 1px dotted #2a2d2a;
+}
+
+.expTools {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  gap: 16px;
+  margin-top: 25px;
+}
+
+.expTool {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  /* As light as the reference's discs (#414052 there, on Sigma's neutral). */
+  background: #434643;
+  color: #fff;
+}
+
+.expToolOn {
+  background: #fff;
+  color: #0b0d0b;
+}
+
+.expFoot {
+  flex: none;
+  padding: 33px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+/* What the finger is doing on the chart: the tool in hand (tap to put it
+   down), or the drawing picked (tap to delete it). */
+.chip {
+  position: absolute;
+  top: 0;
+  left: 16px;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: #1e211e;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── The chart's sheets: Toggle displays, Indicators, Drawings ──
+   A floating card (8px from the sides, 5px from the foot, 38px corners) with
+   a handle 18px down, the title centred 47px down and the first row 73px
+   down. Rows are 329 x 53.5 with 16px corners. */
+.cardScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 142;
+  background: rgba(0, 0, 0, 0.6);
+}
+
+.card {
+  position: fixed;
+  right: 8px;
+  bottom: calc(5px + env(safe-area-inset-bottom));
+  left: 8px;
+  z-index: 143;
+  max-height: 88dvh;
+  overflow-y: auto;
+  padding: 18px 23.5px 48px;
+  border: 1px solid #1b1e1b;
+  border-radius: 38px;
+  background: #0d0f0d;
+  scrollbar-width: none;
+  animation: sheetUp 0.22s ease-out;
+}
+
+.card::-webkit-scrollbar {
+  display: none;
+}
+
+.cardHandle {
+  width: 29px;
+  height: 4px;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: #2a2d2a;
+}
+
+.cardTitle {
+  margin: 14px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+
+.cardRows {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 15px;
+}
+
+.cardRow {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 53.5px;
+  padding: 0 16px 0 17px;
+  border-radius: 16px;
+  background: #151815;
+  color: #fff;
+  text-align: left;
+}
+
+/* The Indicators and Drawings rows stand 8px apart, not 12. */
+.cardRowTight + .cardRowTight {
+  margin-top: -4px;
+}
+
+.rowIcon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  color: #9899a3;
+}
+
+.rowLabel {
+  flex: 1;
+  margin-left: 13px;
+  font-size: 18px;
+  font-weight: 500;
+  line-height: 22px;
+}
+
+.rowDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: -2px;
+  border-radius: 4px;
+}
+
+.rowTwo {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin-left: 10px;
+}
+
+.rowName {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+/* Half a pixel under the reference's size and drawn a little tighter: this
+   face runs wider than the reference's, and the longest line of the sheet
+   ("Moving Average Convergence Divergence") has to fit whole, as it does
+   there. */
+.rowDetail {
+  overflow: hidden;
+  font-size: 12.5px;
+  letter-spacing: -0.02em;
+  line-height: 18px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.box {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  margin-left: 6px;
+  border: 2px solid #3f3f46;
+  border-radius: 5px;
+  color: #04222a;
+}
+
+.boxOn {
+  border-color: transparent;
+  background: #4de6fb;
+}

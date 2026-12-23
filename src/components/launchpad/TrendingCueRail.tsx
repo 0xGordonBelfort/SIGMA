@@ -261,8 +261,12 @@ function sigmaScore(e: TerminalEntry): number {
 
 /** Resolve the top-rail entry list for a category. Pure over the columns
  *  it's given, so it works identically on mock or live data. `demo` is the
- *  viewer's demo switch — the Trending Score's seeded signals need it. */
-function computeRail(
+ *  viewer's demo switch — the Trending Score's seeded signals need it.
+ *
+ *  Exported for the phone homepage's banner carousel (feed/home/
+ *  TrendingBanners), which shows the SAME ranked ten as wide banners: one
+ *  ranking, two shapes, so the two can never disagree about what is hot. */
+export function computeRail(
   cols: TerminalColumns,
   category: TrendingCategory,
   demo: boolean,

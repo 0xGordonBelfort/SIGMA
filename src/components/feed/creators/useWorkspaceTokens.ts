@@ -58,6 +58,24 @@ export type BoardToken = {
   pairCreatedAt: string | null;
   /** Came from the fixture fallback, NOT from live market data. */
   sample: boolean;
+  /* ── THE REST OF THE FEED'S ROW, for the phone homepage's Filters sheet ──
+     (feed/home/homeFilters, founder 2026-12-22). /api/market-tokens has
+     always served these; the mapper below dropped them because no board here
+     read them. They are what Sigma Filters needs to judge a row the way the
+     DEX board does (the venue for Launchpad, the pool's quote, the 24h trade
+     count) and what the sheet's Sort by window reads (volume and move over
+     5m / 1h / 6h). OPTIONAL: absent on every row not built from the feed (the
+     fixture fallback, a stock, a launch), and absent means UNKNOWN, never 0. */
+  dexId?: string | null;
+  quoteSymbol?: string | null;
+  quoteAddress?: string | null;
+  txns24h?: number | null;
+  volume5mUsd?: number | null;
+  volume1hUsd?: number | null;
+  volume6hUsd?: number | null;
+  change5mPct?: number | null;
+  change1hPct?: number | null;
+  change6hPct?: number | null;
 };
 
 export type TokensSnapshot = {
@@ -153,6 +171,18 @@ type ApiToken = {
   /** ISO-8601 or null. Served by /api/market-tokens (route.ts:94); this
    *  declaration is what was missing, not the data. */
   pairCreatedAt: string | null;
+  // Served by the same route and kept for the phone Filters sheet (see the
+  // note on BoardToken). Optional here too: an older cached response has none.
+  dexId?: string | null;
+  quoteSymbol?: string | null;
+  quoteAddress?: string | null;
+  txns24h?: number | null;
+  volume5mUsd?: number | null;
+  volume1hUsd?: number | null;
+  volume6hUsd?: number | null;
+  change5mPct?: number | null;
+  change1hPct?: number | null;
+  change6hPct?: number | null;
 };
 
 async function load() {
@@ -193,6 +223,16 @@ async function load() {
       // would widen the field's type for every consumer of BoardToken.
       pairCreatedAt: t.pairCreatedAt ?? null,
       sample: false,
+      dexId: t.dexId ?? null,
+      quoteSymbol: t.quoteSymbol ?? null,
+      quoteAddress: t.quoteAddress ?? null,
+      txns24h: t.txns24h ?? null,
+      volume5mUsd: t.volume5mUsd ?? null,
+      volume1hUsd: t.volume1hUsd ?? null,
+      volume6hUsd: t.volume6hUsd ?? null,
+      change5mPct: t.change5mPct ?? null,
+      change1hPct: t.change1hPct ?? null,
+      change6hPct: t.change6hPct ?? null,
     }));
 
     // ── ONE ROW PER TICKER, ACROSS ALL CHAINS ──

@@ -33,8 +33,10 @@ import {
 } from "@/components/dock/useDockOrModal";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
+import type { PhoneTokenPageProps } from "@/components/token/phone/PhoneTokenPage";
 
 type SemiViewProps = {
   token: Tv2TokenData;
@@ -85,14 +87,52 @@ export function useOpenTokenSemi(): {
   );
   const openSeq = useRef(0);
 
+  // ── A PHONE GETS THE TOKEN PAGE, NOT THE TICKET IN A BOX ──
+  // Founder 2026-12-22, with two reference screenshots: "what it should look
+  // like as we click on a token row or graphic/banner … Follow these
+  // screenshots exactly" (token/phone/PhoneTokenPage has the rest). Under
+  // 1024px the modal branch below was a 560px ticket centred on a 390px
+  // screen. The page takes its place there, from every entry point, which is
+  // this hook's own rule ("clicks must open the [same] view … from every
+  // entry point"). 1024–1199px keeps the modal, and the dock is untouched.
+  //
+  // A pre-sale keeps the ticket: its buy is a different flow (commit, not
+  // swap) that the page's Buy bar does not carry yet.
+  const phone = usePhoneLayout();
+  const [phoneTicket, setPhoneTicket] = useState<{
+    token: Tv2TokenData;
+    opts?: OpenTokenSemiOpts;
+  } | null>(null);
+  const [PhonePage, setPhonePage] = useState<ComponentType<PhoneTokenPageProps> | null>(null);
+
   const dismiss = useCallback(() => {
     setModalTicket(null);
+    setPhoneTicket(null);
     close();
   }, [close]);
 
   const openTokenSemi = useCallback(
     (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => {
       const seq = ++openSeq.current;
+      if (phone === true && launch.phase !== "presale") {
+        void (async () => {
+          const [pageMod, convMod, termMod] = await Promise.all([
+            import("@/components/token/phone/PhoneTokenPage"),
+            import("@/components/launchpad/entryToTv2Token"),
+            import("@/components/launchpad/terminalData"),
+          ]);
+          if (seq !== openSeq.current) return; // a newer tap superseded us
+          setPhonePage(() => pageMod.PhoneTokenPage);
+          setPhoneTicket({
+            token: convMod.entryToTv2Token({
+              ...termMod.terminalEntryFromLaunch(launch, demo),
+              ...(opts?.aggregated != null ? { isSigma: !opts.aggregated } : {}),
+            }),
+            opts,
+          });
+        })();
+        return;
+      }
       void (async () => {
         const [semiMod, convMod, termMod] = await Promise.all([
           import("@/components/dock/DockSemiExpanded"),
@@ -137,7 +177,7 @@ export function useOpenTokenSemi(): {
         }
       })();
     },
-    [dockAvailable, openInDock, openModal, close, dismiss, router, demo]
+    [dockAvailable, openInDock, openModal, close, dismiss, router, demo, phone]
   );
 
   // ⚠️ THE MODAL BRANCH TAKES THE SAME TWO IDENTITIES THE DOCK BRANCH DOES
@@ -148,7 +188,13 @@ export function useOpenTokenSemi(): {
   // screener's external-pair modal's wording (LaunchpadPageLayout); a Sigma
   // launch keeps "Creator token".
   const portal =
-    modalOpen && modalTicket && SemiView ? (
+    phoneTicket && PhonePage ? (
+      <PhonePage
+        token={phoneTicket.token}
+        favoriteKey={phoneTicket.opts?.favoriteKey}
+        onClose={dismiss}
+      />
+    ) : modalOpen && modalTicket && SemiView ? (
       <TakeoverModalShell
         icon={<Coins size={14} />}
         title={modalTicket.opts?.aggregated ? "Token" : "Creator token"}

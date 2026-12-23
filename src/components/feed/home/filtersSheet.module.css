@@ -1,0 +1,446 @@
+/* The phone homepage's Filters sheet (HomeFiltersSheet), founder 2026-12-22:
+   "the three-line filter icon next to the category row should open the Sigma
+   Filters sheet — … match it exactly."
+
+   The LAYOUT is his reference screenshot's, measured (a 369px-wide screen, so
+   every figure is that measure x 390/369):
+     the card        floats 8 from the screen's sides, 22-24px corners all
+                     round, ~466 tall
+     grab handle     32 x 3, 17 under the card's head
+     title           16px, centred, 47 under the head; Reset at the right
+     Sort by / Age   label left, capsule pills right: 32 tall, 16px corners,
+                     15px label + a small chevron; rows 43.5 apart
+     divider         a hairline, 27 under the Age row's centre
+     the five rows   label left, value + chevron right, 41 apart
+     Save            the content's full width, 45 tall, 11px corners
+   The COLOURS are Sigma's: the sign-in pass's surfaces and hairlines
+   (signin/tokens.ts) and its action green on the one action, Save. */
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.58);
+  animation: fade 0.18s ease-out;
+}
+
+.sheet {
+  position: fixed;
+  left: 8px;
+  right: 8px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 16px);
+  z-index: 121;
+  display: flex;
+  flex-direction: column;
+  min-height: 466px;
+  max-height: calc(100dvh - 32px);
+  padding: 0 24px 30px;
+  border-radius: 24px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: #101012;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  color: #fff;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+  outline: none;
+}
+
+.sheet::-webkit-scrollbar {
+  display: none;
+}
+
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+}
+
+.handle {
+  flex: none;
+  align-self: center;
+  width: 32px;
+  height: 3px;
+  margin-top: 16px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+/* Title row: the title centred on the card, a control at either end. */
+.head {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  margin-top: 16px;
+}
+
+.title {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.headEnd,
+.headStart {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #a1a1aa;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.headEnd {
+  right: 0;
+}
+
+.headStart {
+  left: -6px;
+  width: 32px;
+  justify-content: center;
+  color: #d4d4d8;
+}
+
+.headEnd:disabled {
+  color: #3f3f46;
+  cursor: default;
+}
+
+/* Sort by / Age */
+.pickRow {
+  flex: none;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 32px;
+  margin-top: 12px;
+}
+
+.pickRow:first-of-type {
+  margin-top: 18px;
+}
+
+.label {
+  font-size: 15px;
+  line-height: 1;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.pills {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 32px;
+  padding: 0 8px 0 11px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 15px;
+  line-height: 1;
+  font-weight: 600;
+  color: #fff;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pill svg {
+  color: #a1a1aa;
+}
+
+.pill:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.pill[aria-expanded="true"] {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+/* A pill's choices, dropped under it. */
+.menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 3;
+  min-width: 168px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: #1a1a1d;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.6);
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  height: 40px;
+  padding: 0 10px;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #d4d4d8;
+  text-align: left;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.menuItem[aria-checked="true"] {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.menuItem svg {
+  flex: none;
+  color: #4ade80;
+}
+
+/* Catches the tap that closes an open menu without doing anything else. */
+.menuCatch {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  cursor: default;
+}
+
+.divider {
+  flex: none;
+  height: 1px;
+  margin-top: 10px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.rows {
+  flex: none;
+  margin-top: 11px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 41px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: #71717a;
+  white-space: nowrap;
+}
+
+/* A row holding something other than "everything" reads in white. */
+.valueSet {
+  color: #fff;
+}
+
+.value svg {
+  flex: none;
+  color: #52525b;
+}
+
+.spacer {
+  flex: 1 1 auto;
+  min-height: 12px;
+}
+
+.save {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 45px;
+  border-radius: 11px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+  transition:
+    background-color 0.15s ease,
+    transform 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.save:hover {
+  background: #5ee38f;
+}
+
+.save:active {
+  transform: scale(0.99);
+}
+
+.save:disabled {
+  background: #232723;
+  color: #8b938b;
+  cursor: default;
+  transform: none;
+}
+
+.pill:focus-visible,
+.row:focus-visible,
+.menuItem:focus-visible,
+.headEnd:focus-visible,
+.headStart:focus-visible,
+.option:focus-visible,
+.quick:focus-visible,
+.save:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* ── A row's own page: a list to pick from, or a range to type ── */
+
+.options {
+  flex: none;
+  margin-top: 16px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  height: 44px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #d4d4d8;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.option[aria-checked="true"] {
+  color: #fff;
+  font-weight: 600;
+}
+
+.option svg {
+  flex: none;
+  color: #4ade80;
+}
+
+.bounds {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.bound {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #d4d4d8;
+}
+
+/* 16px text: anything smaller makes iOS zoom the page on focus. */
+.input {
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border-radius: 14px;
+  border: 1px solid #2c2c31;
+  background: #141416;
+  font-size: 16px;
+  font-weight: 500;
+  color: #fff;
+  outline: none;
+}
+
+.input::placeholder {
+  color: #8b8b94;
+}
+
+.input:focus {
+  border-color: #fff;
+}
+
+.input[aria-invalid="true"] {
+  border-color: #fca5a5;
+}
+
+.error {
+  flex: none;
+  margin: 10px 0 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: #fca5a5;
+}
+
+.quicks {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.quick {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 14px;
+  font-weight: 600;
+  color: #d4d4d8;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.quick[aria-pressed="true"] {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .sheet {
+    animation: none;
+  }
+
+  .save {
+    transition: none;
+  }
+}

@@ -7,10 +7,12 @@
 // tapping it opens the full-height MobileNavDrawer. The previous Post
 // + Connect Wallet buttons have been moved into the drawer / removed.
 //
-// Self-suppresses on the For You feed (/feed) — that page renders its
-// own combined Sigma + Tabs sticky row inside FeedTabs so the Sigma
-// and the For You / Trending / Live tabs share a single horizontal
-// eyeline. Showing this bar on top of that row would double-stack.
+// Self-suppresses on the feed page (/feed). That page used to carry its own
+// combined Sigma + Tabs row inside FeedTabs, and this bar stood down so the
+// two would not double-stack. The founder removed that row on 2026-12-22
+// ("Remove the top header strip entirely … That real estate goes back to the
+// feed"), so /feed has NO top bar on a phone, on purpose: its page starts at
+// the balance header. Do not bring this bar back there to "fill the gap".
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { MessageCircle } from "lucide-react";

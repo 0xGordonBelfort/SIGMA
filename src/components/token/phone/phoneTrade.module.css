@@ -1,0 +1,585 @@
+/* The phone token page's buy and sell flow: the keypad screen, its slide bar,
+   the Quick trades drawer and the thesis-market sheet. Every size is measured
+   off the founder's two reference screenshots of 2026-12-23 (FOMO's buy
+   screen and its Quick trades drawer, on a 393px-wide phone, 3 file pixels to
+   the point; distances from under the 59px status bar, or up from the foot of
+   the screen for the drawer). The colours are Sigma's: the page's black
+   ground, its neutral greys, green for buy and rose for sell. */
+
+/* ── The keypad screen ─────────────────────────────────────────────────── */
+
+.pad {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  background: var(--token-ground, #000000);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  animation: padUp 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes padUp {
+  from {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+}
+
+/* The grabber: 36 x 5 at the very top, then 16px to the token row. */
+.padGrab {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 100%;
+  height: 21px;
+  touch-action: none;
+}
+
+.padGrab::before {
+  width: 36px;
+  height: 5px;
+  border-radius: 3px;
+  background: #3f3f46;
+  content: "";
+}
+
+.padHead {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 48px;
+  padding: 0 16.7px 0 16px;
+  touch-action: none;
+}
+
+.padLogo {
+  flex: none;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #151815;
+}
+
+.padLogo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.padLogoBlank {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  font-size: 20px;
+  font-weight: 700;
+  color: #9899a3;
+}
+
+.padNames {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12.3px;
+}
+
+.padTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 22px;
+}
+
+.padTitle {
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.padSub {
+  font-size: 15px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.padRight {
+  flex: none;
+  margin-left: 12px;
+  text-align: right;
+}
+
+.padPrice {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.padMove {
+  margin-top: 2px;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.up {
+  color: #4ade80;
+}
+
+.down {
+  color: #fb7185;
+}
+
+.flat {
+  color: #9899a3;
+}
+
+/* Everything between the token row and the shares gives when the screen is
+   short; the amount stays where the reference has it in what is left. */
+.padAmountArea {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 128px;
+  padding-top: 3px;
+}
+
+.padAmount {
+  max-width: calc(100% - 32px);
+  overflow: hidden;
+  font-size: 51px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 62px;
+  color: #4a4d4a;
+  white-space: nowrap;
+}
+
+.padAmountOn {
+  color: #fff;
+}
+
+/* A long figure steps down so it stays on the screen. */
+.padAmountLong {
+  font-size: 40px;
+}
+
+.padTpsl {
+  margin-top: 33px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  color: #4a4d4a;
+}
+
+.padShares {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+  padding: 0 27px;
+}
+
+.padShare {
+  height: 37px;
+  border-radius: 9px;
+  background: #151815;
+  font-size: 17px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.padShare:active,
+.padShareOn {
+  background: #232723;
+}
+
+.padShare:disabled {
+  color: #4a4d4a;
+}
+
+.padKeys {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 8px 16px 0;
+}
+
+.padKey {
+  display: grid;
+  height: 58px;
+  place-items: center;
+  border-radius: 14px;
+  font-size: 28px;
+  font-weight: 500;
+  color: #fff;
+  touch-action: manipulation;
+}
+
+.padKey:active {
+  background: #111311;
+}
+
+.padAvail {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  margin: 12.6px 19.7px 0 16.3px;
+  font-size: 16px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.padAvailAdd {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  margin-left: 1px;
+  place-items: center;
+  color: #6b6c76;
+}
+
+.padAvailMore {
+  margin-left: auto;
+  color: #4a4d4a;
+}
+
+.padFoot {
+  flex: none;
+  padding: 11.2px 16px calc(28px + env(safe-area-inset-bottom));
+}
+
+/* ── The slide bar ─────────────────────────────────────────────────────── */
+
+.slide {
+  position: relative;
+  width: 100%;
+  height: 56px;
+  overflow: hidden;
+  border: 1px solid #232723;
+  border-radius: 14px;
+  background: #111311;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.slideFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(74, 222, 128, 0.16);
+  pointer-events: none;
+}
+
+.slideSell .slideFill {
+  background: rgba(251, 113, 133, 0.16);
+}
+
+.slideLabel {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  padding: 0 58px;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 600;
+  color: #9899a3;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.slideReady .slideLabel {
+  color: #fff;
+}
+
+.slideThumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 11px;
+  background: #1e211e;
+  color: #4a4d4a;
+  touch-action: none;
+}
+
+.slideReady .slideThumb {
+  background: #4ade80;
+  color: #052e16;
+}
+
+.slideReady.slideSell .slideThumb {
+  background: #fb7185;
+  color: #450a12;
+}
+
+.slideBack .slideThumb,
+.slideBack .slideFill {
+  transition:
+    transform 0.2s ease-out,
+    width 0.2s ease-out;
+}
+
+.slideSpin {
+  animation: slideSpin 0.9s linear infinite;
+}
+
+@keyframes slideSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* The bar as a plain button: it leads somewhere first (sign in, add funds). */
+.slideAct {
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 600;
+  color: #fff;
+}
+
+/* ── The bar's own additions on the token page ─────────────────────────── */
+
+.sell {
+  flex: 1;
+  height: 48px;
+  border: 1px solid #5c2c34;
+  border-radius: 14px;
+  background: #1e1013;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fb7185;
+}
+
+.sell:active {
+  background: #2a1216;
+}
+
+/* Quick buy is on: the bolt wears a glowing green outline. */
+.boltOn {
+  border-color: #4ade80 !important;
+  color: #4ade80 !important;
+  box-shadow:
+    0 0 0 1px rgba(74, 222, 128, 0.45),
+    0 0 14px rgba(74, 222, 128, 0.5),
+    inset 0 0 10px rgba(74, 222, 128, 0.12);
+}
+
+/* ── The Quick trades drawer ───────────────────────────────────────────── */
+
+.quick {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 6;
+  padding: 22px 16px calc(12px + env(safe-area-inset-bottom));
+  background: var(--token-ground, #000000);
+  font-variant-numeric: tabular-nums;
+  animation: quickUp 0.22s ease-out;
+}
+
+@keyframes quickUp {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+}
+
+/* The page fades out into the drawer, as the reference's list does. */
+.quick::before {
+  position: absolute;
+  right: 0;
+  bottom: 100%;
+  left: 0;
+  height: 34px;
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0), var(--token-ground, #000000));
+  content: "";
+  pointer-events: none;
+}
+
+.quickHead {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  padding-left: 4.3px;
+}
+
+.quickTitle {
+  margin-left: 12.6px;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.quickGear {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  margin: -8px -8px -8px auto;
+  place-items: center;
+  color: #6b6c76;
+}
+
+.quickRow {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  margin-top: 16px;
+}
+
+.quickSide {
+  flex: none;
+  width: 54.3px;
+  padding-left: 0.7px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #4ade80;
+}
+
+.quickChips {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4.7px;
+}
+
+.quickChip {
+  height: 36px;
+  border-radius: 10px;
+  background: #151815;
+  font-size: 17px;
+  font-weight: 700;
+  color: #4ade80;
+}
+
+.quickChip:active {
+  background: #1e211e;
+}
+
+.quickChip:disabled {
+  background: #0b0d0b;
+  color: rgba(74, 222, 128, 0.3);
+}
+
+.quickChipArmed,
+.quickChipArmed:active {
+  background: #4ade80;
+  color: #052e16;
+}
+
+.quickCash {
+  height: 20px;
+  margin-top: 15.5px;
+  font-size: 17px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.quickClose {
+  width: 100%;
+  height: 48px;
+  margin-top: 15.2px;
+  border: 1px solid #232723;
+  border-radius: 14px;
+  background: #151815;
+  font-size: 17px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.quickClose:active {
+  background: #1e211e;
+}
+
+/* The Quick Buy settings (the app's own trade settings panel), in a sheet. */
+.settings {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 156;
+  display: flex;
+  flex-direction: column;
+  height: min(86dvh, 720px);
+  overflow: hidden;
+  border-radius: 22px 22px 0 0;
+  background: #151815;
+  animation: quickUp 0.22s ease-out;
+}
+
+.settingsScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 155;
+  background: rgba(0, 0, 0, 0.62);
+}
+
+/* ── The after-trade thesis sheet ──────────────────────────────────────────
+   Founder, 2026-12-23: "Go and see / reference how we do it on the desktop.
+   I need it to be simple and look like the rest of the flow for the mobile
+   app." and "Simple, black gradient glass blur and dark". So: the desktop's
+   Create Thesis, part for part (TradeDone.tsx copies its classes), standing
+   in a plain sheet of black glass: a black gradient that blurs what is
+   behind it, one hairline at its top edge, nothing else. */
+
+.glass {
+  position: relative;
+  padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 28px 28px 0 0;
+  /* A soft sheen where light would catch the top edge, over a black that
+     thins toward the top so what is behind shows through, blurred. */
+  background:
+    radial-gradient(130% 64px at 50% 0%, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0) 72%),
+    linear-gradient(180deg, rgba(30, 30, 34, 0.42) 0%, rgba(12, 12, 14, 0.7) 30%, rgba(0, 0, 0, 0.9) 100%);
+  -webkit-backdrop-filter: blur(30px) saturate(150%);
+  backdrop-filter: blur(30px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 -22px 48px -20px rgba(0, 0, 0, 0.85);
+  animation: glassIn 0.5s cubic-bezier(0.2, 0.8, 0.2, 1) 1.4s both;
+}
+
+/* The token's bubble is the app's own (thesis/ThesisBubble.tsx): here it
+   stands as a pane of the same glass. The three steps down are FitWidth's
+   two wrappers and the bubble's own box. */
+.glassBubble > div > div > div {
+  border-color: rgba(255, 255, 255, 0.09) !important;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025)) !important;
+}
+
+@keyframes glassIn {
+  from {
+    opacity: 0;
+    transform: translateY(26px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glass {
+    animation: none;
+  }
+}
+
+.glassHandle {
+  width: 36px;
+  height: 4px;
+  margin: 0 auto;
+  border-radius: 2px;
+  background: #3f3f46;
+}

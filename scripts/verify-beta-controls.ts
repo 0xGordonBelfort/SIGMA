@@ -1597,13 +1597,23 @@ function sectionH() {
     inBar === 1,
     why(SIGMA_TOP_BAR, `found ${inBar}`)
   );
-  for (const f of [MOBILE_TOP_BAR, FEED_TABS]) {
-    check(
-      `${f}: renders <BetaHeaderControls variant="mobile" />`,
-      /<BetaHeaderControls\b[^>]*\bvariant="mobile"/.test(read(f)),
-      why(f, "no mobile controls")
-    );
-  }
+  check(
+    `${MOBILE_TOP_BAR}: renders <BetaHeaderControls variant="mobile" />`,
+    /<BetaHeaderControls\b[^>]*\bvariant="mobile"/.test(read(MOBILE_TOP_BAR)),
+    why(MOBILE_TOP_BAR, "no mobile controls")
+  );
+  // ── THE FEED PAGE'S PHONE BAR IS GONE, AND ITS COPY OF THE CONTROLS WITH IT ──
+  // MobileTopBar hides itself on /feed, so FeedTabs' own phone bar used to
+  // carry a second copy, and this gate pinned it. The founder removed that
+  // bar on 2026-12-22: "Remove the top header strip entirely — the Trenches,
+  // Feed, Thesis tabs, the second Sigma symbol, and the beaker icon." So on a
+  // phone the controls are on every page but /feed, by his word, and the pin
+  // is turned round: a copy back in FeedTabs would mean the strip came back.
+  check(
+    `${FEED_TABS}: renders no <BetaHeaderControls> (its phone bar was removed, founder 2026-12-22)`,
+    !/<BetaHeaderControls\b/.test(read(FEED_TABS)),
+    why(FEED_TABS, "the beta controls are mounted in the feed page again")
+  );
   {
     const s = read(APP_SHELL);
     const host = s.search(/<LiveRoomHost\b/);

@@ -106,10 +106,16 @@ export function MaxxBenefits({
   headingId,
   headingRef,
   onSubscribe,
+  subscribeHref = MAXX_SUBSCRIBE_HREF,
 }: {
   headingId: string;
   headingRef: Ref<HTMLHeadingElement>;
   onSubscribe: () => void;
+  /** Where Subscribe goes. The slide's own link unless a host gives another:
+   *  the phone homepage's Max AI orb draws this same offer in a drawer
+   *  (feed/home/MaxSubscribeDrawer) and opens the plan page with its own
+   *  `from`, so a join is recorded as coming from the orb, not the tour. */
+  subscribeHref?: string;
 }) {
   return (
     <>
@@ -132,7 +138,7 @@ export function MaxxBenefits({
       {/* onNavigate, not onClick: it runs only when this tab really goes to the
           plan (never for a Cmd or Ctrl click into a new tab), so the resume
           point is written only for a trip that will come back. */}
-      <Link href={MAXX_SUBSCRIBE_HREF} className={`${s.primary} ${s.subscribe}`} onNavigate={onSubscribe}>
+      <Link href={subscribeHref} className={`${s.primary} ${s.subscribe}`} onNavigate={onSubscribe}>
         {MAXX_CTA}
       </Link>
     </>

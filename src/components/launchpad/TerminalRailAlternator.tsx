@@ -35,6 +35,12 @@ import { useRegisterRailMount } from "@/lib/launchpad/useTrendingCategory";
 
 type ActiveRail = "trending" | "boost";
 
+/** What the slot says when nothing ranks on either side. Honest copy only,
+ *  no fixtures. One string, shared with the phone homepage's banner carousel
+ *  (feed/home/TrendingBanners), which stands in this slot under `lg`. */
+export const RAIL_EMPTY_COPY =
+  "Nothing trending yet — tokens appear here as launches gain volume.";
+
 /** A rail renders `null` when its ranking comes up empty (e.g. a category
  *  with no qualifying tokens) — its wrapper then has no children. */
 function hasRail(ref: React.RefObject<HTMLDivElement | null>): boolean {
@@ -174,9 +180,7 @@ export function TerminalRailAlternator({
         // slot keeps the carousel's place in the layout and disappears the
         // instant either side ranks a token. Honest copy only — no fixtures.
         <div className="[grid-area:rail] flex items-center justify-center py-6">
-          <p className="text-[12px] text-ink-500">
-            Nothing trending yet — tokens appear here as launches gain volume.
-          </p>
+          <p className="text-[12px] text-ink-500">{RAIL_EMPTY_COPY}</p>
         </div>
       )}
     </div>

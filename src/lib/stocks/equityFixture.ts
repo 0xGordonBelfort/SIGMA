@@ -1,4 +1,18 @@
-// equityFixture — the Stocks board's SAMPLE rows.
+// equityFixture — the Stocks board's rows: the registry's tickers, the LIVE
+// prices laid over them (equityBoardRows, at the foot), and the SAMPLE rows
+// the board drew before there was a feed and still falls back to.
+//
+// ── 2026-12-23: THE FEED IS WIRED ──
+// Founder: "put real prices on the stocks list." The three steps this file
+// lists further down ("WHAT HAS TO HAPPEN FOR THIS TO BECOME REAL") are done,
+// with one difference: the feed is not Pyth's quote for the underlying share
+// but the VENUE MARK of the token itself (the pool it trades in, as
+// lib/stocks/stockPrices.ts reads it for the portfolio), served by
+// /api/stocks/marks. That is the price a buy here actually fills near.
+// Everything below about sample rows still holds, for the one case left: the
+// feed has not answered at all. Then the board draws exactly what it drew
+// before (sample prices under their banner with the demo switch on, dashes
+// with it off).
 //
 // ─────────────────────────────────────────────────────────────────────────────
 // WHY THIS FILE EXISTS, IN THE FOUNDER'S OWN WORDS
@@ -103,6 +117,9 @@ export type EquityFixtureRow = {
   /** SAMPLE (demo switch on): a deterministic function of `symbol`, never a
    *  quote. NULL with the switch off — there is no equity price feed yet. */
   change24hPct: number | null;
+  /** LIVE rows only (equityBoardRows): the token's market cap as its venue
+   *  reports it. A sample row and an unpriced row carry none. */
+  marketCapUsd?: number | null;
 };
 
 /** The favourites-store key for an equity row.
@@ -190,4 +207,49 @@ let sampleRows: readonly EquityFixtureRow[] | null = null;
 export function equityFixtureRows(demo: boolean): readonly EquityFixtureRow[] {
   if (!demo) return (unpricedRows ??= buildRows(false));
   return (sampleRows ??= buildRows(true));
+}
+
+
+// ── The live board ───────────────────────────────────────────────────────
+
+/** One stock's venue mark, as /api/stocks/marks serves it. */
+export type EquityMark = {
+  priceUsd: number;
+  change24hPct: number | null;
+  marketCapUsd: number | null;
+};
+
+/** The feed as a page holds it: the marks by mint, or why there are none yet
+ *  ("loading": not answered yet; "failed": it never has). */
+export type EquityMarks = ReadonlyMap<string, EquityMark> | "loading" | "failed";
+
+const liveRows = new WeakMap<ReadonlyMap<string, EquityMark>, readonly EquityFixtureRow[]>();
+
+/** The Stocks board's rows, with the venue's prices laid over the registry.
+ *
+ *   marks by mint   every ticker, each with its own mark's price, 24h move
+ *                   and market cap. A stock the venue cannot mark keeps its
+ *                   em dashes: a LIVE board never mixes a sample figure in,
+ *                   so the demo switch changes nothing here.
+ *   "loading"       the tickers with no figures, for the moment before the
+ *                   first answer (never a flash of sample prices).
+ *   "failed"        no feed at all: equityFixtureRows(demo), exactly what the
+ *                   board drew before it had one.
+ *
+ *  A live row's key is `equity:<SYMBOL>`, never the fixture prefix: the
+ *  "Sample prices" banner asks its question of the keys on screen, so it is
+ *  gone the moment the rows are real and back the moment they are not. */
+export function equityBoardRows(demo: boolean, marks: EquityMarks): readonly EquityFixtureRow[] {
+  if (marks === "failed") return equityFixtureRows(demo);
+  const unpriced = equityFixtureRows(false);
+  if (marks === "loading") return unpriced;
+  let rows = liveRows.get(marks);
+  if (!rows) {
+    rows = unpriced.map((r) => {
+      const m = marks.get(r.mint);
+      return m ? { ...r, priceUsd: m.priceUsd, change24hPct: m.change24hPct, marketCapUsd: m.marketCapUsd } : r;
+    });
+    liveRows.set(marks, rows);
+  }
+  return rows;
 }
