@@ -189,6 +189,7 @@ import { useStockMark } from "./useStockMark";
 import { useTokenTarget } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
+import { usePracticePosition } from "./usePracticePosition";
 
 // The after-trade screen is needed only once a trade lands: fetched when the
 // page opens, so the trade finds it ready.
@@ -213,9 +214,11 @@ function devPreview(name: string): string | null {
 }
 
 const PRACTICE_KEY = "sigma:practice";
-/** Development only: a practice sale (and the `?tradeDone=sell` preview) has
- *  no position on record to take a profit from, so it stands in one entered
- *  this share of today's price. A production build never reads it. */
+/** Development only: the `?tradeDone=sell` preview opens the after-sale
+ *  screen with no trade behind it, so it has no position to take a profit
+ *  from: it stands in one entered at this share of today's price. (A practice
+ *  sale needs none: it sells what the practice run bought.) A production
+ *  build never reads it. */
 const PRACTICE_SALE_ENTRY = 0.8;
 
 /** DEVELOPMENT ONLY: is this a practice run? On one, the whole buy flow is
@@ -373,7 +376,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const liveTrade = usePhoneTrade(stock);
   // Development only: a practice run walks every step and sends nothing.
   const [practice] = useState(practiceOn);
-  const trade = practice ? practiceTrade(liveTrade) : liveTrade;
+  // What the practice run itself holds in this token: what it has bought on
+  // this run and not sold. Sell shows only with something held, as on a real
+  // run (usePhoneTrade.practiceTrade has the founder's words).
+  const pretend = usePracticePosition(mint, launch.priceUsd > 0 ? launch.priceUsd : null, practice);
+  const trade = practice ? practiceTrade(liveTrade, pretend.heldUsd) : liveTrade;
   const quick = useQuickBuy();
   // The account's recorded position in this asset, for its average entry: a
   // Sigma launch's trades and a registry stock's filled buys are on record;
@@ -403,13 +410,16 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [soldEntry, setSoldEntry] = useState<number | null>(null);
   const land = useCallback(
     (landed: TradeDone) => {
-      setSoldEntry(landed.side === "sell" && !landed.sample ? heldEntry : null);
+      // On a practice run the position sold from is the run's own, where it
+      // has one; its entry is read before the sale is counted.
+      const entry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
+      setSoldEntry(landed.side === "sell" && !landed.sample ? entry : null);
+      if (practice && !landed.sample) pretend.fill(landed.side, landed.usd);
       setDone(landed);
     },
-    [heldEntry]
+    [heldEntry, practice, pretend]
   );
-  const sellEntry =
-    soldEntry ?? ((practice || devPreview("tradeDone") === "sell") && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
+  const sellEntry = soldEntry ?? (devPreview("tradeDone") === "sell" && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
   // A token that did not launch on Sigma reads its candles from the board's
   // market feed, under the board's own name for its chain.
   const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
@@ -425,7 +435,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // not belong beside a real price.
   const chartMove = chart.points && !(chart.sample && stockMark) ? movePct(chart.points) : null;
   const move = chartMove ?? (cap != null ? launch.change24h : null);
-  const moveWindow = chartMove != null ? spec.label.toLowerCase() : "24h";
+  // Named for the window the candles ON SCREEN were read for: while another
+  // range is being read, the move and its name are still the last one's, and
+  // they change together when the new candles arrive.
+  const shownSpec = RANGES.find((r) => r.key === chart.range) ?? spec;
+  const moveWindow = chartMove != null ? shownSpec.label.toLowerCase() : "24h";
   const prefs = useChartPrefs(mint);
   // The level the reader has set for this token on the target chart (with a
   // thesis or without one), drawn on the chart in its own unit: market cap.
@@ -582,7 +596,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     points: chart.loading && !chart.points ? null : chart.points,
     history: chart.history,
     candles: prefs.candles,
-    spanMs: spec.ms,
+    spanMs: shownSpec.ms,
     emptyText: "No price history yet",
     show: prefs.show,
     indicators: prefs.indicators,

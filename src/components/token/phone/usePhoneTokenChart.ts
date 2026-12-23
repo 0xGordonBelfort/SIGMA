@@ -46,6 +46,11 @@ export interface PhoneTokenChart {
   loading: boolean;
   /** The candles are the demo library's, not this token's trades. */
   sample: boolean;
+  /** The range these candles were read for. While another range is being
+   *  read the candles on screen are still the last one's, and so is anything
+   *  worked out from them (the move beside the price, and the window it is
+   *  named for). Null before the first read. */
+  range: RangeKey | null;
 }
 
 interface RawPoint {
@@ -57,7 +62,17 @@ interface RawPoint {
   v?: number;
 }
 
-const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false };
+const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false, range: null };
+
+/** How much of the sample shape each window shows: its latest part. The
+ *  fixture library has one shape for a token, and drawn whole in every
+ *  window it gave every window the same move (founder, 2026-12-23: "the
+ *  percentage of up or down under the token's price ... changes with those
+ *  time frames"). A shorter window is a closer look at the end of the same
+ *  shape, as it is on a real chart. */
+const SAMPLE_SHARE: Record<RangeKey, number> = { live: 0.16, "1h": 0.32, "4h": 0.58, all: 1 };
+/** The fewest sample candles a window draws. */
+const SAMPLE_MIN = 12;
 
 export function usePhoneTokenChart(
   mint: string,
@@ -102,6 +117,7 @@ export function usePhoneTokenChart(
           points: history && shown != null ? history.slice(-shown) : history,
           loading: false,
           sample: false,
+          range: spec.key,
         });
         return;
       }
@@ -122,8 +138,10 @@ export function usePhoneTokenChart(
         if (stopped || id !== seq.current) return;
       }
       const scaled = standIn.length ? scalePoints(standIn, lastValue) : null;
-      const points = scaled && scaled.length ? respread(scaled, spec.ms, Date.now()) : [];
-      setState({ points, history: points, loading: false, sample: points.length > 0 });
+      // The window's part of the shape: its end, which is today's value.
+      const part = scaled && scaled.length ? scaled.slice(-Math.max(SAMPLE_MIN, Math.round(scaled.length * SAMPLE_SHARE[spec.key]))) : null;
+      const points = part && part.length ? respread(part, spec.ms, Date.now()) : [];
+      setState({ points, history: points, loading: false, sample: points.length > 0, range: spec.key });
     };
 
     void read(true);

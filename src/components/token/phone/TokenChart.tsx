@@ -52,7 +52,7 @@
 // token page the plot still lets the page scroll up and down under it; in
 // the expanded view, where nothing scrolls, it takes the finger whole.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   FIB_LEVELS,
   drawingAt,
@@ -215,6 +215,15 @@ export function TokenChart({
    *  stand at the plot's top or foot, the side it lies on. */
   level?: { value: number; label: string; text?: string } | null;
 }) {
+  // THIS CHART'S OWN NAMES for its tint, its dotted ground and its two clips.
+  // Two of these charts can be on the page at once (the target chart stands
+  // over the token page's), and with one shared name the second chart's
+  // going took the first one's dotted ground and tint with it on iPhone
+  // Safari, which keeps one entry per name and drops it when either goes
+  // (founder, 2026-12-23: "Our subtle grid dots behind the green and red
+  // chart lines are no longer there").
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const ids = { area: `phone-token-area-${uid}`, dots: `phone-token-dots-${uid}`, plot: `phone-token-plot-${uid}`, drawn: `phone-token-drawn-${uid}` };
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 390, h: fixedHeight ?? HEIGHT });
   useLayoutEffect(() => {
@@ -554,23 +563,23 @@ export function TokenChart({
       {drawn && points ? (
         <svg width={width} height={height} style={{ display: "block" }} role="img" aria-label="Price chart">
           <defs>
-            <linearGradient id="phone-token-area" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={ids.area} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor={color} stopOpacity="0.13" />
               <stop offset="1" stopColor={color} stopOpacity="0" />
             </linearGradient>
-            <pattern id="phone-token-dots" width="9" height="9" patternUnits="userSpaceOnUse">
+            <pattern id={ids.dots} width="9" height="9" patternUnits="userSpaceOnUse">
               <circle cx="1" cy="1" r="0.6" fill="#ffffff" opacity="0.045" />
             </pattern>
-            <clipPath id="phone-token-plot">
+            <clipPath id={ids.plot}>
               <rect x="0" y={PLOT_TOP - 6} width={plotRight + 6} height={plotBottom - PLOT_TOP + 8} />
             </clipPath>
             {/* A drawing may run the chart's whole width, never into the
                 indicator strips or the time labels under the plot. */}
-            <clipPath id="phone-token-drawn">
+            <clipPath id={ids.drawn}>
               <rect x="0" y={PLOT_TOP - 12} width={width} height={plotBottom - PLOT_TOP + 14} />
             </clipPath>
           </defs>
-          <rect x="0" y={PLOT_TOP} width={width} height={plotBottom - PLOT_TOP} fill="url(#phone-token-dots)" />
+          <rect x="0" y={PLOT_TOP} width={width} height={plotBottom - PLOT_TOP} fill={`url(#${ids.dots})`} />
 
           {show.volume && drawn.maxVol > 0
             ? points.map((p, i) => {
@@ -604,13 +613,13 @@ export function TokenChart({
             })
           ) : (
             <>
-              <path d={drawn.area} fill="url(#phone-token-area)" />
+              <path d={drawn.area} fill={`url(#${ids.area})`} />
               <path d={drawn.line} fill="none" stroke={color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
             </>
           )}
 
           {studies ? (
-            <g clipPath="url(#phone-token-plot)" fill="none" strokeLinejoin="round">
+            <g clipPath={`url(#${ids.plot})`} fill="none" strokeLinejoin="round">
               {studies.overlays.map((o) => (
                 <path key={o.key} d={o.d} stroke={o.color} strokeWidth="2.5" strokeLinecap="round" />
               ))}
@@ -759,7 +768,7 @@ export function TokenChart({
                 return (
                   <g
                     key={d.id}
-                    clipPath="url(#phone-token-drawn)"
+                    clipPath={`url(#${ids.drawn})`}
                     stroke={stroke}
                     strokeWidth={on ? 2 : 1.5}
                     fill="none"

@@ -144,8 +144,6 @@ export interface PhoneTrade {
 
 /** How long a practice fill takes, so the bar's "Buying…" is seen. */
 const PRACTICE_MS = 650;
-/** The position a practice run sells from when the wallet holds none. */
-const PRACTICE_HELD_USD = 250;
 
 /** DEVELOPMENT ONLY: the same trade with nothing behind it, for walking the
  *  flow on the preview. Founder, 2026-12-23, of the old preview link that
@@ -162,12 +160,16 @@ const PRACTICE_HELD_USD = 250;
  *  practiceOn: a development build that was asked); a production build never
  *  calls this.
  *
- *  A practice run can SELL too, so the sell half of the flow can be walked:
- *  Sell is offered whatever the wallet holds, and with nothing held the
- *  position stands in at PRACTICE_HELD_USD. */
-export function practiceTrade(live: PhoneTrade): PhoneTrade {
+ *  SELL IS OFFERED AS IT IS ON A REAL RUN: only with something held (founder,
+ *  2026-12-23: "The buy and sell button only display both when the holder
+ *  owns this asset otherwise it is just a buy button the way we had it
+ *  before"). On a practice run that is what the wallet really holds plus
+ *  `pretendHeldUsd`, what the run itself has bought and not yet sold
+ *  (usePracticePosition). So a practice buy is what makes Sell appear, and a
+ *  practice sale of all of it takes Sell away again. */
+export function practiceTrade(live: PhoneTrade, pretendHeldUsd: number): PhoneTrade {
   const asset = live.kind === "stock" ? "stock" : "meme";
-  const held = live.heldUsd != null && live.heldUsd > 0 ? live.heldUsd : PRACTICE_HELD_USD;
+  const held = (live.heldUsd != null && live.heldUsd > 0 ? live.heldUsd : 0) + (pretendHeldUsd > 0 ? pretendHeldUsd : 0);
   const fill = (side: TradeSide, usd: number) =>
     new Promise<TradeOutcome>((resolve) => {
       window.setTimeout(
@@ -180,8 +182,9 @@ export function practiceTrade(live: PhoneTrade): PhoneTrade {
     ...live,
     practice: true,
     gate: () => null,
-    canSell: true,
-    heldUsd: held,
+    // The phone has no Sell for a stock (usePhoneTrade's own rule).
+    canSell: live.kind !== "stock" && held > 0,
+    heldUsd: held > 0 ? held : live.heldUsd,
     buy: (usd) => (usd > 0 ? fill("buy", usd) : Promise.resolve(none)),
     sell: (sizing) => {
       const usd = "usd" in sizing ? sizing.usd : (held * sizing.pct) / 100;
