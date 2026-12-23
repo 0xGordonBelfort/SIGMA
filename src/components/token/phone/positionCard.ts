@@ -141,6 +141,39 @@ export interface CardLook {
 
 type Ctx = CanvasRenderingContext2D;
 
+// ── SHARPNESS ──
+// Founder, 2026-12-23, of the first card on his phone beside the reference:
+// "the ref screenshot font looked a little more sharp and clear. Ours feel
+// like 720p instead of their 1080p."
+// The canvas already has one pixel for every pixel of the screen (see
+// PositionCardCanvas). What a page's own text gets and a canvas's does not is
+// PLACEMENT: a page sets each line's foot and each hairline on a whole screen
+// pixel, and a line that falls between two is smeared over both. The card's
+// units are not whole pixels (a 358px-wide card on a 3x phone is 2.98 pixels
+// to the unit), so everything with a straight edge is put on the nearest
+// pixel here: every line of text's foot and start, every hairline, every
+// panel's and picture's edges.
+
+/** How many screen pixels one of the card's units is, as it is being drawn. */
+const density = (ctx: Ctx) => Math.max(0.01, Math.abs(ctx.getTransform().a));
+
+/** `v` moved to the nearest screen pixel boundary, in the card's units. */
+function snap(ctx: Ctx, v: number, axis: "x" | "y"): number {
+  const t = ctx.getTransform();
+  const k = axis === "x" ? t.a : t.d;
+  const off = axis === "x" ? t.e : t.f;
+  return k > 0 ? (Math.round(v * k + off) - off) / k : v;
+}
+
+/** A hairline: a filled bar whose every edge is on a pixel, and which is at
+ *  least one pixel thick however small the card is drawn. */
+function hair(ctx: Ctx, x: number, y: number, w: number, h: number) {
+  const px = 1 / density(ctx);
+  const x0 = snap(ctx, x, "x");
+  const y0 = snap(ctx, y, "y");
+  ctx.fillRect(x0, y0, Math.max(px, snap(ctx, x + w, "x") - x0), Math.max(px, snap(ctx, y + h, "y") - y0));
+}
+
 /** A rectangle with each corner's own radius: top-left, top-right,
  *  bottom-right, bottom-left. One number is all four. */
 function rounded(ctx: Ctx, x: number, y: number, w: number, h: number, r: number | [number, number, number, number]) {
@@ -157,7 +190,10 @@ function rounded(ctx: Ctx, x: number, y: number, w: number, h: number, r: number
 /** A picture in a rounded-square tile, or the tile with an initial. Never a
  *  circle: "Our hold[er]s profile graphics and token graphics stay square
  *  rounded corners." */
-function tile(ctx: Ctx, pic: CardPicture | null, x: number, y: number, size: number, r: number, initial: string, family: string) {
+function tile(ctx: Ctx, pic: CardPicture | null, left: number, top: number, side: number, r: number, initial: string, family: string) {
+  const x = snap(ctx, left, "x");
+  const y = snap(ctx, top, "y");
+  const size = snap(ctx, left + side, "x") - x;
   ctx.save();
   rounded(ctx, x, y, size, size, r);
   ctx.clip();
@@ -195,7 +231,9 @@ function write(ctx: Ctx, family: string, text: string, x: number, y: number, t: 
   ctx.textAlign = t.align ?? "left";
   ctx.textBaseline = "alphabetic";
   ctx.globalAlpha = t.alpha ?? 1;
-  ctx.fillText(text, x, y);
+  // Its foot on a pixel row, and its start on a pixel column (centred text
+  // keeps its centre).
+  ctx.fillText(text, t.align === "center" ? x : snap(ctx, x, "x"), snap(ctx, y, "y"));
   ctx.globalAlpha = 1;
 }
 
@@ -238,17 +276,17 @@ function triangle(ctx: Ctx, x: number, top: number, foot: number, w: number, up:
 function flatMark(ctx: Ctx, mark: HTMLImageElement, x: number, y: number, h: number, color: string): number {
   const w = (h * mark.naturalWidth) / Math.max(1, mark.naturalHeight);
   // As sharp as the card itself is being drawn.
-  const density = Math.max(1, Math.abs(ctx.getTransform().a));
+  const k = Math.max(1, density(ctx));
   const plate = document.createElement("canvas");
-  plate.width = Math.max(1, Math.ceil(w * density));
-  plate.height = Math.max(1, Math.ceil(h * density));
+  plate.width = Math.max(1, Math.ceil(w * k));
+  plate.height = Math.max(1, Math.ceil(h * k));
   const p = plate.getContext("2d");
   if (!p) return w;
   p.drawImage(mark, 0, 0, plate.width, plate.height);
   p.globalCompositeOperation = "source-in";
   p.fillStyle = color;
   p.fillRect(0, 0, plate.width, plate.height);
-  ctx.drawImage(plate, x, y, w, h);
+  ctx.drawImage(plate, snap(ctx, x, "x"), snap(ctx, y, "y"), w, h);
   return w;
 }
 
@@ -354,12 +392,19 @@ function panel(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   const W = 336;
   const H = 139;
   const mid = X + W / 2;
-  rounded(ctx, X, Y, W, H, 12);
+  // The panel and the hairline round it, their edges on pixels.
+  const px = 1 / density(ctx);
+  const line = Math.max(px, Math.round(density(ctx)) * px);
+  const x0 = snap(ctx, X, "x");
+  const y0 = snap(ctx, Y, "y");
+  const w0 = snap(ctx, X + W, "x") - x0;
+  const h0 = snap(ctx, Y + H, "y") - y0;
+  rounded(ctx, x0, y0, w0, h0, 12);
   ctx.fillStyle = PANEL;
   ctx.fill();
-  rounded(ctx, X + 0.5, Y + 0.5, W - 1, H - 1, 11.5);
+  rounded(ctx, x0 + line / 2, y0 + line / 2, w0 - line, h0 - line, 12 - line / 2);
   ctx.strokeStyle = EDGE;
-  ctx.lineWidth = 1;
+  ctx.lineWidth = line;
   ctx.stroke();
 
   // The token: its picture and its name, centred, a dotted line under the name.
@@ -423,13 +468,13 @@ function panel(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   cells.push({ name: "Avg. entry", figure: usdCompact(m.entryCapUsd, 1) });
   cells.push({ name: "Current", figure: usdCompact(m.currentCapUsd, 1) });
   ctx.fillStyle = EDGE;
-  ctx.fillRect(X + 0.5, 296.4, W - 1, 1);
+  hair(ctx, X + 1, 296.4, W - 2, 1);
   const cellW = W / cells.length;
   cells.forEach((cell, i) => {
     const cx = X + cellW * (i + 0.5);
     if (i > 0) {
       ctx.fillStyle = EDGE;
-      ctx.fillRect(Math.round(X + cellW * i) - 0.5, 297.4, 1, Y + H - 298.4);
+      hair(ctx, X + cellW * i - 0.5, 297.4, 1, Y + H - 298.4);
     }
     write(ctx, family, cell.name, cx, 316.7, { size: 12, weight: 500, color: SOFT, align: "center" });
     write(ctx, family, cell.figure, cx, 336.7, { size: 13.8, weight: 600, color: INK, align: "center" });
@@ -464,7 +509,9 @@ export function drawPositionCard(ctx: Ctx, m: PositionCardModel, look: CardLook,
   rounded(ctx, 0, 0, CARD_W, CARD_H, 12);
   ctx.fillStyle = FRAME;
   ctx.fill();
-  rounded(ctx, 4, 4, CARD_W - 8, 356.7, [8, 8, 11, 11]);
+  const gx = snap(ctx, 4, "x");
+  const gy = snap(ctx, 4, "y");
+  rounded(ctx, gx, gy, snap(ctx, CARD_W - 4, "x") - gx, snap(ctx, 360.7, "y") - gy, [8, 8, 11, 11]);
   ctx.fillStyle = GROUND;
   ctx.fill();
 

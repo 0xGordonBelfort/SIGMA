@@ -61,7 +61,7 @@ import { cn } from "@/lib/utils";
 import { copyText } from "./copyText";
 import h from "./holderDrawer.module.css";
 import { cardDate, positionAt, valueAt, type HolderFill, type HolderPosition } from "./holderPosition";
-import { PositionCardCanvas, type PositionCardInput } from "./PositionCardCanvas";
+import { PositionCardCanvas, type CardPictureHandle, type PositionCardInput } from "./PositionCardCanvas";
 
 export interface PositionShareProps {
   /** "@rowdy", or their wallet, shortened. */
@@ -113,7 +113,9 @@ export function PositionShare({
   const [progress, setProgress] = useState(1);
   const [playing, setPlaying] = useState(false);
   const [ref, setRef] = useState<{ code: string; shown: string } | null>(null);
-  const picture = useRef<Blob | null>(null);
+  // The card as a picture, taken at the tap (PositionCardCanvas has how it is
+  // always ready).
+  const card = useRef<CardPictureHandle | null>(null);
   const raf = useRef<number | null>(null);
 
   // The sharer's own referral code, and the handle to print for it.
@@ -176,9 +178,6 @@ export function PositionShare({
     }
     return { usd, marks, ref: refOn, progress, frame };
   }, [usd, marks, refOn, progress, points, fills, capUsd, priceUsd]);
-  const onPicture = useCallback((blob: Blob | null) => {
-    picture.current = blob;
-  }, []);
 
   const stop = useCallback(() => {
     if (raf.current != null) window.cancelAnimationFrame(raf.current);
@@ -224,7 +223,7 @@ export function PositionShare({
   const fileName = `sigma-${ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "position"}.png`;
 
   const share = async () => {
-    const blob = picture.current;
+    const blob = card.current?.take() ?? null;
     const file = blob ? new File([blob], fileName, { type: "image/png" }) : null;
     try {
       if (file && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
@@ -247,9 +246,9 @@ export function PositionShare({
   };
 
   const copyImage = async () => {
-    const blob = picture.current;
+    const blob = card.current?.take() ?? null;
     if (!blob) {
-      toast("The picture isn't ready yet");
+      toast("Couldn't make the picture");
       return;
     }
     try {
@@ -289,7 +288,7 @@ export function PositionShare({
           input={input}
           look={look}
           label={`${words}${position.gainPct != null ? `: ${position.gainPct >= 0 ? "up" : "down"} ${Math.abs(position.gainPct).toFixed(2)}%` : ""}`}
-          onPicture={onPicture}
+          handle={card}
         />
       </div>
       {canReplay ? (

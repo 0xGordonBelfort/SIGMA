@@ -471,13 +471,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   }, [holder, holderRead.fills, mint]);
   const holderMarks = useMemo<TradeMark[]>(() => (holderFills ?? []).map((f) => ({ t: f.at, side: f.side })), [holderFills]);
   // Their dollars follow today's price, as their row's do.
-  const holderPos = holder
-    ? holderPosition(
-        holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
-        holder.who.entryRatio,
-        cap
-      )
-    : null;
+  const holderPos = useMemo(
+    () =>
+      holder
+        ? holderPosition(
+            holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
+            holder.who.entryRatio,
+            cap
+          )
+        : null,
+    [holder, priceNow, cap]
+  );
   // The drawer's chart always starts with their buys, their sells and their
   // entry drawn; its "Toggle displays" changes this chart alone.
   const drawerShow: ChartShow = holderShow ?? { ...prefs.show, buys: true, sells: true, avgEntry: true };
