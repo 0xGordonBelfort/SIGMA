@@ -66,6 +66,7 @@ import {
 } from "./chartDrawings";
 import { INDICATORS, bollinger, ema, macd, rsi, sessionVwap, type IndicatorKey, type Series } from "./chartIndicators";
 import { chartScale, studyReadout, timeLabel, usdAxis, usdCompact3, type ChartPoint } from "./phoneTokenMath";
+import { domainTicks } from "./targetPick";
 
 const HEIGHT = 281;
 const PLOT_TOP = 18;
@@ -162,6 +163,11 @@ export function TokenChart({
   editable,
   selected,
   onSelect,
+  domain,
+  onPlot,
+  axisText,
+  tagText: tagTextOf,
+  level,
 }: {
   /** The window's candles, oldest first. Null while loading; empty when
    *  nothing traded. */
@@ -190,6 +196,21 @@ export function TokenChart({
   editable: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
+  /** THE TARGET CHART'S FOUR (TargetChart.tsx lays a line to slide over this
+   *  chart). `domain`: draw over exactly this range in place of the candles'
+   *  own fitted one (its range holds the target as well as the candles).
+   *  `onPlot`: told the plot's edges whenever they change. `axisText` and
+   *  `tagText`: the scale's labels and the last value's tag written another
+   *  way (a chart read in dollars of price; left out, market cap's compact
+   *  form, as everywhere else). */
+  domain?: { min: number; max: number };
+  onPlot?: (plot: { top: number; bottom: number; right: number }) => void;
+  axisText?: (v: number, step: number) => string;
+  tagText?: (v: number) => string;
+  /** A level the reader has set for this token (useTokenTarget: a target, an
+   *  exit, a re-entry), in the chart's own unit: a dashed line with its name,
+   *  drawn like the average entry and, like it, only where it is in view. */
+  level?: { value: number; label: string } | null;
 }) {
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 390, h: fixedHeight ?? HEIGHT });
@@ -215,6 +236,9 @@ export function TokenChart({
   const plotBottom = panes.length ? stackTop - 4 : height - FOOT;
   const timeY = height - 13;
   const plotRight = Math.max(60, width - RIGHT_GUTTER);
+  useLayoutEffect(() => {
+    onPlot?.({ top: PLOT_TOP, bottom: plotBottom, right: plotRight });
+  }, [onPlot, plotBottom, plotRight]);
 
   // The indicators as numbers, one for each candle of the window: worked over
   // the candles with their run-up, then cut back to the window. VWAP is the
@@ -255,7 +279,12 @@ export function TokenChart({
     // page, as its reference; six in the expanded view, as its own).
     const over: number[] = [];
     for (const o of series?.overlays ?? []) for (const v of o.values) if (v != null) over.push(v);
-    const { min, max, ticks } = chartScale(points, plotBottom - PLOT_TOP, over);
+    const fitted = chartScale(points, plotBottom - PLOT_TOP, over);
+    // A range handed in is drawn as it is, with round labels of its own.
+    const fixed = domain && domain.max > domain.min ? domainTicks(domain, plotBottom - PLOT_TOP) : null;
+    const min = fixed && domain ? domain.min : fitted.min;
+    const max = fixed && domain ? domain.max : fitted.max;
+    const ticks = fixed ? fixed.ticks : fitted.ticks;
     const t0 = points[0].t;
     const t1 = points[points.length - 1].t;
     const tx = (t: number) => (t1 > t0 ? ((t - t0) / (t1 - t0)) * plotRight : plotRight);
@@ -270,7 +299,7 @@ export function TokenChart({
     const maxVol = points.reduce((m, p) => Math.max(m, p.v), 0);
     const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : max - min;
     return { min, max, ticks, step, tx, vy, last, up, tickUp, line, area, body, slot, maxVol, t0, t1 };
-  }, [points, series, plotRight, plotBottom]);
+  }, [points, series, plotRight, plotBottom, domain]);
 
   // The same indicators as shapes: lines over the plot, and a strip each for
   // RSI and MACD under it.
@@ -509,7 +538,7 @@ export function TokenChart({
   const color = drawn ? (drawn.up ? UP : DOWN) : AXIS;
   const lastY = drawn ? drawn.vy(drawn.last.c) : 0;
   const tagColor = drawn ? (drawn.tickUp ? UP : DOWN) : UP;
-  const tagText = drawn ? usdCompact3(drawn.last.c) : "";
+  const tagText = drawn ? (tagTextOf ?? usdCompact3)(drawn.last.c) : "";
   const tagWidth = Math.min(60, Math.max(42, tagText.length * 6.1 + 10));
   const takesFinger = !!drawn;
   const read = scrub !== null && points && drawn ? (points[scrub] ?? null) : null;
@@ -615,6 +644,15 @@ export function TokenChart({
             </g>
           ) : null}
 
+          {level && level.value >= drawn.min && level.value <= drawn.max ? (
+            <g>
+              <line x1="0" x2={plotRight} y1={drawn.vy(level.value)} y2={drawn.vy(level.value)} stroke={ACCENT} strokeWidth="1" strokeDasharray="5 4" opacity="0.9" />
+              <text x="6" y={drawn.vy(level.value) - 5} fontSize="10" fill={ACCENT}>
+                {level.label}
+              </text>
+            </g>
+          ) : null}
+
           <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
           {!candles && (
             <>
@@ -628,7 +666,7 @@ export function TokenChart({
             if (y < PLOT_TOP - 2 || y > plotBottom + 2 || Math.abs(y - lastY) < 19) return null;
             return (
               <text key={v} x={width - SCALE_X} y={y + 3.6} fontSize="10" fill={AXIS}>
-                {usdAxis(v, drawn.step)}
+                {(axisText ?? usdAxis)(v, drawn.step)}
               </text>
             );
           })}

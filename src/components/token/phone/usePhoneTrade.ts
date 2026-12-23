@@ -144,6 +144,8 @@ export interface PhoneTrade {
 
 /** How long a practice fill takes, so the bar's "Buying…" is seen. */
 const PRACTICE_MS = 650;
+/** The position a practice run sells from when the wallet holds none. */
+const PRACTICE_HELD_USD = 250;
 
 /** DEVELOPMENT ONLY: the same trade with nothing behind it, for walking the
  *  flow on the preview. Founder, 2026-12-23, of the old preview link that
@@ -158,9 +160,14 @@ const PRACTICE_MS = 650;
  *  slide answers after a moment as a filled trade of the dollars typed, with
  *  the diamonds those dollars come to. The page decides when (its
  *  practiceOn: a development build that was asked); a production build never
- *  calls this. */
+ *  calls this.
+ *
+ *  A practice run can SELL too, so the sell half of the flow can be walked:
+ *  Sell is offered whatever the wallet holds, and with nothing held the
+ *  position stands in at PRACTICE_HELD_USD. */
 export function practiceTrade(live: PhoneTrade): PhoneTrade {
   const asset = live.kind === "stock" ? "stock" : "meme";
+  const held = live.heldUsd != null && live.heldUsd > 0 ? live.heldUsd : PRACTICE_HELD_USD;
   const fill = (side: TradeSide, usd: number) =>
     new Promise<TradeOutcome>((resolve) => {
       window.setTimeout(
@@ -173,9 +180,11 @@ export function practiceTrade(live: PhoneTrade): PhoneTrade {
     ...live,
     practice: true,
     gate: () => null,
+    canSell: true,
+    heldUsd: held,
     buy: (usd) => (usd > 0 ? fill("buy", usd) : Promise.resolve(none)),
     sell: (sizing) => {
-      const usd = "usd" in sizing ? sizing.usd : ((live.heldUsd ?? 0) * sizing.pct) / 100;
+      const usd = "usd" in sizing ? sizing.usd : (held * sizing.pct) / 100;
       return usd > 0 ? fill("sell", usd) : Promise.resolve(none);
     },
   };

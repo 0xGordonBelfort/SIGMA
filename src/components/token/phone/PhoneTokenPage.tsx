@@ -183,7 +183,9 @@ import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
+import { TargetChart } from "./TargetChart";
 import { useStockMark } from "./useStockMark";
+import { useTokenTarget } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
 
@@ -210,6 +212,10 @@ function devPreview(name: string): string | null {
 }
 
 const PRACTICE_KEY = "sigma:practice";
+/** Development only: a practice sale (and the `?tradeDone=sell` preview) has
+ *  no position on record to take a profit from, so it stands in one entered
+ *  this share of today's price. A production build never reads it. */
+const PRACTICE_SALE_ENTRY = 0.8;
 
 /** DEVELOPMENT ONLY: is this a practice run? On one, the whole buy flow is
  *  walked as it is built and nothing is sent at the end of it
@@ -349,6 +355,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
 
   const [range, setRange] = useState<RangeKey>("1h");
+  const rangeBefore = useRef<RangeKey | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
   const [tool, setTool] = useState<DrawingKind | null>(null);
@@ -389,6 +396,19 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // cap): the "Avg. entry" line of Toggle displays.
   const heldEntry = recordedEntryPrice(recorded, priceNow);
   const avgEntryCap = heldEntry != null && priceNow != null && cap != null ? cap * (heldEntry / priceNow) : null;
+  // A SELL'S ENTRY IS KEPT AS THE SELL LANDS. Once the records show a position
+  // sold out they hold no entry for it any more, and the after-trade screen
+  // still needs it: a sale's profit is counted from it.
+  const [soldEntry, setSoldEntry] = useState<number | null>(null);
+  const land = useCallback(
+    (landed: TradeDone) => {
+      setSoldEntry(landed.side === "sell" && !landed.sample ? heldEntry : null);
+      setDone(landed);
+    },
+    [heldEntry]
+  );
+  const sellEntry =
+    soldEntry ?? ((practice || devPreview("tradeDone") === "sell") && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
   // A token that did not launch on Sigma reads its candles from the board's
   // market feed, under the board's own name for its chain.
   const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
@@ -406,6 +426,16 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const move = chartMove ?? (cap != null ? launch.change24h : null);
   const moveWindow = chartMove != null ? spec.label.toLowerCase() : "24h";
   const prefs = useChartPrefs(mint);
+  // The level the reader has set for this token on the target chart (with a
+  // thesis or without one), drawn on the chart in its own unit: market cap.
+  const kept = useTokenTarget(mint);
+  const keptLevel =
+    kept.target && priceNow != null && cap != null
+      ? {
+          value: cap * (kept.target.priceUsd / priceNow),
+          label: kept.target.kind === "re-entry" ? "Re-entry" : kept.target.kind === "exit" ? "Exit" : "Target",
+        }
+      : null;
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
@@ -556,6 +586,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     trades: tradeMarks,
     // The account's own average entry, where its trades are on record.
     avgEntry: avgEntryCap,
+    level: keptLevel,
     drawings: prefs.drawings,
     selected,
     onSelect: setSelected,
@@ -589,6 +620,63 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       {prefs.candles ? <Activity size={19} strokeWidth={2.4} color="#4ade80" /> : <CandlesIcon />}
     </button>
   );
+  const logo = (
+    <div className={s.logo}>
+      {launch.imageUrl ? (
+        <ArtImg src={launch.imageUrl} />
+      ) : (
+        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
+      )}
+    </div>
+  );
+  // The chart screen's head (the way back, the token's picture, its name, its
+  // market cap and move): the expanded chart's, and the target chart's too
+  // (founder, 2026-12-23: "The target chart should look really close to a
+  // regular chart with token graphic, market cap and everything else").
+  const chartHead = (close: () => void, closeLabel: string) => (
+    <div className={s.expHead}>
+      <button type="button" className={cn(s.back, s.expClose)} aria-label={closeLabel} onClick={close}>
+        <X size={20} strokeWidth={2.4} />
+      </button>
+      {logo}
+      <div className={s.names}>
+        <div className={s.titleRow}>
+          <span className={s.title}>{title}</span>
+          {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
+        </div>
+        <div className={s.subRow}>
+          <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
+        </div>
+      </div>
+      <div className={cn(s.pinned, s.pinnedOn)}>
+        <div className={s.pinnedCap}>{usdCompact(cap, 1)}</div>
+        <div className={cn(s.pinnedMove, tone(move))}>
+          <Tri n={move} />
+          {pctAbs(move)}
+        </div>
+      </div>
+    </div>
+  );
+  // The same screen's range row, for the target chart.
+  const targetRanges = (
+    <div className={cn(s.ranges, s.expRanges)}>
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+    </div>
+  );
+  // While a target is being set the chart shows its widest window (a target
+  // is read against where the token has been, not against its last hour).
+  // The window the page had is put back as the target chart goes.
+  const targetOpened = () => {
+    if (rangeBefore.current === null) rangeBefore.current = range;
+    setRange("all");
+  };
+  const targetGone = () => {
+    const was = rangeBefore.current;
+    rangeBefore.current = null;
+    if (was !== null) setRange(was);
+  };
   const padLogo = launch.imageUrl ? (
     // A round coin logo is enlarged to cover its rounded-square tile: token
     // art is never a circle inside a square (ui/ArtImg).
@@ -614,7 +702,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onClose={() => setSheet(null)}
         />
       ) : null}
-      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={setDone} /> : null}
+      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
       {pad && !done ? (
         <BuyKeypad
           side={pad}
@@ -628,7 +716,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onClose={() => setPad(null)}
           onDone={(d) => {
             setPad(null);
-            setDone(d);
+            land(d);
           }}
         />
       ) : null}
@@ -645,10 +733,30 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
           seededPreview={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
-          // A target may be typed as a market cap where both are known.
+          // The target is set on this page's own chart screen, with a line
+          // to slide laid over it.
           priceNow={priceNow}
           capNow={cap}
-          entryUsd={done.sample ? null : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded })}
+          targetPad={(ask) => (
+            <TargetChart
+              {...ask}
+              head={chartHead(ask.onClose, "Close")}
+              ranges={targetRanges}
+              chart={chartProps}
+              onOpened={targetOpened}
+              onGone={targetGone}
+            />
+          )}
+          // The "Auto sell" switch has nothing behind it yet: shown while it
+          // is being designed, never in a production build (TargetChart.tsx).
+          autoSellPreview={process.env.NODE_ENV === "development"}
+          // A target set from either door is kept for this token.
+          savedTarget={kept.target}
+          onTarget={(next) => (next ? kept.save(next) : kept.clear())}
+          // A sale's entry is the one kept as it landed (see `land`).
+          entryUsd={
+            done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded })
+          }
           practice={practice}
           // Seeding a market is the buy screen again, in its seed mode.
           seedPad={({ onClose: closeSeed, confirm }) => (
@@ -714,15 +822,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       </div>
     </>
   );
-  const logo = (
-    <div className={s.logo}>
-      {launch.imageUrl ? (
-        <ArtImg src={launch.imageUrl} />
-      ) : (
-        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
-      )}
-    </div>
-  );
 
   // ── THE EXPANDED CHART ──
   // The chart alone (his reference: close, the token and its cap in one row,
@@ -733,28 +832,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     return (
       <div className={s.root} role="dialog" aria-modal="true" aria-label={`${d.ticker} chart`}>
         <div className={s.exp}>
-          <div className={s.expHead}>
-            <button type="button" className={cn(s.back, s.expClose)} aria-label="Close the expanded chart" onClick={() => setExpanded(false)}>
-              <X size={20} strokeWidth={2.4} />
-            </button>
-            {logo}
-            <div className={s.names}>
-              <div className={s.titleRow}>
-                <span className={s.title}>{title}</span>
-                {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
-              </div>
-              <div className={s.subRow}>
-                <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
-              </div>
-            </div>
-            <div className={cn(s.pinned, s.pinnedOn)}>
-              <div className={s.pinnedCap}>{usdCompact(cap, 1)}</div>
-              <div className={cn(s.pinnedMove, tone(move))}>
-                <Tri n={move} />
-                {pctAbs(move)}
-              </div>
-            </div>
-          </div>
+          {chartHead(() => setExpanded(false), "Close the expanded chart")}
           <div className={s.expChart}>
             {tool ? (
               <button type="button" className={s.chip} onClick={() => setTool(null)} aria-label={`Stop drawing: ${toolOf(tool).label}`}>

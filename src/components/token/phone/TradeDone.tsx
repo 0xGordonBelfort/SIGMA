@@ -42,20 +42,24 @@
 //                 own rule).
 //   Avg. entry    greyed, above the bubble's top left: the entry price and
 //                 the market cap it stands for. A perp's too.
-//   Target        optional (a perp's "Exit"). Typed in dollars, or as a
-//                 market cap: the small arrows beside the unit switch it
-//                 (founder, 2026-12-23: "I should be able to choose market
-//                 cap or USD with a tiny little arrow toggle type thing";
-//                 the arrows are the token page's own, beside its market
-//                 cap). A thesis keeps one price, so a market cap is posted
-//                 as the price it stands for (phoneTradeMath
-//                 .capTargetToPrice). EVERY asset has the switch, a perp
-//                 included (founder, the same day: "Every token has a known
-//                 market cap even perps. We have access to all the needed
-//                 info." Measured: all 323 board tokens carry one, a stock's
-//                 comes from the same sweep, and CoinGecko's markets feed,
-//                 which the board already reads, carries a perp coin's). The
-//                 caller hands in today's price and market cap.
+//   Target        optional (a perp's "Exit", a sale's "Re-entry"). It is NOT
+//                 typed: a tap on it opens the token's chart and the target
+//                 is slid to on it (TargetChart.tsx has the founder's words:
+//                 a typed 3 for three billion "is a problem"). It is read in
+//                 dollars or as a market cap: the small arrows beside the
+//                 unit switch it (founder, 2026-12-23: "I should be able to
+//                 choose market cap or USD with a tiny little arrow toggle
+//                 type thing"; the arrows are the token page's own, beside
+//                 its market cap). A thesis keeps one price, so a market cap
+//                 is posted as the price it stands for. EVERY asset has the
+//                 switch, a perp included (founder, the same day: "Every
+//                 token has a known market cap even perps. We have access to
+//                 all the needed info." Measured: all 323 board tokens carry
+//                 one, a stock's comes from the same sweep, and CoinGecko's
+//                 markets feed, which the board already reads, carries a perp
+//                 coin's). The caller hands in today's price and market cap.
+//                 Only an asset with no price today has its target typed, in
+//                 dollars: there is no chart to set it on.
 //   Post Thesis   POST /api/theses, the route the modal posts to: the thesis
 //                 lands on the home feed with its bubble, the feed is handed
 //                 the post, and the diamonds the server recorded for it burst
@@ -68,7 +72,10 @@
 //                 writes it, and editable), Your side, the seed, and "Open
 //                 market". It posts to the composer's own route
 //                 (/api/launchpad/[mint]/thesis-markets): the PAPER ledger,
-//                 play money, said by the house's badge. A thesis already
+//                 play money. (The house's PAPER badge stood beside the
+//                 drawer's title until the founder took it off, 2026-12-23:
+//                 "get rid of the paper trade badge"; the seeded screen's
+//                 own line still says a seed was paper.) A thesis already
 //                 written and ready is posted with it. EVERY thesis has
 //                 the square, a stock's and a perp's too (founder,
 //                 2026-12-23: "You should always be able to add a market to
@@ -76,8 +83,14 @@
 //                 click a blue add-market icon on any thesis"). It is BLUE
 //                 here, as that list draws it and as the timeline's own icon
 //                 is until a market is live (ThesisBubble's ThesisMarketIcon).
-//   Closes        in the market: 24 hours, 7 days or 30 days (the list's
-//                 presets, item 6). The question's own words follow it.
+//   Closes        in the market: a sliding bar from 24 hours to 30 days, a
+//                 day at a time (founder, 2026-12-23: "you should have a
+//                 sliding bar to pick between 24 hours and 30 days. As it
+//                 sits we only have a few basic options"; the three presets
+//                 of his 2026-12-07 list, item 6, stood here before). The
+//                 bar is drawn as the desktop perps ticket's margin slider
+//                 is, with the time frame in the box beside it (SlideBar.tsx
+//                 has his words). The question's own words follow it.
 //
 // A PERP'S THESIS is drawn as that list settles it (item 4: "No leverage
 // field on a thesis. A thesis spawned from a completed trade shows the
@@ -93,6 +106,30 @@
 //   Skip          closes the screen. Nothing is posted.
 // ⚠️ A thesis and a market are two records with no link between them today
 // (lib/thesis/types.ts: "Attaching a market is a later pass"). Told to him.
+//
+// TWO DOORS TO THE TARGET (founder, 2026-12-23: "A user should be able to
+// add the auto sell and target feature without adding a thesis as well. So
+// maybe when we [see the] create thesis button we see a take profits / target
+// button there as well. So there would be two ways to get to that set target
+// and take auto profits chart."). So the celebration carries a second button
+// under Create Thesis, "Set target" (a sale's "Set re-entry"), that opens the
+// same chart the drawer's Target opens. The target is therefore this
+// screen's, not the drawer's: whichever door set it, the other shows it. It
+// is handed to the page to keep (useTokenTarget: this browser, by token), so
+// a target set with no thesis is still there on the token's chart afterwards.
+//
+// A PLAIN SELL'S THESIS (founder, 2026-12-23: "Obviously if you just sold
+// you don't have a position. So on a plain spot sell, the position metric
+// should read exit. The user will still see what they took for profits and
+// the target bubble becomes a 're-entry' bubble. If it's shorting then it's
+// still an entry just as a short and everything remains the same"). So after
+// a spot sell the bubble reads Exit (the dollars sold) and Profit (what the
+// sale took over the position's average entry: phoneTradeMath.saleProfit, a
+// dash where no entry is on record), and the price to fill in is "Re-entry".
+// A perp short is a position like any other and changes nothing.
+// ⚠️ The post itself carries none of that yet: a thesis stores a stance and
+// one price, so on the timeline a sale's thesis still draws the thesis row's
+// own Position and Profit. Told to him.
 //
 // THE SEQUENCE (founder, later the same day): "the confetti success screen
 // they see after purchasing the token should only show a create thesis
@@ -131,10 +168,9 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowDown, ArrowUp, ChevronLeft, ChevronsUpDown, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChartSpline, ChevronLeft, ChevronsUpDown, X } from "lucide-react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { PostCardData } from "@/components/post/PostCard";
-import { PaperBadge } from "@/components/prediction-markets/PaperBadge";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DotRipple, type RippleSpec } from "@/components/rewards/DotRipple";
 import {
@@ -154,7 +190,6 @@ import { FitWidth, ThesisAssetBubble } from "@/components/thesis/ThesisBubble";
 import { thesisMarketsEndpoint } from "@/components/thesis/useThesisMarkets";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaMark } from "@/components/ui/SigmaMark";
-import { parseAbbrev } from "@/lib/filters/parse";
 import { inter } from "@/lib/fonts/inter";
 import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
@@ -162,8 +197,21 @@ import type { CreateThesisBody, ThesisFill, ThesisStance } from "@/lib/thesis/ty
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { usdCompact, usdFull } from "./phoneTokenMath";
+import { SlideBar } from "./SlideBar";
 import { SlideToConfirm } from "./SlideToConfirm";
-import { capTargetToPrice, capText, priceTargetToCap, seedDiamonds } from "./phoneTradeMath";
+import type { TargetAsk } from "./TargetChart";
+import type { TokenTarget } from "./useTokenTarget";
+import { targetCapText, targetUsdText } from "./targetPick";
+import {
+  CLOSES_DEFAULT_DAYS,
+  CLOSES_MAX_DAYS,
+  CLOSES_MIN_DAYS,
+  CLOSES_WEEKS,
+  closesWords,
+  priceTargetToCap,
+  saleProfit,
+  seedDiamonds,
+} from "./phoneTradeMath";
 import type { TradeDone as Done } from "./usePhoneTrade";
 import t from "./phoneTrade.module.css";
 
@@ -215,10 +263,23 @@ export interface TradeDoneProps {
   /** Development only (the page's `?tradeDone=seeded`): open as if this
    *  market had just been seeded. */
   seededPreview?: Seeded;
-  /** The token's price and market cap now, for a target typed as a market
-   *  cap. Either one missing: the target is typed in dollars only. */
+  /** The token's price and market cap now: the chart a target is set on is
+   *  drawn round them. No market cap: the target is read in dollars only. No
+   *  price: there is no chart, and the target is typed. */
   priceNow?: number | null;
   capNow?: number | null;
+  /** The target chart: the page's own chart screen with a line to slide.
+   *  Given what the drawer asks, it draws itself over this screen (as the
+   *  seed screen does). Left out, the target is typed. */
+  targetPad?: (ask: TargetAsk) => ReactNode;
+  /** Offer the target chart's "Auto sell" switch on a spot buy's target.
+   *  Nothing is behind the switch yet (TargetChart.tsx's head), so the page
+   *  gives this in development builds only. */
+  autoSellPreview?: boolean;
+  /** The level the page keeps for this token, and where a new one (or none)
+   *  is handed to be kept (useTokenTarget). */
+  savedTarget?: TokenTarget | null;
+  onTarget?: (target: TokenTarget | null) => void;
   /** The position's average entry after this trade, as a dollar price at
    *  today's price (the page works it out from the account's recorded trades
    *  and the trade just made: phoneTradeMath.entryAfterTrade). Null prints
@@ -295,6 +356,10 @@ export function TradeDone({
   seededPreview,
   priceNow = null,
   capNow = null,
+  targetPad,
+  autoSellPreview = false,
+  savedTarget = null,
+  onTarget,
   entryUsd = null,
   practice = false,
   onClose,
@@ -326,6 +391,33 @@ export function TradeDone({
   }, [celebrated]);
   const canThesis = !done.sample && asset !== null;
   const composing = canThesis && drawer && seeded === null;
+
+  // THE TARGET is this screen's: set on the chart from either door (the
+  // button under Create Thesis, or the drawer's own field), and kept by the
+  // page. A level kept for another kind of trade is not this one's (a buy's
+  // target is not where a seller would buy back).
+  const kind: TokenTarget["kind"] = perp ? "exit" : bought ? "target" : "re-entry";
+  const targetLabel = kind === "exit" ? "Exit" : kind === "target" ? "Target" : "Re-entry";
+  const kept = savedTarget && savedTarget.kind === kind ? savedTarget : null;
+  const [target, setTarget] = useState<number | null>(kept ? kept.priceUsd : null);
+  // "Auto sell" as the chart's switch left it (a spot buy's target only:
+  // there is something held to sell). Nothing acts on it yet.
+  const [autoSell, setAutoSell] = useState(kept ? kept.autoSell : false);
+  // The unit the target is read in: dollars, or the token's market cap.
+  const [unit, setUnit] = useState<"usd" | "mc">("usd");
+  // The chart is open, and which way the thesis points on it.
+  const [picking, setPicking] = useState<{ up: boolean } | null>(null);
+  const chartable = targetPad !== undefined && priceNow != null && priceNow > 0;
+  const inCap = chartable && capNow != null && capNow > 0 && unit === "mc";
+  const offersAutoSell = autoSellPreview && kind === "target";
+  const autoSold = offersAutoSell && autoSell && target != null;
+  const targetCap = target != null ? priceTargetToCap(target, priceNow, capNow) : null;
+  const targetText = target == null ? "" : inCap && targetCap != null ? targetCapText(targetCap) : targetUsdText(target);
+  const keep = (price: number | null, auto: boolean) => {
+    setTarget(price);
+    setAutoSell(price != null && auto);
+    onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null);
+  };
   const seedGems = seeded !== null && !seeded.paper ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
 
@@ -538,14 +630,22 @@ export function TradeDone({
                 seedPad={seedPad}
                 priceNow={priceNow}
                 capNow={capNow}
+                target={target}
+                autoSold={autoSold}
+                unit={unit}
+                onUnit={setUnit}
+                chartable={chartable}
+                onPickTarget={(up) => setPicking({ up })}
                 entryPrice={entryUsd}
                 practice={practice}
                 onSeeded={setSeeded}
                 onClose={onClose}
               />
             ) : canThesis && seeded === null ? (
-              // The celebration's one button. The drawer rises on it.
-              <div className="px-3 pb-5">
+              // The celebration's two buttons. The drawer rises on the first;
+              // the second is the other door to the target chart, for a
+              // target (and its auto sell) with no thesis written.
+              <div className="flex flex-col gap-3 px-3 pb-5">
                 <button
                   type="button"
                   className={PRIMARY_CLASS}
@@ -553,6 +653,25 @@ export function TradeDone({
                 >
                   Create Thesis
                 </button>
+                {chartable ? (
+                  <button
+                    type="button"
+                    aria-haspopup="dialog"
+                    aria-label={target != null ? `${targetLabel}: ${targetText}${inCap ? " market cap" : ""}. Change it on the chart.` : `Set the ${targetLabel.toLowerCase()} on the chart`}
+                    className={SECOND_CLASS}
+                    onClick={() => setPicking({ up: perp ? perp.fill.side === "LONG" : bought })}
+                  >
+                    {target != null ? (
+                      <>
+                        <span className="font-semibold text-[#8b938b]">{targetLabel}</span>
+                        <span className="tabular-nums">{targetText}</span>
+                        {autoSold ? <span className="text-[12px] font-bold uppercase tracking-[0.04em] text-[#4ade80]">Auto sell</span> : null}
+                      </>
+                    ) : (
+                      `Set ${targetLabel.toLowerCase()}`
+                    )}
+                  </button>
+                ) : null}
               </div>
             ) : (
               <div className="px-3 pb-5">
@@ -571,6 +690,29 @@ export function TradeDone({
 
       {/* Again for the seed: a market opened is its own win. */}
       {!done.sample ? <Confetti key={seeded ? "seed" : "trade"} /> : null}
+
+      {/* The target chart, over everything here: opened from either door. */}
+      {picking && targetPad && priceNow != null && priceNow > 0
+        ? targetPad({
+            label: targetLabel,
+            unit: inCap ? "mc" : "usd",
+            priceNow,
+            capNow,
+            up: picking.up,
+            target,
+            entry: perp ? perp.fill.entryUsd : entryUsd,
+            autoSell: offersAutoSell ? autoSell : undefined,
+            onSet: (price, auto) => {
+              keep(price, auto);
+              setPicking(null);
+            },
+            onClear: () => {
+              keep(null, false);
+              setPicking(null);
+            },
+            onClose: () => setPicking(null),
+          })
+        : null}
     </div>
   );
 }
@@ -579,6 +721,9 @@ export function TradeDone({
  *  field is a pane of the same glass (a faint white wash and a hairline)
  *  where the modal's are solid. */
 const PANE = "border border-white/[0.09] bg-white/[0.045]";
+/** The celebration's second button: the first one's size, at rest. */
+const SECOND_CLASS =
+  "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] border border-white/[0.12] bg-white/[0.06] text-[17px] font-bold text-white transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";
 const FIELD = `box-border flex h-11 min-w-0 flex-1 items-center gap-[10px] rounded-[10px] px-3 ${PANE}`;
 const SQUARE = "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border p-0";
 const GO =
@@ -586,15 +731,6 @@ const GO =
 const CHIP =
   "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em]";
 const LABEL = "flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]";
-/** A fact of the trade, read only: its name over its value. */
-/** How long a market stays open: the list's three presets (item 6), with the
- *  words the question uses. The route takes the hours. */
-const CLOSES = [
-  { hours: 24, chip: "24h", words: "24 hours" },
-  { hours: 168, chip: "7d", words: "7 days" },
-  { hours: 720, chip: "30d", words: "30 days" },
-] as const;
-
 function ThesisSheet({
   asset,
   bought,
@@ -606,13 +742,19 @@ function ThesisSheet({
   priceNow,
   capNow,
   entryPrice,
+  target,
+  autoSold,
+  unit,
+  onUnit,
+  chartable,
+  onPickTarget,
   practice,
   onSeeded,
   onClose,
 }: {
   asset: PromptAsset;
   bought: boolean;
-  /** The trade's dollars, for the bubble's Position. */
+  /** The trade's dollars, for the bubble's Position (a sale's Exit). */
   usd: number;
   perp: PerpTrade | null;
   imageUrl: string | null;
@@ -621,6 +763,17 @@ function ThesisSheet({
   priceNow: number | null;
   capNow: number | null;
   entryPrice: number | null;
+  /** The target as it stands (a price): the screen's own, set on the chart
+   *  by either door. */
+  target: number | null;
+  /** "Auto sell" is on for it. */
+  autoSold: boolean;
+  unit: "usd" | "mc";
+  onUnit: (unit: "usd" | "mc") => void;
+  /** There is a chart to set the target on. Otherwise it is typed here. */
+  chartable: boolean;
+  /** Open that chart. `up` says the thesis points up. */
+  onPickTarget: (up: boolean) => void;
   practice: boolean;
   /** A market was seeded. */
   onSeeded: (seeded: Seeded) => void;
@@ -634,9 +787,9 @@ function ThesisSheet({
   // fill's and is not a choice here; a buy is Bullish and a sell Bearish,
   // and the trader may still turn that round.
   const [stance, setStance] = useState<ThesisStance>(perp ? perp.fill.side : bought ? "LONG" : "SHORT");
-  const [price, setPrice] = useState("");
-  // The target's unit: dollars, or the token's market cap.
-  const [unit, setUnit] = useState<"usd" | "mc">("usd");
+  // The target is the screen's, set on the token's chart (TargetChart). Only
+  // an asset with no chart to set it on has it typed here, in dollars.
+  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   // The thesis went out: a retry after a failed market opens only the market.
   const posted = useRef(false);
@@ -647,28 +800,33 @@ function ThesisSheet({
   const [side, setSide] = useState<"YES" | "NO">("YES");
   // The question is written from the thesis until the trader rewrites it.
   const [rewritten, setRewritten] = useState(false);
-  const [closes, setCloses] = useState<number>(168);
+  const [days, setDays] = useState<number>(CLOSES_DEFAULT_DAYS);
   const [seedOpen, setSeedOpen] = useState(false);
 
+  // A PLAIN SPOT SELL (founder, 2026-12-23: "Obviously if you just sold you
+  // don't have a position. So on a plain spot sell, the position metric
+  // should read exit. The user will still see what they took for profits and
+  // the target bubble becomes a 're-entry' bubble. If it's shorting then it's
+  // still an entry just as a short and everything remains the same"). So the
+  // bubble's first figure is the dollars sold, under "Exit"; its Profit is
+  // what the sale took; and the price to fill in is where they would buy
+  // back. A perp short is a position like any other and changes nothing.
+  const sold = perp === null && !bought;
+  const targetLabel = perp ? "Exit" : sold ? "Re-entry" : "Target";
+
   const body = text.trim();
-  const priceText = price.trim();
-  // A market cap is typed against today's price and market cap (the two
+  // A market cap is read against today's price and market cap (the two
   // targets stand in that ratio). Every asset has both, a perp included.
-  const canCap = priceNow != null && priceNow > 0 && capNow != null && capNow > 0;
+  const canCap = chartable && capNow != null && capNow > 0;
   const inCap = canCap && unit === "mc";
-  /** The market cap typed, in dollars ("1.5b" → 1,500,000,000). */
-  const capTyped = inCap && priceText !== "" ? parseAbbrev(priceText) : null;
-  const parsed =
-    priceText === ""
-      ? null
-      : inCap
-        ? capTyped != null
-          ? capTargetToPrice(capTyped, priceNow, capNow)
-          : null
-        : parseUsdInput(priceText);
-  const priceUsd = parsed != null && parsed <= MAX_TARGET_USD ? parsed : null;
-  const priceBad = priceText !== "" && priceUsd == null;
-  const thesisReady = body.length > 0 && body.length <= MAX_TEXT && !priceBad;
+  const typedText = typed.trim();
+  const typedUsd = !chartable && typedText !== "" ? parseUsdInput(typedText) : null;
+  const typedBad = !chartable && typedText !== "" && (typedUsd == null || typedUsd > MAX_TARGET_USD);
+  const priceUsd = chartable ? target : typedUsd != null && typedUsd <= MAX_TARGET_USD ? typedUsd : null;
+  /** The market cap the target stands for. */
+  const targetCap = priceUsd != null ? priceTargetToCap(priceUsd, priceNow, capNow) : null;
+  const targetText = priceUsd == null ? "" : inCap && targetCap != null ? targetCapText(targetCap) : targetUsdText(priceUsd);
+  const thesisReady = body.length > 0 && body.length <= MAX_TEXT && !typedBad;
 
   // The position's average entry, and the market cap that price stands for
   // (today's cap, in the entry's ratio to today's price). A spot position's
@@ -684,18 +842,6 @@ function ThesisSheet({
       : null;
   const questionOk = question.trim().length >= 15;
 
-  /** The arrows beside the unit: the same target, typed the other way. */
-  function switchUnit() {
-    const next = inCap ? "usd" : "mc";
-    if (priceUsd != null) {
-      const cap = priceTargetToCap(priceUsd, priceNow, capNow);
-      setPrice(next === "mc" ? (cap != null ? capText(cap) : "") : fmtUsd(priceUsd).replace(/[^0-9.]/g, ""));
-    } else {
-      setPrice("");
-    }
-    setUnit(next);
-  }
-
   /** POST /api/theses. True when the thesis is on the feed. */
   async function postThesis(): Promise<boolean> {
     if (posted.current) return true;
@@ -710,7 +856,7 @@ function ThesisSheet({
       asset: { assetClass: asset.assetClass, key: asset.key },
       stance,
       // The route keeps one price for a thesis (its "Target"); a perp's Exit
-      // is that price.
+      // and a sale's Re-entry are that price.
       targetPriceUsd: priceUsd,
       fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
     };
@@ -756,25 +902,27 @@ function ThesisSheet({
   /** A binary market around the thesis, in the app's own words for one:
    *  with a target, whether the asset gets there by the close; without one,
    *  whether it trades the thesis's way. */
-  function writtenQuestion(hours: number): string {
+  function writtenQuestion(closesIn: number): string {
     const name = asset.ticker.trim() || asset.name.trim();
-    const words = CLOSES.find((c) => c.hours === hours)?.words ?? "7 days";
-    const down = stance === "SHORT";
-    if (priceUsd == null) return `Will ${name} trade ${down ? "lower" : "higher"} in ${words}?`;
-    return capTyped != null
-      ? `Will ${name} trade ${down ? "below" : "above"} a ${usdCompact(capTyped, 2)} market cap in ${words}?`
-      : `Will ${name} trade ${down ? "below" : "above"} ${fmtUsd(priceUsd)} in ${words}?`;
+    const words = closesWords(closesIn);
+    if (priceUsd == null) return `Will ${name} trade ${stance === "SHORT" ? "lower" : "higher"} in ${words}?`;
+    // The side of today's price the target is on says "above" or "below";
+    // with no price today, the stance does.
+    const below = priceNow != null && priceNow > 0 ? priceUsd < priceNow : stance === "SHORT";
+    return inCap && targetCap != null
+      ? `Will ${name} trade ${below ? "below" : "above"} a ${targetCapText(targetCap)} market cap in ${words}?`
+      : `Will ${name} trade ${below ? "below" : "above"} ${targetUsdText(priceUsd)} in ${words}?`;
   }
 
   function openMarket() {
     if (!marketMint) return;
-    if (!rewritten) setQuestion(writtenQuestion(closes));
+    if (!rewritten) setQuestion(writtenQuestion(days));
     setView("market");
   }
 
-  function pickCloses(hours: number) {
-    setCloses(hours);
-    if (!rewritten) setQuestion(writtenQuestion(hours));
+  function pickDays(next: number) {
+    setDays(next);
+    if (!rewritten) setQuestion(writtenQuestion(next));
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
@@ -796,7 +944,7 @@ function ThesisSheet({
         res = await fetch(thesisMarketsEndpoint(marketMint), {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ question: question.trim(), side, stakeUsdc: usd, closesInHours: closes }),
+          body: JSON.stringify({ question: question.trim(), side, stakeUsdc: usd, closesInHours: days * 24 }),
         });
       } catch {
         toast("Couldn't reach Sigma. Try again.");
@@ -838,7 +986,6 @@ function ThesisSheet({
             <ChevronLeft size={20} strokeWidth={2.4} aria-hidden />
           </button>
           <h2 className="m-0 text-[15px] font-extrabold leading-5 tracking-[-0.025em] text-white">Post a thesis market</h2>
-          <PaperBadge />
         </div>
         <textarea
           value={question}
@@ -877,22 +1024,28 @@ function ThesisSheet({
             ))}
           </div>
         </div>
+        {/* How long the market stays open: a bar, from 24 hours to 30 days
+            (founder, 2026-12-23: "you should have a sliding bar to pick
+            between 24 hours and 30 days"), drawn as the desktop perps
+            ticket's margin slider is, with the time frame in the box beside
+            it where that slider has its percent (his word: "Bring that look
+            to this mobile layout"). The marks stand at one, two and three
+            weeks. The question's words follow it. */}
         <div className="mt-3 flex items-center gap-3">
           <span className={cn(LABEL, "w-[68px]")}>Closes</span>
-          <div role="radiogroup" aria-label="Closes in" className="grid flex-1 grid-cols-3 gap-3">
-            {CLOSES.map((c) => (
-              <button
-                key={c.hours}
-                type="button"
-                role="radio"
-                aria-checked={closes === c.hours}
-                aria-label={c.words}
-                onClick={() => pickCloses(c.hours)}
-                className={cn(CHIP, "normal-case", closes === c.hours ? "border-0 bg-white/[0.14] text-white" : cn(PANE, "text-[#8b938b]"))}
-              >
-                {c.chip}
-              </button>
-            ))}
+          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_88px] gap-2">
+            <SlideBar
+              label="Closes in"
+              count={CLOSES_MAX_DAYS - CLOSES_MIN_DAYS + 1}
+              index={days - CLOSES_MIN_DAYS}
+              onChange={(i) => pickDays(i + CLOSES_MIN_DAYS)}
+              valueText={closesWords(days)}
+              ticks={CLOSES_WEEKS.map((week) => week - CLOSES_MIN_DAYS)}
+            />
+            <div className={cn(PANE, "box-border flex h-11 min-w-0 items-center justify-end gap-1 rounded-[10px] px-3")} aria-hidden="true">
+              <span className="text-[15px] font-bold leading-5 tabular-nums text-white">{closesWords(days).split(" ")[0]}</span>
+              <span className="text-[13px] font-bold leading-5 text-[#8b938b]">{closesWords(days).split(" ")[1]}</span>
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-3 pt-4">
@@ -917,6 +1070,7 @@ function ThesisSheet({
   }
 
   return (
+    <>
     <section className={t.glass} style={{ animationDelay: "0s" }} aria-label="Create Thesis">
       <div className={t.glassHandle} aria-hidden="true" />
       <div className="flex h-12 items-center justify-between">
@@ -950,7 +1104,10 @@ function ThesisSheet({
         </div>
 
         {/* The bubble, filled from the trade as the desktop fills it from a
-            fill: what was just bought as Position, $0.00 as Profit. */}
+            fill: what was just bought as Position, $0.00 as Profit. After a
+            plain sell nothing is held: the dollars sold stand under "Exit",
+            and Profit is what the sale took over the position's average
+            entry (a dash where no entry is on record: it is never guessed). */}
         <div className={t.glassBubble}>
           <FitWidth base={598}>
             <ThesisAssetBubble
@@ -958,8 +1115,9 @@ function ThesisSheet({
               ticker={asset.ticker}
               imageUrl={imageUrl ?? asset.imageUrl}
               chain={asset.chain as DexChain | null}
-              positionUsd={perp ? perp.fill.sizeUsd : bought && usd > 0 ? usd : null}
-              profitUsd={perp || (bought && usd > 0) ? 0 : null}
+              positionLabel={sold ? "Exit" : undefined}
+              positionUsd={perp ? perp.fill.sizeUsd : usd > 0 ? usd : null}
+              profitUsd={perp ? 0 : sold ? saleProfit(usd, entryUsd, priceNow) : usd > 0 ? 0 : null}
             />
           </FitWidth>
         </div>
@@ -1005,32 +1163,64 @@ function ThesisSheet({
           })}
         </div>
 
+        {/* The target (a perp's Exit, a sale's Re-entry). It is not typed: a
+            tap opens the token's chart and the target is slid to on it
+            (founder, 2026-12-23: "click on the target bubble and a modal with
+            a chart pops up and you slide your thumb ... because if someone
+            misspells the market cap and puts 3$ instead of 3 billion that is
+            a problem"). The small arrows still switch the unit it is read
+            in. */}
         <div className="flex items-center gap-3">
           <div className={FIELD}>
-            <label className="flex h-full min-w-0 flex-1 items-center gap-[10px]">
-              <span className={LABEL}>{perp ? "Exit" : "Target"}</span>
-              <input
-                type="text"
-                // A market cap is typed with the Filters sheet's letters
-                // ("1.5b", "800m"), so it needs the full keyboard.
-                inputMode={inCap ? "text" : "decimal"}
-                aria-label={`${perp ? "Exit" : "Target"}${inCap ? " market cap" : ""}`}
-                aria-invalid={priceBad}
-                autoComplete="off"
-                autoCapitalize="off"
-                autoCorrect="off"
-                spellCheck={false}
-                value={price}
-                onChange={(e) => setPrice(e.target.value.replace(inCap ? /[^0-9.,kmbKMB]/g : /[^0-9.,]/g, ""))}
-                className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[16px] font-bold leading-5 tabular-nums text-white outline-none"
-              />
-            </label>
+            {chartable ? (
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-label={
+                  priceUsd != null
+                    ? `${targetLabel}: ${targetText}${inCap ? " market cap" : ""}. Change it on the chart.`
+                    : `Set the ${targetLabel.toLowerCase()} on the chart`
+                }
+                onClick={() => onPickTarget(stance === "LONG")}
+                className="flex h-full min-w-0 flex-1 items-center gap-[10px] border-0 bg-transparent p-0 text-left [-webkit-tap-highlight-color:transparent]"
+              >
+                <span className={LABEL}>{targetLabel}</span>
+                {autoSold && priceUsd != null ? (
+                  <span className="flex-none text-[11px] font-bold uppercase leading-4 tracking-[0.04em] text-[#4ade80]">Auto sell</span>
+                ) : null}
+                {priceUsd != null ? (
+                  <span className="min-w-0 flex-1 truncate text-right text-[16px] font-bold leading-5 tabular-nums text-white">{targetText}</span>
+                ) : (
+                  <span className="flex min-w-0 flex-1 justify-end text-[#8b938b]">
+                    <ChartSpline size={17} strokeWidth={2.2} aria-hidden />
+                  </span>
+                )}
+              </button>
+            ) : (
+              // No price today, so no chart to set it on: typed, in dollars.
+              <label className="flex h-full min-w-0 flex-1 items-center gap-[10px]">
+                <span className={LABEL}>{targetLabel}</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label={targetLabel}
+                  aria-invalid={typedBad}
+                  autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value.replace(/[^0-9.,]/g, ""))}
+                  className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[16px] font-bold leading-5 tabular-nums text-white outline-none"
+                />
+              </label>
+            )}
             {canCap ? (
               // The token page's own small arrows (beside its market cap).
               <button
                 type="button"
-                onClick={switchUnit}
-                aria-label={`${perp ? "Exit" : "Target"} ${inCap ? "as market cap. Switch to dollars." : "in dollars. Switch to market cap."}`}
+                onClick={() => onUnit(inCap ? "usd" : "mc")}
+                aria-label={`${targetLabel} ${inCap ? "as market cap. Switch to dollars." : "in dollars. Switch to market cap."}`}
                 className="-mr-1.5 inline-flex h-9 flex-none items-center gap-[3px] rounded-[6px] border-0 bg-transparent px-1.5 text-[#8b938b] [-webkit-tap-highlight-color:transparent]"
               >
                 <span className={LABEL}>{inCap ? "MC" : "USD"}</span>
@@ -1051,7 +1241,7 @@ function ThesisSheet({
       <div className="flex items-center gap-3 pt-4">
         <div ref={postRef} className="min-w-0 flex-1">
           <SlideToConfirm
-            label={busy ? "Posting…" : body.length === 0 ? "Write your thesis" : priceBad ? "Check the target" : "Slide to post"}
+            label={busy ? "Posting…" : body.length === 0 ? "Write your thesis" : typedBad ? "Check the target" : "Slide to post"}
             side="buy"
             ready={thesisReady}
             busy={busy}
@@ -1073,5 +1263,6 @@ function ThesisSheet({
         ) : null}
       </div>
     </section>
+    </>
   );
 }

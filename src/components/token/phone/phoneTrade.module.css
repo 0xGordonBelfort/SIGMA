@@ -583,3 +583,130 @@
   border-radius: 2px;
   background: #3f3f46;
 }
+
+/* ── The sliding bar ───────────────────────────────────────────────────────
+   The desktop perps ticket's margin slider (PerpsTicket.tsx: a field with a
+   green tint behind a thin green handle and three small marks along it),
+   brought here by the founder's word, 2026-12-23: "Bring that look to this
+   mobile layout". Its sizes are that slider's own, grown from the ticket's
+   32px field to this drawer's 44px ones; the field itself is a pane of the
+   drawer's glass, as the drawer's other fields are. */
+
+.bar {
+  position: relative;
+  min-width: 0;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bar:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.barFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(74, 222, 128, 0.14);
+  pointer-events: none;
+}
+
+.barTick {
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 8px;
+  margin-top: -4px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.barHandle {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 22px;
+  margin: -11px 0 0 -2.5px;
+  border-radius: 2px;
+  background: #4ade80;
+  pointer-events: none;
+}
+
+.barHeld .barHandle {
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.6);
+}
+
+/* ── The target chart ──────────────────────────────────────────────────────
+   The screen a tap on the drawer's Target opens: the keypad screen's ground
+   and rise, holding the token page's own chart screen (its parts and their
+   styles are phoneToken.module.css's). */
+
+.pick {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  background: var(--token-ground, #000000);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  animation: padUp 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.pickFoot {
+  flex: none;
+  padding: 20px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+/* "Auto sell": its name and the app's switch, over the right end of "Set". */
+.pickAuto {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 36px;
+  margin: -8px -4px 8px 0;
+}
+
+.pickAutoName {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #c4c4cc;
+}
+
+/* "Clear" beside "Set": the bolt's own surface, as a word. */
+.pickClear {
+  flex: none;
+  height: 48px;
+  padding: 0 18px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+/* "Set" before a thumb has put the line anywhere: the Buy button, at rest. */
+.pickSetOff,
+.pickSetOff:active {
+  background: #232723 !important;
+  color: #8b938b !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pick {
+    animation: none;
+  }
+}
