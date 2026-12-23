@@ -1,0 +1,600 @@
+/* The drawer a holder's row opens on the phone token page, and the Position
+   card it shares. Every size is measured off the founder's four reference
+   screenshots of FOMO's own (2026-12-23: "we want to mimic these exactly"),
+   taken on a 393px-wide phone; distances are from the drawer's top edge.
+
+   What is Sigma's, not the reference's, as on the page under it
+   (phoneToken.module.css): the colours (the black ground, up green and down
+   rose, the green Follow every Sigma follow button is), the typeface, and the
+   picture shapes (rounded squares, never circles). The Position card itself
+   is green where the reference's is blue, by the founder's word
+   (positionCard.ts). */
+
+/* ── The drawer ──
+   It rises to 97px under the top of the page and stands there; scrolled, it
+   first climbs to 30px under the top (the reference's taller stance, with its
+   list open) and then its content moves under its top edge. One scroller does
+   both: it starts at the taller stance, with 67px of nothing above the panel. */
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: rgba(0, 0, 0, 0.55);
+  animation: scrimIn 0.26s ease-out;
+}
+
+.sheet {
+  position: fixed;
+  top: 30px;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 6;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  isolation: isolate;
+  border-radius: 34px 34px 0 0;
+  animation: drawerUp 0.36s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.sheet::-webkit-scrollbar {
+  display: none;
+}
+
+/* Back from the expanded chart: it is already up. */
+.still {
+  animation: none;
+}
+
+.leaving {
+  animation: drawerDown 0.22s ease-in forwards;
+}
+
+.scrimLeaving {
+  animation: scrimOut 0.22s ease-in forwards;
+}
+
+@keyframes drawerUp {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes drawerDown {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes scrimIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes scrimOut {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .sheet,
+  .leaving,
+  .scrimLeaving {
+    animation: none;
+  }
+}
+
+.lift {
+  height: 67px;
+}
+
+.panel {
+  position: relative;
+  min-height: calc(100% - 67px);
+  /* Room for the page's Buy bar, which stands over the drawer's foot. */
+  padding-bottom: 150px;
+  border: 1px solid #1b1e1b;
+  border-bottom: 0;
+  border-radius: 34px 34px 0 0;
+  background: var(--token-ground, #000000);
+}
+
+/* The drawer's top edge and its grabber (36 x 5, 15px down). It stays at the
+   top as the content moves under it, and takes a downward drag to close. */
+.cap {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  height: 24px;
+  margin: -1px -1px 0;
+  border: 1px solid #1b1e1b;
+  border-bottom: 0;
+  border-radius: 34px 34px 0 0;
+  background: var(--token-ground, #000000);
+  touch-action: none;
+}
+
+.cap::after {
+  content: "";
+  position: absolute;
+  top: 15px;
+  left: 50%;
+  width: 36px;
+  height: 5px;
+  margin-left: -18px;
+  border-radius: 2.5px;
+  background: #2a2d2a;
+}
+
+/* ── Who: their picture (32), their name, the way to their profile; Follow
+   (80 x 32) at the right. A hairline 68px down closes the row. ── */
+.who {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  padding: 0 16px 12px;
+  border-bottom: 1px solid #1b1e1b;
+}
+
+.person {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 32px;
+  color: #fff;
+}
+
+.personName {
+  margin-left: 8.5px;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chev {
+  flex: none;
+  margin-left: 6px;
+  color: #6b6c76;
+}
+
+/* The app's own Follow (users/UserList, the trade view's FollowToggle): green
+   with dark words, and a bordered dark one once following. */
+.follow {
+  flex: none;
+  width: 80px;
+  height: 32px;
+  margin-left: 12px;
+  border-radius: 8px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 32px;
+}
+
+.follow:disabled {
+  opacity: 0.6;
+}
+
+.following {
+  width: auto;
+  padding: 0 13px;
+  border: 1px solid #232723;
+  background: #161916;
+  color: #fff;
+  line-height: 30px;
+}
+
+/* ── The token: its picture (48) and name lead back to its page; its market
+   cap, with the page's own switch to 24h volume, stands at the right. ── */
+.token {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 48px;
+  margin-top: 16px;
+  padding: 0 16px;
+}
+
+.tokenName {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: #fff;
+}
+
+/* The page's market cap switch, without the room its own row gives it. */
+.statFlush {
+  padding-top: 0;
+}
+
+/* ── The chart (156 tall, the range row 4px under it) ── */
+.chart {
+  margin-top: 14px;
+}
+
+.ranges {
+  margin-top: 4px;
+}
+
+/* ── Their position: a panel on the ground (2px inside a lighter frame, 14px
+   corners inside 16px ones), and Share in the frame's foot (34 tall). ── */
+.card {
+  margin: 18px 16px 0;
+  padding: 2px;
+  border-radius: 16px;
+  background: #151815;
+}
+
+.pos {
+  /* 120 tall, as measured: the value's line 13px down, then 8, 14, the dotted
+     rule, 11.5, and 11.5 under the last line. */
+  padding: 13px 12.5px 11.5px;
+  border-radius: 14px;
+  background: var(--token-ground, #000000);
+}
+
+.posTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.posRight {
+  text-align: right;
+}
+
+.posValue {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+
+.posSub {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 18px;
+  color: #9899a3;
+  white-space: nowrap;
+}
+
+.up {
+  color: #4ade80;
+}
+
+.down {
+  color: #fb7185;
+}
+
+.flat {
+  color: #6b6c76;
+}
+
+.posRule {
+  height: 0;
+  margin-top: 14px;
+  border-top: 2px dotted #232723;
+}
+
+.posFoot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 11.5px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.posFoot em {
+  margin-right: 9px;
+  font-size: 12.5px;
+  font-style: normal;
+  font-weight: 400;
+  color: #9899a3;
+}
+
+.share {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  height: 34px;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* ── Their trades: "3 transactions" opens the list (61px a row) ── */
+.txHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 22px;
+  margin-top: 16px;
+  padding: 0 16px;
+}
+
+.txCount {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+
+.txCount svg {
+  color: #6b6c76;
+}
+
+.txFilter {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  color: #6b6c76;
+}
+
+.txFilter::after {
+  content: "";
+  position: absolute;
+  inset: -11px;
+}
+
+.txFilterOn {
+  color: #fff;
+}
+
+.txList {
+  margin: 15px 0 0;
+  padding: 0 16px;
+  list-style: none;
+}
+
+.tx {
+  margin-bottom: 16.3px;
+}
+
+.txTop,
+.txSub {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.txTop {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+
+.txSub {
+  margin-top: 5px;
+  font-size: 14px;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.txNone {
+  margin: 14px 16px 0;
+  font-size: 14px;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+/* ── The Position screen: the card to share, over a glow of its own frame
+   (green, as the card is: "we are gna make it green instead of blue") ──
+   "Position" centred 68px down with the way out in the corner; the card 101px
+   down (16px from the sides); Replay trade and its line under it; three
+   switches for what the card shows; three round buttons (52px) at the foot. */
+.shareRoot {
+  position: fixed;
+  inset: 0;
+  z-index: 145;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background:
+    radial-gradient(120% 46% at 50% 44%, rgba(34, 197, 94, 0.1), rgba(34, 197, 94, 0) 72%),
+    var(--token-ground, #000000);
+  color: #fff;
+  animation: scrimIn 0.2s ease-out;
+}
+
+.shareClose {
+  position: absolute;
+  top: 15px;
+  right: 13px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  color: #6b6c76;
+}
+
+.shareTitle {
+  flex: none;
+  margin: 65px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+
+.shareCard {
+  flex: none;
+  margin: 14px 16px 0;
+}
+
+.shareCard canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.replay {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 13px;
+  align-self: flex-start;
+  height: 24px;
+  margin: 18px 27px 0;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.replayLine {
+  flex: none;
+  height: 3px;
+  margin: 14px 24px 0;
+  overflow: hidden;
+  border-radius: 1.5px;
+  background: #1e211e;
+}
+
+.replayFill {
+  width: 100%;
+  height: 100%;
+  border-radius: 1.5px;
+  background: #fff;
+  transform-origin: left center;
+}
+
+.looks {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 27px 16px 0;
+}
+
+.look {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px 0 12px;
+  border: 1px solid #232723;
+  border-radius: 16px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.look svg {
+  color: #6b6c76;
+}
+
+.lookOff {
+  color: #6b6c76;
+}
+
+.acts {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  gap: 32px;
+  margin: 47px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+.act {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 54px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.actDisc {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 26px;
+  background: #171a17;
+}
+
+.act:active .actDisc {
+  background: #232723;
+}
+
+
+/* ── The page a copied link opens (PublicPosition): the same card on the same
+   ground, and the way into the app under it. A column no wider than a phone. ── */
+.publicRoot {
+  min-height: 100dvh;
+  background:
+    radial-gradient(120% 46% at 50% 44%, rgba(34, 197, 94, 0.1), rgba(34, 197, 94, 0) 72%),
+    #000000;
+  color: #fff;
+}
+
+.publicBody {
+  display: flex;
+  flex-direction: column;
+  max-width: 430px;
+  margin: 0 auto;
+  padding-bottom: calc(32px + env(safe-area-inset-bottom));
+}
+
+/* Where the card will stand, and what is said when there is none. */
+.publicBlank {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 360 / 422;
+  padding: 0 32px;
+  border: 1px solid #1b1e1b;
+  border-radius: 12px;
+  color: #6b6c76;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}
+
+/* The page's own green button (phoneToken.module.css .buy). */
+.publicOpen {
+  display: block;
+  height: 48px;
+  margin: 24px 16px 0;
+  border-radius: 14px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 48px;
+  text-align: center;
+}

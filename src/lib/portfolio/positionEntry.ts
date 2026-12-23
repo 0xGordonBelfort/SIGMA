@@ -279,3 +279,51 @@ export async function readHolderEntryRatios(mint: string, owners: readonly strin
   }
   return out;
 }
+
+/** One recorded fill of one wallet in a Solana launch, as the token page's
+ *  holder drawer lists it and marks it on its chart. */
+export interface HolderFill {
+  /** The transaction it landed in, and its place among the wallet's fills. */
+  id: string;
+  side: "buy" | "sell";
+  /** Whole tokens bought or sold. */
+  tokens: number;
+  /** The fill's own price ÷ the price of the launch's latest trade: the same
+   *  footing as `avgRatio` above, so the page reads it at today's price and
+   *  market cap. Null for a fill that cannot be priced. */
+  ratio: number | null;
+  /** When, in milliseconds. */
+  at: number;
+}
+
+/** Every recorded fill of ONE wallet in one Solana launch, oldest first, on
+ *  both tapes. The token page's holder drawer reads it (founder, 2026-12-23:
+ *  "shows the holders buys and sells in the chart and avg entry as well as
+ *  their portfolio/ current position"). The holders list carries the average
+ *  these come to (readHolderEntryRatios); this is the run behind it.
+ *
+ *  What a fill is worth is NOT stored: the ledger keeps SOL and tokens, and
+ *  nothing says what a SOL was worth as each landed (see the header). So a
+ *  fill carries a ratio to the latest trade, as the average does, and the
+ *  page multiplies today's price and market cap by it.
+ *
+ *  Empty for a wallet with no recorded trade here (tokens sent in or granted,
+ *  the creator's own allocation). Null when the wallet's history was too long
+ *  to read whole: part of one would list as if it were all of it. */
+export async function readHolderFills(mint: string, owner: string): Promise<HolderFill[] | null> {
+  const [{ fills, whole }, newest] = await Promise.all([solanaFills(mint, [owner], MAX_FILLS), latestSolanaRate(mint)]);
+  if (!whole) return null;
+  return fills
+    .map((f, i) => ({ f, i }))
+    .sort((a, b) => a.f.at - b.f.at || a.i - b.i)
+    .map(({ f, i }) => {
+      const own = rate(f.quote, f.tokens);
+      return {
+        id: `${f.tx}:${i}`,
+        side: f.side,
+        tokens: f.tokens / 10 ** SOLANA_DECIMALS,
+        ratio: own !== null && newest !== null && newest > 0 ? own / newest : null,
+        at: f.at,
+      };
+    });
+}

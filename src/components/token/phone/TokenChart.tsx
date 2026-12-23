@@ -26,6 +26,12 @@
 //                           the three EMAs, Bollinger Bands and VWAP over the
 //                           plot; RSI and MACD each in a strip under it
 //   average entry           a dashed line at the viewer's own entry
+//   a holder's own trades   `lettered`, the drawer a holder's row opens
+//                           (HolderDrawer.tsx): each of their buys and sells
+//                           is a disc with its letter on the line, and their
+//                           average entry is a dashed line with its name in a
+//                           pill at one end and its figure in a pill at the
+//                           other
 //   drawings                the reference sheet's six tools (chartDrawings.ts)
 // Each is on or off by the "Toggle displays" sheet; which indicators, by the
 // "Indicators" sheet.
@@ -96,6 +102,11 @@ const MACD_SPAN = 40;
 const STACK_FOOT = 24;
 /** Where the price scale's labels, and the strips' own, begin. */
 const SCALE_X = 58;
+/** The holder drawer's average entry (see `lettered`): its pills' height,
+ *  where the name's pill begins, and how wide that pill is. */
+const ENTRY_PILL_H = 21;
+const ENTRY_PILL_X = 2.5;
+const ENTRY_NAME_W = 71;
 
 const UP = "#4ade80";
 const DOWN = "#fb7185";
@@ -172,6 +183,7 @@ export function TokenChart({
   axisText,
   tagText: tagTextOf,
   levels,
+  lettered,
 }: {
   /** The window's candles, oldest first. Null while loading; empty when
    *  nothing traded. */
@@ -221,6 +233,18 @@ export function TokenChart({
    *  figure (`text`) and an arrow stand at the plot's top or foot, the side
    *  it lies on. */
   levels?: readonly { value: number; label: string; text?: string }[];
+  /** THE HOLDER DRAWER'S CHART (founder, 2026-12-23, with FOMO's own drawer
+   *  for reference: "shows the holders buys and sells in the chart and avg
+   *  entry"). Measured off that screenshot:
+   *    each trade   a disc 18px across on the line at its moment, ringed 2px
+   *                 in the ground's colour, with its letter (B or S), 9.5px;
+   *    avg. entry   a dashed line across the plot, "Avg. entry" in an
+   *                 outlined pill at its left end (2.5px in, 21px tall) and
+   *                 its figure in one at the right, where the last value's
+   *                 tag stands; that tag steps clear of the figure when the
+   *                 two would overlap.
+   *  The scale makes room for the entry, so its line is always in view. */
+  lettered?: boolean;
 }) {
   // THIS CHART'S OWN NAMES for its tint, its dotted ground (ChartGrid) and its
   // two clips.
@@ -292,6 +316,10 @@ export function TokenChart({
     };
   }, [points, history, indicators, show.indicators]);
 
+  // The holder drawer's average entry: kept in view (the scale below makes
+  // room for it) and drawn with its two pills.
+  const entryKept = lettered && show.avgEntry && avgEntry != null && Number.isFinite(avgEntry) && avgEntry > 0 ? avgEntry : null;
+
   const drawn = useMemo(() => {
     if (!points || points.length < 2) return null;
     // The scale makes room for the lines drawn over the candles, and carries
@@ -299,6 +327,7 @@ export function TokenChart({
     // page, as its reference; six in the expanded view, as its own).
     const over: number[] = [];
     for (const o of series?.overlays ?? []) for (const v of o.values) if (v != null) over.push(v);
+    if (entryKept != null) over.push(entryKept);
     const fitted = chartScale(points, plotBottom - PLOT_TOP, over);
     // A range handed in is drawn as it is, with round labels of its own.
     const fixed = domain && domain.max > domain.min ? domainTicks(domain, plotBottom - PLOT_TOP) : null;
@@ -319,7 +348,7 @@ export function TokenChart({
     const maxVol = points.reduce((m, p) => Math.max(m, p.v), 0);
     const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : max - min;
     return { min, max, ticks, step, tx, vy, last, up, tickUp, line, area, body, slot, maxVol, t0, t1 };
-  }, [points, series, plotRight, plotBottom, domain]);
+  }, [points, series, plotRight, plotBottom, domain, entryKept]);
 
   // The same indicators as shapes: lines over the plot, and a strip each for
   // RSI and MACD under it.
@@ -560,6 +589,15 @@ export function TokenChart({
   const tagColor = drawn ? (drawn.tickUp ? UP : DOWN) : UP;
   const tagText = drawn ? (tagTextOf ?? usdCompact3)(drawn.last.c) : "";
   const tagWidth = Math.min(60, Math.max(42, tagText.length * 6.1 + 10));
+  // The drawer's average entry (see `lettered`). The last value's tag keeps
+  // the side of the entry it is on and stands just clear of its figure.
+  const entryY = drawn && entryKept != null ? drawn.vy(entryKept) : null;
+  const entryText = entryKept != null ? (tagTextOf ?? usdCompact3)(entryKept) : "";
+  const entryWidth = Math.min(62, Math.max(42, entryText.length * 6.7 + 16));
+  const tagY =
+    entryY != null && Math.abs(lastY - entryY) < (20 + ENTRY_PILL_H) / 2
+      ? Math.max(10, entryY + (lastY <= entryY ? -1 : 1) * ((20 + ENTRY_PILL_H) / 2))
+      : lastY;
   const takesFinger = !!drawn;
   const read = scrub !== null && points && drawn ? (points[scrub] ?? null) : null;
   const readX = read && drawn ? drawn.tx(read.t) : 0;
@@ -634,7 +672,7 @@ export function TokenChart({
             </g>
           ) : null}
 
-          {(show.buys || show.sells) && trades.length > 0
+          {!lettered && (show.buys || show.sells) && trades.length > 0
             ? trades
                 .filter((t) => t.t >= drawn.t0 && t.t <= drawn.t1 && (t.side === "buy" ? show.buys : show.sells))
                 .map((t, i) => {
@@ -655,7 +693,7 @@ export function TokenChart({
                 })
             : null}
 
-          {show.avgEntry && avgEntry != null && avgEntry >= drawn.min && avgEntry <= drawn.max ? (
+          {!lettered && show.avgEntry && avgEntry != null && avgEntry >= drawn.min && avgEntry <= drawn.max ? (
             <g>
               <line x1="0" x2={plotRight} y1={drawn.vy(avgEntry)} y2={drawn.vy(avgEntry)} stroke={INK} strokeWidth="1" strokeDasharray="5 4" opacity="0.7" />
               <text x="6" y={drawn.vy(avgEntry) - 5} fontSize="10" fill={INK} opacity="0.8">
@@ -689,6 +727,54 @@ export function TokenChart({
             );
           })}
 
+          {entryY != null ? (
+            <g>
+              <line
+                x1={ENTRY_PILL_X + ENTRY_NAME_W}
+                x2={width - 64}
+                y1={entryY}
+                y2={entryY}
+                stroke={INK}
+                strokeWidth="1"
+                strokeDasharray="4 3"
+              />
+              <rect
+                x={ENTRY_PILL_X}
+                y={entryY - ENTRY_PILL_H / 2}
+                width={ENTRY_NAME_W}
+                height={ENTRY_PILL_H}
+                rx="6"
+                fill="var(--token-ground, #000000)"
+                stroke={NOTE}
+                strokeWidth="1"
+              />
+              <text x={ENTRY_PILL_X + ENTRY_NAME_W / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={NOTE}>
+                Avg. entry
+              </text>
+            </g>
+          ) : null}
+
+          {lettered && (show.buys || show.sells) && trades.length > 0
+            ? trades
+                .filter((t) => t.t >= drawn.t0 && t.t <= drawn.t1 && (t.side === "buy" ? show.buys : show.sells))
+                .map((t, i) => {
+                  // Each disc sits on the candle that covers its moment.
+                  let best = points[0];
+                  for (const p of points) if (Math.abs(p.t - t.t) < Math.abs(best.t - t.t)) best = p;
+                  const buy = t.side === "buy";
+                  const cx = drawn.tx(best.t);
+                  const cy = drawn.vy(best.c);
+                  return (
+                    <g key={`l${i}`}>
+                      <circle cx={cx} cy={cy} r="10" fill={buy ? UP : DOWN} stroke="var(--token-ground, #000000)" strokeWidth="2" />
+                      <text x={cx} y={cy + 3.4} textAnchor="middle" fontSize="9.5" fontWeight="800" fill={buy ? "#052e16" : "#2b0a10"}>
+                        {buy ? "B" : "S"}
+                      </text>
+                    </g>
+                  );
+                })
+            : null}
+
           <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
           {!candles && (
             <>
@@ -699,7 +785,8 @@ export function TokenChart({
           {drawn.ticks.map((v) => {
             const y = drawn.vy(v);
             // A label that would sit under the tag gives way to it.
-            if (y < PLOT_TOP - 2 || y > plotBottom + 2 || Math.abs(y - lastY) < 19) return null;
+            if (y < PLOT_TOP - 2 || y > plotBottom + 2 || Math.abs(y - tagY) < 19) return null;
+            if (entryY != null && Math.abs(y - entryY) < 19) return null;
             return (
               <text key={v} x={width - SCALE_X} y={y + 3.6} fontSize="10" fill={AXIS}>
                 {(axisText ?? usdAxis)(v, drawn.step)}
@@ -708,10 +795,28 @@ export function TokenChart({
           })}
           {/* The tag starts where it always starts and is as wide as its
               figure ("$384K", "$410.2K"). */}
-          <rect x={width - 64} y={lastY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
+          {/* The entry's figure, where the tag stands (see `lettered`). */}
+          {entryY != null ? (
+            <>
+              <rect
+                x={width - 64}
+                y={entryY - ENTRY_PILL_H / 2}
+                width={entryWidth}
+                height={ENTRY_PILL_H}
+                rx="6"
+                fill="var(--token-ground, #000000)"
+                stroke={NOTE}
+                strokeWidth="1"
+              />
+              <text x={width - 64 + entryWidth / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={INK}>
+                {entryText}
+              </text>
+            </>
+          ) : null}
+          <rect x={width - 64} y={tagY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
           <text
             x={width - 64 + tagWidth / 2}
-            y={lastY + 4}
+            y={tagY + 4}
             textAnchor="middle"
             fontSize="11"
             fontWeight="700"

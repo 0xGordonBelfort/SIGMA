@@ -549,6 +549,17 @@
   margin-bottom: 33px;
 }
 
+/* A row in the Holders list opens the drawer about that holder. */
+.holderTap {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.holderTap:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 6px;
+}
+
 .holderHead {
   display: flex;
   align-items: flex-start;
@@ -737,6 +748,12 @@
 
 .buyBar > * {
   pointer-events: auto;
+}
+
+/* Over an open holder drawer (holderDrawer.module.css), whose foot it covers
+   as it covers the page's. */
+.buyBarOver {
+  z-index: 7;
 }
 
 .unverified {

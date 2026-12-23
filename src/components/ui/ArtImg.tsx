@@ -98,6 +98,13 @@ function ask(url: string): Promise<ArtCover | null> {
   return p;
 }
 
+/** How a picture is made to fill its tile (the same answer ArtImg draws by),
+ *  for a surface that draws token art itself: the Position card's canvas
+ *  (token/phone/positionCard.ts). Null: draw it as it is. */
+export function artCoverOf(url: string): Promise<ArtCover | null> {
+  return ask(url);
+}
+
 export function ArtImg({ src, style, alt = "", ...rest }: Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: string }) {
   const ref = useRef<HTMLImageElement>(null);
   const [cover, setCover] = useState<ArtCover | null>(() => known.get(src) ?? null);

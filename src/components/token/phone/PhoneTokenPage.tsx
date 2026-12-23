@@ -30,6 +30,8 @@
 //   holders    GET /api/launchpad/[mint]/holders      (useTv2Holders)
 //   thesis     GET /api/callouts/by-mint              (useTv2Callouts)
 //   activity   GET /api/launchpad/[mint]/trades       (useTv2Trades)
+//   a holder's trades, in the drawer their row opens
+//              GET /api/launchpad/[mint]/holders/[owner] (useHolderFills)
 //   Buy, Sell  the desktop ticket's own engines (usePhoneTrade), behind the
 //              phone's own buy screen (BuyKeypad) and Quick trades drawer
 // A holder's dollars are their tokens at today's price. A holder's thesis is
@@ -88,6 +90,11 @@
 //                   on." A tap turns it on and opens the Quick trades drawer
 //                   (QuickTrades); its gear holds the switch that turns it
 //                   off.
+//   a holder's row  the drawer about that holder (HolderDrawer: who they are,
+//                   their buys and sells on the chart, their average entry,
+//                   their position, their trades), and from it the Position
+//                   card to share. His third set of reference screenshots,
+//                   2026-12-23: "we want to mimic these exactly".
 //   after a trade   TradeDone: the confetti screen with the diamonds earned,
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
@@ -103,6 +110,7 @@ import {
   ChartLine,
   Check,
   ChevronLeft,
+  ChevronRight,
   ChevronsUpDown,
   Copy,
   Eye,
@@ -150,8 +158,13 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { BuyKeypad } from "./BuyKeypad";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
+import { copyText } from "./copyText";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
+import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
+import hd from "./holderDrawer.module.css";
+import { holderPosition, sampleFills, windowFor } from "./holderPosition";
 import s from "./phoneToken.module.css";
+import { PositionShare } from "./PositionShare";
 import {
   RANGES,
   SAMPLE_HANDLES,
@@ -178,7 +191,7 @@ import {
   type TradeSide,
 } from "./phoneTradeMath";
 import { QuickTrades } from "./QuickTrades";
-import { TokenChart } from "./TokenChart";
+import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
@@ -188,6 +201,7 @@ import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
 import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
+import { useHolderFills } from "./useHolderFills";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
 import { usePracticePosition } from "./usePracticePosition";
 
@@ -243,35 +257,11 @@ function practiceOn(): boolean {
 
 type TabKey = "holders" | "thesis" | "activity" | "about";
 
+/** A holder's chart carries none of the reader's own levels. */
+const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
+
 /** "@max". A holder with no Sigma handle is their wallet, shortened. */
 const atHandle = (handle: string) => `@${handle.replace(/^@/, "")}`;
-
-/** Works on a page that is not served securely too (a phone reaching the dev
- *  server by address), where navigator.clipboard does not exist. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to the selection route.
-  }
-  try {
-    const box = document.createElement("textarea");
-    box.value = text;
-    box.setAttribute("readonly", "");
-    box.style.position = "fixed";
-    box.style.opacity = "0";
-    document.body.appendChild(box);
-    box.select();
-    const ok = document.execCommand("copy");
-    box.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 /** ▲ or ▼, the reference's sign. Nothing when the move is not known. */
 function Tri({ n }: { n: number | null }) {
@@ -368,6 +358,15 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [stat, setStat] = useState<"cap" | "volume">("cap");
   const [pinned, setPinned] = useState(false);
   const [copied, setCopied] = useState(false);
+  // The holder whose drawer is open (HolderDrawer), and when it was opened:
+  // a sample holder's trades are placed against that moment. `holderShow` is
+  // what that drawer's own chart draws, once the reader has changed it.
+  const [holder, setHolder] = useState<{ who: HolderSubject; at: number } | null>(null);
+  const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
+  // The Position card of the holder whose drawer is open (PositionShare).
+  const [sharing, setSharing] = useState(false);
+  const rangeBeforeHolder = useRef<RangeKey | null>(null);
+  const backFromChart = useRef(false);
   // The buy flow: the keypad screen (and which way it trades), the Quick
   // trades drawer, and the trade that just landed.
   const [pad, setPad] = useState<TradeSide | null>(null);
@@ -459,6 +458,55 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
 
+  // ── The holder whose drawer is open ──
+  // A real holder's trades are read from the ledger by wallet. A sample
+  // holder's (the Demo switch) are made to agree with their row
+  // (holderPosition.sampleFills): the demo library has no trades for a person.
+  const holderRead = useHolderFills(mint, holder && holder.who.sample === null ? holder.who.owner : null);
+  const holderFills = useMemo(() => {
+    if (!holder) return null;
+    const who = holder.who;
+    if (who.sample === null) return holderRead.fills;
+    return who.tokens != null && who.entryRatio != null ? sampleFills(mint, who.sample, who.tokens, who.entryRatio, holder.at) : [];
+  }, [holder, holderRead.fills, mint]);
+  const holderMarks = useMemo<TradeMark[]>(() => (holderFills ?? []).map((f) => ({ t: f.at, side: f.side })), [holderFills]);
+  // Their dollars follow today's price, as their row's do.
+  const holderPos = holder
+    ? holderPosition(
+        holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
+        holder.who.entryRatio,
+        cap
+      )
+    : null;
+  // The drawer's chart always starts with their buys, their sells and their
+  // entry drawn; its "Toggle displays" changes this chart alone.
+  const drawerShow: ChartShow = holderShow ?? { ...prefs.show, buys: true, sells: true, avgEntry: true };
+  // The drawer opens on the shortest window that holds their first trade (the
+  // reference stood on 4H over a page on 1H). The page's own window is put
+  // back as the drawer goes.
+  const holderKey = holder?.who.key ?? null;
+  const firstFillAt = holderFills && holderFills.length > 0 ? holderFills[0].at : null;
+  useEffect(() => {
+    if (!holderKey) return;
+    const want = windowFor(firstFillAt, Date.now());
+    if (!want) return;
+    setRange((now) => {
+      if (rangeBeforeHolder.current === null) rangeBeforeHolder.current = now;
+      return want;
+    });
+  }, [holderKey, firstFillAt]);
+  const closeHolder = useCallback(() => {
+    setHolder(null);
+    setHolderShow(null);
+    setSharing(false);
+    const was = rangeBeforeHolder.current;
+    rangeBeforeHolder.current = null;
+    if (was !== null) setRange(was);
+  }, []);
+  useEffect(() => {
+    if (!expanded) backFromChart.current = false;
+  }, [expanded]);
+
   // The page behind must not scroll with this one.
   useEffect(() => {
     const before = document.body.style.overflow;
@@ -495,11 +543,13 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       else if (quickOpen) setQuickOpen(false);
       else if (tool) setTool(null);
       else if (expanded) setExpanded(false);
+      else if (sharing) setSharing(false);
+      else if (holder) closeHolder();
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, tool, expanded, done, pad, quickOpen]);
+  }, [onClose, tool, expanded, done, pad, quickOpen, holder, closeHolder, sharing]);
 
   // Once the big price has scrolled under the token row, that row carries
   // the market cap and the move (the reference's scrolled state).
@@ -615,6 +665,16 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     },
     onMoved: prefs.moveDrawing,
   };
+  // The same chart about the holder whose drawer is open: their trades,
+  // lettered, and their average entry, in place of the reader's own.
+  const holderChartProps = {
+    ...chartProps,
+    show: drawerShow,
+    trades: holderMarks,
+    avgEntry: holderPos?.entryCapUsd ?? null,
+    levels: NO_LEVELS,
+    lettered: true,
+  };
   const rangeButtons = RANGES.map((r) => (
     <button
       key={r.key}
@@ -676,6 +736,46 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       </div>
     </div>
   );
+  // The market cap at the right of the price row, with its switch to 24h
+  // volume. The holder drawer's token row carries the same one.
+  const statButton = (flush: boolean) => (
+    <button
+      type="button"
+      className={cn(s.stat, flush && hd.statFlush)}
+      aria-label={stat === "cap" ? "Show 24h volume" : "Show market cap"}
+      onClick={() => setStat((v) => (v === "cap" ? "volume" : "cap"))}
+    >
+      <span className={s.statValue}>
+        <ChevronsUpDown size={14} strokeWidth={2.4} />
+        {stat === "cap" ? usdCompact3(cap) : usdCompact3(launch.volumeUsd24h > 0 ? launch.volumeUsd24h : null)}
+      </span>
+      <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
+    </button>
+  );
+  // The token page's range row: the four windows, the chart type, Toggle
+  // displays and the expanded chart. The holder drawer's is the same row.
+  const pageRanges = (
+    <div className={s.ranges}>
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+      <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
+        <MarksIcon />
+      </button>
+      <button
+        type="button"
+        className={s.chartTool}
+        aria-label="Expand the chart"
+        onClick={() => {
+          // Coming back, an open drawer is already up: it does not rise again.
+          backFromChart.current = holder !== null;
+          setExpanded(true);
+        }}
+      >
+        <Maximize2 size={16} strokeWidth={2.2} />
+      </button>
+    </div>
+  );
   // The same screen's range row, for the target chart.
   const targetRanges = (
     <div className={cn(s.ranges, s.expRanges)}>
@@ -706,7 +806,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const padPlate = chain ? <ChainPlate chain={chain} size={18} className="rounded-[5px]" /> : null;
   const sheets = (
     <>
-      {sheet === "displays" ? <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} /> : null}
+      {sheet === "displays" ? (
+        holder ? (
+          <DisplaysSheet
+            show={drawerShow}
+            onToggle={(key) => setHolderShow({ ...drawerShow, [key]: !drawerShow[key] })}
+            onClose={() => setSheet(null)}
+          />
+        ) : (
+          <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} />
+        )
+      ) : null}
       {sheet === "indicators" ? (
         <IndicatorsSheet picked={prefs.indicators} onToggle={prefs.pickIndicator} onClose={() => setSheet(null)} />
       ) : null}
@@ -871,7 +981,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                 Delete drawing
               </button>
             ) : null}
-            <TokenChart {...chartProps} tool={tool} editable />
+            <TokenChart {...(holder ? holderChartProps : chartProps)} tool={tool} editable />
           </div>
           <div className={cn(s.ranges, s.expRanges)}>
             {rangeButtons}
@@ -975,18 +1085,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                 {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
               </div>
             </div>
-            <button
-              type="button"
-              className={s.stat}
-              aria-label={stat === "cap" ? "Show 24h volume" : "Show market cap"}
-              onClick={() => setStat((v) => (v === "cap" ? "volume" : "cap"))}
-            >
-              <span className={s.statValue}>
-                <ChevronsUpDown size={14} strokeWidth={2.4} />
-                {stat === "cap" ? usdCompact3(cap) : usdCompact3(launch.volumeUsd24h > 0 ? launch.volumeUsd24h : null)}
-              </span>
-              <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
-            </button>
+            {statButton(false)}
           </div>
           <div className={s.chart}>
             <TokenChart {...chartProps} height={281} tool={null} editable={false} />
@@ -995,17 +1094,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         </section>
 
         <div className={s.bar2}>
-          <div className={s.ranges}>
-            {rangeButtons}
-            <span className={s.divider} aria-hidden="true" />
-            {chartTypeButton}
-            <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
-              <MarksIcon />
-            </button>
-            <button type="button" className={s.chartTool} aria-label="Expand the chart" onClick={() => setExpanded(true)}>
-              <Maximize2 size={16} strokeWidth={2.2} />
-            </button>
-          </div>
+          {pageRanges}
           <div className={s.tabs} role="tablist">
             {tabs.map((t) => (
               <button
@@ -1022,20 +1111,90 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           </div>
         </div>
 
-        {tab === "holders" ? <HoldersTab mint={mint} priceUsd={launch.priceUsd} capUsd={cap} callouts={callouts.rows} onShare={share} /> : null}
+        {tab === "holders" ? (
+          <HoldersTab
+            mint={mint}
+            priceUsd={launch.priceUsd}
+            capUsd={cap}
+            callouts={callouts.rows}
+            onShare={share}
+            onOpen={(who) => {
+              setHolderShow(null);
+              setHolder({ who, at: Date.now() });
+            }}
+          />
+        ) : null}
         {tab === "thesis" ? <ThesisTab callouts={callouts.rows} loading={callouts.loading} onShare={share} /> : null}
         {tab === "activity" ? <ActivityTab mint={mint} /> : null}
         {tab === "about" ? <AboutTab mint={mint} copied={copied} onCopy={copyAddress} /> : null}
       </div>
 
-      {quickOpen ? null : <div className={s.buyBar}>{buyBar}</div>}
+      {holder && holderPos ? (
+        <HolderDrawer
+          // A fresh drawer for each holder.
+          key={holder.who.key}
+          subject={holder.who}
+          ticker={title}
+          position={holderPos}
+          fills={holderFills}
+          priceUsd={priceNow}
+          capUsd={cap}
+          tokenRow={(close) => (
+            <div className={hd.token}>
+              <button type="button" className={hd.tokenName} aria-label={`Back to ${title}`} onClick={close}>
+                {logo}
+                <span className={s.title}>{title}</span>
+                <ChevronRight size={16} strokeWidth={2.6} className={hd.chev} aria-hidden="true" />
+              </button>
+              {statButton(true)}
+            </div>
+          )}
+          chart={<TokenChart {...holderChartProps} height={156} tool={null} editable={false} />}
+          ranges={pageRanges}
+          still={backFromChart.current}
+          // The card shows a gain: a holder with no entry on record has none.
+          onShare={holderPos.gainPct != null ? () => setSharing(true) : undefined}
+          onClose={closeHolder}
+        />
+      ) : null}
+      {holder && holderPos && sharing ? (
+        <PositionShare
+          name={holder.who.name}
+          avatarUrl={holder.who.avatarUrl}
+          ticker={title}
+          tokenName={launch.name || title}
+          tokenImage={launch.imageUrl ?? null}
+          position={holderPos}
+          capUsd={cap}
+          priceUsd={priceNow}
+          fills={holderFills ?? []}
+          points={chartProps.points ?? []}
+          // A real holder's position has a page of its own to link to. A
+          // sample holder (the Demo switch) is nobody's position: the link is
+          // the token's.
+          link={
+            holder.who.sample === null && holder.who.owner
+              ? `${window.location.origin}/position/${encodeURIComponent(mint)}/${encodeURIComponent(holder.who.owner)}`
+              : `${window.location.origin}${tokenHref(launch.mint)}`
+          }
+          linkTakesLook={holder.who.sample === null && holder.who.owner !== null}
+          // The referral line, drawn for an account with no code while the
+          // card is being designed; never in a production build.
+          refPreview={process.env.NODE_ENV === "development"}
+          onClose={() => setSharing(false)}
+        />
+      ) : null}
+      {/* The Buy bar stands over an open drawer's foot, as it does over the page. */}
+      {quickOpen ? null : <div className={cn(s.buyBar, holder && s.buyBarOver)}>{buyBar}</div>}
       {sheets}
     </div>
   );
 }
 
 /** One person's thesis: the text, when, and the reference's row of actions.
- *  Only the heart and the share do anything; see the header. */
+ *  Only the heart and the share do anything; see the header. In the Holders
+ *  list the row around it opens the holder's drawer, so each button here
+ *  keeps its tap to itself. */
 type ThesisRow = Pick<Tv2CalloutRow, "key" | "note" | "time" | "hearts">;
 
 function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) {
@@ -1063,7 +1222,14 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
       <p className={s.thesisText}>
         {open || !long ? text : `${text.slice(0, 104).trimEnd()}…`}
         {long && !open ? (
-          <button type="button" className={s.more} onClick={() => setOpen(true)}>
+          <button
+            type="button"
+            className={s.more}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(true);
+            }}
+          >
             Read more
           </button>
         ) : null}
@@ -1075,7 +1241,10 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
           className={cn(s.action, lit && s.actionLit)}
           aria-label={`Heart this thesis, ${hearts} so far`}
           aria-pressed={lit}
-          onClick={() => void heart()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void heart();
+          }}
         >
           <Heart size={15} strokeWidth={2} fill={lit ? "currentColor" : "none"} />
           {hearts}
@@ -1090,7 +1259,15 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
         <span className={s.action} aria-hidden="true">
           <Eye size={15} strokeWidth={2} />—
         </span>
-        <button type="button" className={cn(s.action, s.actionEnd)} aria-label="Share" onClick={onShare}>
+        <button
+          type="button"
+          className={cn(s.action, s.actionEnd)}
+          aria-label="Share"
+          onClick={(e) => {
+            e.stopPropagation();
+            onShare();
+          }}
+        >
           <Share size={14} strokeWidth={2.2} />
         </button>
       </div>
@@ -1104,12 +1281,15 @@ function HoldersTab({
   capUsd,
   callouts,
   onShare,
+  onOpen,
 }: {
   mint: string;
   priceUsd: number;
   capUsd: number | null;
   callouts: Tv2CalloutRow[];
   onShare: () => void;
+  /** A row was tapped: open that holder's drawer. */
+  onOpen: (who: HolderSubject) => void;
 }) {
   const holders = useTv2Holders(mint);
   // Each holder's latest thesis, by handle (the list arrives newest first).
@@ -1184,8 +1364,39 @@ function HoldersTab({
             : h.handle
               ? thesisOf.get(h.handle.replace(/^@/, "").toLowerCase())
               : undefined;
+          // A tap on the row (their name, their figures or their thesis)
+          // opens the drawer about them. Their picture still leads to their
+          // profile, and the thesis's own buttons still do what they did.
+          const open = () =>
+            onOpen({
+              key: h.key,
+              name,
+              handle: sample ? null : h.handle,
+              avatarUrl: sample ? (sampleCall?.avatarUrl ?? null) : h.avatarUrl,
+              owner: sample ? null : h.fullWallet,
+              sample: sample ? i : null,
+              tokens: sample ? (priceUsd > 0 ? sample.valueUsd / priceUsd : null) : h.amount,
+              valueUsd: value,
+              entryRatio: sample
+                ? sample.entryCapUsd != null && capUsd != null && capUsd > 0
+                  ? sample.entryCapUsd / capUsd
+                  : null
+                : h.entryRatio,
+            });
           return (
-            <article key={h.key} className={s.holder}>
+            <article
+              key={h.key}
+              className={cn(s.holder, s.holderTap)}
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              onClick={open}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                e.preventDefault();
+                open();
+              }}
+            >
               <div className={s.holderHead}>
                 <span className={s.holderPic}>
                   <Avatar
