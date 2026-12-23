@@ -66,6 +66,7 @@ import {
 } from "./chartDrawings";
 import { INDICATORS, bollinger, ema, macd, rsi, sessionVwap, type IndicatorKey, type Series } from "./chartIndicators";
 import { chartScale, studyReadout, timeLabel, usdAxis, usdCompact3, type ChartPoint } from "./phoneTokenMath";
+import { ChartGrid } from "./ChartGrid";
 import { domainTicks } from "./targetPick";
 
 const HEIGHT = 281;
@@ -221,7 +222,8 @@ export function TokenChart({
    *  it lies on. */
   levels?: readonly { value: number; label: string; text?: string }[];
 }) {
-  // THIS CHART'S OWN NAMES for its tint, its dotted ground and its two clips.
+  // THIS CHART'S OWN NAMES for its tint, its dotted ground (ChartGrid) and its
+  // two clips.
   // Two of these charts can be on the page at once (the target chart stands
   // over the token page's), and with one shared name the second chart's
   // going took the first one's dotted ground and tint with it on iPhone
@@ -229,7 +231,7 @@ export function TokenChart({
   // (founder, 2026-12-23: "Our subtle grid dots behind the green and red
   // chart lines are no longer there").
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
-  const ids = { area: `phone-token-area-${uid}`, dots: `phone-token-dots-${uid}`, plot: `phone-token-plot-${uid}`, drawn: `phone-token-drawn-${uid}` };
+  const ids = { area: `phone-token-area-${uid}`, plot: `phone-token-plot-${uid}`, drawn: `phone-token-drawn-${uid}` };
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 390, h: fixedHeight ?? HEIGHT });
   useLayoutEffect(() => {
@@ -573,9 +575,6 @@ export function TokenChart({
               <stop offset="0" stopColor={color} stopOpacity="0.13" />
               <stop offset="1" stopColor={color} stopOpacity="0" />
             </linearGradient>
-            <pattern id={ids.dots} width="9" height="9" patternUnits="userSpaceOnUse">
-              <circle cx="1" cy="1" r="0.6" fill="#ffffff" opacity="0.045" />
-            </pattern>
             <clipPath id={ids.plot}>
               <rect x="0" y={PLOT_TOP - 6} width={plotRight + 6} height={plotBottom - PLOT_TOP + 8} />
             </clipPath>
@@ -585,7 +584,10 @@ export function TokenChart({
               <rect x="0" y={PLOT_TOP - 12} width={width} height={plotBottom - PLOT_TOP + 14} />
             </clipPath>
           </defs>
-          <rect x="0" y={PLOT_TOP} width={width} height={plotBottom - PLOT_TOP} fill={`url(#${ids.dots})`} />
+          {/* The dotted ground (ChartGrid has its measurements): the whole
+              chart block down to the time labels' row, or down to the plot's
+              foot when indicator strips stand under it. */}
+          <ChartGrid id={uid} width={width} height={panes.length ? plotBottom : height} />
 
           {show.volume && drawn.maxVol > 0
             ? points.map((p, i) => {

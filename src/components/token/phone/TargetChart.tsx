@@ -61,6 +61,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -73,6 +74,7 @@ import {
 import { FilterSwitch } from "@/components/filters/primitives/FilterSwitch";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { cn } from "@/lib/utils";
+import { ChartGrid } from "./ChartGrid";
 import { pctAbs, usdAxis, usdCompact3 } from "./phoneTokenMath";
 import {
   MAX_MULTIPLE,
@@ -169,6 +171,7 @@ export function TargetChart({
   onOpened,
   onGone,
 }: TargetChartProps) {
+  const gridId = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const hasCap = capNow != null && capNow > 0;
   const inCap = unit === "mc" && hasCap;
   // Today's value in this chart's unit, and how many of that unit one dollar
@@ -473,12 +476,7 @@ export function TargetChart({
               today's value and the entry are drawn here, and no line. */}
           {candles === null ? (
             <g>
-              <defs>
-                <pattern id="target-chart-dots" width="9" height="9" patternUnits="userSpaceOnUse">
-                  <circle cx="1" cy="1" r="0.6" fill="#ffffff" opacity="0.045" />
-                </pattern>
-              </defs>
-              <rect x="0" y={plot.top} width={width} height={Math.max(0, plot.bottom - plot.top)} fill="url(#target-chart-dots)" />
+              <ChartGrid id={gridId} width={width} height={height} />
               {scale.ticks.map((v) => {
                 const y = vy(v);
                 if (y < plot.top - 2 || y > plot.bottom + 2 || Math.abs(y - nowY) < 19) return null;
