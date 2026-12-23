@@ -149,6 +149,7 @@ export interface TargetChartProps extends TargetAsk {
 /** A step for today's own value on its tag: three figures of it. */
 const figureStep = (v: number) => (v > 0 ? Math.pow(10, Math.floor(Math.log10(v)) - 2) : 1);
 const nothing = () => {};
+const NO_LEVELS: readonly never[] = [];
 
 export function TargetChart({
   label,
@@ -459,8 +460,8 @@ export function TargetChart({
           selected={null}
           onSelect={nothing}
           onDrawn={nothing}
-          // The kept level is this screen's own line: not drawn twice.
-          level={null}
+          // The kept levels are not drawn here: this screen's own line is the one being set.
+          levels={NO_LEVELS}
           domain={domain}
           onPlot={onPlot}
           axisText={inCap ? undefined : stepText}

@@ -5,6 +5,7 @@
 import {
   EDGE_PX,
   MAX_MULTIPLE,
+  chartLevelName,
   SETTLE,
   STEP_PX,
   domainTicks,
@@ -144,6 +145,12 @@ const usdRange = openDomain({ low: 38_000, high: 87_000, now: 47_052.41, target:
 const usdStep = snapStep(usdRange, BOTTOM - TOP);
 const usdRested = [TOP, 60, 120, 224, 300, 380, BOTTOM].map((y) => snap(valueAt(y, TOP, BOTTOM, usdRange), usdStep));
 check("a dollar price the line rests on is written in full", usdRested.every((v) => near(back(targetUsdText(v)), v, 1e-9)), usdRested.map(targetUsdText));
+
+check(
+  "on the chart a re-entry is a target buy and a target or an exit is a target sell",
+  chartLevelName("re-entry") === "Target buy" && chartLevelName("target") === "Target sell" && chartLevelName("exit") === "Target sell",
+  [chartLevelName("re-entry"), chartLevelName("target"), chartLevelName("exit")]
+);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

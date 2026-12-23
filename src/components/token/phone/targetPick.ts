@@ -197,3 +197,13 @@ export function targetCapText(capUsd: number): string {
   const lead = capUsd / size;
   return usdCompact(capUsd, lead >= 100 ? 1 : lead >= 10 ? 2 : 3);
 }
+
+/** What a level kept for a token is called on the token's chart. Founder,
+ *  2026-12-23, of the "Re-entry" first written there: "Re entry should read
+ *  as a target buy and exit should read as target sell." So a level a
+ *  position is sold at (a buy's target, a perp's exit) is a "Target sell",
+ *  and where a seller would buy back is a "Target buy". (A SHORT's exit is a
+ *  buy: it will need its side here when the phone has perps.) */
+export function chartLevelName(kind: "target" | "exit" | "re-entry"): string {
+  return kind === "re-entry" ? "Target buy" : "Target sell";
+}

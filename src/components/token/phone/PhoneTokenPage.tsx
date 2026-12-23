@@ -184,9 +184,9 @@ import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
-import { targetUsdText } from "./targetPick";
+import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
-import { useTokenTarget } from "./useTokenTarget";
+import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
 import { usePracticePosition } from "./usePracticePosition";
@@ -441,18 +441,20 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const shownSpec = RANGES.find((r) => r.key === chart.range) ?? spec;
   const moveWindow = chartMove != null ? shownSpec.label.toLowerCase() : "24h";
   const prefs = useChartPrefs(mint);
-  // The level the reader has set for this token on the target chart (with a
-  // thesis or without one), drawn on the chart in its own unit: market cap.
-  const kept = useTokenTarget(mint);
-  const keptLevel =
-    kept.target && priceNow != null && cap != null
-      ? {
-          value: cap * (kept.target.priceUsd / priceNow),
-          label: kept.target.kind === "re-entry" ? "Re-entry" : kept.target.kind === "exit" ? "Exit" : "Target",
+  // The levels the reader has set for this token on the target chart (with a
+  // thesis or without one): where they would sell and where they would buy
+  // back. Drawn on the chart in its own unit, market cap, in grey, under the
+  // names the founder gave them there ("Target sell", "Target buy").
+  const kept = useTokenTargets(mint);
+  const keptLevels =
+    priceNow != null && cap != null
+      ? kept.targets.map((level) => ({
+          value: cap * (level.priceUsd / priceNow),
+          label: chartLevelName(level.kind),
           // Written at the plot's edge when the level is out of the chart's view.
-          text: targetUsdText(kept.target.priceUsd),
-        }
-      : null;
+          text: targetUsdText(level.priceUsd),
+        }))
+      : [];
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
@@ -603,7 +605,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     trades: tradeMarks,
     // The account's own average entry, where its trades are on record.
     avgEntry: avgEntryCap,
-    level: keptLevel,
+    levels: keptLevels,
     drawings: prefs.drawings,
     selected,
     onSelect: setSelected,
@@ -768,8 +770,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           // is being designed, never in a production build (TargetChart.tsx).
           autoSellPreview={process.env.NODE_ENV === "development"}
           // A target set from either door is kept for this token.
-          savedTarget={kept.target}
-          onTarget={(next) => (next ? kept.save(next) : kept.clear())}
+          savedTargets={kept.targets}
+          onTarget={(next, kind) => (next ? kept.save(next) : kept.clear(kind))}
           // A sale's entry is the one kept as it landed (see `land`).
           entryUsd={
             done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded })

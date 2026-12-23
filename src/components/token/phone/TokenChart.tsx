@@ -101,6 +101,9 @@ const DOWN = "#fb7185";
 const AXIS = "#6b6c76";
 const INK = "#e4e4e7";
 const ACCENT = "#4de6fb";
+/** The reader's own notes on the chart (the levels they have set): the page's
+ *  secondary grey. */
+const NOTE = "#9899a3";
 
 /** MACD's signal line (the reference draws it orange beside the blue line). */
 const SIGNAL = "#ff8649";
@@ -167,7 +170,7 @@ export function TokenChart({
   onPlot,
   axisText,
   tagText: tagTextOf,
-  level,
+  levels,
 }: {
   /** The window's candles, oldest first. Null while loading; empty when
    *  nothing traded. */
@@ -207,13 +210,16 @@ export function TokenChart({
   onPlot?: (plot: { top: number; bottom: number; right: number }) => void;
   axisText?: (v: number, step: number) => string;
   tagText?: (v: number) => string;
-  /** A level the reader has set for this token (useTokenTarget: a target, an
-   *  exit, a re-entry), in the chart's own unit. In view, it is a dashed line
-   *  with its name, drawn like the average entry. Out of view (a target far
-   *  over the last hour's candles, a re-entry far under them) the chart is
-   *  NOT stretched to reach it: its name, its figure (`text`) and an arrow
-   *  stand at the plot's top or foot, the side it lies on. */
-  level?: { value: number; label: string; text?: string } | null;
+  /** The levels the reader has set for this token (useTokenTargets: where
+   *  they would sell, where they would buy back), in the chart's own unit.
+   *  They are the reader's own notes, so they are written in grey (founder,
+   *  2026-12-23: "displayed for the person trading in a greyed out font").
+   *  In view, a level is a dashed line with its name, as the average entry
+   *  is. Out of view (a target far over the last hour's candles, a buy far
+   *  under them) the chart is NOT stretched to reach it: its name, its
+   *  figure (`text`) and an arrow stand at the plot's top or foot, the side
+   *  it lies on. */
+  levels?: readonly { value: number; label: string; text?: string }[];
 }) {
   // THIS CHART'S OWN NAMES for its tint, its dotted ground and its two clips.
   // Two of these charts can be on the page at once (the target chart stands
@@ -656,22 +662,30 @@ export function TokenChart({
             </g>
           ) : null}
 
-          {level ? (
-            level.value >= drawn.min && level.value <= drawn.max ? (
-              <g>
-                <line x1="0" x2={plotRight} y1={drawn.vy(level.value)} y2={drawn.vy(level.value)} stroke={ACCENT} strokeWidth="1" strokeDasharray="5 4" opacity="0.9" />
-                <text x="6" y={drawn.vy(level.value) - 5} fontSize="10" fill={ACCENT}>
-                  {level.label}
-                </text>
-              </g>
-            ) : (
-              <text x="6" y={level.value > drawn.max ? PLOT_TOP + 9 : plotBottom - 6} fontSize="10" fontWeight="600" fill={ACCENT}>
+          {(levels ?? []).map((level, i, all) => {
+            if (level.value >= drawn.min && level.value <= drawn.max) {
+              const y = drawn.vy(level.value);
+              return (
+                <g key={`${level.label}:${i}`}>
+                  <line x1="0" x2={plotRight} y1={y} y2={y} stroke={AXIS} strokeWidth="1" strokeDasharray="5 4" />
+                  <text x="6" y={y - 5} fontSize="10" fill={NOTE}>
+                    {level.label}
+                  </text>
+                </g>
+              );
+            }
+            // Out of view: at the plot's top or foot, one line each where
+            // more than one lies the same way.
+            const over = level.value > drawn.max;
+            const before = all.slice(0, i).filter((l) => (l.value > drawn.max) === over && !(l.value >= drawn.min && l.value <= drawn.max)).length;
+            return (
+              <text key={`${level.label}:${i}`} x="6" y={over ? PLOT_TOP + 9 + before * 12 : plotBottom - 6 - before * 12} fontSize="10" fill={NOTE}>
                 {level.label}
                 {level.text ? ` ${level.text}` : ""}
-                {level.value > drawn.max ? " \u25B2" : " \u25BC"}
+                {over ? " \u25B2" : " \u25BC"}
               </text>
-            )
-          ) : null}
+            );
+          })}
 
           <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
           {!candles && (

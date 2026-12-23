@@ -115,7 +115,7 @@
 // under Create Thesis, "Set target" (a sale's "Set re-entry"), that opens the
 // same chart the drawer's Target opens. The target is therefore this
 // screen's, not the drawer's: whichever door set it, the other shows it. It
-// is handed to the page to keep (useTokenTarget: this browser, by token), so
+// is handed to the page to keep (useTokenTargets: this browser, by token), so
 // a target set with no thesis is still there on the token's chart afterwards.
 //
 // A PLAIN SELL'S THESIS (founder, 2026-12-23: "Obviously if you just sold
@@ -276,10 +276,11 @@ export interface TradeDoneProps {
    *  Nothing is behind the switch yet (TargetChart.tsx's head), so the page
    *  gives this in development builds only. */
   autoSellPreview?: boolean;
-  /** The level the page keeps for this token, and where a new one (or none)
-   *  is handed to be kept (useTokenTarget). */
-  savedTarget?: TokenTarget | null;
-  onTarget?: (target: TokenTarget | null) => void;
+  /** The levels the page keeps for this token (one of a kind), and where a
+   *  new one of this trade's kind, or none, is handed to be kept
+   *  (useTokenTargets). */
+  savedTargets?: readonly TokenTarget[];
+  onTarget?: (target: TokenTarget | null, kind: TokenTarget["kind"]) => void;
   /** The position's average entry after this trade, as a dollar price at
    *  today's price (the page works it out from the account's recorded trades
    *  and the trade just made: phoneTradeMath.entryAfterTrade). Null prints
@@ -358,7 +359,7 @@ export function TradeDone({
   capNow = null,
   targetPad,
   autoSellPreview = false,
-  savedTarget = null,
+  savedTargets,
   onTarget,
   entryUsd = null,
   practice = false,
@@ -398,7 +399,7 @@ export function TradeDone({
   // target is not where a seller would buy back).
   const kind: TokenTarget["kind"] = perp ? "exit" : bought ? "target" : "re-entry";
   const targetLabel = kind === "exit" ? "Exit" : kind === "target" ? "Target" : "Re-entry";
-  const kept = savedTarget && savedTarget.kind === kind ? savedTarget : null;
+  const kept = savedTargets?.find((t) => t.kind === kind) ?? null;
   const [target, setTarget] = useState<number | null>(kept ? kept.priceUsd : null);
   // "Auto sell" as the chart's switch left it (a spot buy's target only:
   // there is something held to sell). Nothing acts on it yet.
@@ -416,7 +417,7 @@ export function TradeDone({
   const keep = (price: number | null, auto: boolean) => {
     setTarget(price);
     setAutoSell(price != null && auto);
-    onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null);
+    onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null, kind);
   };
   const seedGems = seeded !== null && !seeded.paper ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
