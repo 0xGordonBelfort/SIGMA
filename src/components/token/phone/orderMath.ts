@@ -1,6 +1,6 @@
 // The chart's orders: a limit order and a take profit / stop loss pair, set
-// from the token page's range row (OrderDrawers.tsx). Pure:
-// no React, no fetch, no clock of its own. orderMath.check.ts runs every rule.
+// from the token page's two order buttons (OrderDrawers.tsx). Pure: no React,
+// no fetch, no clock of its own. orderMath.check.ts runs every rule.
 //
 // Founder, 2026-12-23: "to the right of ALL, is a seri[e]s of three buttons.
 // What I want to do is add in two more small little icon buttons. A clock icon
@@ -12,6 +12,13 @@
 // and stop loss. They should be able to activate and utilize these mechanics
 // on a stock, on a meme, on an alt coin, NFT token. Anything on our platform
 // that has a chart."
+// WHERE THE TWO BUTTONS STAND. They were first drawn in the range row, and he
+// moved them the same day: "I want the clock icon to be put in the top left
+// next to the back arrow, and I want you to reconfigure the look of that icon
+// to match the icons on that eyeline to the left of the maxx AI orb. And the[n]
+// I want to take the TP/SL icon and instead of using the icon I want it to
+// just be the text TP/SL and move it to sit left of the LIVE chart timeframe
+// option. The drawers that correlate to those buttons look perfect tho!"
 //
 // ── ⚠️ WHAT IS BEHIND AN ORDER TODAY: NOTHING THAT CAN FILL IT ──
 // Read before wiring anything to these. On 2026-12-23 the app has, for every

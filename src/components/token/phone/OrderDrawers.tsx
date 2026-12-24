@@ -1,7 +1,7 @@
 "use client";
 
-// The two drawers the chart's order buttons open: Limit order (the clock) and
-// TP / SL (the target).
+// The two drawers the page's order buttons open: Limit order (the clock beside
+// the back arrow) and TP / SL (the range row's "TP/SL").
 //
 // Founder, 2026-12-23: "Let me see the UI design for these two new icons
 // added to that eyeline on the chart. And when you tap on them it just opens
@@ -17,7 +17,8 @@
 // metrics pertaining to your current position and current market cap. Not
 // super prevalent.. meaning they are not hero metrics but you can get a good
 // understanding of what you are doing in one glance as you set and use these
-// tool".
+// tool". When he moved the two buttons (orderMath.ts has where), of these:
+// "The drawers that correlate to those buttons look perfect tho!"
 //
 // NOTHING HERE IS A NEW CONTROL. Each drawer is the chart's own sheet (the
 // card Toggle displays, Indicators and Drawings open in: ChartSheets), and in
@@ -418,7 +419,7 @@ export function LimitOrderDrawer({
   );
 }
 
-/** The target's drawer: a take profit and a stop loss, either or both, each
+/** The "TP/SL" drawer: a take profit and a stop loss, either or both, each
  *  set by the gain it is to sell at. Each sells the whole position. */
 export function TakeProfitStopDrawer({
   priceNow,

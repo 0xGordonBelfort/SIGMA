@@ -74,7 +74,8 @@
 }
 
 .back,
-.tools {
+.tools,
+.headTool {
   background: #090a09;
   border: 1px solid rgba(255, 255, 255, 0.11);
 }
@@ -96,6 +97,29 @@
   height: 36px;
   padding: 0 4px;
   border-radius: 18px;
+}
+
+/* The back arrow, then the Limit order clock: one of the tools' icons (their
+   size, their weight, white) in the tools' ground and border, round as the
+   back arrow is, with the gap the tools keep from the orb. */
+.barLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.headTool {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  color: #fff;
+}
+
+/* A limit order is kept for this token. */
+.headToolOn {
+  color: #4de6fb;
 }
 
 /* The tools, then the Max AI orb in the corner. The tools stand where they
@@ -378,14 +402,35 @@
   margin-left: 12.3px;
 }
 
-/* With the clock and the target in the row (PhoneTokenPage ORDERS_PREVIEW)
-   it has ten pieces: those two stand 14px apart, as the tools before them
-   do, and the expanded chart keeps its 12.3px. */
-.ranges > :nth-child(9) {
+/* With "TP/SL" at its head (PhoneTokenPage ORDERS_PREVIEW) the row has nine
+   pieces: the words stand a window's gap left of LIVE, and every piece after
+   them keeps the distance it had, one place along. */
+.rangesLed > :nth-child(2),
+.rangesLed > :nth-child(3) {
+  margin-left: 26.5px;
+}
+
+.rangesLed > :nth-child(4) {
+  margin-left: 26.6px;
+}
+
+.rangesLed > :nth-child(5) {
+  margin-left: 25.3px;
+}
+
+.rangesLed > :nth-child(6) {
+  margin-left: 14.7px;
+}
+
+.rangesLed > :nth-child(7) {
+  margin-left: 11px;
+}
+
+.rangesLed > :nth-child(8) {
   margin-left: 14px;
 }
 
-.ranges > :nth-child(10) {
+.rangesLed > :nth-child(9) {
   margin-left: 12.3px;
 }
 
@@ -410,6 +455,12 @@
 }
 
 .rangeOn {
+  color: #fff;
+}
+
+/* "TP/SL" while a take profit or a stop is kept: lit, with no pill (the pill
+   is the chosen window's). */
+.rangeSet {
   color: #fff;
 }
 

@@ -95,15 +95,18 @@
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
-//   the clock       (development builds only, see ORDERS_PREVIEW) the Limit
-//                   order drawer: a buy under today's price or a sell over
-//                   it, read as a price or a market cap and set by a bar,
-//                   with an amount, placed by the buy screen's slide
-//   the target      (the same) the TP / SL drawer: a take profit and a stop
+//   the clock       (development builds only, see ORDERS_PREVIEW) beside the
+//                   back arrow, drawn as the top bar's own icons are: the
+//                   Limit order drawer, a buy under today's price or a sell
+//                   over it, read as a price or a market cap and set by a
+//                   bar, with an amount, placed by the buy screen's slide
+//   TP/SL           (the same) the words, at the head of the range row, left
+//                   of LIVE: the TP / SL drawer, a take profit and a stop
 //                   loss, each set by the gain wanted on the position, with
 //                   the price and market cap it comes to in small print.
 //                   Both are OrderDrawers; orderMath.ts has his words for
-//                   them and what is behind an order today.
+//                   them, where he placed them, and what is behind an order
+//                   today.
 //   after a trade   TradeDone: the confetti screen with the diamonds earned,
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
@@ -134,7 +137,6 @@ import {
   Reply,
   Share,
   Star,
-  Target,
   Trash2,
   TriangleAlert,
   X,
@@ -271,14 +273,15 @@ function practiceOn(): boolean {
 
 type TabKey = "holders" | "thesis" | "activity" | "about";
 
-/** THE CHART'S TWO ORDER BUTTONS ARE FOR DEVELOPMENT BUILDS ONLY, for now.
- *  The clock (Limit order) and the target (TP / SL) keep what is set in the
- *  browser and draw it on the chart, and NOTHING FILLS IT: the app has no
- *  order to place for a spot asset yet (orderMath.ts has the whole of it).
- *  A control that cannot act is hidden until it can, by the founder's own
- *  rule (2026-10-19, verify-honest-actions), and a stop loss that only looks
- *  armed is the worst case of that. So a production build draws the range
- *  row as it was. When the order system is real, this is the one switch. */
+/** THE PAGE'S TWO ORDER BUTTONS ARE FOR DEVELOPMENT BUILDS ONLY, for now.
+ *  The clock beside the back arrow (Limit order) and the range row's "TP/SL"
+ *  keep what is set in the browser and draw it on the chart, and NOTHING
+ *  FILLS IT: the app has no order to place for a spot asset yet (orderMath.ts
+ *  has the whole of it). A control that cannot act is hidden until it can, by
+ *  the founder's own rule (2026-10-19, verify-honest-actions), and a stop
+ *  loss that only looks armed is the worst case of that. So a production
+ *  build draws the top bar and the range row as they were. When the order
+ *  system is real, this is the one switch. */
 const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
 
 /** A holder's chart carries none of the reader's own levels. */
@@ -801,44 +804,35 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   );
   // The token page's range row: the four windows, the chart type, Toggle
   // displays and the expanded chart. The holder drawer's is the same row.
-  // `withOrders` adds the clock and the target between Toggle displays and
-  // the expanded chart (the page's own row, in development builds: see
-  // ORDERS_PREVIEW; a holder's drawer is about THEIR trades, so its row has
-  // neither). Each is lit while this token has an order of its kind kept.
+  // `withOrders` puts "TP/SL" at its head, left of LIVE (founder, 2026-12-23:
+  // "instead of using the icon I want it to just be the text TP/SL and move
+  // it to sit left of the LIVE chart timeframe option"). It is written as the
+  // windows are and turns white while a take profit or a stop is kept. It is
+  // on the page's own row only, in development builds (ORDERS_PREVIEW): a
+  // holder's drawer is about THEIR trades, so its row has none.
   const openOrderSheet = (which: "limit" | "tpsl") => {
     if (priceNow == null) toast("No price for this token yet");
     else setOrderSheet(which);
   };
   const pageRanges = (withOrders: boolean) => (
-    <div className={s.ranges}>
+    <div className={cn(s.ranges, withOrders && s.rangesLed)}>
+      {withOrders ? (
+        <button
+          type="button"
+          className={cn(s.range, (takeProfit || stopLoss) && s.rangeSet)}
+          aria-label={takeProfit || stopLoss ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
+          aria-haspopup="dialog"
+          onClick={() => openOrderSheet("tpsl")}
+        >
+          TP/SL
+        </button>
+      ) : null}
       {rangeButtons}
       <span className={s.divider} aria-hidden="true" />
       {chartTypeButton}
       <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
         <MarksIcon />
       </button>
-      {withOrders ? (
-        <>
-          <button
-            type="button"
-            className={cn(s.chartTool, limitOrders.length > 0 && s.chartToolOn)}
-            aria-label={limitOrders.length > 0 ? `Limit order, ${limitOrders.length} kept` : "Limit order"}
-            aria-haspopup="dialog"
-            onClick={() => openOrderSheet("limit")}
-          >
-            <Clock size={17} strokeWidth={2.2} />
-          </button>
-          <button
-            type="button"
-            className={cn(s.chartTool, (takeProfit || stopLoss) && s.chartToolOn)}
-            aria-label={takeProfit || stopLoss ? "Take profit and stop loss, set" : "Take profit and stop loss"}
-            aria-haspopup="dialog"
-            onClick={() => openOrderSheet("tpsl")}
-          >
-            <Target size={17} strokeWidth={2.2} />
-          </button>
-        </>
-      ) : null}
       <button
         type="button"
         className={s.chartTool}
@@ -1132,9 +1126,30 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
           <div className={s.bar}>
-            <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
-              <ChevronLeft size={22} strokeWidth={2.6} />
-            </button>
+            <div className={s.barLeft}>
+              <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
+                <ChevronLeft size={22} strokeWidth={2.6} />
+              </button>
+              {/* The Limit order clock (founder, 2026-12-23: "put in the top
+                  left next to the back arrow, and ... reconfigure the look of
+                  that icon to match the icons on that eyeline to the left of
+                  the maxx AI orb"). So: the tools' own icon, in their size and
+                  weight and white, in their ground and border, the back
+                  arrow's round. It turns the page's cyan while this token has
+                  a limit order kept, as the star turns yellow on a watched
+                  one. Development builds only (ORDERS_PREVIEW). */}
+              {ORDERS_PREVIEW ? (
+                <button
+                  type="button"
+                  className={cn(s.headTool, limitOrders.length > 0 && s.headToolOn)}
+                  aria-label={limitOrders.length > 0 ? `Limit order, ${limitOrders.length} kept` : "Limit order"}
+                  aria-haspopup="dialog"
+                  onClick={() => openOrderSheet("limit")}
+                >
+                  <Clock size={20} strokeWidth={2.2} />
+                </button>
+              ) : null}
+            </div>
             <div className={s.barRight}>
               <div className={s.tools}>
                 <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
