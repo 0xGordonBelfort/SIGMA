@@ -25,6 +25,7 @@ import {
   limitSize,
   nearestPlace,
   orderLevels,
+  noteLines,
   orderNotes,
   ordersOnChart,
   orderWords,
@@ -270,13 +271,34 @@ check("a holding that is not known does not size the sell", limitSize("limit-sel
   check("the same line as market caps", text(three, "mc") === "Take profit $1.11B \u25b2 | Limit buy $666M \u25bc | Stop loss $592M \u25bc", text(three, "mc"));
   check("no market cap: dollars either way", text(three, "mc", null) === text(three, "usd"), text(three, "mc", null));
   const many = [...three, o("b1", "limit-buy", 0.73), o("b2", "limit-buy", 0.4), o("l1", "limit-sell", 0.76)];
-  check("too many: the exits, the nearest limit, and a count of the rest", orderNotes(many, 0.74, 740e6, "usd").notes.length === NOTES_MOST && text(many, "usd") === "Take profit $1.11 \u25b2 | Limit buy $0.73 \u25bc | Stop loss $0.592 \u25bc | +3", text(many, "usd"));
-  const twoPlans = [...three, o("t2", "take-profit", 0.9), o("s2", "stop-loss", 0.7)];
-  check("two take profits and two stops: the nearest of each, and the limit order is never crowded out", text(twoPlans, "usd") === "Take profit $0.90 \u25b2 | Stop loss $0.70 \u25bc | Limit buy $0.666 \u25bc | +2" || text(twoPlans, "usd") === "Take profit $0.9 \u25b2 | Stop loss $0.7 \u25bc | Limit buy $0.666 \u25bc | +2", text(twoPlans, "usd"));
+  check("too many: the exits, a limit order, and a count of the rest", orderNotes(many, 0.74, 740e6, "usd").notes.length === NOTES_MOST && text(many, "usd") === "Take profit $1.11 \u25b2 | Limit buy $0.666 \u25bc | Stop loss $0.592 \u25bc | +3", text(many, "usd"));
   const btc = [o("t", "take-profit", 154321.55), o("b", "limit-buy", 98000.25), o("s", "stop-loss", 90000.5)];
   check("figures too long for one line: the names are written short", text(btc, "usd", 2e12, 104000) === "TP $154,321.55 \u25b2 | Buy $98,000.25 \u25bc | SL $90,000.50 \u25bc", text(btc, "usd", 2e12, 104000));
   check("nothing saved, or no price: no line", orderNotes([], 0.74, 740e6, "usd").notes.length === 0 && orderNotes(three, null, 740e6, "usd").notes.length === 0 && orderNotes(three, 0, 740e6, "usd").notes.length === 0);
   check("the list itself is left as it was", three[0].id === "s" && many[3].id === "b1");
+
+  // A tap on the count brings the next order's figures.
+  const at = (list: readonly TokenOrder[], turn: number, unit: "usd" | "mc" = "mc") => {
+    const { notes, more } = orderNotes(drawnOrders(list), 0.74, 740e6, unit, turn);
+    return [...notes.map((n) => n.text), ...(more ? [`+${more}`] : [])].join(" | ");
+  };
+  const buy: TokenOrder = { ...o("b", "limit-buy", 0.703), usd: 100, tpPct: 50, slPct: -20 };
+  const trade = [o("s", "stop-loss", 0.6), o("t", "take-profit", 1.2)];
+  const both = [buy, ...trade];
+  const limits = "Take profit $1.054B \u25b2 | Limit buy $703M \u25bc | Stop loss $562.4M \u25bc | +2";
+  const trades = "Take profit $1.2B \u25b2 | Stop loss $600M \u25bc | +3";
+  check("a limit order with exits of its own, and an open trade's: the limit order's line first", at(both, 0) === limits, at(both, 0));
+  check("the count tapped: the open trade's", at(both, 1) === trades, at(both, 1));
+  check("tapped again: back to the first, and round again", at(both, 2) === limits && at(both, 3) === trades);
+  check("whichever was set first", at([...trade, buy], 0) === limits && at([...trade, buy], 1) === trades);
+  check("the unit turns on whichever line is shown", at(both, 1, "usd") === "Take profit $1.20 \u25b2 | Stop loss $0.60 \u25bc | +3", at(both, 1, "usd"));
+  check("a limit order that carries none stands with the open trade's, as before", at([{ ...buy, tpPct: null, slPct: null }, ...trade], 0) === "Take profit $1.2B \u25b2 | Limit buy $703M \u25bc | Stop loss $600M \u25bc", at([{ ...buy, tpPct: null, slPct: null }, ...trade], 0));
+  check("one exit carried is enough for a line of its own", at([{ ...buy, slPct: null }, trade[1]], 0) === "Take profit $1.054B \u25b2 | Limit buy $703M \u25bc | +1" && at([{ ...buy, slPct: null }, trade[1]], 1) === "Take profit $1.2B \u25b2 | +2", at([{ ...buy, slPct: null }, trade[1]], 0));
+  check("once it has filled, its exits still stand apart from the open trade's", at([{ ...buy, filledAt: 5 }, ...trade], 0) === "Take profit $1.054B \u25b2 | Stop loss $562.4M \u25bc | +2", at([{ ...buy, filledAt: 5 }, ...trade], 0));
+  check("one line alone: no count, however often it was tapped", at([buy], 7) === "Take profit $1.054B \u25b2 | Limit buy $703M \u25bc | Stop loss $562.4M \u25bc", at([buy], 7));
+  const drawn = drawnOrders([{ ...buy, id: "c" }, ...many]);
+  const laid = noteLines(drawn);
+  check("every order is on one line, once, and no line is over full", laid.length === 3 && laid.every((l) => l.length > 0 && l.length <= NOTES_MOST) && laid.flat().length === drawn.length && new Set(laid.flat()).size === drawn.length, laid.map((l) => l.map((x) => x.id).join(",")).join(" / "));
 }
 
 console.log(`orderMath: ${pass} passed, ${fail} failed`);

@@ -310,8 +310,9 @@ const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
  *  fills by itself this long after it is set, at its own price, so that what
  *  follows a fill can be seen (the bubble across the top, the trade it
  *  becomes). Nothing is sent, and the price does not have to come to it: a
- *  real order waits for that. */
-const PRACTICE_FILL_MS = 8_000;
+ *  real order waits for that. Long enough to look at it, tap through the line
+ *  over the chart, edit it or cancel it first. */
+const PRACTICE_FILL_MS = 30_000;
 
 /** A holder's chart carries none of the reader's own levels. */
 const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
@@ -562,6 +563,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // that line sets. Two choices: neither changes the other.
   const [orderUnit, setOrderUnit] = useOrderUnit();
   const [lineUnit, setLineUnit] = useLineUnit();
+  // How many times the count at that line's end has been tapped: each brings
+  // the next order's figures.
+  const [lineTurn, setLineTurn] = useState(0);
   // Whether each drawer's orders are drawn on the chart: on until its own
   // small switch turns them off. A hidden order is still kept and listed,
   // and its button is still lit.
@@ -591,7 +595,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       : [];
   const notesLine = (
     <OrderNotes
-      {...orderNotes(drawnNow, priceNow, cap, lineUnit)}
+      {...orderNotes(drawnNow, priceNow, cap, lineUnit, lineTurn)}
+      onNext={() => setLineTurn((n) => n + 1)}
       unit={lineUnit}
       onUnit={setLineUnit}
       canCap={cap != null}
@@ -600,19 +605,28 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // A limit order's level, in the unit its drawer reads: "$0.666", "$666M MC".
   const limitLevel = (priceUsd: number) =>
     orderUnit === "mc" && cap != null ? `${levelText(priceUsd, "mc", priceNow, cap)} MC` : levelText(priceUsd, "usd", priceNow, cap);
+  // A limit order, at its size. It takes the place of the one before it, so an
+  // edit is the same act.
+  const placeLimit = ({ kind, priceUsd, tpPct, slPct }: LimitPlan, size: Pick<TokenOrder, "usd" | "pct">) => {
+    const order = { kind, priceUsd, tpPct, slPct, usd: size.usd, pct: size.pct };
+    orders.place(order);
+    setSizing(null);
+    setOrderSheet(null);
+    return order;
+  };
   // "Set limit order". The bolt on: it is set at once, for the preset amount,
   // and the page says what was set, since no amount was on screen. The bolt
-  // off: the buy screen asks for the amount.
+  // off: the buy screen asks for the amount. "Update limit order" is the same,
+  // with the size the order already has in place of the preset and of an empty
+  // screen: an edit never changes a size the reader did not.
   const setLimit = (plan: LimitPlan) => {
     if (!quick.on) {
       setSizing(plan);
       return;
     }
-    const order = { ...plan, ...limitSize(plan.kind, quick.amountUsd, trade.heldUsd) };
-    orders.place(order);
-    setOrderSheet(null);
+    const order = placeLimit(plan, plan.was ?? limitSize(plan.kind, quick.amountUsd, trade.heldUsd));
     const words = orderWords(order, limitLevel(order.priceUsd));
-    toast(`Limit order set: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
+    toast(`Limit order ${plan.was ? "updated" : "set"}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
   };
   // A practice run fills its limit order, and so does a sample token
   // (PRACTICE_FILL_MS); a practice run also forgets a filled one once it holds
@@ -636,7 +650,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setFilled(practiceWaits);
     };
   });
-  const waitsId = practiceWaits?.id ?? null;
+  // While its drawer is open it waits: there it can be edited, or cancelled.
+  const waitsId = orderSheet === "limit" ? null : (practiceWaits?.id ?? null);
   const waitsSince = practiceWaits?.at ?? 0;
   useEffect(() => {
     if (waitsId === null) return;
@@ -1074,7 +1089,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           quickOn={quick.on}
           onQuick={(on) => writeQuickBuy({ ...quick, on })}
           onSet={setLimit}
-          onCancel={orders.cancel}
+          onCancel={(id) => {
+            orders.cancel(id);
+            if (limitOrders.length <= 1) setOrderSheet(null);
+            toast("Limit order cancelled");
+          }}
           onSell={async (order) => {
             // Only a practice run and a sample token have a filled order to
             // sell today, and neither sale sends anything. A real one's is the
@@ -1105,10 +1124,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onDone={() => {}}
           limit={{
             words: `${ORDER_NAME[sizing.kind]} at ${limitLevel(sizing.priceUsd)}`,
+            size: sizing.was,
             confirm: (size) => {
-              orders.place({ ...sizing, ...("pct" in size ? { usd: null, pct: size.pct } : limitSize(sizing.kind, size.usd, trade.heldUsd)) });
-              setSizing(null);
-              setOrderSheet(null);
+              placeLimit(sizing, "pct" in size ? { usd: null, pct: size.pct } : limitSize(sizing.kind, size.usd, trade.heldUsd));
             },
           }}
         />
@@ -1130,6 +1148,12 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             else if (levels.takeProfit !== undefined) orders.place({ kind: "take-profit", priceUsd: levels.takeProfit, usd: null, pct: null });
             if (levels.stopLoss === null) orders.clear("stop-loss");
             else if (levels.stopLoss !== undefined) orders.place({ kind: "stop-loss", priceUsd: levels.stopLoss, usd: null, pct: null });
+          }}
+          onCancel={() => {
+            orders.clear("take-profit");
+            orders.clear("stop-loss");
+            setOrderSheet(null);
+            toast("TP / SL cancelled");
           }}
           onClose={() => setOrderSheet(null)}
         />

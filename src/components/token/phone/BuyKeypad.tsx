@@ -32,7 +32,7 @@
 // bottom ... Be sure to use our version"). With `limit` given, the order's
 // level stands under the amount, the bar reads "Slide to confirm limit
 // order", and the slide hands the size to the caller. Nothing is traded then:
-// the order waits for its price.
+// the order waits for its price. An order being edited opens it on its size.
 //
 // ── DRAWN, WITH NOTHING BEHIND IT YET ──
 //   • "Add TP/SL": no order type here takes a target or a stop.
@@ -88,14 +88,19 @@ export interface BuyKeypadProps {
    *  (a sell sized by a chip) a share of the position. */
   limit?: {
     words: string;
+    /** The size of an order being edited: the screen opens on it. */
+    size?: { usd: number | null; pct: number | null };
     confirm: (size: { usd: number } | { pct: number }) => void;
   };
 }
 
 export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, move, onClose, onDone, seed, limit }: BuyKeypadProps) {
-  const [text, setText] = useState(seed ? String(seed.min) : "");
+  const edited = limit?.size;
+  const [text, setText] = useState(() =>
+    seed ? String(seed.min) : edited ? textOf(edited.usd ?? shareOf(trade.heldUsd, edited.pct ?? 0) ?? 0) : ""
+  );
   // The share picked, while it still governs the amount (a key clears it).
-  const [share, setShare] = useState<number | null>(null);
+  const [share, setShare] = useState<number | null>(edited && edited.usd == null ? edited.pct : null);
   const [busy, setBusy] = useState(false);
   // A stock's priced order: the amount it was priced at and its all-in total.
   const [armed, setArmed] = useState<{ usd: number; totalMicro: bigint } | null>(null);
