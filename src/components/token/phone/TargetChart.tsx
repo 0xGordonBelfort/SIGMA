@@ -52,6 +52,19 @@
 // actions: "wired to the real server path ... or hidden until it can be").
 // Told to him.
 //
+// THE SAME SCREEN SETS AN ORDER'S PRICE (founder, 2026-12-23, of two buttons
+// he asked for in the chart's range row: "A clock icon for limit orders, the
+// user should be able to deploy a limit order straight from looking at the
+// chart ... The second small icon button added to this row is a target
+// symbol. For TP / SL which means take profits and stop loss."). LimitOrder
+// and TakeProfitStop (both in this folder) are this screen with what they
+// add handed in: the line's colour (`tone`: green for a buy or a take
+// profit, rose for a sell or a stop), the other levels to keep in view while
+// this one is set (`also`: the other half of a take profit / stop loss pair),
+// a choice over the button (`choice`: Buy or Sell; Take profit or Stop loss),
+// the button's own words, and a word for why it cannot be set where it
+// stands (`blocked`).
+//
 // THE RANGE (targetPick.ts has the rules and their checks): it opens fitted
 // to the candles with room on the side the thesis points; the line rests on
 // round figures; a thumb held at the top or the foot of the plot stretches
@@ -105,6 +118,14 @@ const ACCENT = "#4de6fb";
  *  and where its scale's labels do. The target's bubble starts there too. */
 const TAG_X = 64;
 const SCALE_X = 58;
+/** The line and its bubble in each tone: placed, and before a thumb has put
+ *  it anywhere. */
+const TONES = {
+  accent: { line: ACCENT, text: "#03252b", idle: "#1d6f7b", idleText: "#d9fbff" },
+  up: { line: UP, text: "#052e16", idle: "#1f6b3a", idleText: "#dcfce7" },
+  down: { line: DOWN, text: "#2b0a10", idle: "#7a2633", idleText: "#ffe4e6" },
+} as const;
+const ALSO = { up: UP, down: DOWN, grey: "#9899a3" } as const;
 
 /** What the page's chart takes, less what this screen decides itself. */
 type PageChart = Omit<ComponentProps<typeof TokenChart>, "tool" | "editable" | "height" | "domain" | "onPlot" | "axisText" | "tagText">;
@@ -131,6 +152,19 @@ export interface TargetAsk {
   onSet: (priceUsd: number, autoSell: boolean) => void;
   onClear: () => void;
   onClose: () => void;
+  // ── What an order's screen adds (see the head). All optional. ──
+  /** The line's colour. Left out: the accent, a target's. */
+  tone?: "accent" | "up" | "down";
+  /** Other levels kept in view while this one is set, as prices. */
+  also?: readonly { label: string; priceUsd: number; tone: "up" | "down" | "grey" }[];
+  /** Drawn over the button: a choice that belongs to the screen. */
+  choice?: ReactNode;
+  /** The button's words, where "Set <label>" is not them. */
+  setWords?: string;
+  /** Why the level cannot be set where it stands; the button says it. */
+  blocked?: string | null;
+  /** Told the line's price each time a thumb moves it. */
+  onLevel?: (priceUsd: number) => void;
 }
 
 export interface TargetChartProps extends TargetAsk {
@@ -165,6 +199,12 @@ export function TargetChart({
   onSet,
   onClear,
   onClose,
+  tone = "accent",
+  also,
+  choice,
+  setWords: setWordsGiven,
+  blocked,
+  onLevel,
   head,
   ranges,
   chart,
@@ -228,10 +268,16 @@ export function TargetChart({
     domRef.current = d;
     setDomainState(d);
   }, []);
-  const setLevel = useCallback((v: number) => {
-    levelRef.current = v;
-    setLevelState(v);
-  }, []);
+  const told = useRef(onLevel);
+  told.current = onLevel;
+  const setLevel = useCallback(
+    (v: number) => {
+      levelRef.current = v;
+      setLevelState(v);
+      told.current?.(Math.min(MAX_TARGET_USD, v / perPrice));
+    },
+    [perPrice]
+  );
   const mark = useCallback(() => {
     placedRef.current = true;
     setPlaced(true);
@@ -399,7 +445,9 @@ export function TargetChart({
   const bubbleW = Math.max(42, bubbleText.length * 6.1 + 10);
   const bubbleX = Math.min(width - TAG_X, width - 2 - bubbleW);
   const entryV = entry != null && entry > 0 ? entry * perPrice : null;
-  const setWords = `Set ${label.toLowerCase()}`;
+  const setWords = blocked || setWordsGiven || `Set ${label.toLowerCase()}`;
+  const paint = TONES[tone];
+  const canSet = placed && !blocked;
   const tintTop = Math.max(plot.top, Math.min(nowY, lineY));
   const tintFoot = Math.min(plot.bottom, Math.max(nowY, lineY));
 
@@ -510,9 +558,34 @@ export function TargetChart({
           {/* THE TARGET: one line across the chart with its bubble at the
               right. Quieter until a thumb has put it somewhere (the bubble
               stays solid: it stands over the chart's own tag). */}
-          <line x1="0" x2={bubbleX} y1={lineY} y2={lineY} stroke={ACCENT} strokeWidth={held ? 2 : 1.5} opacity={placed ? 1 : 0.6} />
-          <rect x={bubbleX} y={lineY - 10} width={bubbleW} height="20" rx="4" fill={placed ? ACCENT : "#1d6f7b"} />
-          <text x={bubbleX + bubbleW / 2} y={lineY + 4} textAnchor="middle" fontSize="11" fontWeight="700" fill={placed ? "#03252b" : "#d9fbff"}>
+          {/* The other levels kept in view (an order's screen): quieter
+              dashed lines, each with its name at the left and its figure
+              where the tags stand. One out of the chart's range is not
+              reached for: it is drawn when the range holds it. */}
+          {(also ?? []).map((a) => {
+            const v = a.priceUsd * perPrice;
+            if (!(v >= domain.min && v <= domain.max)) return null;
+            const y = vy(v);
+            const text = inCap ? targetCapText(v) : targetUsdText(v);
+            const w = Math.max(42, text.length * 6.1 + 10);
+            const x = Math.min(width - TAG_X, width - 2 - w);
+            return (
+              <g key={a.label} opacity="0.75">
+                <line x1="0" x2={x} y1={y} y2={y} stroke={ALSO[a.tone]} strokeWidth="1" strokeDasharray="5 4" />
+                <text x="6" y={y - 5} fontSize="10" fill={ALSO[a.tone]}>
+                  {a.label}
+                </text>
+                <rect x={x + 0.5} y={y - 9.5} width={w - 1} height="19" rx="4" fill="var(--token-ground, #000000)" stroke={ALSO[a.tone]} strokeWidth="1" />
+                <text x={x + w / 2} y={y + 4} textAnchor="middle" fontSize="11" fontWeight="600" fill={ALSO[a.tone]}>
+                  {text}
+                </text>
+              </g>
+            );
+          })}
+
+          <line x1="0" x2={bubbleX} y1={lineY} y2={lineY} stroke={paint.line} strokeWidth={held ? 2 : 1.5} opacity={placed ? 1 : 0.6} />
+          <rect x={bubbleX} y={lineY - 10} width={bubbleW} height="20" rx="4" fill={placed ? paint.line : paint.idle} />
+          <text x={bubbleX + bubbleW / 2} y={lineY + 4} textAnchor="middle" fontSize="11" fontWeight="700" fill={placed ? paint.text : paint.idleText}>
             {bubbleText}
           </text>
 
@@ -544,6 +617,7 @@ export function TargetChart({
             <FilterSwitch id="target-auto-sell" checked={auto} onChange={setAuto} ariaLabel="Auto sell" box="h-9 w-11" />
           </div>
         ) : null}
+        {choice}
         <div className={p.buyRow}>
           {target != null ? (
             <button type="button" className={s.pickClear} onClick={onClear}>
@@ -552,10 +626,10 @@ export function TargetChart({
           ) : null}
           <button
             type="button"
-            aria-disabled={!placed || undefined}
-            className={cn(p.buy, !placed && s.pickSetOff)}
+            aria-disabled={!canSet || undefined}
+            className={cn(p.buy, !canSet && s.pickSetOff)}
             onClick={() => {
-              if (placed) onSet(Math.min(MAX_TARGET_USD, level / perPrice), autoSell !== undefined && auto);
+              if (canSet) onSet(Math.min(MAX_TARGET_USD, level / perPrice), autoSell !== undefined && auto);
             }}
           >
             {setWords}
