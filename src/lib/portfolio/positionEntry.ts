@@ -42,6 +42,7 @@ import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 import { averageEntry, averageEntryByOwner, type EntryFill } from "./averageEntry";
+import { closedTrades } from "./closedTrades";
 
 export interface PositionEntry {
   /** Tokens the records leave the account holding, in whole tokens; a stock,
@@ -330,4 +331,111 @@ export async function readHolderFills(mint: string, owner: string): Promise<Hold
         at: f.at,
       };
     });
+}
+
+/** A position somebody has closed, on the footing every launch figure here
+ *  is: prices as ratios to the launch's latest trade, so the page turns them
+ *  into dollars and market caps at today's price. */
+export interface ClosedRecord {
+  /** Whole tokens bought and sold again. */
+  tokens: number;
+  /** The average they were bought at, and sold at, over the latest trade's
+   *  price. The gain is tokens x price x (exit - entry). */
+  entryRatio: number;
+  exitRatio: number;
+  /** When the last of it was sold, in milliseconds. */
+  closedAt: number;
+}
+
+/** What the ledger knows of one person in one launch. */
+export interface LedgerRecord {
+  /** Held by the records (bought here and not sold): whole tokens and their
+   *  average entry. Null with nothing held. */
+  open: { tokens: number; entryRatio: number } | null;
+  /** Bought here and sold out, every round trip added up (closedTrades.ts). */
+  closed: ClosedRecord | null;
+}
+
+function recordOf(fills: readonly EntryFill[], newest: number): LedgerRecord | null {
+  const held = averageEntry(fills);
+  const shut = closedTrades(fills);
+  const open =
+    held.avg !== null && held.avg > 0 ? { tokens: held.tokens / 10 ** SOLANA_DECIMALS, entryRatio: held.avg / newest } : null;
+  const closed = shut
+    ? {
+        tokens: shut.tokens / 10 ** SOLANA_DECIMALS,
+        entryRatio: shut.cost / shut.tokens / newest,
+        exitRatio: shut.proceeds / shut.tokens / newest,
+        closedAt: shut.closedAt,
+      }
+    : null;
+  return open || closed ? { open, closed } : null;
+}
+
+/** What the ledger knows of each of these people in one Solana launch. A
+ *  person is a KEY with one wallet or several (an account's wallets are one
+ *  position, as readPositionEntry counts them); somebody with no recorded buy
+ *  here is absent. Null when the launch has no trade to compare with, or a
+ *  tape was too long to read whole. */
+export async function readLedgerRecords(
+  mint: string,
+  people: ReadonlyMap<string, readonly string[]>
+): Promise<Map<string, LedgerRecord> | null> {
+  const keyOf = new Map<string, string>();
+  for (const [key, wallets] of people) for (const w of wallets) if (!keyOf.has(w)) keyOf.set(w, key);
+  if (keyOf.size === 0) return new Map();
+  const [{ fills, whole }, newest] = await Promise.all([
+    solanaFills(mint, [...keyOf.keys()], MAX_HOLDER_FILLS),
+    latestSolanaRate(mint),
+  ]);
+  if (!whole || newest === null || !(newest > 0)) return null;
+  const byKey = new Map<string, EntryFill[]>();
+  for (const f of fills) {
+    const key = keyOf.get(f.owner);
+    if (key === undefined) continue;
+    const list = byKey.get(key);
+    if (list) list.push(f);
+    else byKey.set(key, [f]);
+  }
+  const out = new Map<string, LedgerRecord>();
+  for (const [key, list] of byKey) {
+    const record = recordOf(list, newest);
+    if (record) out.set(key, record);
+  }
+  return out;
+}
+
+/** The wallets a launch's closed trades are looked for among: those that took
+ *  the most SOL out of it, on either tape. */
+const CLOSED_CANDIDATES = 200;
+
+/** A launch's closed trades, best gain first: the Closed half of the token
+ *  page's Holders list (founder, 2026-12-24). Each wallet once. Null when the
+ *  ledger could not be read whole. */
+export async function readClosedTrades(mint: string, limit: number): Promise<({ owner: string } & ClosedRecord)[] | null> {
+  const [curve, pool] = await Promise.all([
+    prisma.tokenTrade.groupBy({
+      by: ["traderAddress"],
+      where: { mint, side: "SELL" },
+      _sum: { solLamports: true },
+      orderBy: { _sum: { solLamports: "desc" } },
+      take: CLOSED_CANDIDATES,
+    }),
+    prisma.dexSwap.groupBy({
+      by: ["traderAddress"],
+      where: { mint, solToToken: false },
+      _sum: { solLamports: true },
+      orderBy: { _sum: { solLamports: "desc" } },
+      take: CLOSED_CANDIDATES,
+    }),
+  ]);
+  const wallets = [...new Set([...curve, ...pool].map((r) => r.traderAddress))];
+  if (wallets.length === 0) return [];
+  const records = await readLedgerRecords(mint, new Map(wallets.map((w) => [w, [w]])));
+  if (!records) return null;
+  const gain = (c: ClosedRecord) => c.tokens * (c.exitRatio - c.entryRatio);
+  return [...records]
+    .flatMap(([owner, r]) => (r.closed ? [{ owner, ...r.closed }] : []))
+    .sort((a, b) => gain(b) - gain(a) || b.closedAt - a.closedAt)
+    .slice(0, limit);
 }
