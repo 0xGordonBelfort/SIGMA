@@ -303,6 +303,42 @@ export function liveWindow(firstT: number, lastT: number, now: number, spanMs: n
   return { t0: Math.min(firstT, t1 - spanMs), t1 };
 }
 
+// ── TODAY'S VALUE, WHICHEVER WINDOW IT WAS READ ON ──────────────────────────
+// The page's price is the line's end, and each window is its own read. They
+// are not equally fresh: an outside token's LIVE answer is at most fifteen
+// seconds old, its ALL answer can be half an hour old. Taken from whichever
+// window is on screen, the price would jump back in time as a reader went
+// from LIVE to ALL. So the freshest reading of any window is kept, and every
+// window's line ends on it.
+
+/** The latest value a token is known to have (its market cap, in the page's
+ *  dollars). */
+export interface TodayValue {
+  value: number;
+  /** The moment it is known to be good for: when it was read, less how old
+   *  the answer may have been. */
+  asOf: number;
+  /** It came off the demo library's series, not off this token's trades. */
+  sample: boolean;
+}
+
+/** Which of two readings is today's value: the one good for the later moment.
+ *  A sample's never stands in for a real one, however new it is. */
+export function freshest(was: TodayValue | null, next: TodayValue | null): TodayValue | null {
+  if (!next || !(next.value > 0)) return was;
+  if (!was) return next;
+  if (was.sample !== next.sample) return next.sample ? was : next;
+  return next.asOf >= was.asOf ? next : was;
+}
+
+/** A series that ends on `value`: its newest candle, the one still forming,
+ *  closes there and stretches to reach it if it has to. */
+export function withEnd(points: ChartPoint[], value: number): ChartPoint[] {
+  const last = points[points.length - 1];
+  if (!last || !(value > 0) || last.c === value) return points;
+  return [...points.slice(0, -1), { ...last, c: value, h: Math.max(last.h, value), l: Math.min(last.l, value) }];
+}
+
 /** THE SAMPLE'S NEXT TICK, for a sample chart on LIVE (the viewer's demo
  *  switch only: a real token's line moves by its own feed and by nothing
  *  else). A small step either way with a pull back toward `base`, so the line
@@ -374,6 +410,23 @@ export const SAMPLE_HANDLES = [
   "longonly",
 ] as const;
 
+// ── A RATIO, AND THE PRICE IT WAS READ AT ───────────────────────────────────
+// The trade ledger sends an entry, and each fill, as a ratio to the launch's
+// latest trade AS IT WAS READ (holderPosition.ts has the case). While the
+// page's price stood still, that was a ratio to today's. On LIVE the price
+// goes on moving after the read, and a ratio left as it came would carry the
+// entry along with it: "Avg. entry" would drift and the gain never change.
+// So a ratio is brought to today's price before anything is worked out from
+// it. The entry then stays where it was, and the gain moves.
+
+/** `ratio`, read when the market cap was `capAtRead`, as a ratio to `capNow`.
+ *  With either cap unknown it is left as it came. */
+export function ratioNow(ratio: number | null | undefined, capAtRead: number | null, capNow: number | null): number | null {
+  if (ratio == null || !Number.isFinite(ratio) || ratio <= 0) return null;
+  if (capAtRead == null || !(capAtRead > 0) || capNow == null || !(capNow > 0)) return ratio;
+  return ratio * (capAtRead / capNow);
+}
+
 /** A real holder's entry, from the holders route's ratio (the wallet's
  *  average entry ÷ the price of the launch's latest trade, replayed from the
  *  trade ledger): the market cap they came in at, read at today's market cap,
@@ -396,17 +449,22 @@ export function holderEntry(ratio: number | null | undefined, capUsd: number | n
 export function sampleHolding(
   seed: string,
   i: number,
+  /** The market cap the page opened with: the holding is made from it. */
   capUsd: number | null,
-  entryCapUsd?: number | null
+  entryCapUsd?: number | null,
+  /** The market cap now. On LIVE it moves, and what is held and the gain on
+   *  it move with it; the entry does not. */
+  capNow: number | null = capUsd
 ): { valueUsd: number; entryCapUsd: number | null; movePct: number | null } {
-  const valueUsd = Math.round(7900 * Math.pow(0.76, i) * (0.9 + 0.2 * unitOf(`${seed}:v${i}`)) * 100) / 100;
+  const held = Math.round(7900 * Math.pow(0.76, i) * (0.9 + 0.2 * unitOf(`${seed}:v${i}`)) * 100) / 100;
+  const valueUsd = capUsd != null && capUsd > 0 && capNow != null && capNow > 0 ? held * (capNow / capUsd) : held;
   const entry =
     entryCapUsd != null && entryCapUsd > 0
       ? entryCapUsd
       : capUsd != null && capUsd > 0
         ? capUsd * (0.5 + 1.5 * unitOf(`${seed}:e${i}`))
         : null;
-  const move = entry != null && capUsd != null && capUsd > 0 ? ((capUsd - entry) / entry) * 100 : null;
+  const move = entry != null && capNow != null && capNow > 0 ? ((capNow - entry) / entry) * 100 : null;
   return { valueUsd, entryCapUsd: entry, movePct: move };
 }
 

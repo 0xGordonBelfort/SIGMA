@@ -354,7 +354,10 @@ export function TokenChart({
   const entryKept = lettered && show.avgEntry && avgEntry != null && Number.isFinite(avgEntry) && avgEntry > 0 ? avgEntry : null;
 
   const drawn = useMemo(() => {
-    if (!points || points.length < 2) return null;
+    // Two candles make a line. LIVE needs one: its line is carried from the
+    // last candle to this moment, so a launch's only trade in the window, or
+    // the level price of one with none, is drawn from where it stands.
+    if (!points || points.length < (live ? 1 : 2)) return null;
     // The scale makes room for the lines drawn over the candles, and carries
     // as many labels as the plot's height has room for (three on the token
     // page, as its reference; six in the expanded view, as its own).
@@ -380,7 +383,7 @@ export function TokenChart({
     const tx = (t: number) => (t1 > t0 ? ((t - t0) / (t1 - t0)) * end : end);
     const vy = (v: number) => PLOT_TOP + ((max - v) / (max - min)) * (plotBottom - PLOT_TOP);
     const up = last.c >= (points[0].o > 0 ? points[0].o : points[0].c);
-    const tickUp = last.c >= points[points.length - 2].c;
+    const tickUp = points.length < 2 || last.c >= points[points.length - 2].c;
     // On LIVE the line is carried from its last point to this moment, level.
     const head = moving && t1 > last.t ? ` L${end.toFixed(1)} ${vy(last.c).toFixed(1)}` : "";
     const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${tx(p.t).toFixed(1)} ${vy(p.c).toFixed(1)}`).join(" ") + head;

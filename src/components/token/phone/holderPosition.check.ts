@@ -15,6 +15,7 @@ import {
   windowFor,
   type HolderFill,
 } from "./holderPosition";
+import { ratioNow } from "./phoneTokenMath";
 
 let pass = 0;
 let fail = 0;
@@ -181,6 +182,24 @@ check("tokens none", tokensCompact(0) === "0" && tokensCompact(null) === "—" &
   check("some samples sold part", withSell > 5 && withSell < 40, String(withSell));
   check("one, two and three buys all occur", counts.has(1) && counts.has(2) && counts.has(3));
   check("nothing held, no fills", sampleFills("GOAT", 0, 0, 0.5, now).length === 0 && sampleFills("GOAT", 0, 100, 0, now).length === 0);
+}
+
+// ── The price moves while the drawer is open (LIVE) ──
+// Read at a $740M market cap and $0.74 a token: 1,000 tokens bought at half of
+// that, in one buy. The price then goes to $0.814.
+{
+  const cap0 = 740e6;
+  const cap1 = 814e6;
+  const buy: HolderFill = { id: "f", side: "buy", tokens: 1000, ratio: 0.5, at: 1 };
+  const before = holderPosition(1000 * 0.74, ratioNow(0.5, cap0, cap0), cap0);
+  const after = holderPosition(1000 * 0.814, ratioNow(0.5, cap0, cap1), cap1);
+  check("LIVE: what they hold moves", near(before.valueUsd, 740) && near(after.valueUsd, 814));
+  check("LIVE: what they put in does not", near(before.investedUsd, 370) && near(after.investedUsd, 370), String(after.investedUsd));
+  check("LIVE: nor does where they came in", near(before.entryCapUsd, 370e6) && near(after.entryCapUsd, 370e6), String(after.entryCapUsd));
+  check("LIVE: so the gain is what moved", near(after.gainUsd, 444) && near(after.gainPct, 120), `${after.gainUsd} ${after.gainPct}`);
+  const now = { ...buy, ratio: ratioNow(buy.ratio, cap0, cap1) };
+  check("LIVE: a fill keeps its dollars and its market cap", near(fillUsd(now, 0.814), 370) && near(fillCap(now, cap1), 370e6), `${fillUsd(now, 0.814)} ${fillCap(now, cap1)}`);
+  check("LIVE: with no sell, the fills still add up to what was put in", near(fillUsd(now, 0.814), after.investedUsd ?? 0));
 }
 
 console.log(`holderPosition: ${pass} passed, ${fail} failed`);

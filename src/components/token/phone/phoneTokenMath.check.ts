@@ -9,10 +9,12 @@ import {
   SAMPLE_HANDLES,
   chartScale,
   countCompact,
+  freshest,
   liveTick,
   liveWindow,
   movePct,
   pctAbs,
+  ratioNow,
   respread,
   sampleHolding,
   sampleThesis,
@@ -27,7 +29,9 @@ import {
   usdCompact3,
   usdFull,
   usdPrice,
+  withEnd,
   type ChartPoint,
+  type TodayValue,
   holderEntry,
 } from "./phoneTokenMath";
 
@@ -236,6 +240,50 @@ check("sample handles are plain handles, each once", SAMPLE_HANDLES.every((h) =>
   check("a tick is a small step", Math.abs(liveTick(100, 100, 0.999) - 100) < 0.25 && Math.abs(liveTick(100, 100, 0) - 100) < 0.25, [liveTick(100, 100, 0.999), liveTick(100, 100, 0)]);
   check("a line away from the figure is pulled back toward it", liveTick(110, 100, 0.5) < 110 && liveTick(90, 100, 0.5) > 90, [liveTick(110, 100, 0.5), liveTick(90, 100, 0.5)]);
   check("no figure, no tick", liveTick(5, 0, 0.5) === 5 && liveTick(5, Number.NaN, 0.5) === 5, liveTick(5, 0, 0.5));
+}
+
+// ── A ratio, and the price it was read at ──
+{
+  const near = (x: number | null, y: number) => x !== null && Math.abs(x - y) <= Math.abs(y) * 1e-9;
+  // Read at $740M: they came in at half of that. The price then goes to $814M.
+  const then = holderEntry(ratioNow(0.5, 740e6, 740e6), 740e6);
+  const now = holderEntry(ratioNow(0.5, 740e6, 814e6), 814e6);
+  check("as it is read, a ratio is what it was", near(ratioNow(0.5, 740e6, 740e6), 0.5) && near(then.entryCapUsd, 370e6) && near(then.movePct, 100), then);
+  check("the price moves: the entry stays, the gain moves", near(now.entryCapUsd, 370e6) && near(now.movePct, 120), now);
+  const under = holderEntry(ratioNow(0.5, 740e6, 296e6), 296e6);
+  check("and moves to a loss under the entry", near(under.entryCapUsd, 370e6) && near(under.movePct, -20), under);
+  check("a market cap not known: the ratio as it came", ratioNow(0.5, null, 740e6) === 0.5 && ratioNow(0.5, 740e6, null) === 0.5 && ratioNow(0.5, 0, 740e6) === 0.5, ratioNow(0.5, null, 740e6));
+  check("no ratio stays no ratio", [null, undefined, 0, -1, Number.NaN].every((r) => ratioNow(r, 740e6, 814e6) === null), ratioNow(null, 740e6, 814e6));
+
+  // A sample holder, the same: made from the cap the page opened with.
+  const opened = sampleHolding("mint-a", 3, 740e6);
+  const later = sampleHolding("mint-a", 3, 740e6, null, 814e6);
+  check("a sample holder's entry stays as the price moves", opened.entryCapUsd !== null && near(later.entryCapUsd, opened.entryCapUsd), [opened, later]);
+  check("what they hold moves with it", near(later.valueUsd, opened.valueUsd * 1.1), [opened.valueUsd, later.valueUsd]);
+  check("and so does their gain", later.entryCapUsd !== null && near(later.movePct, (814e6 / later.entryCapUsd - 1) * 100), later);
+  const same = sampleHolding("mint-a", 3, 740e6, null, 740e6);
+  check("with the price where it opened, nothing changes", JSON.stringify(same) === JSON.stringify(opened), same);
+}
+
+// ── Today's value, whichever window it was read on ──
+{
+  const at = (value: number, asOf: number, sample = false): TodayValue => ({ value, asOf, sample });
+  check("the first reading is today's value", freshest(null, at(740, 100))?.value === 740, freshest(null, at(740, 100)));
+  check("a later reading takes its place", freshest(at(740, 100), at(745, 160))?.value === 745, freshest(at(740, 100), at(745, 160)));
+  check("LIVE to ALL: an answer that may be older does not", freshest(at(745, 160), at(730, 40))?.value === 745, freshest(at(745, 160), at(730, 40)));
+  check("a sample never stands in for a real reading, however new", freshest(at(745, 160), at(9, 999, true))?.value === 745, freshest(at(745, 160), at(9, 999, true)));
+  check("a real reading takes a sample's place, however old", freshest(at(9, 999, true), at(745, 160))?.value === 745, freshest(at(9, 999, true), at(745, 160)));
+  check("the sample's opening figure gives way to where LIVE has ticked", freshest(at(738, 500, true), at(740, 0, true))?.value === 738, freshest(at(738, 500, true), at(740, 0, true)));
+  check("nothing read, nothing changes", freshest(at(745, 160), null)?.value === 745 && freshest(at(745, 160), at(0, 999))?.value === 745 && freshest(at(745, 160), at(Number.NaN, 999))?.value === 745, freshest(at(745, 160), at(0, 999)));
+
+  const candle = (t: number, o: number, h: number, l: number, c: number): ChartPoint => ({ t, o, h, l, c, v: 1 });
+  const series = [candle(1, 10, 12, 9, 11), candle(2, 11, 13, 10, 12)];
+  const up = withEnd(series, 15);
+  check("the forming candle closes on today's value, and reaches it", up[1].c === 15 && up[1].h === 15 && up[1].l === 10 && up[1].o === 11, up[1]);
+  const down = withEnd(series, 8);
+  check("under its low as well", down[1].c === 8 && down[1].l === 8 && down[1].h === 13, down[1]);
+  check("the candles before it are left alone", up[0] === series[0] && series[1].c === 12, up[0]);
+  check("already there, or nothing to end on: the same series", withEnd(series, 12) === series && withEnd(series, 0) === series && withEnd([], 5).length === 0, withEnd(series, 12));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

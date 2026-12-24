@@ -495,7 +495,7 @@ export function TakeProfitStopDrawer({
       const at = keptUsd != null ? nearestPlace(places, gainOf(base, keptUsd)) : null;
       return at === null ? 0 : at + 1;
     };
-    return { base, now: priceNow, tpPlaces, slPlaces, tpStart: start(tpPlaces, takeProfit), slStart: start(slPlaces, stopLoss) };
+    return { base, now: priceNow, cap: capNow, tpPlaces, slPlaces, tpStart: start(tpPlaces, takeProfit), slStart: start(slPlaces, stopLoss) };
   });
   const [tp, setTp] = useState(open.tpStart);
   const [sl, setSl] = useState(open.slStart);
@@ -518,7 +518,7 @@ export function TakeProfitStopDrawer({
         kept={tpMoved ? null : takeProfit}
         baseUsd={open.base}
         priceNow={open.now}
-        capNow={capNow}
+        capNow={open.cap}
       />
       <GainLevel
         kind="stop-loss"
@@ -529,7 +529,7 @@ export function TakeProfitStopDrawer({
         kept={slMoved ? null : stopLoss}
         baseUsd={open.base}
         priceNow={open.now}
-        capNow={capNow}
+        capNow={open.cap}
       />
       <ShowOnChart id="exit-on-chart" drawn={drawn} onDrawn={onDrawn} />
 

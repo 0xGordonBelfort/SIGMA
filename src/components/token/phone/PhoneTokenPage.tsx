@@ -187,6 +187,7 @@ import {
   movePct,
   pctAbs,
   holderEntry,
+  ratioNow,
   sampleHolding,
   sampleThesis,
   usdCompact,
@@ -209,7 +210,7 @@ import { QuickTrades } from "./QuickTrades";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
-import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
+import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
 import { chartLevelName, targetUsdText } from "./targetPick";
@@ -286,6 +287,17 @@ const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
 
 /** A holder's chart carries none of the reader's own levels. */
 const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
+
+/** `value` as it stood when `read` last changed: the market cap that a read
+ *  of the ledger's ratios was made at (phoneTokenMath.ratioNow). */
+function useAtRead(read: unknown, value: number | null): number | null {
+  const [kept, setKept] = useState({ read, value });
+  if (kept.read !== read || (kept.value === null && value !== null)) {
+    setKept({ read, value });
+    return value;
+  }
+  return kept.value;
+}
 
 /** "@max". A holder with no Sigma handle is their wallet, shortened. */
 const atHandle = (handle: string) => `@${handle.replace(/^@/, "")}`;
@@ -388,7 +400,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // The holder whose drawer is open (HolderDrawer), and when it was opened:
   // a sample holder's trades are placed against that moment. `holderShow` is
   // what that drawer's own chart draws, once the reader has changed it.
-  const [holder, setHolder] = useState<{ who: HolderSubject; at: number } | null>(null);
+  // `cap` is the market cap as they were tapped, which their entry's ratio is
+  // to (phoneTokenMath.ratioNow).
+  const [holder, setHolder] = useState<{ who: HolderSubject; at: number; cap: number | null } | null>(null);
   const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
   // The Position card of the holder whose drawer is open (PositionShare).
   const [sharing, setSharing] = useState(false);
@@ -401,13 +415,40 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [pad, setPad] = useState<TradeSide | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [done, setDone] = useState<TradeDone | null>(null);
-  const liveTrade = usePhoneTrade(stock);
+  // WHAT THE PAGE WAS OPENED WITH: the board row's price and market cap (a
+  // marked stock's are its venue's), as they stood when it opened.
+  const capAtOpen = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
+  const priceAtOpen = launch.priceUsd > 0 ? launch.priceUsd : null;
+  // A token that did not launch on Sigma reads its candles from the board's
+  // market feed, under the board's own name for its chain.
+  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
+  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen);
+  // TODAY'S VALUE IS THE LINE'S END. The chart's series is hung from the
+  // figures above once, and every later read moves its end as the source's
+  // own latest close moves (usePhoneTokenChart, LIVE): the price and the
+  // market cap on this page follow it, so on LIVE they move with the line
+  // (founder, 2026-12-23: "It should be moving up and down in real time").
+  // A SAMPLE series (the demo switch's stand-in) moves a demo token's
+  // figures only. It never moves a real token's or a stock's: a made-up
+  // line does not get to set a real price.
+  // ⚠️ `cap` AND `priceNow` ARE A PAIR, and every screen this page opens is
+  // handed these two and never the row's own: a live market cap beside the
+  // price the page opened with turns every figure worked out from both (a
+  // target's price as a market cap, what a holding comes to) quietly wrong.
+  const demoToken = useMemo(
+    () => tradeKindOf(stock, { mint: launch.mint, chain: launch.chain }) === "demo",
+    [stock, launch.mint, launch.chain]
+  );
+  const lineEnd = chart.today && (!chart.today.sample || demoToken) ? chart.today.value : null;
+  const cap = lineEnd != null && capAtOpen != null ? lineEnd : capAtOpen;
+  const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
+  const liveTrade = usePhoneTrade(stock, priceNow);
   // Development only: a practice run walks every step and sends nothing.
   const [practice] = useState(practiceOn);
   // What the practice run itself holds in this token: what it has bought on
   // this run and not sold. Sell shows only with something held, as on a real
   // run (usePhoneTrade.practiceTrade has the founder's words).
-  const pretend = usePracticePosition(mint, launch.priceUsd > 0 ? launch.priceUsd : null, practice);
+  const pretend = usePracticePosition(mint, priceNow, practice);
   const trade = practice ? practiceTrade(liveTrade, pretend.heldUsd) : liveTrade;
   const quick = useQuickBuy();
   // The account's recorded position in this asset, for its average entry: a
@@ -426,29 +467,16 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const hero = useRef<HTMLElement | null>(null);
   const priceRow = useRef<HTMLDivElement | null>(null);
 
-  // WHAT THE PAGE WAS OPENED WITH: the board row's price and market cap (a
-  // marked stock's are its venue's), as they stood when it opened.
-  const capAtOpen = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
-  const priceAtOpen = launch.priceUsd > 0 ? launch.priceUsd : null;
-  // A token that did not launch on Sigma reads its candles from the board's
-  // market feed, under the board's own name for its chain.
-  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
-  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen);
-  // TODAY'S VALUE IS THE LINE'S END. The chart's series is hung from the
-  // figures above once, and every later read moves its end as the source's
-  // own latest close moves (usePhoneTokenChart, LIVE): the price and the
-  // market cap on this page follow it, so on LIVE they move with the line
-  // (founder, 2026-12-23: "It should be moving up and down in real time").
-  // A SAMPLE series (the demo switch's stand-in) moves a demo token's
-  // figures only. It never moves a real token's or a stock's: a made-up
-  // line does not get to set a real price.
-  const lineEnd =
-    chart.points && chart.points.length > 0 && (!chart.sample || liveTrade.kind === "demo") ? chart.points[chart.points.length - 1].c : null;
-  const cap = lineEnd != null && capAtOpen != null ? lineEnd : capAtOpen;
-  const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
   // Where the account's own position was entered, as the chart counts (market
   // cap): the "Avg. entry" line of Toggle displays.
-  const heldEntry = recordedEntryPrice(recorded, priceNow);
+  // A launch's comes as a ratio to its latest trade as it was read: brought
+  // to today's price (ratioNow), so the entry stays put while the price moves.
+  const recordedCap = useAtRead(recorded, cap);
+  const recordedNow = useMemo(
+    () => (recorded ? { ...recorded, avgRatio: ratioNow(recorded.avgRatio, recordedCap, cap) } : null),
+    [recorded, recordedCap, cap]
+  );
+  const heldEntry = recordedEntryPrice(recordedNow, priceNow);
   const avgEntryCap = heldEntry != null && priceNow != null && cap != null ? cap * (heldEntry / priceNow) : null;
   // A SELL'S ENTRY IS KEPT AS THE SELL LANDS. Once the records show a position
   // sold out they hold no entry for it any more, and the after-trade screen
@@ -527,20 +555,26 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // holder's (the Demo switch) are made to agree with their row
   // (holderPosition.sampleFills): the demo library has no trades for a person.
   const holderRead = useHolderFills(mint, holder && holder.who.sample === null ? holder.who.owner : null);
-  const holderFills = useMemo(() => {
+  const fillsRead = useMemo(() => {
     if (!holder) return null;
     const who = holder.who;
     if (who.sample === null) return holderRead.fills;
     return who.tokens != null && who.entryRatio != null ? sampleFills(mint, who.sample, who.tokens, who.entryRatio, holder.at) : [];
   }, [holder, holderRead.fills, mint]);
-  const holderMarks = useMemo<TradeMark[]>(() => (holderFills ?? []).map((f) => ({ t: f.at, side: f.side })), [holderFills]);
-  // Their dollars follow today's price, as their row's do.
+  const holderMarks = useMemo<TradeMark[]>(() => (fillsRead ?? []).map((f) => ({ t: f.at, side: f.side })), [fillsRead]);
+  // What each fill came to and where they came in stay as they were read;
+  // what they hold, and their gain on it, follow today's price (ratioNow).
+  const fillsCap = useAtRead(fillsRead, cap);
+  const holderFills = useMemo(
+    () => fillsRead?.map((f) => ({ ...f, ratio: ratioNow(f.ratio, fillsCap, cap) })) ?? null,
+    [fillsRead, fillsCap, cap]
+  );
   const holderPos = useMemo(
     () =>
       holder
         ? holderPosition(
             holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
-            holder.who.entryRatio,
+            ratioNow(holder.who.entryRatio, holder.cap, cap),
             cap
           )
         : null,
@@ -553,7 +587,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // reference stood on 4H over a page on 1H). The page's own window is put
   // back as the drawer goes.
   const holderKey = holder?.who.key ?? null;
-  const firstFillAt = holderFills && holderFills.length > 0 ? holderFills[0].at : null;
+  const firstFillAt = fillsRead && fillsRead.length > 0 ? fillsRead[0].at : null;
   useEffect(() => {
     if (!holderKey) return;
     const want = windowFor(firstFillAt, Date.now());
@@ -970,7 +1004,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           logo={padLogo}
           plate={padPlate}
           capUsd={cap}
-          priceUsd={launch.priceUsd}
+          priceUsd={priceNow ?? 0}
           move={move}
           onClose={() => setPad(null)}
           onDone={(d) => {
@@ -1014,7 +1048,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onTarget={(next, kind) => (next ? kept.save(next) : kept.clear(kind))}
           // A sale's entry is the one kept as it landed (see `land`).
           entryUsd={
-            done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded })
+            done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded: recordedNow })
           }
           practice={practice}
           // Seeding a market is the buy screen again, in its seed mode.
@@ -1026,7 +1060,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
               logo={padLogo}
               plate={padPlate}
               capUsd={cap}
-              priceUsd={launch.priceUsd}
+              priceUsd={priceNow ?? 0}
               move={move}
               onClose={closeSeed}
               onDone={() => {}}
@@ -1268,19 +1302,20 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         {tab === "holders" ? (
           <HoldersTab
             mint={mint}
-            priceUsd={launch.priceUsd}
+            priceUsd={priceNow ?? 0}
             capUsd={cap}
+            capAtOpen={capAtOpen}
             callouts={callouts.rows}
             onShare={share}
             onOpen={(who) => {
               setHolderShow(null);
-              setHolder({ who, at: Date.now() });
+              setHolder({ who, at: Date.now(), cap });
             }}
           />
         ) : null}
         {tab === "thesis" ? <ThesisTab callouts={callouts.rows} loading={callouts.loading} onShare={share} /> : null}
         {tab === "activity" ? <ActivityTab mint={mint} /> : null}
-        {tab === "about" ? <AboutTab mint={mint} copied={copied} onCopy={copyAddress} /> : null}
+        {tab === "about" ? <AboutTab capUsd={cap} mint={mint} copied={copied} onCopy={copyAddress} /> : null}
       </div>
 
       {holder && holderPos ? (
@@ -1430,6 +1465,7 @@ function HoldersTab({
   mint,
   priceUsd,
   capUsd,
+  capAtOpen,
   callouts,
   onShare,
   onOpen,
@@ -1437,12 +1473,16 @@ function HoldersTab({
   mint: string;
   priceUsd: number;
   capUsd: number | null;
+  /** The market cap the page opened with: a sample holder is made from it. */
+  capAtOpen: number | null;
   callouts: Tv2CalloutRow[];
   onShare: () => void;
   /** A row was tapped: open that holder's drawer. */
   onOpen: (who: HolderSubject) => void;
 }) {
   const holders = useTv2Holders(mint);
+  // The market cap as this list was read: its entries are ratios to it.
+  const readCap = useAtRead(holders.rows, capUsd);
   // Each holder's latest thesis, by handle (the list arrives newest first).
   const thesisOf = useMemo(() => {
     const map = new Map<string, Tv2CalloutRow>();
@@ -1492,14 +1532,15 @@ function HoldersTab({
           // creator's allocation) keeps its em dashes.
           const sampleCall = holders.sample ? callouts[i] : undefined;
           const sample = holders.sample
-            ? sampleHolding(mint, i, capUsd, sampleCall?.calledAtMcUsd ?? null)
+            ? sampleHolding(mint, i, capAtOpen, sampleCall?.calledAtMcUsd ?? null, capUsd)
             : null;
           const handle = sample
             ? (sampleCall?.handle ?? SAMPLE_HANDLES[(i - callouts.length + SAMPLE_HANDLES.length * 4) % SAMPLE_HANDLES.length])
             : h.handle;
           const name = handle ? atHandle(handle) : h.wallet;
           const value = sample ? sample.valueUsd : priceUsd > 0 ? h.amount * priceUsd : null;
-          const real = sample ? null : holderEntry(h.entryRatio, capUsd);
+          const ratio = sample ? null : ratioNow(h.entryRatio, readCap, capUsd);
+          const real = sample ? null : holderEntry(ratio, capUsd);
           const entry = sample ? sample.entryCapUsd : (real?.entryCapUsd ?? null);
           const since = sample ? sample.movePct : (real?.movePct ?? null);
           // A sample holder's thesis is the token's own sample one when it
@@ -1532,7 +1573,7 @@ function HoldersTab({
                 ? sample.entryCapUsd != null && capUsd != null && capUsd > 0
                   ? sample.entryCapUsd / capUsd
                   : null
-                : h.entryRatio,
+                : ratio,
             });
           return (
             <article
@@ -1642,7 +1683,7 @@ function ActivityTab({ mint }: { mint: string }) {
   );
 }
 
-function AboutTab({ mint, copied, onCopy }: { mint: string; copied: boolean; onCopy: () => void }) {
+function AboutTab({ mint, capUsd, copied, onCopy }: { mint: string; capUsd: number | null; copied: boolean; onCopy: () => void }) {
   const d = useTv2Display();
   const launch = useTv2Launch();
   const words = d.about || launch.tagline;
@@ -1669,7 +1710,7 @@ function AboutTab({ mint, copied, onCopy }: { mint: string; copied: boolean; onC
       </div>
       <div className={s.fact}>
         <span className={s.factLabel}>Market cap</span>
-        <span className={s.factValue}>{usdCompact(launch.marketCapUsd > 0 ? launch.marketCapUsd : null, 2)}</span>
+        <span className={s.factValue}>{usdCompact(capUsd, 2)}</span>
       </div>
       <div className={s.fact}>
         <span className={s.factLabel}>24h volume</span>

@@ -221,7 +221,22 @@ const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't
 /** The Solana engines' ways of saying there is no Sigma market for a mint. */
 const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
 
-export function usePhoneTrade(stock: StockToken | null): PhoneTrade {
+/** What kind of token this is, which decides the engine its trades go to.
+ *  Fixture first, then the chain (the dock's order: a fixture's mint fails
+ *  every parser, and must never be described as a real market). */
+export function tradeKindOf(stock: StockToken | null, token: { mint: string; chain?: string | null }): TradeKind {
+  if (stock) return "stock";
+  if (getTerminalEntryByMint(token.mint) !== null) return "demo";
+  return token.chain === "robinhood" ? "robinhood" : "solana";
+}
+
+export function usePhoneTrade(
+  stock: StockToken | null,
+  /** The token's price now, as the page shows it: the position is valued at
+   *  it, so the two always agree. Null while there is none. No order is sized
+   *  by it: a sell in dollars asks the market itself (below). */
+  priceNow: number | null
+): PhoneTrade {
   const launch = useTv2Launch();
   const router = useRouter();
   const demo = useDemoMode();
@@ -230,10 +245,7 @@ export function usePhoneTrade(stock: StockToken | null): PhoneTrade {
   const { price: solUsd } = useSolUsd();
   const referrer = useReferrerWallet();
 
-  // Fixture first, then the chain (the dock's order: a fixture's mint fails
-  // every parser, and must never be described as a real market).
-  const fixture = useMemo(() => getTerminalEntryByMint(launch.mint) !== null, [launch.mint]);
-  const kind: TradeKind = stock ? "stock" : fixture ? "demo" : launch.chain === "robinhood" ? "robinhood" : "solana";
+  const kind = useMemo(() => tradeKindOf(stock, { mint: launch.mint, chain: launch.chain }), [stock, launch.mint, launch.chain]);
   const isEvm = kind === "robinhood";
   const isStock = kind === "stock";
   // A token Sigma did not launch (and that is not a stock): the engines are
@@ -337,7 +349,7 @@ export function usePhoneTrade(stock: StockToken | null): PhoneTrade {
       : position
         ? Number(position.raw) / 10 ** position.decimals
         : null;
-  const priceUsd = launch.priceUsd > 0 && Number.isFinite(launch.priceUsd) ? launch.priceUsd : null;
+  const priceUsd = priceNow != null && priceNow > 0 && Number.isFinite(priceNow) ? priceNow : null;
   const heldUsd = heldTokens != null && priceUsd != null ? heldTokens * priceUsd : null;
   const canSell = !isStock && kind !== "demo" && (heldTokens ?? 0) > 0;
 

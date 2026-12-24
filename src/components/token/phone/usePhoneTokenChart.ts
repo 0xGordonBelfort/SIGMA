@@ -33,8 +33,17 @@
 //     worked out ONCE for a token (from the figure the page was opened with)
 //     and held. Before, every read was pinned back to that figure, so the
 //     line's end could never move;
-//   • the page takes today's value from the line's end (PhoneTokenPage), so
-//     the price over the chart moves with it.
+//   • the page takes today's value from here (`today`), so the price over the
+//     chart moves with it. It is the freshest reading of any window, and
+//     every window's line ends on it (phoneTokenMath.freshest).
+// A new re-read is not sent while the last is still out: on a slow phone each
+// would otherwise be thrown away by the next. A launch with no trade in LIVE's
+// window has a price all the same, its last one: the line is drawn level at it.
+//
+// A READ THAT FAILS (the vendor throttling us, no signal) changes nothing on
+// screen once this token's real candles are up: they stay, under their own
+// window's name, and the window is asked for again. It never brings in the
+// sample, which stands in only for a token with no candles to read.
 // A real token moves as fast as its own feed: a Sigma launch with each trade
 // the indexer writes, an outside token as its vendor's minute candle is
 // re-read (that route keeps one answer fifteen seconds).
@@ -45,13 +54,35 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { historyWindow } from "@/lib/marketTokens/priceHistory";
 import { demoTokenChart } from "@/lib/terminal/demoTokenTables";
-import { RANGES, liveTick, respread, scaleBy, scalePoints, type ChartPoint, type RangeKey } from "./phoneTokenMath";
+import {
+  RANGES,
+  freshest,
+  liveTick,
+  respread,
+  scaleBy,
+  scalePoints,
+  withEnd,
+  type ChartPoint,
+  type RangeKey,
+  type TodayValue,
+} from "./phoneTokenMath";
 
 /** How often LIVE re-reads a real source. */
 const LIVE_EVERY_MS = 5_000;
 /** LIVE's own clock: a sample chart ticks on each beat of it. */
 const LIVE_BEAT_MS = 1_000;
+
+/** A window that could not be read is asked for again this often, this many
+ *  times. (LIVE asks again on its own beat.) */
+const RETRY_MS = 4_000;
+const RETRIES = 5;
+
+/** How old an answer may be. An outside token's route keeps one for every
+ *  viewer (historyWindow has how long, by window); a Sigma launch's is read
+ *  off its trades as it is asked for. */
+const keptMs = (range: RangeKey, marketChain: string | null): number => (marketChain ? historyWindow(range, null).ttlS * 1_000 : 0);
 
 export interface PhoneTokenChart {
   /** The window's candles, oldest first. Empty: nothing traded in it. Null:
@@ -68,6 +99,9 @@ export interface PhoneTokenChart {
    *  worked out from them (the move beside the price, and the window it is
    *  named for). Null before the first read. */
   range: RangeKey | null;
+  /** The token's value now: the freshest reading of any window. Null until
+   *  one could be read. */
+  today: TodayValue | null;
 }
 
 interface RawPoint {
@@ -79,7 +113,7 @@ interface RawPoint {
   v?: number;
 }
 
-const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false, range: null };
+const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false, range: null, today: null };
 
 /** How much of the sample shape each window shows: its latest part. The
  *  fixture library has one shape for a token, and drawn whole in every
@@ -111,36 +145,70 @@ export function usePhoneTokenChart(
   // The factor that brings this token's source to the page's dollars, held
   // from the first read that could work it out (see LIVE, above).
   const anchor = useRef<{ key: string; k: number } | null>(null);
+  // Today's value, and the token it is of.
+  const today = useRef<{ token: string; value: TodayValue | null }>({ token: "", value: null });
 
   useEffect(() => {
     const spec = RANGES.find((r) => r.key === range) ?? RANGES[1];
     let stopped = false;
     let timer: number | null = null;
-    const anchorKey = `${mint}|${marketChain ?? ""}|${lastValue ?? ""}|${lastPrice ?? ""}`;
-    // The figure a sample chart on LIVE ticks about (null: not a sample), and
-    // how far apart its candles stand.
+    let retry: number | null = null;
+    let tries = 0;
+    let reading = false;
+    const token = `${mint}|${marketChain ?? ""}`;
+    const anchorKey = `${token}|${lastValue ?? ""}|${lastPrice ?? ""}`;
+    if (today.current.token !== token) today.current = { token, value: null };
+    /** Count a reading, and hand back today's value as it then stands. */
+    const know = (next: TodayValue): TodayValue | null => {
+      today.current = { token, value: freshest(today.current.value, next) };
+      return today.current.value;
+    };
+    // A sample chart on LIVE: the series as it has ticked so far, the figure
+    // it ticks about (null: not a sample), and how far apart its candles are.
+    let ticking: ChartPoint[] = [];
     let sampleBase: number | null = null;
-    let sampleStep = spec.ms;
+    let sampleStep: number = spec.ms;
 
     const read = async (first: boolean) => {
       const id = ++seq.current;
+      reading = true;
       if (first) setState((s) => ({ ...s, loading: true }));
       let raw: RawPoint[] = [];
       let shown: number | null = null;
+      let answered = false;
+      // Throttled, broken or out of reach: worth asking again. A refusal
+      // (signed out, a token the route does not take) is not.
+      let failed = true;
+      const asked = Date.now();
       try {
         const url = marketChain
           ? `/api/market-tokens/chart?${new URLSearchParams({ chain: marketChain, address: mint, range: spec.key }).toString()}`
           : `/api/launchpad/${encodeURIComponent(mint)}/chart?range=${spec.param}&points=120`;
         const res = await fetch(url, { cache: "no-store" });
+        failed = res.status >= 500 || res.status === 429;
         if (res.ok) {
           const json = (await res.json()) as { points?: RawPoint[]; shown?: number };
           raw = json.points ?? [];
           shown = typeof json.shown === "number" && json.shown > 0 ? json.shown : null;
+          answered = true;
         }
       } catch {
         // No candles; the sample or the empty state below.
+        failed = true;
       }
+      reading = false;
       if (stopped || id !== seq.current) return;
+      if (!answered) {
+        // LIVE's re-read: its next beat asks again.
+        if (!first) return;
+        if (failed) {
+          if (range !== "live" && tries < RETRIES) {
+            tries += 1;
+            retry = window.setTimeout(() => void read(true), RETRY_MS);
+          }
+          if (today.current.value && !today.current.value.sample) return;
+        }
+      }
       if (raw.length > 0) {
         // What one of the source's units is in the page's dollars: for an
         // outside token, the figures the page opened with say it exactly;
@@ -149,7 +217,11 @@ export function usePhoneTokenChart(
         if (anchor.current?.key !== anchorKey && unit > 0 && lastValue != null && lastValue > 0) {
           anchor.current = { key: anchorKey, k: lastValue / unit };
         }
-        const history = anchor.current?.key === anchorKey ? scaleBy(raw, anchor.current.k) : null;
+        const scaled = anchor.current?.key === anchorKey ? scaleBy(raw, anchor.current.k) : null;
+        const value = scaled
+          ? know({ value: scaled[scaled.length - 1].c, asOf: asked - keptMs(spec.key, marketChain), sample: false })
+          : today.current.value;
+        const history = scaled && value && !value.sample ? withEnd(scaled, value.value) : scaled;
         sampleBase = null;
         setState({
           history,
@@ -157,7 +229,17 @@ export function usePhoneTokenChart(
           loading: false,
           sample: false,
           range: spec.key,
+          today: value,
         });
+        return;
+      }
+      const known = today.current.value;
+      if (answered && spec.key === "live" && known && !known.sample) {
+        // Nothing traded in LIVE's window. The price is what it was: one
+        // point at the window's start, which the chart carries to this moment.
+        const level: ChartPoint = { t: Date.now() - spec.ms, o: known.value, h: known.value, l: known.value, c: known.value, v: 0 };
+        sampleBase = null;
+        setState({ points: [level], history: [level], loading: false, sample: false, range: spec.key, today: known });
         return;
       }
       // The fixture library keys its candles by a day or more; any range
@@ -179,10 +261,15 @@ export function usePhoneTokenChart(
       const scaled = standIn.length ? scalePoints(standIn, lastValue) : null;
       // The window's part of the shape: its end, which is today's value.
       const part = scaled && scaled.length ? scaled.slice(-Math.max(SAMPLE_MIN, Math.round(scaled.length * SAMPLE_SHARE[spec.key]))) : null;
-      const points = part && part.length ? respread(part, spec.ms, Date.now()) : [];
-      sampleBase = points.length > 0 ? points[points.length - 1].c : null;
-      sampleStep = points.length > 1 ? spec.ms / (points.length - 1) : spec.ms;
-      setState({ points, history: points, loading: false, sample: points.length > 0, range: spec.key });
+      const shape = part && part.length ? respread(part, spec.ms, Date.now()) : [];
+      sampleBase = shape.length > 0 ? shape[shape.length - 1].c : null;
+      sampleStep = shape.length > 1 ? spec.ms / (shape.length - 1) : spec.ms;
+      // The shape ends on the figure the page opened with, which is no newer
+      // than the page (`asOf` 0): where LIVE has ticked since, it ends there.
+      const value = sampleBase != null ? know({ value: sampleBase, asOf: 0, sample: true }) : today.current.value;
+      const points = value?.sample ? withEnd(shape, value.value) : shape;
+      ticking = points;
+      setState({ points, history: points, loading: false, sample: points.length > 0, range: spec.key, today: value });
     };
 
     void read(true);
@@ -191,27 +278,24 @@ export function usePhoneTokenChart(
       timer = window.setInterval(() => {
         if (document.visibilityState !== "visible") return;
         beat += 1;
-        const base = sampleBase;
-        if (base != null) {
+        if (sampleBase != null && ticking.length > 0) {
           // The sample's own tick. It moves the candle that is forming, as
           // a real feed's newest candle moves, and starts the next one when
           // that candle's time is up (the candles that have left the window
           // are dropped then).
-          setState((s) => {
-            if (!s.sample || s.range !== "live" || !s.points || s.points.length === 0) return s;
-            const now = Date.now();
-            const forming = s.points[s.points.length - 1];
-            const next = liveTick(forming.c, base, Math.random());
-            const points =
-              now - forming.t >= sampleStep
-                ? [
-                    ...s.points.filter((p) => p.t >= now - spec.ms * 1.1),
-                    { t: now, o: forming.c, h: Math.max(forming.c, next), l: Math.min(forming.c, next), c: next, v: 0 },
-                  ]
-                : [...s.points.slice(0, -1), { ...forming, h: Math.max(forming.h, next), l: Math.min(forming.l, next), c: next }];
-            return { ...s, points, history: points };
-          });
-        } else if (beat % Math.round(LIVE_EVERY_MS / LIVE_BEAT_MS) === 0) {
+          const now = Date.now();
+          const forming = ticking[ticking.length - 1];
+          const next = liveTick(forming.c, sampleBase, Math.random());
+          ticking =
+            now - forming.t >= sampleStep
+              ? [
+                  ...ticking.filter((p) => p.t >= now - spec.ms * 1.1),
+                  { t: now, o: forming.c, h: Math.max(forming.c, next), l: Math.min(forming.c, next), c: next, v: 0 },
+                ]
+              : [...ticking.slice(0, -1), { ...forming, h: Math.max(forming.h, next), l: Math.min(forming.l, next), c: next }];
+          const value = know({ value: next, asOf: now, sample: true });
+          setState({ points: ticking, history: ticking, loading: false, sample: true, range: spec.key, today: value });
+        } else if (!reading && beat % Math.round(LIVE_EVERY_MS / LIVE_BEAT_MS) === 0) {
           void read(false);
         }
       }, LIVE_BEAT_MS);
@@ -219,6 +303,7 @@ export function usePhoneTokenChart(
     return () => {
       stopped = true;
       if (timer != null) window.clearInterval(timer);
+      if (retry != null) window.clearTimeout(retry);
     };
   }, [mint, range, lastValue, lastPrice, demo, marketChain]);
 
