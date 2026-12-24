@@ -378,6 +378,17 @@
   margin-left: 12.3px;
 }
 
+/* With the clock and the target in the row (PhoneTokenPage ORDERS_PREVIEW)
+   it has ten pieces: those two stand 14px apart, as the tools before them
+   do, and the expanded chart keeps its 12.3px. */
+.ranges > :nth-child(9) {
+  margin-left: 14px;
+}
+
+.ranges > :nth-child(10) {
+  margin-left: 12.3px;
+}
+
 .range {
   position: relative;
   isolation: isolate;
@@ -1074,4 +1085,318 @@
 .boxOn {
   border-color: transparent;
   background: #4de6fb;
+}
+
+
+/* ── The chart's order drawers: Limit order, and TP / SL (OrderDrawers.tsx) ──
+   The same card as Toggle displays. Inside it, in its 12px rhythm:
+     where the reader stands (their position, the market), small and grey;
+     a choice of two (Buy, Sell);
+     a limit's level: a field (its name, its figure, and the small arrows
+       that switch the figure between dollars and market cap: the thesis
+       drawer's Target field) over a sliding bar with the distance from
+       today's price in the box beside it (the market drawer's closing bar,
+       phoneTrade.module.css .bar, and its box);
+     a take profit or a stop: its name and, small and grey, the price and
+       market cap it comes to, over the same bar with the gain in its box;
+     a row of four amounts (the keypad's share chips);
+     the buy screen's slide bar;
+     and the orders already kept, each with a way to cancel it. */
+/* Where the reader stands: their position and the market, small and grey
+   (the holder drawer's label-and-figure pairs, a notch dimmer). Two columns:
+   theirs on the left, the market's on the right. */
+.orderNow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -2px 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: #9899a3;
+  white-space: nowrap;
+}
+
+.orderNow > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.orderNow > div:last-child {
+  justify-items: end;
+}
+
+.orderNow em {
+  margin-right: 7px;
+  font-style: normal;
+  font-weight: 400;
+  color: #6b6c76;
+}
+
+.orderNow b {
+  margin-left: 6px;
+  font-weight: 600;
+}
+
+.orderChoice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.orderChoiceItem {
+  height: 40px;
+  border: 1px solid #262a26;
+  border-radius: 10px;
+  background: #151815;
+  color: #9899a3;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.orderChoiceItem:disabled {
+  color: #4a4d4a;
+}
+
+.orderChoiceUp {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.13);
+  color: #4ade80;
+}
+
+.orderChoiceDown {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.13);
+  color: #fb7185;
+}
+
+/* One level: what it reads as, over its bar. */
+.orderSet {
+  display: grid;
+  gap: 8px;
+}
+
+.orderField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 44px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.orderFieldName {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #8b938b;
+}
+
+.orderFieldFigure {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The unit's small arrows: "USD" or "MC", and the token page's own arrows. */
+.orderUnit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 36px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: #8b938b;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A take profit's or a stop's name, with what its gain comes to. */
+.orderHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.orderMetrics {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The bar, and the box beside it that carries its percent. */
+.orderSlide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 8px;
+}
+
+.orderPct {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 44px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  white-space: nowrap;
+}
+
+.orderPctNumber {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.orderPctWord {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  color: #8b938b;
+}
+
+.orderGain {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+.orderLabel {
+  margin-bottom: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #8b938b;
+}
+
+.orderChips {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.orderChip {
+  height: 37px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: #151815;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.orderChipOn {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: #232723;
+}
+
+/* The foot: the slide, and "Clear" beside it where levels are kept. */
+.orderFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.orderSlideTo {
+  flex: 1;
+  min-width: 0;
+}
+
+.orderClear {
+  flex: none;
+  height: 56px;
+  padding: 0 18px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.orderList {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.orderItem {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  border-top: 1px solid #1b1e1b;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #fff;
+}
+
+.orderItemDot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+}
+
+.orderItemWords {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.orderItemX {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: -8px;
+  color: #6b6c76;
+}
+
+/* The order drawers' card is a little wider inside than the other sheets',
+   to give its bars their length, and ends closer under its slide. */
+.cardOrders {
+  padding-right: 16px;
+  padding-bottom: 22px;
+  padding-left: 16px;
 }

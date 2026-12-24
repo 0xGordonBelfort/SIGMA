@@ -2,7 +2,31 @@
 // Run:
 //   npx tsx src/components/token/phone/orderMath.check.ts
 // Pure: fetches nothing, stores nothing.
-import { ORDER_ABOVE, ORDER_NAME, ORDER_TONE, levelProblem, orderLevels, orderWords, soundOrder, withOrder, type TokenOrder } from "./orderMath";
+import {
+  LEVEL_START,
+  LEVEL_STEPS,
+  ORDER_ABOVE,
+  ORDER_NAME,
+  ORDER_TONE,
+  gainBase,
+  gainLevel,
+  gainOf,
+  gainPlaces,
+  gainText,
+  levelAt,
+  levelMetrics,
+  levelProblem,
+  levelText,
+  nearestPlace,
+  orderLevels,
+  orderWords,
+  soundOrder,
+  stepWords,
+  withOrder,
+  type ExitKind,
+  type LimitKind,
+  type TokenOrder,
+} from "./orderMath";
 
 let pass = 0;
 let fail = 0;
@@ -78,6 +102,94 @@ check("a level of nothing is left out", soundOrder({ id: "x", kind: "stop-loss",
 check("no id is left out", soundOrder({ kind: "stop-loss", priceUsd: 5 }) === null);
 check("a share over the whole is dropped", soundOrder({ id: "x", kind: "limit-sell", priceUsd: 5, pct: 140 })?.pct === null);
 check("junk is left out", soundOrder(null) === null && soundOrder("order") === null && soundOrder(42) === null);
+
+// ── A level read as a price or as a market cap ──
+check("a level in dollars", levelText(0.703, "usd", 0.74, 740e6) === "$0.703", levelText(0.703, "usd", 0.74, 740e6));
+check("a level as market cap", levelText(0.703, "mc", 0.74, 740e6) === "$703M", levelText(0.703, "mc", 0.74, 740e6));
+check("no market cap to scale by: the price", levelText(0.703, "mc", 0.74, null) === "$0.703" && levelText(0.703, "mc", null, 740e6) === "$0.703");
+check("both, for the small print", levelMetrics(1.11, 0.74, 740e6) === "$1.11 \u00b7 $1.11B MC", levelMetrics(1.11, 0.74, 740e6));
+check("the small print with no market cap", levelMetrics(1.11, 0.74, null) === "$1.11" && levelMetrics(1.11, null, 740e6) === "$1.11");
+check("an order's words with its level as market cap", orderWords({ kind: "limit-buy", priceUsd: 0.703, usd: 50, pct: null }, "$703M MC") === "Buy $50.00 at $703M MC");
+{
+  const one: TokenOrder[] = [{ id: "a", kind: "limit-buy", priceUsd: 0.666, usd: 50, pct: null, at: 1 }];
+  const texts = [orderLevels(one, 0.74, 740e6, "mc")[0].text, orderLevels(one, 0.74, 740e6, "usd")[0].text, orderLevels(one, 0.74, 740e6)[0].text];
+  check("the chart's words for a level follow the unit", texts[0] === "$666M" && texts[1] === "$0.666" && texts[2] === "$0.666", texts.join(" | "));
+  check("the unit never moves the level", orderLevels(one, 0.74, 740e6, "mc")[0].value === orderLevels(one, 0.74, 740e6, "usd")[0].value);
+}
+
+// ── A limit order's level is set by a bar ──
+{
+  const kinds: LimitKind[] = ["limit-buy", "limit-sell"];
+  for (const kind of kinds) {
+    const steps = LEVEL_STEPS[kind];
+    check(`${kind}: the steps climb`, steps.every((v, i) => v > 0 && (i === 0 || v > steps[i - 1])));
+    check(`${kind}: every step stands on the side the order waits on`, steps.every((pct) => levelProblem(kind, levelAt(kind, 100, pct), 100) === null));
+    check(`${kind}: every step is a price above nothing`, steps.every((pct) => levelAt(kind, 100, pct) > 0));
+    check(`${kind}: the drawer opens on a step its bar has`, steps.includes(LEVEL_START[kind]));
+  }
+  check("a limit buy 5% under 100 is 95", Math.abs(levelAt("limit-buy", 100, 5) - 95) < 1e-9);
+  check("a limit sell 10% over 100 is 110", Math.abs(levelAt("limit-sell", 100, 10) - 110) < 1e-9);
+  check("step words", stepWords("limit-buy", 5) === "5% under" && stepWords("limit-sell", 50) === "50% over" && stepWords("limit-buy", 7.5) === "7.5% under");
+}
+
+// ── A take profit and a stop are set by the gain ──
+{
+  check("with nothing held a gain is counted from today's price", gainBase(null, 2) === 2 && gainBase(0, 2) === 2 && gainBase(Number.NaN, 2) === 2);
+  check("with a position it is counted from the entry", gainBase(1.5, 2) === 1.5);
+
+  // Nothing held: the base is today's price.
+  const tp = gainPlaces("take-profit", 100, 100);
+  const sl = gainPlaces("stop-loss", 100, 100);
+  check("nothing held: a take profit's gains", JSON.stringify(tp) === JSON.stringify([5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 300, 500, 1000]), JSON.stringify(tp));
+  check("nothing held: a stop's losses, nearest first", JSON.stringify(sl) === JSON.stringify([-5, -10, -15, -20, -25, -30, -40, -50, -60, -75, -90]), JSON.stringify(sl));
+  const odd = gainPlaces("take-profit", 0.74, 0.74);
+  check("today's price itself is never a place", odd[0] === 5 && gainPlaces("stop-loss", 0.74, 0.74)[0] === -5, JSON.stringify(odd));
+
+  // A position up 80% (entered at 100, now 180).
+  const tpUp = gainPlaces("take-profit", 100, 180);
+  const slUp = gainPlaces("stop-loss", 100, 180);
+  check("in profit: a take profit starts past today's gain", tpUp[0] === 100 && tpUp.length === 15, JSON.stringify(tpUp));
+  check("in profit: a stop can lock a gain in", slUp[0] === 75 && slUp.includes(0) && slUp[slUp.length - 1] === -90, JSON.stringify(slUp));
+
+  // A position down 40% (entered at 100, now 60).
+  const tpDown = gainPlaces("take-profit", 100, 60);
+  const slDown = gainPlaces("stop-loss", 100, 60);
+  check("under water: a take profit starts at break-even, never under the entry", tpDown[0] === 0 && tpDown.every((g) => g >= 0), JSON.stringify(tpDown));
+  check("under water: a stop starts past today's loss", slDown[0] === -50 && slDown[slDown.length - 1] === -90, JSON.stringify(slDown));
+
+  // A position up a hundredfold and more still has a take profit to set.
+  const tpMoon = gainPlaces("take-profit", 1, 150);
+  check("a hundredfold up: the gains go on", tpMoon.length === 15 && tpMoon[0] === 15000, JSON.stringify(tpMoon));
+
+  const cases: [ExitKind, number, number, number[]][] = [
+    ["take-profit", 100, 100, tp],
+    ["stop-loss", 100, 100, sl],
+    ["take-profit", 100, 180, tpUp],
+    ["stop-loss", 100, 180, slUp],
+    ["take-profit", 100, 60, tpDown],
+    ["stop-loss", 100, 60, slDown],
+    ["take-profit", 1, 150, tpMoon],
+  ];
+  for (const [kind, base, now, places] of cases) {
+    const tag = `${kind} from ${base} at ${now}`;
+    check(`${tag}: every place waits on the right side of today's price`, places.length > 0 && places.every((g) => levelProblem(kind, gainLevel(base, g), now) === null));
+    check(`${tag}: every place is a price above nothing`, places.every((g) => gainLevel(base, g) > 0));
+    check(`${tag}: the places run outward from today's price`, places.every((g, i) => i === 0 || (kind === "take-profit" ? g > places[i - 1] : g < places[i - 1])));
+    check(`${tag}: a level set on a place opens on that place again`, places.every((g, i) => nearestPlace(places, gainOf(base, gainLevel(base, g))) === i));
+  }
+  check("no price: no places", gainPlaces("take-profit", 0, 100).length === 0 && gainPlaces("stop-loss", 100, 0).length === 0);
+
+  check("a gain's price", Math.abs(gainLevel(2, 50) - 3) < 1e-9 && Math.abs(gainLevel(2, -25) - 1.5) < 1e-9 && gainLevel(2, 0) === 2);
+  check("a price's gain", Math.abs(gainOf(2, 3) - 50) < 1e-9 && Math.abs(gainOf(2, 1.5) + 25) < 1e-9);
+  const words = [gainText(50), gainText(-20), gainText(0), gainText(7.5), gainText(1500), gainText(48.4), gainText(-0.04), gainText(-7.5)];
+  check(
+    "gain words",
+    words.join(" ") === "+50% \u221220% 0% +7.5% +1,500% +48% 0% \u22127.5%",
+    words.join(" ")
+  );
+  check("the place nearest a kept gain", nearestPlace(tp, 48) === tp.indexOf(50) && nearestPlace(tp, 1) === 0 && nearestPlace(tp, 99999) === tp.length - 1 && nearestPlace(sl, -22) === sl.indexOf(-20));
+  check("no places, no nearest", nearestPlace([], 5) === null && nearestPlace(tp, Number.NaN) === null);
+}
 
 console.log(`orderMath: ${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);

@@ -14,7 +14,7 @@
 // never an order anywhere but on this screen.
 
 import { useCallback, useEffect, useState } from "react";
-import { soundOrder, withOrder, type OrderKind, type TokenOrder } from "./orderMath";
+import { soundOrder, withOrder, type LevelUnit, type OrderKind, type TokenOrder } from "./orderMath";
 
 const KEY = "sigma:token:orders:";
 const SYNC = "sigma:token-orders-change";
@@ -100,4 +100,39 @@ export function useTokenOrders(id: string): {
   );
 
   return { orders, place, cancel, clear };
+}
+
+
+const UNIT_KEY = "sigma:orders:unit";
+
+function readUnit(): LevelUnit {
+  try {
+    return window.localStorage.getItem(UNIT_KEY) === "mc" ? "mc" : "usd";
+  } catch {
+    // Storage blocked: dollars.
+    return "usd";
+  }
+}
+
+/** The unit the reader reads an order's level in: dollars, or market cap
+ *  (founder, 2026-12-23: "The user should be able to use price or market
+ *  cap"). It is a choice about reading, not about any one order, so it is
+ *  kept for the browser and holds from token to token. */
+export function useOrderUnit(): [LevelUnit, (unit: LevelUnit) => void] {
+  const [unit, setUnit] = useState<LevelUnit>("usd");
+  useEffect(() => {
+    const sync = () => setUnit(readUnit());
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  const choose = useCallback((next: LevelUnit) => {
+    setUnit(next);
+    try {
+      window.localStorage.setItem(UNIT_KEY, next);
+    } catch {
+      // Storage blocked: the choice lives for this view only.
+    }
+  }, []);
+  return [unit, choose];
 }

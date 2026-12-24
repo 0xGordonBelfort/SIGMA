@@ -645,6 +645,19 @@
   box-shadow: 0 0 10px rgba(74, 222, 128, 0.6);
 }
 
+/* A bar that sets a sell or a stop: the page's rose in place of its green. */
+.barDown .barFill {
+  background: rgba(251, 113, 133, 0.14);
+}
+
+.barDown .barHandle {
+  background: #fb7185;
+}
+
+.barDown.barHeld .barHandle {
+  box-shadow: 0 0 10px rgba(251, 113, 133, 0.6);
+}
+
 /* ── The target chart ──────────────────────────────────────────────────────
    The screen a tap on the drawer's Target opens: the keypad screen's ground
    and rise, holding the token page's own chart screen (its parts and their

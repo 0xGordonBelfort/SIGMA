@@ -95,6 +95,15 @@
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
+//   the clock       (development builds only, see ORDERS_PREVIEW) the Limit
+//                   order drawer: a buy under today's price or a sell over
+//                   it, read as a price or a market cap and set by a bar,
+//                   with an amount, placed by the buy screen's slide
+//   the target      (the same) the TP / SL drawer: a take profit and a stop
+//                   loss, each set by the gain wanted on the position, with
+//                   the price and market cap it comes to in small print.
+//                   Both are OrderDrawers; orderMath.ts has his words for
+//                   them and what is behind an order today.
 //   after a trade   TradeDone: the confetti screen with the diamonds earned,
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
@@ -112,6 +121,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
+  Clock,
   Copy,
   Eye,
   Heart,
@@ -124,6 +134,7 @@ import {
   Reply,
   Share,
   Star,
+  Target,
   Trash2,
   TriangleAlert,
   X,
@@ -163,6 +174,8 @@ import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
 import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
+import { LimitOrderDrawer, TakeProfitStopDrawer } from "./OrderDrawers";
+import { orderLevels } from "./orderMath";
 import s from "./phoneToken.module.css";
 import { PositionShare } from "./PositionShare";
 import {
@@ -199,6 +212,7 @@ import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
 import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
+import { useOrderUnit, useTokenOrders } from "./useTokenOrders";
 import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { useHolderFills } from "./useHolderFills";
@@ -256,6 +270,16 @@ function practiceOn(): boolean {
 }
 
 type TabKey = "holders" | "thesis" | "activity" | "about";
+
+/** THE CHART'S TWO ORDER BUTTONS ARE FOR DEVELOPMENT BUILDS ONLY, for now.
+ *  The clock (Limit order) and the target (TP / SL) keep what is set in the
+ *  browser and draw it on the chart, and NOTHING FILLS IT: the app has no
+ *  order to place for a spot asset yet (orderMath.ts has the whole of it).
+ *  A control that cannot act is hidden until it can, by the founder's own
+ *  rule (2026-10-19, verify-honest-actions), and a stop loss that only looks
+ *  armed is the worst case of that. So a production build draws the range
+ *  row as it was. When the order system is real, this is the one switch. */
+const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
 
 /** A holder's chart carries none of the reader's own levels. */
 const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
@@ -365,6 +389,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
   // The Position card of the holder whose drawer is open (PositionShare).
   const [sharing, setSharing] = useState(false);
+  // The chart's order drawer that is open: Limit order, or TP / SL.
+  const [orderSheet, setOrderSheet] = useState<"limit" | "tpsl" | null>(null);
   const rangeBeforeHolder = useRef<RangeKey | null>(null);
   const backFromChart = useRef(false);
   // The buy flow: the keypad screen (and which way it trades), the Quick
@@ -445,14 +471,31 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // back. Drawn on the chart in its own unit, market cap, in grey, under the
   // names the founder gave them there ("Target sell", "Target buy").
   const kept = useTokenTargets(mint);
+  // The orders set from the chart's own buttons (the clock and the target):
+  // limit orders, and a take profit and a stop loss. Kept in the browser and
+  // drawn as levels beside the targets (orderMath.ts says what is behind them).
+  const orders = useTokenOrders(mint);
+  // The unit their levels are read in, dollars or market cap: the drawers'
+  // small arrows set it, and the chart's words for a level follow it.
+  const [orderUnit, setOrderUnit] = useOrderUnit();
+  // The reader's own average entry (a practice run's is its own, where it
+  // has one): the drawers show it, and a take profit's and a stop's gains
+  // are counted from it.
+  const ownEntry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
+  const limitOrders = orders.orders.filter((o) => o.kind === "limit-buy" || o.kind === "limit-sell");
+  const takeProfit = orders.orders.find((o) => o.kind === "take-profit") ?? null;
+  const stopLoss = orders.orders.find((o) => o.kind === "stop-loss") ?? null;
   const keptLevels =
     priceNow != null && cap != null
-      ? kept.targets.map((level) => ({
-          value: cap * (level.priceUsd / priceNow),
-          label: chartLevelName(level.kind),
-          // Written at the plot's edge when the level is out of the chart's view.
-          text: targetUsdText(level.priceUsd),
-        }))
+      ? [
+          ...kept.targets.map((level) => ({
+            value: cap * (level.priceUsd / priceNow),
+            label: chartLevelName(level.kind),
+            // Written at the plot's edge when the level is out of the chart's view.
+            text: targetUsdText(level.priceUsd),
+          })),
+          ...orderLevels(orders.orders, priceNow, cap, orderUnit),
+        ]
       : [];
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
@@ -758,7 +801,15 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   );
   // The token page's range row: the four windows, the chart type, Toggle
   // displays and the expanded chart. The holder drawer's is the same row.
-  const pageRanges = (
+  // `withOrders` adds the clock and the target between Toggle displays and
+  // the expanded chart (the page's own row, in development builds: see
+  // ORDERS_PREVIEW; a holder's drawer is about THEIR trades, so its row has
+  // neither). Each is lit while this token has an order of its kind kept.
+  const openOrderSheet = (which: "limit" | "tpsl") => {
+    if (priceNow == null) toast("No price for this token yet");
+    else setOrderSheet(which);
+  };
+  const pageRanges = (withOrders: boolean) => (
     <div className={s.ranges}>
       {rangeButtons}
       <span className={s.divider} aria-hidden="true" />
@@ -766,6 +817,28 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
         <MarksIcon />
       </button>
+      {withOrders ? (
+        <>
+          <button
+            type="button"
+            className={cn(s.chartTool, limitOrders.length > 0 && s.chartToolOn)}
+            aria-label={limitOrders.length > 0 ? `Limit order, ${limitOrders.length} kept` : "Limit order"}
+            aria-haspopup="dialog"
+            onClick={() => openOrderSheet("limit")}
+          >
+            <Clock size={17} strokeWidth={2.2} />
+          </button>
+          <button
+            type="button"
+            className={cn(s.chartTool, (takeProfit || stopLoss) && s.chartToolOn)}
+            aria-label={takeProfit || stopLoss ? "Take profit and stop loss, set" : "Take profit and stop loss"}
+            aria-haspopup="dialog"
+            onClick={() => openOrderSheet("tpsl")}
+          >
+            <Target size={17} strokeWidth={2.2} />
+          </button>
+        </>
+      ) : null}
       <button
         type="button"
         className={s.chartTool}
@@ -833,6 +906,40 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             setSheet(null);
           }}
           onClose={() => setSheet(null)}
+        />
+      ) : null}
+      {orderSheet === "limit" && priceNow != null ? (
+        <LimitOrderDrawer
+          priceNow={priceNow}
+          capNow={cap}
+          unit={orderUnit}
+          onUnit={setOrderUnit}
+          heldUsd={trade.heldUsd}
+          entryUsd={ownEntry}
+          canSell={trade.canSell}
+          orders={limitOrders}
+          onPlace={orders.place}
+          onCancel={orders.cancel}
+          onClose={() => setOrderSheet(null)}
+        />
+      ) : null}
+      {orderSheet === "tpsl" && priceNow != null ? (
+        <TakeProfitStopDrawer
+          priceNow={priceNow}
+          capNow={cap}
+          heldUsd={trade.heldUsd}
+          entryUsd={ownEntry}
+          takeProfit={takeProfit?.priceUsd ?? null}
+          stopLoss={stopLoss?.priceUsd ?? null}
+          onSave={(levels) => {
+            // Each sells the whole position. A level the drawer does not name
+            // was not moved and stays as it is kept; null forgets it.
+            if (levels.takeProfit === null) orders.clear("take-profit");
+            else if (levels.takeProfit !== undefined) orders.place({ kind: "take-profit", priceUsd: levels.takeProfit, usd: null, pct: null });
+            if (levels.stopLoss === null) orders.clear("stop-loss");
+            else if (levels.stopLoss !== undefined) orders.place({ kind: "stop-loss", priceUsd: levels.stopLoss, usd: null, pct: null });
+          }}
+          onClose={() => setOrderSheet(null)}
         />
       ) : null}
       {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
@@ -1098,7 +1205,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         </section>
 
         <div className={s.bar2}>
-          {pageRanges}
+          {pageRanges(ORDERS_PREVIEW)}
           <div className={s.tabs} role="tablist">
             {tabs.map((t) => (
               <button
@@ -1154,7 +1261,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             </div>
           )}
           chart={<TokenChart {...holderChartProps} height={156} tool={null} editable={false} />}
-          ranges={pageRanges}
+          ranges={pageRanges(false)}
           still={backFromChart.current}
           // The card shows a gain: a holder with no entry on record has none.
           onShare={holderPos.gainPct != null ? () => setSharing(true) : undefined}

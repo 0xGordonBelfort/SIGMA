@@ -1,5 +1,5 @@
 // The chart's orders: a limit order and a take profit / stop loss pair, set
-// from the token page's range row (LimitOrder.tsx, TakeProfitStop.tsx). Pure:
+// from the token page's range row (OrderDrawers.tsx). Pure:
 // no React, no fetch, no clock of its own. orderMath.check.ts runs every rule.
 //
 // Founder, 2026-12-23: "to the right of ALL, is a seri[e]s of three buttons.
@@ -38,7 +38,7 @@
 // table, a watcher, and above all his decision on who signs when the user is
 // away.
 
-import { targetUsdText } from "./targetPick";
+import { targetCapText, targetUsdText } from "./targetPick";
 
 export type OrderKind = "limit-buy" | "limit-sell" | "take-profit" | "stop-loss";
 
@@ -94,9 +94,10 @@ export function levelProblem(kind: OrderKind, priceUsd: number | null, nowUsd: n
   return priceUsd < nowUsd ? null : "Set it under today's price";
 }
 
-/** "Buy $100.00 at $1,400", "Sell 25% at $1,650", "Sell all at $2,000". */
-export function orderWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">): string {
-  const at = `at ${targetUsdText(order.priceUsd)}`;
+/** "Buy $100.00 at $1,400", "Sell 25% at $1,650", "Sell all at $2,000". With
+ *  `level`, the level is written as the caller reads it ("$791M MC"). */
+export function orderWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">, level?: string): string {
+  const at = `at ${level ?? targetUsdText(order.priceUsd)}`;
   if (order.kind === "limit-buy") return `Buy ${money(order.usd)} ${at}`;
   if (order.pct != null && order.pct < 100) return `Sell ${Math.round(order.pct)}% ${at}`;
   if (order.usd != null && order.kind === "limit-sell") return `Sell ${money(order.usd)} ${at}`;
@@ -108,16 +109,162 @@ function money(usd: number | null): string {
   return `$${usd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+// ── A LEVEL IS READ AS A PRICE OR AS A MARKET CAP ───────────────────────────
+// Founder, 2026-12-23, of the order drawers: "The user should be able to use
+// price or market cap." An order keeps its level as a price (TokenOrder);
+// the unit is only how it is read, and it is the reader's choice for the
+// page (useTokenOrders.useOrderUnit): the drawers, the saved orders and the
+// chart's own words for a level all follow it.
+
+/** The unit a level is read in: its price in dollars, or the market cap that
+ *  price is. */
+export type LevelUnit = "usd" | "mc";
+
+/** A level's figure in a unit: "$0.703" as a price, "$703M" as the market cap
+ *  that price is. With no market cap to scale by, it is the price. */
+export function levelText(priceUsd: number, unit: LevelUnit, nowUsd: number | null, capUsd: number | null): string {
+  if (unit === "mc" && nowUsd != null && nowUsd > 0 && capUsd != null && capUsd > 0) return targetCapText(capUsd * (priceUsd / nowUsd));
+  return targetUsdText(priceUsd);
+}
+
+/** A level's price and market cap together, for small print: "$1.11 · $1.11B
+ *  MC". With no market cap, the price alone. */
+export function levelMetrics(priceUsd: number, nowUsd: number | null, capUsd: number | null): string {
+  const price = targetUsdText(priceUsd);
+  if (nowUsd == null || !(nowUsd > 0) || capUsd == null || !(capUsd > 0)) return price;
+  return `${price} \u00b7 ${targetCapText(capUsd * (priceUsd / nowUsd))} MC`;
+}
+
 /** The orders as the chart's own levels, in its unit (market cap): a dashed
  *  line with the order's name where the level is in view, its name and
- *  figure at the plot's edge where it is not (TokenChart `levels`). */
+ *  figure at the plot's edge where it is not (TokenChart `levels`). The
+ *  figure is written in the reader's unit. */
 export function orderLevels(
   orders: readonly TokenOrder[],
   priceUsd: number | null,
-  capUsd: number | null
+  capUsd: number | null,
+  unit: LevelUnit = "usd"
 ): { value: number; label: string; text: string }[] {
   if (priceUsd == null || !(priceUsd > 0) || capUsd == null || !(capUsd > 0)) return [];
-  return orders.map((o) => ({ value: capUsd * (o.priceUsd / priceUsd), label: ORDER_NAME[o.kind], text: targetUsdText(o.priceUsd) }));
+  return orders.map((o) => ({ value: capUsd * (o.priceUsd / priceUsd), label: ORDER_NAME[o.kind], text: levelText(o.priceUsd, unit, priceUsd, capUsd) }));
+}
+
+// ── A LIMIT ORDER'S LEVEL IS SET BY A BAR ───────────────────────────────────
+// Founder, 2026-12-23, of what the two buttons open: "when you tap on them it
+// just opens a drawer that lets you set and save your chosen options. Two
+// drawers. One for each icon". In a drawer a level is set by sliding a bar
+// (SlideBar, the look he chose for the market drawer's closing date), never
+// typed: his own reason for the target chart holds here too ("if someone
+// misspells the market cap and puts 3$ instead of 3 billion that is a
+// problem"). A limit order's bar has distances from today's price, in
+// percent, on the side that order waits on.
+
+export type LimitKind = "limit-buy" | "limit-sell";
+export type ExitKind = "take-profit" | "stop-loss";
+
+/** How far from today's price a limit order's bar can set its level, in
+ *  percent. Close steps near the price, wider ones further out. A limit buy
+ *  stops at three quarters under. */
+export const LEVEL_STEPS: Record<LimitKind, readonly number[]> = {
+  "limit-buy": [1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 60, 75],
+  "limit-sell": [1, 2, 3, 5, 7.5, 10, 15, 20, 25, 30, 40, 50, 75, 100, 150, 200, 300, 500],
+};
+
+/** Where each bar stands as its drawer opens: 5% under for a limit buy, 10%
+ *  over for a limit sell. */
+export const LEVEL_START: Record<LimitKind, number> = { "limit-buy": 5, "limit-sell": 10 };
+
+/** The price a step stands for: that many percent under today's price for a
+ *  buy, over it for a sell. */
+export function levelAt(kind: LimitKind, nowUsd: number, pct: number): number {
+  return ORDER_ABOVE[kind] ? nowUsd * (1 + pct / 100) : nowUsd * (1 - pct / 100);
+}
+
+/** "5% under", "50% over", "7.5% under". */
+export function stepWords(kind: LimitKind, pct: number): string {
+  return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}% ${ORDER_ABOVE[kind] ? "over" : "under"}`;
+}
+
+// ── A TAKE PROFIT AND A STOP ARE SET BY THE GAIN ────────────────────────────
+// Founder, 2026-12-23, of the first TP / SL drawer, whose bars set a price:
+// "we should make the tp and SL metrics go based on % that the trader wants
+// to gain. And the metrics can be small and in greyed out but change as the
+// metrics change in real time. Traders really only care about their % of
+// gains." So each bar's places are GAINS ON THE POSITION, in percent, and the
+// price and market cap a gain comes to are the small print (levelMetrics).
+//
+// WHAT A GAIN IS COUNTED FROM (gainBase). The position's average entry, where
+// the reader holds the token and the entry is on record (a Sigma launch, a
+// registry stock, a practice run). Otherwise today's price: a position opened
+// now would be entered there.
+//
+// WHICH GAINS A BAR OFFERS (gainPlaces). Only those whose price waits on the
+// right side of today's (levelProblem). A take profit stands over today's
+// price and never under the entry: a "profit" under the entry is not one, so
+// a position under water is offered break-even and up. A stop stands under
+// today's price, which for a position in profit includes gains: a stop that
+// locks profit in.
+//
+// AN ORDER STILL KEEPS A PRICE. The gain is how the level is chosen and read.
+// What is kept (TokenOrder.priceUsd) is the price that gain came to when it
+// was set, so an order means the same thing after the entry moves; its gain
+// is worked out again from the entry each time it is shown.
+
+/** What a gain is counted from: the reader's average entry where there is
+ *  one, else today's price. */
+export function gainBase(entryUsd: number | null, nowUsd: number): number {
+  return entryUsd != null && Number.isFinite(entryUsd) && entryUsd > 0 ? entryUsd : nowUsd;
+}
+
+/** Every gain a bar could be set to, in percent, from -90 up: close steps
+ *  near nothing, wider ones further out, and past +100 the same five steps
+ *  in every decade (+150, +200, +300, +500, +1,000, +1,500, ...), so a
+ *  position up a hundredfold still has a take profit to set. */
+const GAIN_LADDER: readonly number[] = (() => {
+  const out = [-90, -75, -60, -50, -40, -30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30, 40, 50, 75, 100];
+  for (let scale = 1; scale <= 1e6; scale *= 10) for (const g of [150, 200, 300, 500, 1000]) out.push(g * scale);
+  return out;
+})();
+/** A take profit's bar has this many places at the most (the gains go on
+ *  for ever; a stop's end at -90). */
+const TAKE_PROFIT_PLACES = 15;
+
+/** The price a gain comes to: the base, that many percent up (or down). */
+export function gainLevel(baseUsd: number, gainPct: number): number {
+  return baseUsd * (1 + gainPct / 100);
+}
+
+/** A price as a gain on the base, in percent. */
+export function gainOf(baseUsd: number, priceUsd: number): number {
+  return (priceUsd / baseUsd - 1) * 100;
+}
+
+/** The gains a bar offers, in the bar's own order: from the place nearest
+ *  today's price outward. A take profit's climb from the first gain over
+ *  today's price (and never from under the entry); a stop's fall from the
+ *  first under it, down to -90. */
+export function gainPlaces(kind: ExitKind, baseUsd: number, nowUsd: number): number[] {
+  if (!(baseUsd > 0) || !(nowUsd > 0)) return [];
+  if (kind === "take-profit") return GAIN_LADDER.filter((g) => g >= 0 && gainLevel(baseUsd, g) > nowUsd).slice(0, TAKE_PROFIT_PLACES);
+  return GAIN_LADDER.filter((g) => gainLevel(baseUsd, g) < nowUsd).reverse();
+}
+
+/** A gain as the page writes a signed figure: "+50%", "\u221220%", "0%",
+ *  "+7.5%", "+1,500%". One decimal under ten percent, whole from there. */
+export function gainText(gainPct: number): string {
+  const a = Math.abs(gainPct);
+  const n = a >= 10 ? Math.round(a) : Math.round(a * 10) / 10;
+  if (!(n > 0)) return "0%";
+  return `${gainPct > 0 ? "+" : "\u2212"}${n.toLocaleString("en-US")}%`;
+}
+
+/** The place nearest a gain, so a drawer opens with its bar where a kept
+ *  level is. Null with no places. */
+export function nearestPlace(places: readonly number[], gainPct: number): number | null {
+  if (places.length === 0 || !Number.isFinite(gainPct)) return null;
+  let best = 0;
+  for (let i = 1; i < places.length; i += 1) if (Math.abs(places[i] - gainPct) < Math.abs(places[best] - gainPct)) best = i;
+  return best;
 }
 
 /** A new order laid into the list. A take profit and a stop loss are one of

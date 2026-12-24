@@ -22,7 +22,21 @@ import { INDICATORS, type IndicatorKey } from "./chartIndicators";
 import s from "./phoneToken.module.css";
 import type { ChartShow } from "./TokenChart";
 
-function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** The card every chart sheet is: a handle, a centred title, a column of rows
+ *  over a dimmed page. The chart's order drawers (OrderDrawers.tsx) are this
+ *  card too. */
+export function ChartSheet({
+  title,
+  onClose,
+  children,
+  wide,
+}: {
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+  /** A little wider inside: the order drawers' bars need the length. */
+  wide?: boolean;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -36,7 +50,7 @@ function Sheet({ title, onClose, children }: { title: string; onClose: () => voi
   return (
     <>
       <div className={s.cardScrim} onClick={onClose} aria-hidden="true" />
-      <div className={s.card} role="dialog" aria-modal="true" aria-label={title}>
+      <div className={cn(s.card, wide && s.cardOrders)} role="dialog" aria-modal="true" aria-label={title}>
         <div className={s.cardHandle} aria-hidden="true" />
         <h2 className={s.cardTitle}>{title}</h2>
         <div className={s.cardRows}>{children}</div>
@@ -83,7 +97,7 @@ export function DisplaysSheet({
   onClose: () => void;
 }) {
   return (
-    <Sheet title="Toggle displays" onClose={onClose}>
+    <ChartSheet title="Toggle displays" onClose={onClose}>
       {DISPLAYS.map((row) => (
         <button
           key={row.key}
@@ -98,7 +112,7 @@ export function DisplaysSheet({
           <Box on={show[row.key]} />
         </button>
       ))}
-    </Sheet>
+    </ChartSheet>
   );
 }
 
@@ -112,7 +126,7 @@ export function IndicatorsSheet({
   onClose: () => void;
 }) {
   return (
-    <Sheet title="Indicators" onClose={onClose}>
+    <ChartSheet title="Indicators" onClose={onClose}>
       {INDICATORS.map((ind) => {
         const on = picked.includes(ind.key);
         return (
@@ -133,7 +147,7 @@ export function IndicatorsSheet({
           </button>
         );
       })}
-    </Sheet>
+    </ChartSheet>
   );
 }
 
@@ -148,13 +162,13 @@ const TOOL_ICON: Record<DrawingKind, ReactNode> = {
 
 export function DrawingsSheet({ onPick, onClose }: { onPick: (kind: DrawingKind) => void; onClose: () => void }) {
   return (
-    <Sheet title="Drawings" onClose={onClose}>
+    <ChartSheet title="Drawings" onClose={onClose}>
       {DRAWING_TOOLS.map((tool) => (
         <button key={tool.kind} type="button" className={cn(s.cardRow, s.cardRowTight)} onClick={() => onPick(tool.kind)}>
           <span className={s.rowIcon}>{TOOL_ICON[tool.kind]}</span>
           <span className={s.rowLabel}>{tool.label}</span>
         </button>
       ))}
-    </Sheet>
+    </ChartSheet>
   );
 }

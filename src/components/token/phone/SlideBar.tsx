@@ -35,6 +35,7 @@ export function SlideBar({
   onChange,
   valueText,
   ticks = [],
+  tone = "up",
 }: {
   /** What the bar sets, for a screen reader ("Closes in"). */
   label: string;
@@ -47,6 +48,9 @@ export function SlideBar({
   valueText: string;
   /** The places that carry a small mark. */
   ticks?: readonly number[];
+  /** The fill's and the handle's colour: green as the ticket's is, or rose
+   *  for a bar that sets a sell or a stop (the chart's order drawers). */
+  tone?: "up" | "down";
 }) {
   const bar = useRef<HTMLDivElement | null>(null);
   const [held, setHeld] = useState(false);
@@ -119,7 +123,7 @@ export function SlideBar({
       aria-valuemax={last}
       aria-valuenow={at}
       aria-valuetext={valueText}
-      className={cn(s.bar, held && s.barHeld)}
+      className={cn(s.bar, held && s.barHeld, tone === "down" && s.barDown)}
       onPointerDown={down}
       onPointerMove={move}
       onPointerUp={up}
