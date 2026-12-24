@@ -79,10 +79,12 @@ export function ThesisAssetArt({
       {showImage ? (
         // The tile clips the picture to its own rounded square. A round coin
         // logo is enlarged until its disc covers the tile (ArtImg), so the
-        // picture is a rounded square too, never a circle on a tile.
+        // picture is a rounded square too, never a circle on a tile. A logo
+        // with clear parts stands on the token page's own dark tile; the
+        // letters' colours are for art with no picture.
         <span
           className="absolute inset-0 overflow-hidden"
-          style={{ borderRadius: radius, background: tileFill(ticker || name), boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
+          style={{ borderRadius: radius, background: "#1b1e1b", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
         >
           <ArtImg src={imageUrl!} onError={() => setBroken(true)} className="h-full w-full object-cover" />
         </span>
