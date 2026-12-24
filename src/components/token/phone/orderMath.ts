@@ -303,6 +303,60 @@ export function ordersOnChart(orders: readonly TokenOrder[], lines: OrderLines):
   return orders.filter((o) => (o.kind === "limit-buy" || o.kind === "limit-sell" ? lines.limit : lines.exit));
 }
 
+// ── THE ORDERS, WRITTEN ALONG THE TOP OF THE CHART ─────────────────────────
+// First written at the chart's left edge, over and under the line. Founder,
+// 2026-12-24: "same size and font color ... I also want it to where if the user
+// clicks on those metrics with his thumb the metrics change from price to
+// market cap back and forth"; and, once they had stood under the market cap:
+// "let's try all three spread out on one eyeline. At the top of the chart.
+// Don't scrunch the chart"; and of that line: "look good, let's keep market
+// cap as default and if you tap that eyeline they change to price". So every
+// order the chart draws is named on one line, whether its level is in the
+// chart's view or not, highest first, with an arrow for the side of today's
+// price it stands on. Its unit is its own (useTokenOrders.useLineUnit): it
+// never changes how a drawer reads.
+
+/** As many as fit on the line, spread out. */
+export const NOTES_MOST = 3;
+/** The letters the line has room for with a gap between each (358px of the
+ *  chart's 10px text). Past it the names are written short. */
+const NOTES_LETTERS = 66;
+const SHORT_NAME: Record<OrderKind, string> = {
+  "limit-buy": "Buy",
+  "limit-sell": "Sell",
+  "take-profit": "TP",
+  "stop-loss": "SL",
+};
+
+/** "Take profit $1.11 \u25b2", "Limit buy $0.666 \u25bc", highest first. With more
+ *  than there is room for, the take profit and the stop are kept and the limit
+ *  order nearest today's price, and `more` counts the rest. */
+export function orderNotes(
+  orders: readonly TokenOrder[],
+  priceUsd: number | null,
+  capUsd: number | null,
+  unit: LevelUnit
+): { notes: { id: string; text: string }[]; more: number } {
+  if (priceUsd == null || !(priceUsd > 0)) return { notes: [], more: 0 };
+  let shown = [...orders];
+  if (shown.length > NOTES_MOST) {
+    const exits = shown.filter((o) => o.kind === "take-profit" || o.kind === "stop-loss");
+    const limits = shown
+      .filter((o) => o.kind === "limit-buy" || o.kind === "limit-sell")
+      .sort((a, b) => Math.abs(a.priceUsd - priceUsd) - Math.abs(b.priceUsd - priceUsd));
+    shown = [...exits, ...limits].slice(0, NOTES_MOST);
+  }
+  shown.sort((a, b) => b.priceUsd - a.priceUsd);
+  const line = (names: Record<OrderKind, string>) =>
+    shown.map((o) => ({
+      id: o.id,
+      text: `${names[o.kind]} ${levelText(o.priceUsd, unit, priceUsd, capUsd)} ${o.priceUsd > priceUsd ? "\u25b2" : "\u25bc"}`,
+    }));
+  const full = line(ORDER_NAME);
+  const letters = full.reduce((sum, n) => sum + n.text.length, 0);
+  return { notes: letters > NOTES_LETTERS ? line(SHORT_NAME) : full, more: orders.length - shown.length };
+}
+
 /** A new order laid into the list. A take profit and a stop loss are one of
  *  a kind for a token (the new one takes the old one's place); limit orders
  *  stand side by side, newest first. */

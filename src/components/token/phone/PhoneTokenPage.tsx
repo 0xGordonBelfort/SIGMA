@@ -177,7 +177,8 @@ import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
 import { LimitOrderDrawer, TakeProfitStopDrawer } from "./OrderDrawers";
-import { orderLevels, ordersOnChart } from "./orderMath";
+import { OrderNotes } from "./OrderNotes";
+import { orderLevels, orderNotes, ordersOnChart } from "./orderMath";
 import s from "./phoneToken.module.css";
 import { PositionShare } from "./PositionShare";
 import {
@@ -215,7 +216,7 @@ import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
 import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
-import { useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
+import { useLineUnit, useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
 import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { useHolderFills } from "./useHolderFills";
@@ -520,9 +521,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // limit orders, and a take profit and a stop loss. Kept in the browser and
   // drawn as levels beside the targets (orderMath.ts says what is behind them).
   const orders = useTokenOrders(mint);
-  // The unit their levels are read in, dollars or market cap: the drawers'
-  // small arrows set it, and the chart's words for a level follow it.
+  // The unit the Limit order drawer reads a level in, which its small arrows
+  // set, and the unit of the line along the top of the chart, which a tap on
+  // that line sets. Two choices: neither changes the other.
   const [orderUnit, setOrderUnit] = useOrderUnit();
+  const [lineUnit, setLineUnit] = useLineUnit();
   // Whether each drawer's orders are drawn on the chart: on until its own
   // small switch turns them off. A hidden order is still kept and listed,
   // and its button is still lit.
@@ -543,9 +546,19 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             // Written at the plot's edge when the level is out of the chart's view.
             text: targetUsdText(level.priceUsd),
           })),
-          ...orderLevels(ordersOnChart(orders.orders, orderLines), priceNow, cap, orderUnit),
+          // An order's level is drawn as a line while it is in the chart's
+          // view. Its words are written along the top of it (OrderNotes).
+          ...orderLevels(ordersOnChart(orders.orders, orderLines), priceNow, cap).map((level) => ({ ...level, quiet: true })),
         ]
       : [];
+  const notesLine = (
+    <OrderNotes
+      {...orderNotes(ordersOnChart(orders.orders, orderLines), priceNow, cap, lineUnit)}
+      unit={lineUnit}
+      onUnit={setLineUnit}
+      canCap={cap != null}
+    />
+  );
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
@@ -1146,6 +1159,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
               </button>
             ) : null}
             <TokenChart {...(holder ? holderChartProps : chartProps)} tool={tool} editable />
+            {holder ? null : notesLine}
           </div>
           <div className={cn(s.ranges, s.expRanges)}>
             {rangeButtons}
@@ -1277,6 +1291,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           </div>
           <div className={s.chart}>
             <TokenChart {...chartProps} height={281} tool={null} editable={false} />
+            {notesLine}
           </div>
           <div className={s.handle} aria-hidden="true" />
         </section>

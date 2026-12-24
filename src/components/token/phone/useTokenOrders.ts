@@ -103,40 +103,51 @@ export function useTokenOrders(id: string): {
 }
 
 
-const UNIT_KEY = "sigma:orders:unit";
+const DRAWER_UNIT = "sigma:orders:drawer-unit";
+const LINE_UNIT = "sigma:orders:line-unit";
 
-function readUnit(): LevelUnit {
-  try {
-    return window.localStorage.getItem(UNIT_KEY) === "mc" ? "mc" : "usd";
-  } catch {
-    // Storage blocked: dollars.
-    return "usd";
-  }
-}
-
-/** The unit the reader reads an order's level in: dollars, or market cap
- *  (founder, 2026-12-23: "The user should be able to use price or market
- *  cap"). It is a choice about reading, not about any one order, so it is
- *  kept for the browser and holds from token to token. */
-export function useOrderUnit(): [LevelUnit, (unit: LevelUnit) => void] {
-  const [unit, setUnit] = useState<LevelUnit>("usd");
+/** A choice between dollars and market cap, kept for the browser. */
+function useUnit(key: string, first: LevelUnit): [LevelUnit, (unit: LevelUnit) => void] {
+  const [unit, setUnit] = useState<LevelUnit>(first);
   useEffect(() => {
-    const sync = () => setUnit(readUnit());
+    const sync = () => {
+      try {
+        const kept = window.localStorage.getItem(key);
+        setUnit(kept === "mc" || kept === "usd" ? kept : first);
+      } catch {
+        // Storage blocked: as it starts.
+        setUnit(first);
+      }
+    };
     sync();
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
-  }, []);
-  const choose = useCallback((next: LevelUnit) => {
-    setUnit(next);
-    try {
-      window.localStorage.setItem(UNIT_KEY, next);
-    } catch {
-      // Storage blocked: the choice lives for this view only.
-    }
-  }, []);
+  }, [key, first]);
+  const choose = useCallback(
+    (next: LevelUnit) => {
+      setUnit(next);
+      try {
+        window.localStorage.setItem(key, next);
+      } catch {
+        // Storage blocked: the choice lives for this view only.
+      }
+    },
+    [key]
+  );
   return [unit, choose];
 }
 
+/** The unit the Limit order drawer reads a level in: dollars, or market cap
+ *  (founder, 2026-12-23: "The user should be able to use price or market
+ *  cap"). It is a choice about reading, not about any one order, so it is
+ *  kept for the browser and holds from token to token. Dollars to start. */
+export const useOrderUnit = () => useUnit(DRAWER_UNIT, "usd");
+
+/** The unit the line along the top of the chart reads in (orderMath.
+ *  orderNotes). Market cap to start, and a tap on the line turns it (founder,
+ *  2026-12-24: "keep market cap as default and if you tap that eyeline they
+ *  change to price"). Its own choice: a tap there changes no drawer. */
+export const useLineUnit = () => useUnit(LINE_UNIT, "mc");
 
 const LINES_KEY = "sigma:orders:lines";
 

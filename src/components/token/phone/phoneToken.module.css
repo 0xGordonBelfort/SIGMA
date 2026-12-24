@@ -343,7 +343,37 @@
 }
 
 .chart {
+  position: relative;
   margin: 18px -16px 0;
+}
+
+/* The saved orders, on one line along the top of the chart (OrderNotes.tsx):
+   in the gap between the price row and the plot, over the scale's first
+   label, so the chart gives up nothing for it. The size, the weight and the
+   grey are the chart's own level text, which is where they were first
+   written. Its touch area is drawn around it, short of the market cap's own
+   over it and of the plot under it. */
+.orderNotes {
+  position: absolute;
+  top: -8px;
+  right: 16px;
+  left: 16px;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  color: #9899a3;
+  font-size: 10px;
+  font-weight: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orderNotes::after {
+  content: "";
+  position: absolute;
+  inset: -7px -16px -13px;
 }
 
 .handle {

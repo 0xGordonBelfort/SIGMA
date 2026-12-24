@@ -249,7 +249,14 @@ export function TokenChart({
    *  under them) the chart is NOT stretched to reach it: its name, its
    *  figure (`text`) and an arrow stand at the plot's top or foot, the side
    *  it lies on. */
-  levels?: readonly { value: number; label: string; text?: string }[];
+  levels?: readonly {
+    value: number;
+    label: string;
+    text?: string;
+    /** Drawn only while it is in view, as its line: the page writes it
+     *  somewhere of its own (OrderNotes). */
+    quiet?: boolean;
+  }[];
   /** THE HOLDER DRAWER'S CHART (founder, 2026-12-23, with FOMO's own drawer
    *  for reference: "shows the holders buys and sells in the chart and avg
    *  entry"). Measured off that screenshot:
@@ -738,10 +745,11 @@ export function TokenChart({
                 </g>
               );
             }
+            if (level.quiet) return null;
             // Out of view: at the plot's top or foot, one line each where
             // more than one lies the same way.
             const over = level.value > drawn.max;
-            const before = all.slice(0, i).filter((l) => (l.value > drawn.max) === over && !(l.value >= drawn.min && l.value <= drawn.max)).length;
+            const before = all.slice(0, i).filter((l) => !l.quiet && (l.value > drawn.max) === over && !(l.value >= drawn.min && l.value <= drawn.max)).length;
             return (
               <text key={`${level.label}:${i}`} x="6" y={over ? PLOT_TOP + 9 + before * 12 : plotBottom - 6 - before * 12} fontSize="10" fill={NOTE}>
                 {level.label}

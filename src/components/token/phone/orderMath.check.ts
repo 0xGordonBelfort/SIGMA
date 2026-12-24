@@ -5,6 +5,7 @@
 import {
   LEVEL_START,
   LEVEL_STEPS,
+  NOTES_MOST,
   ORDER_ABOVE,
   ORDER_LINES_ON,
   ORDER_NAME,
@@ -20,6 +21,7 @@ import {
   levelText,
   nearestPlace,
   orderLevels,
+  orderNotes,
   ordersOnChart,
   orderWords,
   soundOrder,
@@ -210,6 +212,25 @@ check("an order's words with its level as market cap", orderWords({ kind: "limit
   check("the TP/SL switch off: the limit orders only", kinds(true, false) === "limit-buy,limit-sell", kinds(true, false));
   check("both off: nothing of the orders is drawn", kinds(false, false) === "");
   check("a switch hides lines and keeps the orders", all.length === 4 && orderLevels(ordersOnChart(all, { limit: false, exit: true }), 100, 1e6).length === 2);
+}
+
+// ── The orders, written along the top of the chart ──
+{
+  const o = (id: string, kind: TokenOrder["kind"], priceUsd: number): TokenOrder => ({ id, kind, priceUsd, usd: null, pct: null, at: 1 });
+  const three = [o("s", "stop-loss", 0.592), o("t", "take-profit", 1.11), o("b", "limit-buy", 0.666)];
+  const text = (list: readonly TokenOrder[], unit: "usd" | "mc", cap: number | null = 740e6, now = 0.74) => {
+    const { notes, more } = orderNotes(list, now, cap, unit);
+    return [...notes.map((n) => n.text), ...(more ? [`+${more}`] : [])].join(" | ");
+  };
+  check("one line, highest first, in dollars", text(three, "usd") === "Take profit $1.11 \u25b2 | Limit buy $0.666 \u25bc | Stop loss $0.592 \u25bc", text(three, "usd"));
+  check("the same line as market caps", text(three, "mc") === "Take profit $1.11B \u25b2 | Limit buy $666M \u25bc | Stop loss $592M \u25bc", text(three, "mc"));
+  check("no market cap: dollars either way", text(three, "mc", null) === text(three, "usd"), text(three, "mc", null));
+  const many = [...three, o("b1", "limit-buy", 0.73), o("b2", "limit-buy", 0.4), o("l1", "limit-sell", 0.76)];
+  check("too many: the exits, the nearest limit, and a count of the rest", orderNotes(many, 0.74, 740e6, "usd").notes.length === NOTES_MOST && text(many, "usd") === "Take profit $1.11 \u25b2 | Limit buy $0.73 \u25bc | Stop loss $0.592 \u25bc | +3", text(many, "usd"));
+  const btc = [o("t", "take-profit", 154321.55), o("b", "limit-buy", 98000.25), o("s", "stop-loss", 90000.5)];
+  check("figures too long for one line: the names are written short", text(btc, "usd", 2e12, 104000) === "TP $154,321.55 \u25b2 | Buy $98,000.25 \u25bc | SL $90,000.50 \u25bc", text(btc, "usd", 2e12, 104000));
+  check("nothing saved, or no price: no line", orderNotes([], 0.74, 740e6, "usd").notes.length === 0 && orderNotes(three, null, 740e6, "usd").notes.length === 0 && orderNotes(three, 0, 740e6, "usd").notes.length === 0);
+  check("the list itself is left as it was", three[0].id === "s" && many[3].id === "b1");
 }
 
 console.log(`orderMath: ${pass} passed, ${fail} failed`);
