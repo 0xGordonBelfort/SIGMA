@@ -227,6 +227,7 @@ import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
+import type { TargetPad } from "./TargetField";
 import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
 import { useLineUnit, useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
@@ -989,6 +990,18 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     rangeBefore.current = null;
     if (was !== null) setRange(was);
   };
+  // A target is set on this page's own chart screen, with a line to slide laid
+  // over it: after a trade, and for a market on a thesis that has none.
+  const targetPad: TargetPad = (ask) => (
+    <TargetChart
+      {...ask}
+      head={chartHead(ask.onClose, "Close")}
+      ranges={targetRanges}
+      chart={chartProps}
+      onOpened={targetOpened}
+      onGone={targetGone}
+    />
+  );
   const padLogo = launch.imageUrl ? (
     // A round coin logo is enlarged to cover its rounded-square tile: token
     // art is never a circle inside a square (ui/ArtImg).
@@ -1050,6 +1063,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       />
     ),
     seedPad,
+    targetPad,
     renderSeeded: (seeded, close) => (
       <TradeDoneScreen
         done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
@@ -1205,20 +1219,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           // The real-money look: a $100 seed and the diamonds it earns.
           seededAs={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
           thesesFrom={thesesUrl(token)}
-          // The target is set on this page's own chart screen, with a line
-          // to slide laid over it.
           priceNow={priceNow}
           capNow={cap}
-          targetPad={(ask) => (
-            <TargetChart
-              {...ask}
-              head={chartHead(ask.onClose, "Close")}
-              ranges={targetRanges}
-              chart={chartProps}
-              onOpened={targetOpened}
-              onGone={targetGone}
-            />
-          )}
+          targetPad={targetPad}
           // The "Auto sell" switch has nothing behind it yet: shown while it
           // is being designed, never in a production build (TargetChart.tsx).
           autoSellPreview={process.env.NODE_ENV === "development"}

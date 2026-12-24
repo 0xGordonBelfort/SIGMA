@@ -26,8 +26,9 @@
 //      only as far as the target needs: a stretch is never a trap, and a
 //      target brought back near the candles is read as finely as before.
 
-import { fmtUsd } from "@/lib/thesis/math";
+import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
 import { usdCompact } from "./phoneTokenMath";
+import { priceTargetToCap } from "./phoneTradeMath";
 
 /** The chart's vertical range, in the unit the chart is drawn in. */
 export interface Domain {
@@ -207,3 +208,48 @@ export function targetCapText(capUsd: number): string {
 export function chartLevelName(kind: "target" | "exit" | "re-entry"): string {
   return kind === "re-entry" ? "Target buy" : "Target sell";
 }
+
+// ── A target as a drawer holds it (TargetField draws it) ──
+
+export type TargetUnit = "usd" | "mc";
+
+export interface TargetRead {
+  /** The target, a price; null while there is none. */
+  priceUsd: number | null;
+  /** The market cap it stands for, where the asset has one. */
+  capUsd: number | null;
+  /** It can be read as a market cap, and it is. */
+  canCap: boolean;
+  inCap: boolean;
+  /** As the drawer writes it; "" while there is none. */
+  text: string;
+  /** What has been typed is not a price. */
+  bad: boolean;
+}
+
+/** Set on the chart, or typed in dollars where there is no chart. A market cap
+ *  is read against today's price and market cap (the two targets stand in that
+ *  ratio). */
+export function readTarget(o: {
+  set: number | null;
+  typed: string;
+  chartable: boolean;
+  unit: TargetUnit;
+  priceNow: number | null;
+  capNow: number | null;
+}): TargetRead {
+  const canCap = o.chartable && o.capNow != null && o.capNow > 0;
+  const inCap = canCap && o.unit === "mc";
+  const words = o.chartable ? "" : o.typed.trim();
+  const typedUsd = words !== "" ? parseUsdInput(words) : null;
+  const fits = typedUsd != null && typedUsd <= MAX_TARGET_USD;
+  const priceUsd = o.chartable ? o.set : fits ? typedUsd : null;
+  const capUsd = priceUsd != null ? priceTargetToCap(priceUsd, o.priceNow, o.capNow) : null;
+  const text = priceUsd == null ? "" : inCap && capUsd != null ? targetCapText(capUsd) : targetUsdText(priceUsd);
+  return { priceUsd, capUsd, canCap, inCap, text, bad: words !== "" && !fits };
+}
+
+/** What a drawer that cannot go on without a target says on its button; null
+ *  once there is one. */
+export const targetWanted = (read: Pick<TargetRead, "priceUsd" | "bad">): string | null =>
+  read.bad ? "Check the target" : read.priceUsd === null ? "Set a target" : null;

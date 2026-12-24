@@ -201,9 +201,22 @@ section("§C  The feed shaper");
   check(
     "a market seeded on a thesis names it, the thesis must be about that token, and a thesis has one open market at most",
     /thesisMarketMint\(thesis\.subjectId\) !== mint/.test(seed) &&
-      /note = thesisMarketNote\(thesis\.id\);/.test(seed) &&
+      /on = \{ thesis: thesis\.id, targetUsd \};/.test(seed) &&
+      /description: \{ startsWith: thesisMarketNote\(on\.thesis\) \}/.test(seed) &&
       /if \(already\) throw new ThesisHasMarket\(already\.id\);/.test(seed) &&
-      /description: note,/.test(seed)
+      /description: on \? thesisMarketNote\(on\.thesis, on\.targetUsd\) : null,/.test(seed)
+  );
+  const drawer = read("src/components/token/phone/SeedMarket.tsx");
+  const after = read("src/components/token/phone/TradeDone.tsx");
+  check(
+    "every open market has a target and shows it (founder 2026-12-24: \"Users have to see the target market cap so they understand when the market concludes\"): the thesis's own, else its seeder's; without one the route refuses and neither drawer seeds; the feed's card and the token page's both read the market's",
+    /const targetUsd = Number\(thesis\.targetPriceUsd\) \|\| body\.targetUsd;\s*if \(!targetUsd\) \{\s*return NextResponse\.json\(\{ error: "TARGET_NEEDED" \}, \{ status: 400 \}\);/.test(seed) &&
+      /const ready = draft\.ok && !busy && wants === null;/.test(drawer) &&
+      /!thesis\.marketMint \|\| targetUsd === null\) return false;/.test(drawer) &&
+      /!marketMint \|\| targetUsd === null\) return false;/.test(after) &&
+      /targetUsd: markets\.get\(r\.id\)\?\.targetUsd \?\? num\(r\.targetPriceUsd\),/.test(shape) &&
+      /const goal = t\.market\?\.targetUsd \?\? t\.targetUsd;/.test(read("src/lib/thesis/tokenTheses.ts")) &&
+      /const way = stance === "SHORT" \? "below" : "above";/.test(read("src/components/token/phone/marketQuestion.ts"))
   );
 }
 

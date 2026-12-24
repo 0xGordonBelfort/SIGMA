@@ -11,6 +11,14 @@
 // names the thesis there. It names the row and never copies the words: a
 // deleted post takes its text with it.
 //
+// AND WHAT IT IS DECIDED ON (founder, 2026-12-24: "Users have to see the target
+// market cap so they understand when the market concludes"; 2026-12-11: "Every
+// thesis market needs a target price field"). That is the thesis's own target;
+// where the thesis has none, the one picked by whoever seeds the market. The
+// note keeps it after the thesis's id, as a price, so a market stands on the
+// target it opened with. (`thresholdUsd` is there for a market the oracle
+// settles, and its six decimals are too few for a meme's price.)
+//
 // Pure and client-safe.
 
 /** The least a market is seeded with, in dollars. Founder, 2026-12-24:
@@ -20,14 +28,23 @@
  *  already open is another thing, with a lower floor of its own. */
 export const THESIS_SEED_MIN_USD = 100;
 
-const NOTE = "thesis:";
+const NOTE = /^thesis:([a-z0-9]{8,40})(?:@(\d[\d.e+-]*))?$/i;
 
-/** What the market's `description` holds: the thesis row it was seeded on. */
-export const thesisMarketNote = (thesisId: string): string => `${NOTE}${thesisId}`;
+/** What the market's `description` holds: the thesis row it was seeded on, and
+ *  the price it is decided on. Without the price it is how the note of every
+ *  market on that thesis starts. */
+export const thesisMarketNote = (thesisId: string, targetUsd?: number): string =>
+  `thesis:${thesisId}${targetUsd === undefined ? "" : `@${targetUsd}`}`;
 
-/** The thesis a market's `description` names, or null. */
-export const thesisOfNote = (description: string | null | undefined): string | null =>
-  description?.startsWith(NOTE) && /^[a-z0-9]{8,40}$/i.test(description.slice(NOTE.length)) ? description.slice(NOTE.length) : null;
+/** The thesis a market's `description` names, and the price the market is
+ *  decided on (null for one opened before a market kept it). Null for any
+ *  other description. */
+export function readMarketNote(description: string | null | undefined): { thesis: string; targetUsd: number | null } | null {
+  const said = NOTE.exec(description ?? "");
+  if (!said) return null;
+  const price = Number(said[2]);
+  return { thesis: said[1], targetUsd: Number.isFinite(price) && price > 0 ? price : null };
+}
 
 /** The key a thesis's markets are filed under (PredictionMarket.tokenMint),
  *  from the subject the thesis is stored under: a launch by its mint, a stock
@@ -45,6 +62,9 @@ export interface LiveThesisMarket {
   id: string;
   slug: string;
   question: string;
+  /** The price it is decided on, in dollars (a stock's, per share). Null for
+   *  one opened before a market kept its own. */
+  targetUsd: number | null;
   /** When it stops taking trades, in milliseconds. */
   closesAt: number;
   /** Dollars traded in it, and by how many people. */

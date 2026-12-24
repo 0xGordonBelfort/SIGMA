@@ -321,19 +321,18 @@ ok("links in a thesis", () => {
 
 ok("the question a thesis's market asks", () => {
   const ask = (over: Partial<Parameters<typeof marketQuestion>[0]>) =>
-    marketQuestion({ name: "PONS", stance: "LONG", days: 7, targetUsd: null, targetCap: null, priceNow: 0.138, ...over });
+    marketQuestion({ name: "PONS", stance: "LONG", days: 7, targetUsd: null, targetCap: null, ...over });
   assert.equal(ask({}), "Will PONS trade higher in 7 days?");
   assert.equal(ask({ stance: "SHORT", days: 1 }), "Will PONS trade lower in 24 hours?");
   assert.equal(ask({ targetUsd: 0.225, targetCap: 150_000_000 }), "Will PONS trade above a $150M market cap in 7 days?");
-  assert.equal(ask({ targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
-  assert.equal(ask({ name: "NVDAc", targetUsd: 250, priceNow: 190 }), "Will NVDAc trade above $250 in 7 days?");
-  // With no price today, the side of it is the thesis's own.
-  assert.equal(ask({ stance: "SHORT", targetUsd: 250, priceNow: null }), "Will PONS trade below $250 in 7 days?");
+  assert.equal(ask({ stance: "SHORT", targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
+  assert.equal(ask({ name: "NVDAc", targetUsd: 250 }), "Will NVDAc trade above $250 in 7 days?");
+  assert.equal(ask({ stance: "SHORT", targetUsd: 250 }), "Will PONS trade below $250 in 7 days?");
 });
 
 ok("every question it writes is one the route takes", () => {
-  const long = marketQuestion({ name: "W".repeat(40), stance: "SHORT", days: 30, targetUsd: 0.0000001234, targetCap: 987_654_321, priceNow: null });
-  const short = marketQuestion({ name: "O", stance: "LONG", days: 1, targetUsd: null, targetCap: null, priceNow: null });
+  const long = marketQuestion({ name: "W".repeat(40), stance: "SHORT", days: 30, targetUsd: 0.0000001234, targetCap: 987_654_321 });
+  const short = marketQuestion({ name: "O", stance: "LONG", days: 1, targetUsd: null, targetCap: null });
   assert.ok(long.length <= QUESTION_MAX, String(long.length));
   assert.ok(short.length >= QUESTION_MIN, String(short.length));
 });

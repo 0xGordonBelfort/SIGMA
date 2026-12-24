@@ -3,6 +3,8 @@
 //   npx tsx src/components/token/phone/targetPick.check.ts
 // Pure: fetches nothing, stores nothing.
 import {
+  readTarget,
+  targetWanted,
   EDGE_PX,
   MAX_MULTIPLE,
   chartLevelName,
@@ -151,6 +153,24 @@ check(
   chartLevelName("re-entry") === "Target buy" && chartLevelName("target") === "Target sell" && chartLevelName("exit") === "Target sell",
   [chartLevelName("re-entry"), chartLevelName("target"), chartLevelName("exit")]
 );
+
+// ── A target as a drawer holds it ───────────────────────────────────────────
+// A meme at $0.0928 with a $92.8M market cap.
+const held = (over: Partial<Parameters<typeof readTarget>[0]>) =>
+  readTarget({ set: null, typed: "", chartable: true, unit: "mc", priceNow: 0.0928, capNow: 92_800_000, ...over });
+const empty = held({});
+check("with none set there is nothing to read, and the button asks for one", empty.priceUsd === null && empty.text === "" && !empty.bad && targetWanted(empty) === "Set a target", empty);
+const inMc = held({ set: 0.15 });
+check("one set on the chart reads as a market cap", inMc.inCap && inMc.text === "$150M" && near(inMc.capUsd ?? 0, 150_000_000) && targetWanted(inMc) === null, inMc);
+const inUsd = held({ set: 0.15, unit: "usd" });
+check("...or in dollars, with its market cap still known", !inUsd.inCap && inUsd.canCap && inUsd.text === "$0.15" && near(inUsd.capUsd ?? 0, 150_000_000), inUsd);
+const share = held({ set: 250, priceNow: 190, capNow: null });
+check("an asset read in dollars alone has no market cap to switch to", !share.canCap && !share.inCap && share.text === "$250" && share.capUsd === null, share);
+const typed = held({ chartable: false, typed: "1,250.5", priceNow: null, capNow: null });
+check("with no chart it is what was typed, in dollars", typed.priceUsd === 1250.5 && typed.text === "$1,250.50" && targetWanted(typed) === null, typed);
+const wrong = [held({ chartable: false, typed: "1.2.3" }), held({ chartable: false, typed: "0" }), held({ chartable: false, typed: "999999999999" })];
+check("what is not a price is never a target", wrong.every((r) => r.priceUsd === null && r.bad && targetWanted(r) === "Check the target"), wrong);
+check("what was typed is left out once there is a chart", held({ typed: "5", set: 0.15 }).priceUsd === 0.15 && held({ typed: "junk" }).bad === false, null);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

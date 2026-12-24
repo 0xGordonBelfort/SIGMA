@@ -97,7 +97,9 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         chain: CHAINS.has(r.assetChain as DexChain) ? (r.assetChain as DexChain) : null,
         stance,
         entryUsd: num(r.entryPriceUsd),
-        targetUsd: num(r.targetPriceUsd),
+        // An open market's card shows what the market is decided on: the
+        // thesis's target, or its seeder's where the thesis has none.
+        targetUsd: markets.get(r.id)?.targetUsd ?? num(r.targetPriceUsd),
         exitUsd,
         leverage: r.leverage,
         positionUsd,

@@ -47,6 +47,7 @@ import { sampleSeed, type SampleToken } from "./tabSamples";
 import { PickSheet, SplitSheet, ThesisSheet } from "./TabSheets";
 import { THESIS_ORDERS, TRADE_FILTERS, type TabToken } from "./tabToken";
 import { ThesisTab, type ThesisActions } from "./ThesisTab";
+import type { TargetPad } from "./TargetField";
 import type { Seeded } from "./TradeDone";
 import { useMarketBook } from "./useMarketBook";
 import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
@@ -103,6 +104,7 @@ export function useTokenTabs({
   onClose,
   renderBuy,
   seedPad,
+  targetPad,
   renderSeeded,
 }: {
   tab: TokenTab;
@@ -131,6 +133,8 @@ export function useTokenTabs({
   renderBuy: (buy: MarketBuy, close: () => void) => ReactNode;
   /** The same, for a market's seed. */
   seedPad: SeedPad;
+  /** The chart a target is set on, for a market on a thesis that has none. */
+  targetPad: TargetPad;
   /** The screen after a seed. */
   renderSeeded: (seeded: Seeded, close: () => void) => ReactNode;
 }): TokenTabsView {
@@ -319,8 +323,9 @@ export function useTokenTabs({
             capUsd={capNow}
             pretends={pretends}
             seedPad={seedPad}
-            onSeeded={({ usd, side, question, days }) => {
-              if (pretends) theses.stand(seeding, sampleSeed({ question, side: side === "YES" ? "Yes" : "No", usd, days }, Date.now()));
+            targetPad={targetPad}
+            onSeeded={({ usd, side, question, days, targetUsd }) => {
+              if (pretends) theses.stand(seeding, sampleSeed({ question, side: side === "YES" ? "Yes" : "No", usd, days, targetUsd }, Date.now()));
               else theses.reload();
               setSeeding(null);
               // A practice run shows it as a real-money seed reads; a real one

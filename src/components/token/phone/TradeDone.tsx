@@ -145,7 +145,9 @@
 // screen with the sliding bar at the bottom to confirm. The users should get
 // diamonds based on money they spend seeding a market just as if they were
 // buying a token or stock."). The market's question is written from the
-// thesis (its side and its target), "Seed market" opens the buy screen in its
+// thesis (its side and its target; a thesis with no target is asked for one
+// there, since a market has to say what it is decided on: SeedMarket.tsx has
+// his words), "Seed market" opens the buy screen in its
 // seed mode (BuyKeypad: a $100 floor, "Slide to seed"), and a seed that goes
 // through shows the diamonds it comes to (phoneTradeMath.seedDiamonds).
 // ⚠️ Where the seed goes today: the thesis-market route that exists
@@ -167,9 +169,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
-import { ArrowDown, ArrowUp, ChartSpline, ChevronsUpDown, X } from "lucide-react";
+import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { PostCardData } from "@/components/post/PostCard";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -191,7 +192,7 @@ import { FitWidth, ThesisAssetBubble } from "@/components/thesis/ThesisBubble";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { inter } from "@/lib/fonts/inter";
-import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
+import { fmtUsd } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import type { TokenThesesAnswer, TokenThesis } from "@/lib/thesis/tokenTheses";
 import type { CreateThesisBody, ThesisFill, ThesisStance } from "@/lib/thesis/types";
@@ -200,11 +201,11 @@ import { cn } from "@/lib/utils";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { marketQuestion } from "./marketQuestion";
 import { usdCompact, usdFull } from "./phoneTokenMath";
-import { CHIP, LABEL, PANE, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedPad } from "./SeedMarket";
+import { CHIP, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedPad } from "./SeedMarket";
 import { SlideToConfirm } from "./SlideToConfirm";
-import type { TargetAsk } from "./TargetChart";
+import { PANE, TargetField, type TargetPad } from "./TargetField";
 import type { TokenTarget } from "./useTokenTarget";
-import { targetCapText, targetUsdText } from "./targetPick";
+import { readTarget, targetCapText, targetUsdText, targetWanted, type TargetUnit } from "./targetPick";
 import { priceTargetToCap, saleProfit, seedDiamonds } from "./phoneTradeMath";
 import type { TradeDone as Done } from "./usePhoneTrade";
 import t from "./phoneTrade.module.css";
@@ -269,7 +270,7 @@ export interface TradeDoneProps {
   /** The target chart: the page's own chart screen with a line to slide.
    *  Given what the drawer asks, it draws itself over this screen (as the
    *  seed screen does). Left out, the target is typed. */
-  targetPad?: (ask: TargetAsk) => ReactNode;
+  targetPad?: TargetPad;
   /** Offer the target chart's "Auto sell" switch on a spot buy's target.
    *  Nothing is behind the switch yet (TargetChart.tsx's head), so the page
    *  gives this in development builds only. */
@@ -406,9 +407,10 @@ export function TradeDone({
   // there is something held to sell). Nothing acts on it yet.
   const [autoSell, setAutoSell] = useState(kept ? kept.autoSell : false);
   // The unit the target is read in: dollars, or the token's market cap.
-  const [unit, setUnit] = useState<"usd" | "mc">("usd");
-  // The chart is open, and which way the thesis points on it.
-  const [picking, setPicking] = useState<{ up: boolean } | null>(null);
+  const [unit, setUnit] = useState<TargetUnit>("usd");
+  // The chart is open: which way the thesis points on it, and what it calls
+  // the level.
+  const [picking, setPicking] = useState<{ up: boolean; label: string } | null>(null);
   const chartable = targetPad !== undefined && priceNow != null && priceNow > 0;
   const inCap = chartable && capNow != null && capNow > 0 && unit === "mc";
   const offersAutoSell = autoSellPreview && kind === "target";
@@ -642,7 +644,7 @@ export function TradeDone({
                 unit={unit}
                 onUnit={setUnit}
                 chartable={chartable}
-                onPickTarget={(up) => setPicking({ up })}
+                onPickTarget={(up, label) => setPicking({ up, label })}
                 entryPrice={entryUsd}
                 practice={practice}
                 onSeeded={setSeeded}
@@ -666,7 +668,7 @@ export function TradeDone({
                     aria-haspopup="dialog"
                     aria-label={target != null ? `${targetLabel}: ${targetText}${inCap ? " market cap" : ""}. Change it on the chart.` : `Set the ${targetLabel.toLowerCase()} on the chart`}
                     className={SECOND_CLASS}
-                    onClick={() => setPicking({ up: perp ? perp.fill.side === "LONG" : bought })}
+                    onClick={() => setPicking({ up: perp ? perp.fill.side === "LONG" : bought, label: targetLabel })}
                   >
                     {target != null ? (
                       <>
@@ -701,7 +703,7 @@ export function TradeDone({
       {/* The target chart, over everything here: opened from either door. */}
       {picking && targetPad && priceNow != null && priceNow > 0
         ? targetPad({
-            label: targetLabel,
+            label: picking.label,
             unit: inCap ? "mc" : "usd",
             priceNow,
             capNow,
@@ -727,7 +729,6 @@ export function TradeDone({
 /** The celebration's second button: the first one's size, at rest. */
 const SECOND_CLASS =
   "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] border border-white/[0.12] bg-white/[0.06] text-[17px] font-bold text-white transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";
-const FIELD = `box-border flex h-11 min-w-0 flex-1 items-center gap-[10px] rounded-[10px] px-3 ${PANE}`;
 const SQUARE = "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border p-0";
 
 function ThesisSheet({
@@ -769,12 +770,13 @@ function ThesisSheet({
   target: number | null;
   /** "Auto sell" is on for it. */
   autoSold: boolean;
-  unit: "usd" | "mc";
-  onUnit: (unit: "usd" | "mc") => void;
+  unit: TargetUnit;
+  onUnit: (unit: TargetUnit) => void;
   /** There is a chart to set the target on. Otherwise it is typed here. */
   chartable: boolean;
-  /** Open that chart. `up` says the thesis points up. */
-  onPickTarget: (up: boolean) => void;
+  /** Open that chart. `up` says the thesis points up; `label` is what the
+   *  level is called where it was opened from. */
+  onPickTarget: (up: boolean, label: string) => void;
   practice: boolean;
   /** A market was seeded. */
   onSeeded: (seeded: Seeded) => void;
@@ -798,6 +800,12 @@ function ThesisSheet({
   const postRef = useRef<HTMLDivElement | null>(null);
 
   const [seedOpen, setSeedOpen] = useState(false);
+  // The market was opened on a thesis with no target, so it is asked for
+  // there. Holds the unit the thesis read in, put back if none is set.
+  const [asks, setAsks] = useState<TargetUnit | null>(null);
+  // The target a thesis went out with, when its market did not open: the next
+  // try is decided on that one, whatever has been set here since.
+  const [said, setSaid] = useState<number | null>(null);
 
   // A PLAIN SPOT SELL (founder, 2026-12-23: "Obviously if you just sold you
   // don't have a position. So on a plain spot sell, the position metric
@@ -811,18 +819,9 @@ function ThesisSheet({
   const targetLabel = perp ? "Exit" : sold ? "Re-entry" : "Target";
 
   const body = text.trim();
-  // A market cap is read against today's price and market cap (the two
-  // targets stand in that ratio). Every asset has both, a perp included.
-  const canCap = chartable && capNow != null && capNow > 0;
-  const inCap = canCap && unit === "mc";
-  const typedText = typed.trim();
-  const typedUsd = !chartable && typedText !== "" ? parseUsdInput(typedText) : null;
-  const typedBad = !chartable && typedText !== "" && (typedUsd == null || typedUsd > MAX_TARGET_USD);
-  const priceUsd = chartable ? target : typedUsd != null && typedUsd <= MAX_TARGET_USD ? typedUsd : null;
-  /** The market cap the target stands for. */
-  const targetCap = priceUsd != null ? priceTargetToCap(priceUsd, priceNow, capNow) : null;
-  const targetText = priceUsd == null ? "" : inCap && targetCap != null ? targetCapText(targetCap) : targetUsdText(priceUsd);
-  const thesisReady = body.length > 0 && body.length <= MAX_TEXT && !typedBad;
+  const aim = readTarget({ set: target, typed, chartable, unit, priceNow, capNow });
+  const goal = said === null ? aim : readTarget({ set: said, typed: "", chartable: true, unit, priceNow, capNow });
+  const thesisReady = body.length > 0 && body.length <= MAX_TEXT && !aim.bad;
 
   // The position's average entry, and the market cap that price stands for
   // (today's cap, in the entry's ratio to today's price). A spot position's
@@ -837,16 +836,17 @@ function ThesisSheet({
       ? `Avg. entry: ${fmtUsd(entryUsd)}${entryCap != null ? ` · ${usdCompact(entryCap, 1)} MC` : ""}`
       : null;
   // The market's own fields. Its question is written from the thesis until the
-  // trader rewrites it.
-  const draft = useMarketDraft((days) =>
-    marketQuestion({
-      name: asset.ticker.trim() || asset.name.trim(),
-      stance,
-      days,
-      targetUsd: priceUsd,
-      targetCap: inCap ? targetCap : null,
-      priceNow,
-    })
+  // trader rewrites it. A meme's target is a market cap in it, as on its card.
+  const draft = useMarketDraft(
+    (days) =>
+      marketQuestion({
+        name: asset.ticker.trim() || asset.name.trim(),
+        stance,
+        days,
+        targetUsd: goal.priceUsd,
+        targetCap: goal.inCap || asset.assetClass === "MEME" ? goal.capUsd : null,
+      }),
+    goal.priceUsd
   );
 
   /** POST /api/theses. True when the thesis is on the feed. */
@@ -864,7 +864,7 @@ function ThesisSheet({
       stance,
       // The route keeps one price for a thesis (its "Target"); a perp's Exit
       // and a sale's Re-entry are that price.
-      targetPriceUsd: priceUsd,
+      targetPriceUsd: aim.priceUsd,
       fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
     };
     const sentAt = Date.now();
@@ -921,25 +921,37 @@ function ThesisSheet({
 
   function openMarket() {
     if (!marketMint) return;
+    const none = goal.priceUsd === null;
+    setAsks(none ? unit : null);
+    if (none && asset.assetClass === "MEME") onUnit("mc");
     draft.open();
     setView("market");
+  }
+
+  function leaveMarket() {
+    if (asks !== null && goal.priceUsd === null) onUnit(asks);
+    setView("thesis");
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
    *  it is open. */
   async function seed(usd: number): Promise<boolean> {
-    if (busy || !draft.ok || !marketMint) return false;
+    const targetUsd = goal.priceUsd;
+    if (busy || !draft.ok || !marketMint || targetUsd === null) return false;
     setBusy(true);
     try {
       // A thesis already written goes out with its market.
-      if (thesisReady && !(await postThesis())) return false;
+      if (thesisReady) {
+        if (!(await postThesis())) return false;
+        setSaid(targetUsd);
+      }
       if (practice) {
         // A practice run sends nothing, and shows the seed as a real-money
         // one reads: the dollars and the diamonds they come to.
         onSeeded({ usd, side: draft.side, paper: false });
         return true;
       }
-      const out = await seedThesisMarket({ mint: marketMint, thesis: posted.current?.id ?? null, draft, usd });
+      const out = await seedThesisMarket({ mint: marketMint, thesis: posted.current?.id ?? null, draft, targetUsd, usd });
       if (!out.ok) {
         toast(out.message);
         return false;
@@ -955,7 +967,35 @@ function ThesisSheet({
   if (view === "market") {
     return (
       <>
-      <SeedMarketPane draft={draft} busy={busy} backLabel="Back to the thesis" onBack={() => setView("thesis")} onSeed={() => setSeedOpen(true)} />
+      <SeedMarketPane
+        draft={draft}
+        busy={busy}
+        backLabel="Back to the thesis"
+        target={
+          asks !== null && said === null
+            ? {
+                // The thesis's own target, set from here: a market calls it
+                // "Target" whatever the trade does.
+                field: (
+                  <TargetField
+                    label="Target"
+                    named={false}
+                    read={aim}
+                    chartable={chartable}
+                    typed={typed}
+                    onTyped={setTyped}
+                    onPick={() => onPickTarget(stance === "LONG", "Target")}
+                    onUnit={onUnit}
+                  />
+                ),
+                wants: targetWanted(aim),
+                onPick: chartable ? () => onPickTarget(stance === "LONG", "Target") : undefined,
+              }
+            : undefined
+        }
+        onBack={leaveMarket}
+        onSeed={() => setSeedOpen(true)}
+      />
       {/* The seed screen stands outside the glass: the glass's blur would
           otherwise hold a full-screen sheet inside the drawer. */}
       {seedOpen && seedPad ? seedPad({ onClose: () => setSeedOpen(false), confirm: seed }) : null}
@@ -1066,65 +1106,16 @@ function ThesisSheet({
             a problem"). The small arrows still switch the unit it is read
             in. */}
         <div className="flex items-center gap-3">
-          <div className={FIELD}>
-            {chartable ? (
-              <button
-                type="button"
-                aria-haspopup="dialog"
-                aria-label={
-                  priceUsd != null
-                    ? `${targetLabel}: ${targetText}${inCap ? " market cap" : ""}. Change it on the chart.`
-                    : `Set the ${targetLabel.toLowerCase()} on the chart`
-                }
-                onClick={() => onPickTarget(stance === "LONG")}
-                className="flex h-full min-w-0 flex-1 items-center gap-[10px] border-0 bg-transparent p-0 text-left [-webkit-tap-highlight-color:transparent]"
-              >
-                <span className={LABEL}>{targetLabel}</span>
-                {autoSold && priceUsd != null ? (
-                  <span className="flex-none text-[11px] font-bold uppercase leading-4 tracking-[0.04em] text-[#4ade80]">Auto sell</span>
-                ) : null}
-                {priceUsd != null ? (
-                  <span className="min-w-0 flex-1 truncate text-right text-[16px] font-bold leading-5 tabular-nums text-white">{targetText}</span>
-                ) : (
-                  <span className="flex min-w-0 flex-1 justify-end text-[#8b938b]">
-                    <ChartSpline size={17} strokeWidth={2.2} aria-hidden />
-                  </span>
-                )}
-              </button>
-            ) : (
-              // No price today, so no chart to set it on: typed, in dollars.
-              <label className="flex h-full min-w-0 flex-1 items-center gap-[10px]">
-                <span className={LABEL}>{targetLabel}</span>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  aria-label={targetLabel}
-                  aria-invalid={typedBad}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  value={typed}
-                  onChange={(e) => setTyped(e.target.value.replace(/[^0-9.,]/g, ""))}
-                  className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-right text-[16px] font-bold leading-5 tabular-nums text-white outline-none"
-                />
-              </label>
-            )}
-            {canCap ? (
-              // The token page's own small arrows (beside its market cap).
-              <button
-                type="button"
-                onClick={() => onUnit(inCap ? "usd" : "mc")}
-                aria-label={`${targetLabel} ${inCap ? "as market cap. Switch to dollars." : "in dollars. Switch to market cap."}`}
-                className="-mr-1.5 inline-flex h-9 flex-none items-center gap-[3px] rounded-[6px] border-0 bg-transparent px-1.5 text-[#8b938b] [-webkit-tap-highlight-color:transparent]"
-              >
-                <span className={LABEL}>{inCap ? "MC" : "USD"}</span>
-                <ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden />
-              </button>
-            ) : (
-              <span className={LABEL}>USD</span>
-            )}
-          </div>
+          <TargetField
+            label={targetLabel}
+            read={aim}
+            chartable={chartable}
+            autoSold={autoSold}
+            typed={typed}
+            onTyped={setTyped}
+            onPick={() => onPickTarget(stance === "LONG", targetLabel)}
+            onUnit={onUnit}
+          />
         </div>
       </div>
 
@@ -1136,7 +1127,7 @@ function ThesisSheet({
       <div className="flex items-center gap-3 pt-4">
         <div ref={postRef} className="min-w-0 flex-1">
           <SlideToConfirm
-            label={busy ? "Posting…" : body.length === 0 ? "Write your thesis" : typedBad ? "Check the target" : "Slide to post"}
+            label={busy ? "Posting…" : body.length === 0 ? "Write your thesis" : aim.bad ? "Check the target" : "Slide to post"}
             side="buy"
             ready={thesisReady}
             busy={busy}

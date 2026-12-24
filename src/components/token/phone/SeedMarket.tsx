@@ -11,6 +11,14 @@
 // It is the one drawer, by his design of 2026-12-23; TradeDone.tsx has his
 // words for each part of it.
 //
+// ITS TARGET (founder, 2026-12-24, of an open market whose card read "Target
+// —": "Users have to see the target market cap so they understand when the
+// market concludes"). A market is decided on the thesis's target. A thesis
+// posted without one is asked for it here: the drawer then has one more row,
+// "Target", set on the token's chart as it is everywhere else (TargetField),
+// and seeds nothing until it is set. A thesis with a target has it in the
+// question already, and its drawer is the one it always was.
+//
 // ⚠️ The route it posts to (/api/launchpad/[mint]/thesis-markets) runs on the
 // PAPER ledger: no money moves and no fee is taken. The screen that follows a
 // seed says so. A market seeded on a thesis names it, which is what turns that
@@ -19,25 +27,26 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
 import { thesisMarketsEndpoint } from "@/components/thesis/useThesisMarkets";
+import { baseSymbol } from "@/features/perps/marketNames";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
-import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords, priceTargetToCap } from "./phoneTradeMath";
+import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords } from "./phoneTradeMath";
 import { SlideBar } from "./SlideBar";
+import { LABEL, PANE, TargetField, type TargetPad } from "./TargetField";
+import { readTarget, targetWanted, type TargetUnit } from "./targetPick";
 import t from "./phoneTrade.module.css";
 import x from "./tokenTabs.module.css";
 
 /** The drawer's parts, with the desktop modal's sizes and type, on black glass:
  *  each field is a pane of the same glass (a faint white wash and a hairline)
- *  where the modal's are solid. */
-export const PANE = "border border-white/[0.09] bg-white/[0.045]";
+ *  where the modal's are solid (TargetField has the pane and the label). */
 export const GO =
   "box-border inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-[10px] border-0 px-4 text-[15px] font-extrabold leading-5 tracking-[-0.025em]";
 export const CHIP =
   "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em]";
-export const LABEL = "flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]";
 
 /** The seed screen: the page's buy screen, given how to close it and what a
  *  slide does. */
@@ -57,12 +66,20 @@ export interface MarketDraft {
 }
 
 /** What the drawer holds. `write` is the question for so many days: it stands
- *  until the poster writes their own. */
-export function useMarketDraft(write: (days: number) => string, opened = false): MarketDraft {
+ *  until the poster writes their own. `target` is the price it is about: a new
+ *  one is a new question, and takes the place of whatever was written about the
+ *  old one. */
+export function useMarketDraft(write: (days: number) => string, target: number | null, opened = false): MarketDraft {
   const [days, setDays] = useState<number>(CLOSES_DEFAULT_DAYS);
   const [question, setQuestion] = useState(() => (opened ? write(CLOSES_DEFAULT_DAYS) : ""));
   const [side, setSide] = useState<"YES" | "NO">("YES");
   const [rewritten, setRewritten] = useState(false);
+  const [about, setAbout] = useState(target);
+  if (about !== target) {
+    setAbout(target);
+    setRewritten(false);
+    setQuestion(write(days));
+  }
   return {
     question,
     side,
@@ -86,16 +103,18 @@ export function useMarketDraft(write: (days: number) => string, opened = false):
 type Seeding = { ok: true } | { ok: false; taken: boolean; message: string };
 
 /** Opens the market with its seed. `thesis` is the thesis it stands on, by its
- *  own id or its post's. */
+ *  own id or its post's, and `targetUsd` the price it is decided on. */
 export async function seedThesisMarket({
   mint,
   thesis,
   draft,
+  targetUsd,
   usd,
 }: {
   mint: string;
   thesis: string | null;
   draft: Pick<MarketDraft, "question" | "side" | "days">;
+  targetUsd: number;
   usd: number;
 }): Promise<Seeding> {
   const url = thesisMarketsEndpoint(mint);
@@ -103,7 +122,7 @@ export async function seedThesisMarket({
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ question, side: draft.side, stakeUsdc: usd, closesInHours: draft.days * 24, ...(thesis ? { thesis } : {}) }),
+    body: JSON.stringify({ question, side: draft.side, stakeUsdc: usd, closesInHours: draft.days * 24, ...(thesis ? { thesis, targetUsd } : {}) }),
   }).catch(() => null);
   if (res?.ok) return { ok: true };
   // No answer, or one from in front of the app: the market is looked for.
@@ -124,8 +143,20 @@ export async function seedThesisMarket({
           ? "Slow down. Try again in a moment."
           : code === "VALIDATION"
             ? `A question needs ${QUESTION_MIN} to ${QUESTION_MAX} characters.`
-            : "Couldn't open the market. Try again.",
+            : code === "TARGET_NEEDED"
+              ? "Set a target first."
+              : "Couldn't open the market. Try again.",
   };
+}
+
+/** The Target row of a drawer whose thesis has none. */
+export interface TargetRow {
+  field: ReactNode;
+  /** What the button says while there is no target to decide it on; null once
+   *  there is. */
+  wants: string | null;
+  /** Open the chart it is set on, where there is one. */
+  onPick?: () => void;
 }
 
 /** The drawer itself. */
@@ -133,18 +164,24 @@ export function SeedMarketPane({
   draft,
   busy,
   backLabel,
+  target,
   onBack,
   onSeed,
 }: {
   draft: MarketDraft;
   busy: boolean;
   backLabel: string;
+  /** Only where the thesis has no target of its own. */
+  target?: TargetRow;
   onBack: () => void;
   /** "Seed market": the seed screen. */
   onSeed: () => void;
 }) {
   const [count, unit] = closesWords(draft.days).split(" ");
-  const ready = draft.ok && !busy;
+  const wants = target?.wants ?? null;
+  const ready = draft.ok && !busy && wants === null;
+  // The button that says what is missing also goes and gets it.
+  const pick = wants !== null && !busy ? target?.onPick : undefined;
   return (
     <section className={t.glass} style={{ animation: "none" }} aria-label="Post a thesis market">
       <div className={t.glassHandle} aria-hidden="true" />
@@ -190,6 +227,12 @@ export function SeedMarketPane({
           ))}
         </div>
       </div>
+      {target ? (
+        <div className="mt-3 flex items-center gap-3">
+          <span className={cn(LABEL, "w-[68px]")}>Target</span>
+          {target.field}
+        </div>
+      ) : null}
       {/* How long the market stays open: a bar, from 24 hours to 30 days
           (founder, 2026-12-23: "you should have a sliding bar to pick between
           24 hours and 30 days"), drawn as the desktop perps ticket's margin
@@ -217,14 +260,15 @@ export function SeedMarketPane({
       <div className="flex items-center gap-3 pt-4">
         <button
           type="button"
-          aria-disabled={!ready || undefined}
+          aria-disabled={(!ready && !pick) || undefined}
           aria-haspopup="dialog"
           onClick={() => {
             if (ready) onSeed();
+            else pick?.();
           }}
           className={cn(GO, ready ? "bg-[#22c55e] text-black" : "bg-white/[0.08] text-[#8b938b]")}
         >
-          Seed market
+          {wants ?? "Seed market"}
         </button>
       </div>
     </section>
@@ -237,6 +281,7 @@ export interface SeedMade {
   side: "YES" | "NO";
   question: string;
   days: number;
+  targetUsd: number;
 }
 
 /** The drawer over the thesis list, for a thesis somebody has already posted. */
@@ -246,6 +291,7 @@ export function SeedMarketSheet({
   capUsd,
   pretends,
   seedPad,
+  targetPad,
   onSeeded,
   onTaken,
   onClose,
@@ -256,6 +302,7 @@ export function SeedMarketSheet({
   /** A sample thesis, or a practice run: nothing is sent. */
   pretends: boolean;
   seedPad: SeedPad;
+  targetPad: TargetPad;
   onSeeded: (made: SeedMade) => void;
   /** Somebody seeded one first. */
   onTaken: () => void;
@@ -263,18 +310,38 @@ export function SeedMarketSheet({
 }) {
   const [busy, setBusy] = useState(false);
   const [padOpen, setPadOpen] = useState(false);
-  const meme = thesis.assetClass === "MEME";
+
+  // What it is decided on: the thesis's own target or, where it has none, the
+  // one picked here by whoever is seeding it.
+  const asks = thesis.targetUsd === null;
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<number | null>(null);
+  const [typed, setTyped] = useState("");
+  const [unit, setUnit] = useState<TargetUnit>("mc");
+  const chartable = priceUsd !== null && priceUsd > 0;
+  // A perp quoted in thousands of its coin (kBONK) costs a thousand times what
+  // the token on this page does.
+  const per = thesis.assetClass === "PERP" ? baseSymbol((thesis.marketMint ?? "").slice(5)).unit : 1;
+  const target = readTarget({
+    set: asks ? picked : thesis.targetUsd,
+    typed,
+    chartable: chartable || !asks,
+    unit,
+    priceNow: priceUsd !== null ? priceUsd * per : null,
+    // In what the thesis's own card reads in: a market cap for a meme, dollars
+    // for everything else.
+    capNow: thesis.assetClass === "MEME" ? capUsd : null,
+  });
   const draft = useMarketDraft(
     (days) =>
       marketQuestion({
         name: thesis.ticker.replace(/^\$|-PERP$/g, "").trim() || thesis.name.trim(),
         stance: thesis.stance,
         days,
-        targetUsd: thesis.targetUsd,
-        // The thesis's own figures are market caps on a meme's card.
-        targetCap: meme && thesis.targetUsd !== null ? priceTargetToCap(thesis.targetUsd, priceUsd, capUsd) : null,
-        priceNow: thesis.assetClass === "PERP" ? null : priceUsd,
+        targetUsd: target.priceUsd,
+        targetCap: target.capUsd,
       }),
+    target.priceUsd,
     true
   );
 
@@ -282,22 +349,24 @@ export function SeedMarketSheet({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      if (padOpen) setPadOpen(false);
+      if (picking) setPicking(false);
+      else if (padOpen) setPadOpen(false);
       else onClose();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [padOpen, onClose]);
+  }, [picking, padOpen, onClose]);
 
   const seed = async (usd: number): Promise<boolean> => {
-    if (busy || !draft.ok || !thesis.marketMint) return false;
-    const made: SeedMade = { usd, side: draft.side, question: draft.question.trim(), days: draft.days };
+    const targetUsd = target.priceUsd;
+    if (busy || !draft.ok || !thesis.marketMint || targetUsd === null) return false;
+    const made: SeedMade = { usd, side: draft.side, question: draft.question.trim(), days: draft.days, targetUsd };
     if (pretends) {
       onSeeded(made);
       return true;
     }
     setBusy(true);
-    const out = await seedThesisMarket({ mint: thesis.marketMint, thesis: thesis.id, draft, usd });
+    const out = await seedThesisMarket({ mint: thesis.marketMint, thesis: thesis.id, draft, targetUsd, usd });
     setBusy(false);
     if (out.ok) {
       onSeeded(made);
@@ -313,11 +382,57 @@ export function SeedMarketSheet({
     <>
       <div className={x.seedScrim} onClick={onClose} aria-hidden="true" />
       <div className={x.seedSheet} role="dialog" aria-modal="true" aria-label="Post a thesis market">
-        <SeedMarketPane draft={draft} busy={busy} backLabel="Back to the theses" onBack={onClose} onSeed={() => setPadOpen(true)} />
+        <SeedMarketPane
+          draft={draft}
+          busy={busy}
+          backLabel="Back to the theses"
+          target={
+            asks
+              ? {
+                  field: (
+                    <TargetField
+                      label="Target"
+                      named={false}
+                      read={target}
+                      chartable={chartable}
+                      typed={typed}
+                      onTyped={setTyped}
+                      onPick={() => setPicking(true)}
+                      onUnit={setUnit}
+                    />
+                  ),
+                  wants: targetWanted(target),
+                  onPick: chartable ? () => setPicking(true) : undefined,
+                }
+              : undefined
+          }
+          onBack={onClose}
+          onSeed={() => setPadOpen(true)}
+        />
       </div>
-      {/* The seed screen stands outside the glass: the glass's blur would
-          otherwise hold a full-screen sheet inside the drawer. */}
+      {/* The seed screen and the chart stand outside the glass: the glass's
+          blur would otherwise hold a full-screen sheet inside the drawer. */}
       {padOpen ? seedPad({ onClose: () => setPadOpen(false), confirm: seed }) : null}
+      {picking && priceUsd !== null
+        ? targetPad({
+            label: "Target",
+            unit: target.inCap ? "mc" : "usd",
+            priceNow: priceUsd,
+            capNow: capUsd,
+            up: thesis.stance === "LONG",
+            target: picked !== null ? picked / per : null,
+            entry: null,
+            onSet: (price) => {
+              setPicked(price * per);
+              setPicking(false);
+            },
+            onClear: () => {
+              setPicked(null);
+              setPicking(false);
+            },
+            onClose: () => setPicking(false),
+          })
+        : null}
     </>
   );
 }

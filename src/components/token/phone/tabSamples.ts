@@ -102,11 +102,18 @@ function round(n: number): number {
  *  posted, so it is the thesis's age too. */
 const OPEN_FOR = { yes: 20 * HOUR, no: 3 * DAY + 5 * HOUR } as const;
 
-function market(seed: keyof typeof OPEN_FOR, ask: string, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
+/** A level to reach: its price, and how a question says it. */
+interface Goal {
+  usd: number;
+  ask: string;
+}
+
+function market(seed: keyof typeof OPEN_FOR, goal: Goal, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
   return {
     id: `demo-market-${seed}`,
     slug: `demo-market-${seed}`,
-    question: `${ask} in ${days} days?`,
+    question: `${goal.ask} in ${days} days?`,
+    targetUsd: goal.usd,
     closesAt: now - OPEN_FOR[seed] + days * DAY,
     volumeUsd,
     traders,
@@ -120,12 +127,13 @@ function market(seed: keyof typeof OPEN_FOR, ask: string, yes: number, days: num
 /** A market the reader has just seeded on a sample thesis, or on a practice
  *  run: level, as the book has it (a seed rests at 50¢ until somebody trades
  *  with it), with their own seed alone in it. */
-export function sampleSeed(o: { question: string; side: MarketSide; usd: number; days: number }, now: number): LiveThesisMarket {
+export function sampleSeed(o: { question: string; side: MarketSide; usd: number; days: number; targetUsd: number }, now: number): LiveThesisMarket {
   const id = `demo-seed-${now}-${o.side}`;
   return {
     id,
     slug: id,
     question: o.question,
+    targetUsd: o.targetUsd,
     closesAt: now + o.days * DAY,
     volumeUsd: o.usd,
     traders: 1,
@@ -270,8 +278,8 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
     marketMint: mint,
     ...over,
   });
-  /** A round level so many times today's: its price, and how a question says it. */
-  const goal = (times: number): { usd: number; ask: string } => {
+  /** A round level so many times today's. */
+  const goal = (times: number): Goal => {
     const level = round((token.stock ? price : cap) * times);
     const ask = `Will ${token.ticker} trade above`;
     return token.stock
@@ -291,7 +299,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       comments: 12,
       reposts: 5,
       diamonds: 348,
-      market: market("yes", up.ask, 0.64, 7, 4_210, 38, now),
+      market: market("yes", up, 0.64, 7, 4_210, 38, now),
     }),
     row("b", SAMPLE_HANDLES[1], OPEN_FOR.no, {
       ...spot(1),
@@ -301,7 +309,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       comments: 9,
       reposts: 2,
       diamonds: 126,
-      market: market("no", far.ask, 0.42, 30, 1_860, 21, now),
+      market: market("no", far, 0.42, 30, 1_860, 21, now),
     }),
     row("c", "dexter", 3 * DAY + 9 * HOUR, {
       text: "Funding just flipped and nobody is paying attention.",

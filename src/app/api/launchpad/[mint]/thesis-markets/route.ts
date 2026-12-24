@@ -10,7 +10,9 @@
 //          position — the same paper-bet step POST /api/prediction-markets/
 //          bet runs, inside the create's own serializable transaction. A
 //          market seeded on one thesis names it (`thesis`), one open market a
-//          thesis: that is what turns the thesis's money sign green. Any
+//          thesis: that is what turns the thesis's money sign green. It keeps
+//          the price it is decided on (the thesis's own target, or the one
+//          sent with it), and with neither it does not open. Any
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
@@ -51,6 +53,7 @@ import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
 import { THESIS_SEED_MIN_USD, thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
+import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
@@ -120,6 +123,9 @@ const CreateSchema = z.object({
     .string()
     .regex(/^[a-z0-9]{8,40}$/i)
     .optional(),
+  /** The price it is decided on, for a thesis with no target of its own: picked
+   *  by whoever seeds the market. A thesis's own target always stands. */
+  targetUsd: z.number().positive().max(MAX_TARGET_USD).optional(),
 });
 
 /** Thrown inside the create when the thesis already has an open market. */
@@ -157,16 +163,22 @@ export async function POST(
     return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
   }
   // A market on a thesis: the thesis must be there, and be about this token.
-  let note: string | null = null;
+  let on: { thesis: string; targetUsd: number } | null = null;
   if (body.thesis) {
     const thesis = await prisma.callout.findFirst({
       where: { OR: [{ id: body.thesis }, { postId: body.thesis }] },
-      select: { id: true, subjectId: true },
+      select: { id: true, subjectId: true, targetPriceUsd: true },
     });
     if (!thesis || thesisMarketMint(thesis.subjectId) !== mint) {
       return NextResponse.json({ error: "THESIS_NOT_FOUND" }, { status: 404 });
     }
-    note = thesisMarketNote(thesis.id);
+    // What it is decided on: nobody in a market without one could know what
+    // they are betting on.
+    const targetUsd = Number(thesis.targetPriceUsd) || body.targetUsd;
+    if (!targetUsd) {
+      return NextResponse.json({ error: "TARGET_NEEDED" }, { status: 400 });
+    }
+    on = { thesis: thesis.id, targetUsd };
   }
   // The opening position is a paper bet: it counts against the bet route's
   // hourly allowance like any other.
@@ -190,9 +202,9 @@ export async function POST(
     serializableTransaction(async (tx) => {
       // One open market a thesis. Asked inside the transaction, so of two
       // people seeding at once only one opens it.
-      const already = note
+      const already = on
         ? await tx.predictionMarket.findFirst({
-            where: { tokenMint: mint, status: "OPEN", closesAt: { gt: new Date(now) }, description: note },
+            where: { tokenMint: mint, status: "OPEN", closesAt: { gt: new Date(now) }, description: { startsWith: thesisMarketNote(on.thesis) } },
             select: { id: true },
           })
         : null;
@@ -201,8 +213,9 @@ export async function POST(
         data: {
           slug: slugFor(body.question),
           question: body.question,
-          // Which thesis it is about, by id (lib/thesis/market.ts).
-          description: note,
+          // Which thesis it is about, by id, and what it is decided on
+          // (lib/thesis/market.ts).
+          description: on ? thesisMarketNote(on.thesis, on.targetUsd) : null,
           category: "CRYPTO",
           status: "OPEN",
           engine: "AMM",
