@@ -14,7 +14,7 @@
 // never an order anywhere but on this screen.
 
 import { useCallback, useEffect, useState } from "react";
-import { soundOrder, withOrder, type LevelUnit, type OrderKind, type TokenOrder } from "./orderMath";
+import { ORDER_LINES_ON, soundOrder, withOrder, type LevelUnit, type OrderKind, type OrderLines, type TokenOrder } from "./orderMath";
 
 const KEY = "sigma:token:orders:";
 const SYNC = "sigma:token-orders-change";
@@ -135,4 +135,47 @@ export function useOrderUnit(): [LevelUnit, (unit: LevelUnit) => void] {
     }
   }, []);
   return [unit, choose];
+}
+
+
+const LINES_KEY = "sigma:orders:lines";
+
+function readLines(): OrderLines {
+  try {
+    const raw = window.localStorage.getItem(LINES_KEY);
+    const v: unknown = raw ? JSON.parse(raw) : null;
+    if (v && typeof v === "object" && !Array.isArray(v)) {
+      const kept = v as Record<string, unknown>;
+      // Off only where it was turned off.
+      return { limit: kept.limit !== false, exit: kept.exit !== false };
+    }
+  } catch {
+    // Storage blocked, or not JSON: drawn, as they are until turned off.
+  }
+  return ORDER_LINES_ON;
+}
+
+/** Whether each drawer's orders are drawn on the chart (founder, 2026-12-23:
+ *  "a small toggle ... that determines if you see the text and metrics on the
+ *  chart ... on by default and then able to be turned off"). A choice about
+ *  the chart, not about any one order, so it is kept for the browser and
+ *  holds from token to token. */
+export function useOrderLines(): [OrderLines, (which: keyof OrderLines, on: boolean) => void] {
+  const [lines, setLines] = useState<OrderLines>(ORDER_LINES_ON);
+  useEffect(() => {
+    const sync = () => setLines(readLines());
+    sync();
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  const choose = useCallback((which: keyof OrderLines, on: boolean) => {
+    const next = { ...readLines(), [which]: on };
+    setLines(next);
+    try {
+      window.localStorage.setItem(LINES_KEY, JSON.stringify(next));
+    } catch {
+      // Storage blocked: the choice lives for this view only.
+    }
+  }, []);
+  return [lines, choose];
 }

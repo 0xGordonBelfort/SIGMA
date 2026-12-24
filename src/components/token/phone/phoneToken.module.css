@@ -1151,6 +1151,7 @@
      a take profit or a stop: its name and, small and grey, the price and
        market cap it comes to, over the same bar with the gain in its box;
      a row of four amounts (the keypad's share chips);
+     "Show on chart" and its switch;
      the buy screen's slide bar;
      and the orders already kept, each with a way to cancel it. */
 /* Where the reader stands: their position and the market, small and grey
@@ -1374,6 +1375,24 @@
 .orderChipOn {
   border-color: rgba(255, 255, 255, 0.22);
   background: #232723;
+}
+
+/* "Show on chart": its name and the app's switch, at the right over the
+   slide (the target chart's "Auto sell" row, with the drawer's own label). */
+.orderShow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 36px;
+  margin: -6px -4px -10px 0;
+}
+
+.orderShowName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #8b938b;
 }
 
 /* The foot: the slide, and "Clear" beside it where levels are kept. */

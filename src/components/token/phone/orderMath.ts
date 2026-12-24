@@ -274,6 +274,35 @@ export function nearestPlace(places: readonly number[], gainPct: number): number
   return best;
 }
 
+// ── WHICH ORDERS THE CHART DRAWS ────────────────────────────────────────────
+// Founder, 2026-12-23, once the orders' levels were on the chart: "Inside both
+// of these new mechanics modals we need a small toggle that you can switch
+// back and forth and that determines if you see the text and metrics on the
+// chart. Because I like what you just did but maybe ppl don't want to see
+// that always. It can be on by default and then able to be turned off."
+// So each drawer carries a switch for its own orders' place on the chart: the
+// limit orders, and the take profit and stop. Both are on until turned off.
+// It is a choice about the chart only: an order hidden from it is still kept,
+// still listed in its drawer, and its button is still lit.
+
+/** Whether each drawer's orders are drawn on the chart. */
+export interface OrderLines {
+  /** The limit orders (the clock's drawer). */
+  limit: boolean;
+  /** The take profit and the stop (the TP/SL drawer). */
+  exit: boolean;
+}
+
+/** On until turned off. */
+export const ORDER_LINES_ON: OrderLines = { limit: true, exit: true };
+
+/** The orders the chart draws: all of them, less the kinds whose drawer has
+ *  its switch off. */
+export function ordersOnChart(orders: readonly TokenOrder[], lines: OrderLines): readonly TokenOrder[] {
+  if (lines.limit && lines.exit) return orders;
+  return orders.filter((o) => (o.kind === "limit-buy" || o.kind === "limit-sell" ? lines.limit : lines.exit));
+}
+
 /** A new order laid into the list. A take profit and a stop loss are one of
  *  a kind for a token (the new one takes the old one's place); limit orders
  *  stand side by side, newest first. */

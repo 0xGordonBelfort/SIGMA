@@ -6,6 +6,7 @@ import {
   LEVEL_START,
   LEVEL_STEPS,
   ORDER_ABOVE,
+  ORDER_LINES_ON,
   ORDER_NAME,
   ORDER_TONE,
   gainBase,
@@ -19,6 +20,7 @@ import {
   levelText,
   nearestPlace,
   orderLevels,
+  ordersOnChart,
   orderWords,
   soundOrder,
   stepWords,
@@ -189,6 +191,25 @@ check("an order's words with its level as market cap", orderWords({ kind: "limit
   );
   check("the place nearest a kept gain", nearestPlace(tp, 48) === tp.indexOf(50) && nearestPlace(tp, 1) === 0 && nearestPlace(tp, 99999) === tp.length - 1 && nearestPlace(sl, -22) === sl.indexOf(-20));
   check("no places, no nearest", nearestPlace([], 5) === null && nearestPlace(tp, Number.NaN) === null);
+}
+
+// ── Which orders the chart draws ──
+{
+  const all: TokenOrder[] = [
+    { id: "a", kind: "limit-buy", priceUsd: 90, usd: 50, pct: null, at: 1 },
+    { id: "b", kind: "limit-sell", priceUsd: 120, usd: null, pct: 25, at: 2 },
+    { id: "c", kind: "take-profit", priceUsd: 150, usd: null, pct: null, at: 3 },
+    { id: "d", kind: "stop-loss", priceUsd: 80, usd: null, pct: null, at: 4 },
+  ];
+  const kinds = (limit: boolean, exit: boolean) =>
+    ordersOnChart(all, { limit, exit })
+      .map((o) => o.kind)
+      .join(",");
+  check("every order is drawn until a switch is turned off", ORDER_LINES_ON.limit && ORDER_LINES_ON.exit && ordersOnChart(all, ORDER_LINES_ON).length === 4);
+  check("the clock's switch off: the take profit and the stop only", kinds(false, true) === "take-profit,stop-loss", kinds(false, true));
+  check("the TP/SL switch off: the limit orders only", kinds(true, false) === "limit-buy,limit-sell", kinds(true, false));
+  check("both off: nothing of the orders is drawn", kinds(false, false) === "");
+  check("a switch hides lines and keeps the orders", all.length === 4 && orderLevels(ordersOnChart(all, { limit: false, exit: true }), 100, 1e6).length === 2);
 }
 
 console.log(`orderMath: ${pass} passed, ${fail} failed`);

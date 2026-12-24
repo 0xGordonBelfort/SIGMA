@@ -18,7 +18,10 @@
 // super prevalent.. meaning they are not hero metrics but you can get a good
 // understanding of what you are doing in one glance as you set and use these
 // tool". When he moved the two buttons (orderMath.ts has where), of these:
-// "The drawers that correlate to those buttons look perfect tho!"
+// "The drawers that correlate to those buttons look perfect tho!" Then one
+// thing more in each: "a small toggle that you can switch back and forth and
+// that determines if you see the text and metrics on the chart ... It can be
+// on by default and then able to be turned off."
 //
 // NOTHING HERE IS A NEW CONTROL. Each drawer is the chart's own sheet (the
 // card Toggle displays, Indicators and Drawings open in: ChartSheets), and in
@@ -47,6 +50,11 @@
 //   an amount    four chips, the buy screen's shares: dollars to spend for a
 //                buy (Quick Buy's own amounts), a share of the position for a
 //                sell.
+//   on the       "Show on chart" and the app's own switch, at the right over
+//   chart        the slide: the target chart's "Auto sell" row (FilterSwitch,
+//                the trade settings' switch). Each drawer's switch is for its
+//                own orders' lines on the chart, and it acts as it is thrown:
+//                it is no part of what the slide places.
 //   the slide    the buy screen's slide bar (SlideToConfirm), green for a buy
 //                and rose for a sell, in place of a button to tap ("make it a
 //                slide to execute market order button").
@@ -63,6 +71,7 @@
 
 import { useState } from "react";
 import { ChevronsUpDown, X } from "lucide-react";
+import { FilterSwitch } from "@/components/filters/primitives/FilterSwitch";
 import { QUICK_BUY_PRESETS } from "@/lib/quickbuy";
 import { cn } from "@/lib/utils";
 import { ChartSheet } from "./ChartSheets";
@@ -149,6 +158,25 @@ function Standing({ heldUsd, entryUsd, priceNow, capNow }: Held & { priceNow: nu
           {usdPrice(priceNow)}
         </span>
       </div>
+    </div>
+  );
+}
+
+/** Whether a drawer's orders are drawn on the chart: its name and the app's
+ *  own switch, at the right over the slide. */
+interface Drawn {
+  /** The drawer's orders are drawn on the chart. */
+  drawn: boolean;
+  onDrawn: (on: boolean) => void;
+}
+
+function ShowOnChart({ id, drawn, onDrawn }: Drawn & { id: string }) {
+  return (
+    <div className={s.orderShow}>
+      <label htmlFor={id} className={s.orderShowName}>
+        Show on chart
+      </label>
+      <FilterSwitch id={id} checked={drawn} onChange={onDrawn} ariaLabel="Show on chart" box="h-9 w-11" />
     </div>
   );
 }
@@ -293,12 +321,15 @@ export function LimitOrderDrawer({
   onUnit,
   heldUsd,
   entryUsd,
+  drawn,
+  onDrawn,
   canSell,
   orders,
   onPlace,
   onCancel,
   onClose,
-}: Held & {
+}: Held &
+  Drawn & {
   priceNow: number;
   capNow: number | null;
   /** The unit levels are read in: dollars, or market cap. */
@@ -387,6 +418,8 @@ export function LimitOrderDrawer({
         </div>
       </div>
 
+      <ShowOnChart id="limit-on-chart" drawn={drawn} onDrawn={onDrawn} />
+
       <div className={s.orderFoot}>
         <div className={s.orderSlideTo}>
           <SlideToConfirm
@@ -426,11 +459,14 @@ export function TakeProfitStopDrawer({
   capNow,
   heldUsd,
   entryUsd,
+  drawn,
+  onDrawn,
   takeProfit,
   stopLoss,
   onSave,
   onClose,
-}: Held & {
+}: Held &
+  Drawn & {
   priceNow: number;
   capNow: number | null;
   /** The levels already kept, as prices. Null: none. */
@@ -491,6 +527,8 @@ export function TakeProfitStopDrawer({
         priceNow={open.now}
         capNow={capNow}
       />
+      <ShowOnChart id="exit-on-chart" drawn={drawn} onDrawn={onDrawn} />
+
       <div className={s.orderFoot}>
         {kept ? (
           <button

@@ -119,12 +119,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
+  AlarmClock,
   ChartLine,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
-  Clock,
   Copy,
   Eye,
   Heart,
@@ -177,7 +177,7 @@ import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
 import { LimitOrderDrawer, TakeProfitStopDrawer } from "./OrderDrawers";
-import { orderLevels } from "./orderMath";
+import { orderLevels, ordersOnChart } from "./orderMath";
 import s from "./phoneToken.module.css";
 import { PositionShare } from "./PositionShare";
 import {
@@ -214,7 +214,7 @@ import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
 import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
-import { useOrderUnit, useTokenOrders } from "./useTokenOrders";
+import { useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
 import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { useHolderFills } from "./useHolderFills";
@@ -481,6 +481,10 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // The unit their levels are read in, dollars or market cap: the drawers'
   // small arrows set it, and the chart's words for a level follow it.
   const [orderUnit, setOrderUnit] = useOrderUnit();
+  // Whether each drawer's orders are drawn on the chart: on until its own
+  // small switch turns them off. A hidden order is still kept and listed,
+  // and its button is still lit.
+  const [orderLines, setOrderLine] = useOrderLines();
   // The reader's own average entry (a practice run's is its own, where it
   // has one): the drawers show it, and a take profit's and a stop's gains
   // are counted from it.
@@ -497,7 +501,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             // Written at the plot's edge when the level is out of the chart's view.
             text: targetUsdText(level.priceUsd),
           })),
-          ...orderLevels(orders.orders, priceNow, cap, orderUnit),
+          ...orderLevels(ordersOnChart(orders.orders, orderLines), priceNow, cap, orderUnit),
         ]
       : [];
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
@@ -910,6 +914,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onUnit={setOrderUnit}
           heldUsd={trade.heldUsd}
           entryUsd={ownEntry}
+          drawn={orderLines.limit}
+          onDrawn={(on) => setOrderLine("limit", on)}
           canSell={trade.canSell}
           orders={limitOrders}
           onPlace={orders.place}
@@ -923,6 +929,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           capNow={cap}
           heldUsd={trade.heldUsd}
           entryUsd={ownEntry}
+          drawn={orderLines.exit}
+          onDrawn={(on) => setOrderLine("exit", on)}
           takeProfit={takeProfit?.priceUsd ?? null}
           stopLoss={stopLoss?.priceUsd ?? null}
           onSave={(levels) => {
@@ -1137,7 +1145,10 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                   weight and white, in their ground and border, the back
                   arrow's round. It turns the page's cyan while this token has
                   a limit order kept, as the star turns yellow on a watched
-                  one. Development builds only (ORDERS_PREVIEW). */}
+                  one. An ALARM clock, by his word once the plain one stood
+                  there ("should look more like an alarm clock"); it also
+                  keeps it apart from the tools' own clock face (Activity).
+                  Development builds only (ORDERS_PREVIEW). */}
               {ORDERS_PREVIEW ? (
                 <button
                   type="button"
@@ -1146,7 +1157,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                   aria-haspopup="dialog"
                   onClick={() => openOrderSheet("limit")}
                 >
-                  <Clock size={20} strokeWidth={2.2} />
+                  <AlarmClock size={20} strokeWidth={2.2} />
                 </button>
               ) : null}
             </div>
