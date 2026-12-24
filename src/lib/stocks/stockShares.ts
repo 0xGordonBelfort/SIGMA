@@ -26,7 +26,7 @@ import { createPublicClient, http } from "viem";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 import { ROBINHOOD_IS_TESTNET } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
-import { EVM_STOCK_TOKENS, allSpotEquities, type StockToken } from "./spotEquities";
+import { EVM_STOCK_TOKENS, allSpotEquities, stockTokenFor, type StockToken } from "./spotEquities";
 
 type StockChain = StockToken["chain"];
 
@@ -168,4 +168,10 @@ export async function sharesPerToken(chain: StockChain): Promise<(address: strin
     const s = scales.get(idOf(chain, address));
     return !s ? 1 : now >= s.from ? s.next : s.now;
   };
+}
+
+/** The same for any token at all: 1 unless it is a registry stock. */
+export async function sharesOf(chain: string, address: string): Promise<number> {
+  const stock = stockTokenFor(chain, address);
+  return stock ? (await sharesPerToken(stock.chain))(stock.address) : 1;
 }

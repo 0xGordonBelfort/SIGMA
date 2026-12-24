@@ -93,7 +93,7 @@ function formatThresholdUsd(n: number): string {
 }
 
 /** Decimal | null -> number | null, WITHOUT turning null into 0. */
-function toNum(d: Prisma.Decimal | null | undefined): number | null {
+function toNum(d: Prisma.Decimal | number | null | undefined): number | null {
   if (d === null || d === undefined) return null;
   const n = Number(d);
   return Number.isFinite(n) ? n : null;
@@ -103,7 +103,7 @@ function toNum(d: Prisma.Decimal | null | undefined): number | null {
  *  has nothing usable. Null is a REFUSAL to evaluate, never a zero. */
 export function currentValue(
   launch: {
-    lastPriceUsd: Prisma.Decimal | null;
+    lastPriceUsd: Prisma.Decimal | number | null;
     marketCapUsd: Prisma.Decimal | null;
     change24hPct: Prisma.Decimal | null;
   },
@@ -169,6 +169,11 @@ export type SweepResult = {
   errors: number;
 };
 
+/** How many shares one raw token stands for: 1 for anything but a tokenized
+ *  stock (lib/stocks/stockShares.ts, sharesOf). Handed to the sweep, because
+ *  this file is also loaded in the browser and that reader is the server's. */
+export type SharesOf = (chain: string, address: string) => Promise<number>;
+
 /**
  * One evaluation pass over every ARMED alert.
  *
@@ -176,7 +181,7 @@ export type SweepResult = {
  * so the cost is O(alerts) writes and O(1) reads regardless of how many
  * users are watching the same token.
  */
-export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
+export async function runAlertSweep(sharesOf: SharesOf, now = new Date()): Promise<SweepResult> {
   const out: SweepResult = { scanned: 0, skipped: 0, fired: 0, rearmed: 0, errors: 0 };
 
   const armed = await prisma.alert.findMany({
@@ -217,7 +222,7 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
   // Shape every source to one row type: the sweep reads `updatedAt` as
   // "when this figure was last refreshed" for the staleness rule.
   type Priced = {
-    lastPriceUsd: Prisma.Decimal | null;
+    lastPriceUsd: Prisma.Decimal | number | null;
     marketCapUsd: Prisma.Decimal | null;
     change24hPct: Prisma.Decimal | null;
     updatedAt: Date;
@@ -261,8 +266,11 @@ export async function runAlertSweep(now = new Date()): Promise<SweepResult> {
       const best = candidates.reduce((a, b) =>
         Number(b.liquidityUsd ?? 0) > Number(a.liquidityUsd ?? 0) ? b : a
       );
+      // The threshold was typed off a screen, and a stock's price there is for
+      // one SHARE. The table holds its pool's price, for one raw token.
+      const per = best.priceUsd === null ? 1 : await sharesOf(best.chain, best.tokenAddress);
       byMint.set(x.key, {
-        lastPriceUsd: best.priceUsd,
+        lastPriceUsd: per === 1 ? best.priceUsd : Number(best.priceUsd) / per,
         marketCapUsd: best.marketCapUsd,
         change24hPct: best.change24hPct,
         updatedAt: best.lastSyncedAt,
