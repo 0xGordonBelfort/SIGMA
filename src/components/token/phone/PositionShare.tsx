@@ -39,20 +39,29 @@
 //                  is downloaded instead, and the toast says which happened
 //
 // ── THE REFERRAL LINE ──
-// The code on the card is the SHARER's own, as the reference's is: the
-// viewer's referral code from GET /api/wallet/referrals-summary, which hands
-// one out only while the viewer may earn on it (lib/referral.ts). A viewer
-// with no code has no line and no "Ref code" switch. The card prints their
-// @handle where it knows it, because the sign-up field takes a handle as a
-// code (lib/referral.ts resolveReferrer) and a handle can be read off a
-// picture; the LINK always carries the code itself, which every path takes.
+// The code on the card is the SHARER's own, as the reference's is.
+// EVERY ACCOUNT HAS ONE. Founder, 2026-12-23, asked whether every account
+// should get a referral code on its card or only the accounts the referral
+// programme has unlocked (Matrix or a Delta badge): "Yes every account gets a
+// referral code".
+//   what is printed   the sharer's @handle. Sign-up takes a handle as a code
+//                     (lib/referral.ts resolveReferrer, used by the sign-up
+//                     bootstrap), and a handle can be read off a picture.
+//   what the link     the programme's own code where the account has been
+//   carries           handed one (GET /api/wallet/referrals-summary, which
+//                     still gives one only to an account that may earn on
+//                     it); for every other account, the handle. Both reach
+//                     sign-up the same way and credit the same person.
+// WHAT THIS DOES NOT CHANGE: who is PAID. A sign-up through any account's
+// code is recorded against that account (the bootstrap attaches the referrer
+// with no test of what they hold), and the programme's payouts are still
+// made only to an account that holds Matrix or a Delta seat
+// (lib/referral.ts getReferralProgramAccess). The Referrals panel elsewhere
+// in the app is untouched and still shows its locked state to the rest.
+// An account with no handle yet (sign-up not finished) has no line and no
+// "Ref code" switch.
 // The small print's words are the founder's (positionCard.REFERRAL_LINE has
 // them, and what the code gives a referred account today, which is less).
-//
-// ⚠️ `refPreview` (development builds only, as the target chart's Auto sell
-// switch is): a viewer with NO code is shown the line with their own @handle
-// standing in, so the card can be designed by an account the programme has
-// not unlocked. A production build never passes it: there, no code is no line.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Copy, Eye, EyeOff, Link2, Pause, Play, Share, X } from "lucide-react";
@@ -83,8 +92,6 @@ export interface PositionShareProps {
   /** The link is the position's own page, which draws the card the way it
    *  was left here: it carries the switches that are off. */
   linkTakesLook: boolean;
-  /** Development only: see the header. */
-  refPreview?: boolean;
   onClose: () => void;
 }
 
@@ -104,7 +111,6 @@ export function PositionShare({
   points,
   link,
   linkTakesLook,
-  refPreview,
   onClose,
 }: PositionShareProps) {
   const [usd, setUsd] = useState(true);
@@ -112,40 +118,55 @@ export function PositionShare({
   const [refOn, setRefOn] = useState(true);
   const [progress, setProgress] = useState(1);
   const [playing, setPlaying] = useState(false);
-  const [ref, setRef] = useState<{ code: string; shown: string } | null>(null);
+  // The sharer's handle (undefined until it has been asked for; null when
+  // there is none to read) and the referral programme's own code for them.
+  const [handle, setHandle] = useState<string | null | undefined>(undefined);
+  const [programmeCode, setProgrammeCode] = useState<string | null>(null);
   // The card as a picture, taken at the tap (PositionCardCanvas has how it is
   // always ready).
   const card = useRef<CardPictureHandle | null>(null);
   const raf = useRef<number | null>(null);
 
-  // The sharer's own referral code, and the handle to print for it.
+  // The sharer's own referral code (see "The referral line").
   useEffect(() => {
     let live = true;
     (async () => {
+      let name: string | null = null;
+      try {
+        const me = await fetch("/api/me");
+        const username = me.ok ? ((await me.json()) as { user?: { username?: unknown } }).user?.username : null;
+        if (typeof username === "string" && username) name = username;
+      } catch {
+        // No handle read.
+      }
+      if (live) setHandle(name);
+    })();
+    (async () => {
       try {
         const res = await fetch("/api/wallet/referrals-summary");
-        if (!res.ok) return;
-        const answer = ((await res.json()) as { code?: unknown }).code;
-        const code = typeof answer === "string" && answer ? answer : null;
-        if (!code && !refPreview) return;
-        let handle: string | null = null;
-        try {
-          const me = await fetch("/api/me");
-          const username = me.ok ? ((await me.json()) as { user?: { username?: unknown } }).user?.username : null;
-          if (typeof username === "string" && username) handle = username;
-        } catch {
-          // The code itself is printed.
-        }
-        const carried = code ?? handle;
-        if (live && carried) setRef({ code: carried, shown: handle ?? carried });
+        const code = res.ok ? ((await res.json()) as { code?: unknown }).code : null;
+        if (live && typeof code === "string" && code) setProgrammeCode(code);
       } catch {
-        // No code: no line.
+        // The handle is carried.
       }
     })();
     return () => {
       live = false;
     };
-  }, [refPreview]);
+  }, []);
+  // What the card prints and what the link carries. The handle is printed;
+  // the programme's code, where there is one, is carried. Nothing shows until
+  // the handle has been asked for, so the long code is never flashed in its
+  // place; with no handle at all, the programme's code does both.
+  const ref = useMemo(
+    () =>
+      handle
+        ? { code: programmeCode ?? handle, shown: handle }
+        : handle === null && programmeCode
+          ? { code: programmeCode, shown: programmeCode }
+          : null,
+    [handle, programmeCode]
+  );
 
   const input = useMemo<PositionCardInput>(
     () => ({

@@ -1182,9 +1182,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
               : `${window.location.origin}${tokenHref(launch.mint)}`
           }
           linkTakesLook={holder.who.sample === null && holder.who.owner !== null}
-          // The referral line, drawn for an account with no code while the
-          // card is being designed; never in a production build.
-          refPreview={process.env.NODE_ENV === "development"}
           onClose={() => setSharing(false)}
         />
       ) : null}
