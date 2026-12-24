@@ -21,11 +21,22 @@
 // ── WHAT IT CAN DRAW ──
 //   line or candles         the first button of the range row
 //   volume                  bars along the foot of the plot
-//   buys and sells          a mark on the line at each trade's moment
+//   buys and sells          a disc on the line at each trade's moment, with
+//                           its letter: B for a buy, S for a sell (founder,
+//                           2026-12-23, of the small dots first drawn on the
+//                           token page: "They are too small. There should be
+//                           a B and a S present inside the bubble to show
+//                           bought and sold."). One disc for every chart: the
+//                           holder drawer's, measured off his reference
 //   indicators              the reference sheet's seven (chartIndicators.ts):
 //                           the three EMAs, Bollinger Bands and VWAP over the
 //                           plot; RSI and MACD each in a strip under it
 //   average entry           a dashed line at the viewer's own entry
+//   a holder's own trades   `lettered`, the drawer a holder's row opens
+//                           (HolderDrawer.tsx): their buys and sells are the
+//                           discs, and their average entry is a dashed line
+//                           with its name in a pill at one end and its figure
+//                           in a pill at the other
 //   drawings                the reference sheet's six tools (chartDrawings.ts)
 // Each is on or off by the "Toggle displays" sheet; which indicators, by the
 // "Indicators" sheet.
@@ -52,7 +63,7 @@
 // token page the plot still lets the page scroll up and down under it; in
 // the expanded view, where nothing scrolls, it takes the finger whole.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   FIB_LEVELS,
   drawingAt,
@@ -65,7 +76,9 @@ import {
   type Pt,
 } from "./chartDrawings";
 import { INDICATORS, bollinger, ema, macd, rsi, sessionVwap, type IndicatorKey, type Series } from "./chartIndicators";
-import { chartScale, studyReadout, timeLabel, usdAxis, usdCompact3, type ChartPoint } from "./phoneTokenMath";
+import { LIVE_LEAD, chartScale, liveWindow, studyReadout, timeLabel, tradeDiscs, usdAxis, usdCompact3, type ChartPoint } from "./phoneTokenMath";
+import { ChartGrid } from "./ChartGrid";
+import { domainTicks } from "./targetPick";
 
 const HEIGHT = 281;
 const PLOT_TOP = 18;
@@ -94,12 +107,20 @@ const MACD_SPAN = 40;
 const STACK_FOOT = 24;
 /** Where the price scale's labels, and the strips' own, begin. */
 const SCALE_X = 58;
+/** The holder drawer's average entry (see `lettered`): its pills' height,
+ *  where the name's pill begins, and how wide that pill is. */
+const ENTRY_PILL_H = 21;
+const ENTRY_PILL_X = 2.5;
+const ENTRY_NAME_W = 71;
 
 const UP = "#4ade80";
 const DOWN = "#fb7185";
 const AXIS = "#6b6c76";
 const INK = "#e4e4e7";
 const ACCENT = "#4de6fb";
+/** The reader's own notes on the chart (the levels they have set): the page's
+ *  secondary grey. */
+const NOTE = "#9899a3";
 
 /** MACD's signal line (the reference draws it orange beside the blue line). */
 const SIGNAL = "#ff8649";
@@ -149,6 +170,7 @@ export function TokenChart({
   history,
   candles,
   spanMs,
+  live,
   emptyText,
   height: fixedHeight,
   show,
@@ -162,6 +184,12 @@ export function TokenChart({
   editable,
   selected,
   onSelect,
+  domain,
+  onPlot,
+  axisText,
+  tagText: tagTextOf,
+  levels,
+  lettered,
 }: {
   /** The window's candles, oldest first. Null while loading; empty when
    *  nothing traded. */
@@ -172,6 +200,17 @@ export function TokenChart({
   candles: boolean;
   /** How wide the chosen window is, for the time labels' wording. */
   spanMs: number;
+  /** THE LIVE WINDOW (founder, 2026-12-23: "It should be moving up and down
+   *  in real time and it never quite reaches all the way to the right side of
+   *  the chart. A small gap shows the user the chart is filling in as data
+   *  comes through."). The window then ends NOW, by a clock of the chart's
+   *  own that beats once a second, and reaches back `spanMs` (further where
+   *  the source's own window is longer: phoneTokenMath.liveWindow): the line
+   *  is carried to this moment at its latest value and slides left as time
+   *  passes, and its end stands LIVE_LEAD of the plot short of the right
+   *  edge. The line moves up and down as its points do (usePhoneTokenChart
+   *  has where those come from). */
+  live?: boolean;
   /** What to say when there are no candles. */
   emptyText: string;
   /** A fixed height. Left out, the chart fills the box it is put in. */
@@ -190,7 +229,58 @@ export function TokenChart({
   editable: boolean;
   selected: string | null;
   onSelect: (id: string | null) => void;
+  /** THE TARGET CHART'S FOUR (TargetChart.tsx lays a line to slide over this
+   *  chart). `domain`: draw over exactly this range in place of the candles'
+   *  own fitted one (its range holds the target as well as the candles).
+   *  `onPlot`: told the plot's edges whenever they change. `axisText` and
+   *  `tagText`: the scale's labels and the last value's tag written another
+   *  way (a chart read in dollars of price; left out, market cap's compact
+   *  form, as everywhere else). */
+  domain?: { min: number; max: number };
+  onPlot?: (plot: { top: number; bottom: number; right: number }) => void;
+  axisText?: (v: number, step: number) => string;
+  tagText?: (v: number) => string;
+  /** The levels the reader has set for this token (useTokenTargets: where
+   *  they would sell, where they would buy back), in the chart's own unit.
+   *  They are the reader's own notes, so they are written in grey (founder,
+   *  2026-12-23: "displayed for the person trading in a greyed out font").
+   *  In view, a level is a dashed line with its name, as the average entry
+   *  is. Out of view (a target far over the last hour's candles, a buy far
+   *  under them) the chart is NOT stretched to reach it: its name, its
+   *  figure (`text`) and an arrow stand at the plot's top or foot, the side
+   *  it lies on. */
+  levels?: readonly {
+    value: number;
+    label: string;
+    text?: string;
+    /** Drawn only while it is in view, as its line: the page writes it
+     *  somewhere of its own (OrderNotes). */
+    quiet?: boolean;
+  }[];
+  /** THE HOLDER DRAWER'S CHART (founder, 2026-12-23, with FOMO's own drawer
+   *  for reference: "shows the holders buys and sells in the chart and avg
+   *  entry"). Measured off that screenshot:
+   *    each trade   a disc 18px across on the line at its moment, ringed 2px
+   *                 in the ground's colour, with its letter (B or S), 9.5px
+   *                 (since drawn on every chart, with or without this);
+   *    avg. entry   a dashed line across the plot, "Avg. entry" in an
+   *                 outlined pill at its left end (2.5px in, 21px tall) and
+   *                 its figure in one at the right, where the last value's
+   *                 tag stands; that tag steps clear of the figure when the
+   *                 two would overlap.
+   *  The scale makes room for the entry, so its line is always in view. */
+  lettered?: boolean;
 }) {
+  // THIS CHART'S OWN NAMES for its tint, its dotted ground (ChartGrid) and its
+  // two clips.
+  // Two of these charts can be on the page at once (the target chart stands
+  // over the token page's), and with one shared name the second chart's
+  // going took the first one's dotted ground and tint with it on iPhone
+  // Safari, which keeps one entry per name and drops it when either goes
+  // (founder, 2026-12-23: "Our subtle grid dots behind the green and red
+  // chart lines are no longer there").
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
+  const ids = { area: `phone-token-area-${uid}`, plot: `phone-token-plot-${uid}`, drawn: `phone-token-drawn-${uid}` };
   const box = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ w: 390, h: fixedHeight ?? HEIGHT });
   useLayoutEffect(() => {
@@ -215,6 +305,9 @@ export function TokenChart({
   const plotBottom = panes.length ? stackTop - 4 : height - FOOT;
   const timeY = height - 13;
   const plotRight = Math.max(60, width - RIGHT_GUTTER);
+  useLayoutEffect(() => {
+    onPlot?.({ top: PLOT_TOP, bottom: plotBottom, right: plotRight });
+  }, [onPlot, plotBottom, plotRight]);
 
   // The indicators as numbers, one for each candle of the window: worked over
   // the candles with their run-up, then cut back to the window. VWAP is the
@@ -248,29 +341,66 @@ export function TokenChart({
     };
   }, [points, history, indicators, show.indicators]);
 
+  // LIVE's clock: this moment, once a second, while the chart is in view.
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    if (!live) {
+      setNow(null);
+      return;
+    }
+    const beat = () => {
+      if (document.visibilityState === "visible") setNow(Date.now());
+    };
+    beat();
+    const timer = window.setInterval(beat, 1000);
+    return () => window.clearInterval(timer);
+  }, [live]);
+
+  // The holder drawer's average entry: kept in view (the scale below makes
+  // room for it) and drawn with its two pills.
+  const entryKept = lettered && show.avgEntry && avgEntry != null && Number.isFinite(avgEntry) && avgEntry > 0 ? avgEntry : null;
+
   const drawn = useMemo(() => {
-    if (!points || points.length < 2) return null;
+    // Two candles make a line. LIVE needs one: its line is carried from the
+    // last candle to this moment, so a launch's only trade in the window, or
+    // the level price of one with none, is drawn from where it stands.
+    if (!points || points.length < (live ? 1 : 2)) return null;
     // The scale makes room for the lines drawn over the candles, and carries
     // as many labels as the plot's height has room for (three on the token
     // page, as its reference; six in the expanded view, as its own).
     const over: number[] = [];
     for (const o of series?.overlays ?? []) for (const v of o.values) if (v != null) over.push(v);
-    const { min, max, ticks } = chartScale(points, plotBottom - PLOT_TOP, over);
-    const t0 = points[0].t;
-    const t1 = points[points.length - 1].t;
-    const tx = (t: number) => (t1 > t0 ? ((t - t0) / (t1 - t0)) * plotRight : plotRight);
-    const vy = (v: number) => PLOT_TOP + ((max - v) / (max - min)) * (plotBottom - PLOT_TOP);
+    if (entryKept != null) over.push(entryKept);
+    const fitted = chartScale(points, plotBottom - PLOT_TOP, over);
+    // A range handed in is drawn as it is, with round labels of its own.
+    const fixed = domain && domain.max > domain.min ? domainTicks(domain, plotBottom - PLOT_TOP) : null;
+    const min = fixed && domain ? domain.min : fitted.min;
+    const max = fixed && domain ? domain.max : fitted.max;
+    const ticks = fixed ? fixed.ticks : fitted.ticks;
     const last = points[points.length - 1];
+    // The window drawn. On LIVE it ends now and the line's end stands short
+    // of the plot's right edge (see `live`); on every other range it is the
+    // candles' own first and last moments, edge to edge.
+    const moving = live && now != null ? liveWindow(points[0].t, last.t, now, spanMs) : null;
+    const t0 = moving ? moving.t0 : points[0].t;
+    const t1 = moving ? moving.t1 : last.t;
+    // Where the line ends, and the moment at the plot's right edge.
+    const end = live ? plotRight * (1 - LIVE_LEAD) : plotRight;
+    const tEdge = t1 > t0 ? t0 + ((t1 - t0) * plotRight) / end : t1;
+    const tx = (t: number) => (t1 > t0 ? ((t - t0) / (t1 - t0)) * end : end);
+    const vy = (v: number) => PLOT_TOP + ((max - v) / (max - min)) * (plotBottom - PLOT_TOP);
     const up = last.c >= (points[0].o > 0 ? points[0].o : points[0].c);
-    const tickUp = last.c >= points[points.length - 2].c;
-    const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${tx(p.t).toFixed(1)} ${vy(p.c).toFixed(1)}`).join(" ");
-    const area = `${line} L${plotRight.toFixed(1)} ${plotBottom} L0 ${plotBottom} Z`;
-    const slot = plotRight / points.length;
+    const tickUp = points.length < 2 || last.c >= points[points.length - 2].c;
+    // On LIVE the line is carried from its last point to this moment, level.
+    const head = moving && t1 > last.t ? ` L${end.toFixed(1)} ${vy(last.c).toFixed(1)}` : "";
+    const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${tx(p.t).toFixed(1)} ${vy(p.c).toFixed(1)}`).join(" ") + head;
+    const area = `${line} L${end.toFixed(1)} ${plotBottom} L${tx(points[0].t).toFixed(1)} ${plotBottom} Z`;
+    const slot = end / points.length;
     const body = Math.max(1.5, Math.min(9, slot * 0.62));
     const maxVol = points.reduce((m, p) => Math.max(m, p.v), 0);
     const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : max - min;
-    return { min, max, ticks, step, tx, vy, last, up, tickUp, line, area, body, slot, maxVol, t0, t1 };
-  }, [points, series, plotRight, plotBottom]);
+    return { min, max, ticks, step, tx, vy, last, up, tickUp, line, area, body, slot, maxVol, t0, t1, end, tEdge };
+  }, [points, series, plotRight, plotBottom, domain, entryKept, live, now, spanMs]);
 
   // The same indicators as shapes: lines over the plot, and a strip each for
   // RSI and MACD under it.
@@ -393,7 +523,7 @@ export function TokenChart({
     return {
       px: { x, y },
       data: {
-        t: drawn.t0 + (x / plotRight) * (drawn.t1 - drawn.t0),
+        t: drawn.t0 + (x / plotRight) * (drawn.tEdge - drawn.t0),
         v: drawn.max - ((y - PLOT_TOP) / (plotBottom - PLOT_TOP)) * (drawn.max - drawn.min),
       },
     };
@@ -509,8 +639,17 @@ export function TokenChart({
   const color = drawn ? (drawn.up ? UP : DOWN) : AXIS;
   const lastY = drawn ? drawn.vy(drawn.last.c) : 0;
   const tagColor = drawn ? (drawn.tickUp ? UP : DOWN) : UP;
-  const tagText = drawn ? usdCompact3(drawn.last.c) : "";
+  const tagText = drawn ? (tagTextOf ?? usdCompact3)(drawn.last.c) : "";
   const tagWidth = Math.min(60, Math.max(42, tagText.length * 6.1 + 10));
+  // The drawer's average entry (see `lettered`). The last value's tag keeps
+  // the side of the entry it is on and stands just clear of its figure.
+  const entryY = drawn && entryKept != null ? drawn.vy(entryKept) : null;
+  const entryText = entryKept != null ? (tagTextOf ?? usdCompact3)(entryKept) : "";
+  const entryWidth = Math.min(62, Math.max(42, entryText.length * 6.7 + 16));
+  const tagY =
+    entryY != null && Math.abs(lastY - entryY) < (20 + ENTRY_PILL_H) / 2
+      ? Math.max(10, entryY + (lastY <= entryY ? -1 : 1) * ((20 + ENTRY_PILL_H) / 2))
+      : lastY;
   const takesFinger = !!drawn;
   const read = scrub !== null && points && drawn ? (points[scrub] ?? null) : null;
   const readX = read && drawn ? drawn.tx(read.t) : 0;
@@ -522,23 +661,23 @@ export function TokenChart({
       {drawn && points ? (
         <svg width={width} height={height} style={{ display: "block" }} role="img" aria-label="Price chart">
           <defs>
-            <linearGradient id="phone-token-area" x1="0" y1="0" x2="0" y2="1">
+            <linearGradient id={ids.area} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor={color} stopOpacity="0.13" />
               <stop offset="1" stopColor={color} stopOpacity="0" />
             </linearGradient>
-            <pattern id="phone-token-dots" width="9" height="9" patternUnits="userSpaceOnUse">
-              <circle cx="1" cy="1" r="0.6" fill="#ffffff" opacity="0.045" />
-            </pattern>
-            <clipPath id="phone-token-plot">
+            <clipPath id={ids.plot}>
               <rect x="0" y={PLOT_TOP - 6} width={plotRight + 6} height={plotBottom - PLOT_TOP + 8} />
             </clipPath>
             {/* A drawing may run the chart's whole width, never into the
                 indicator strips or the time labels under the plot. */}
-            <clipPath id="phone-token-drawn">
+            <clipPath id={ids.drawn}>
               <rect x="0" y={PLOT_TOP - 12} width={width} height={plotBottom - PLOT_TOP + 14} />
             </clipPath>
           </defs>
-          <rect x="0" y={PLOT_TOP} width={width} height={plotBottom - PLOT_TOP} fill="url(#phone-token-dots)" />
+          {/* The dotted ground (ChartGrid has its measurements): the whole
+              chart block down to the time labels' row, or down to the plot's
+              foot when indicator strips stand under it. */}
+          <ChartGrid id={uid} width={width} height={panes.length ? plotBottom : height} />
 
           {show.volume && drawn.maxVol > 0
             ? points.map((p, i) => {
@@ -572,41 +711,20 @@ export function TokenChart({
             })
           ) : (
             <>
-              <path d={drawn.area} fill="url(#phone-token-area)" />
+              <path d={drawn.area} fill={`url(#${ids.area})`} />
               <path d={drawn.line} fill="none" stroke={color} strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
             </>
           )}
 
           {studies ? (
-            <g clipPath="url(#phone-token-plot)" fill="none" strokeLinejoin="round">
+            <g clipPath={`url(#${ids.plot})`} fill="none" strokeLinejoin="round">
               {studies.overlays.map((o) => (
                 <path key={o.key} d={o.d} stroke={o.color} strokeWidth="2.5" strokeLinecap="round" />
               ))}
             </g>
           ) : null}
 
-          {(show.buys || show.sells) && trades.length > 0
-            ? trades
-                .filter((t) => t.t >= drawn.t0 && t.t <= drawn.t1 && (t.side === "buy" ? show.buys : show.sells))
-                .map((t, i) => {
-                  // Each mark lands on the candle that covers its moment.
-                  let best = points[0];
-                  for (const p of points) if (Math.abs(p.t - t.t) < Math.abs(best.t - t.t)) best = p;
-                  return (
-                    <circle
-                      key={`m${i}`}
-                      cx={drawn.tx(best.t)}
-                      cy={drawn.vy(best.c)}
-                      r="3.5"
-                      fill={t.side === "buy" ? UP : DOWN}
-                      stroke="var(--token-ground, #000000)"
-                      strokeWidth="1.5"
-                    />
-                  );
-                })
-            : null}
-
-          {show.avgEntry && avgEntry != null && avgEntry >= drawn.min && avgEntry <= drawn.max ? (
+          {!lettered && show.avgEntry && avgEntry != null && avgEntry >= drawn.min && avgEntry <= drawn.max ? (
             <g>
               <line x1="0" x2={plotRight} y1={drawn.vy(avgEntry)} y2={drawn.vy(avgEntry)} stroke={INK} strokeWidth="1" strokeDasharray="5 4" opacity="0.7" />
               <text x="6" y={drawn.vy(avgEntry) - 5} fontSize="10" fill={INK} opacity="0.8">
@@ -615,29 +733,124 @@ export function TokenChart({
             </g>
           ) : null}
 
+          {(levels ?? []).map((level, i, all) => {
+            if (level.value >= drawn.min && level.value <= drawn.max) {
+              const y = drawn.vy(level.value);
+              return (
+                <g key={`${level.label}:${i}`}>
+                  <line x1="0" x2={plotRight} y1={y} y2={y} stroke={AXIS} strokeWidth="1" strokeDasharray="5 4" />
+                  <text x="6" y={y - 5} fontSize="10" fill={NOTE}>
+                    {level.label}
+                  </text>
+                </g>
+              );
+            }
+            if (level.quiet) return null;
+            // Out of view: at the plot's top or foot, one line each where
+            // more than one lies the same way.
+            const over = level.value > drawn.max;
+            const before = all.slice(0, i).filter((l) => !l.quiet && (l.value > drawn.max) === over && !(l.value >= drawn.min && l.value <= drawn.max)).length;
+            return (
+              <text key={`${level.label}:${i}`} x="6" y={over ? PLOT_TOP + 9 + before * 12 : plotBottom - 6 - before * 12} fontSize="10" fill={NOTE}>
+                {level.label}
+                {level.text ? ` ${level.text}` : ""}
+                {over ? " \u25B2" : " \u25BC"}
+              </text>
+            );
+          })}
+
+          {entryY != null ? (
+            <g>
+              <line
+                x1={ENTRY_PILL_X + ENTRY_NAME_W}
+                x2={width - 64}
+                y1={entryY}
+                y2={entryY}
+                stroke={INK}
+                strokeWidth="1"
+                strokeDasharray="4 3"
+              />
+              <rect
+                x={ENTRY_PILL_X}
+                y={entryY - ENTRY_PILL_H / 2}
+                width={ENTRY_NAME_W}
+                height={ENTRY_PILL_H}
+                rx="6"
+                fill="var(--token-ground, #000000)"
+                stroke={NOTE}
+                strokeWidth="1"
+              />
+              <text x={ENTRY_PILL_X + ENTRY_NAME_W / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={NOTE}>
+                Avg. entry
+              </text>
+            </g>
+          ) : null}
+
           <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
           {!candles && (
             <>
-              <circle cx={plotRight} cy={lastY} r="9" fill={color} opacity="0.2" />
-              <circle cx={plotRight} cy={lastY} r="4" fill={color} />
+              <circle cx={drawn.end} cy={lastY} r="9" fill={color} opacity="0.2" />
+              <circle cx={drawn.end} cy={lastY} r="4" fill={color} />
             </>
           )}
+          {/* Every chart's buys and sells are these discs (see `lettered` for
+              where their measure comes from, and the founder's word that
+              brought them to the token page's own chart). A candle carries
+              one disc, its latest trade's (tradeDiscs), and a disc on the
+              last candle is drawn over the line's end. */}
+          {(show.buys || show.sells) && trades.length > 0 && points.length > 0
+            ? tradeDiscs(
+                trades.filter((t) => t.t >= drawn.t0 && t.t <= drawn.t1 && (t.side === "buy" ? show.buys : show.sells)),
+                points.map((p) => p.t)
+              ).map((d) => {
+                const buy = d.side === "buy";
+                const cx = drawn.tx(points[d.at].t);
+                const cy = drawn.vy(points[d.at].c);
+                return (
+                  <g key={`l${d.at}`}>
+                    <circle cx={cx} cy={cy} r="10" fill={buy ? UP : DOWN} stroke="var(--token-ground, #000000)" strokeWidth="2" />
+                    <text x={cx} y={cy + 3.4} textAnchor="middle" fontSize="9.5" fontWeight="800" fill={buy ? "#052e16" : "#2b0a10"}>
+                      {buy ? "B" : "S"}
+                    </text>
+                  </g>
+                );
+              })
+            : null}
           {drawn.ticks.map((v) => {
             const y = drawn.vy(v);
             // A label that would sit under the tag gives way to it.
-            if (y < PLOT_TOP - 2 || y > plotBottom + 2 || Math.abs(y - lastY) < 19) return null;
+            if (y < PLOT_TOP - 2 || y > plotBottom + 2 || Math.abs(y - tagY) < 19) return null;
+            if (entryY != null && Math.abs(y - entryY) < 19) return null;
             return (
               <text key={v} x={width - SCALE_X} y={y + 3.6} fontSize="10" fill={AXIS}>
-                {usdAxis(v, drawn.step)}
+                {(axisText ?? usdAxis)(v, drawn.step)}
               </text>
             );
           })}
           {/* The tag starts where it always starts and is as wide as its
               figure ("$384K", "$410.2K"). */}
-          <rect x={width - 64} y={lastY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
+          {/* The entry's figure, where the tag stands (see `lettered`). */}
+          {entryY != null ? (
+            <>
+              <rect
+                x={width - 64}
+                y={entryY - ENTRY_PILL_H / 2}
+                width={entryWidth}
+                height={ENTRY_PILL_H}
+                rx="6"
+                fill="var(--token-ground, #000000)"
+                stroke={NOTE}
+                strokeWidth="1"
+              />
+              <text x={width - 64 + entryWidth / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={INK}>
+                {entryText}
+              </text>
+            </>
+          ) : null}
+          <rect x={width - 64} y={tagY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
           <text
             x={width - 64 + tagWidth / 2}
-            y={lastY + 4}
+            y={tagY + 4}
             textAnchor="middle"
             fontSize="11"
             fontWeight="700"
@@ -696,7 +909,7 @@ export function TokenChart({
 
           {TIME_AT.map((f) => (
             <text key={f} x={f * plotRight} y={timeY + 3.5} textAnchor="middle" fontSize="10" fill={AXIS}>
-              {timeLabel(drawn.t0 + f * (drawn.t1 - drawn.t0), spanMs)}
+              {timeLabel(drawn.t0 + f * (drawn.tEdge - drawn.t0), spanMs)}
             </text>
           ))}
 
@@ -710,7 +923,7 @@ export function TokenChart({
                 return (
                   <g
                     key={d.id}
-                    clipPath="url(#phone-token-drawn)"
+                    clipPath={`url(#${ids.drawn})`}
                     stroke={stroke}
                     strokeWidth={on ? 2 : 1.5}
                     fill="none"

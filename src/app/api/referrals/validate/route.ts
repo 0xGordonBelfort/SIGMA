@@ -16,7 +16,11 @@
 //   404 { error: "REFERRER_NOT_ELIGIBLE" }
 //   401 { error: "UNAUTHORIZED" }
 //
-// ENTITLEMENT: a resolvable user who does NOT hold the $18 Matrix
+// ENTITLEMENT: none since 2026-12-23. Every account may refer and earn
+// (src/lib/referralProgram.ts has the founder's words), so
+// REFERRER_NOT_ELIGIBLE is no longer returned. What follows is the rule the
+// branch was written for, and why it answers as it does if one returns: a
+// resolvable user who does NOT hold the $18 Matrix
 // subscription or a $9 Delta badge seat is rejected with
 // REFERRER_NOT_ELIGIBLE. Accepting them would print a green "valid ✓" next
 // to a code the payout writers will refuse to pay on — a UI state implying

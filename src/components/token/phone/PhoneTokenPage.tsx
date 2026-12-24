@@ -30,6 +30,8 @@
 //   holders    GET /api/launchpad/[mint]/holders      (useTv2Holders)
 //   thesis     GET /api/callouts/by-mint              (useTv2Callouts)
 //   activity   GET /api/launchpad/[mint]/trades       (useTv2Trades)
+//   a holder's trades, in the drawer their row opens
+//              GET /api/launchpad/[mint]/holders/[owner] (useHolderFills)
 //   Buy, Sell  the desktop ticket's own engines (usePhoneTrade), behind the
 //              phone's own buy screen (BuyKeypad) and Quick trades drawer
 // A holder's dollars are their tokens at today's price. A holder's thesis is
@@ -39,8 +41,10 @@
 // "Stick exactly" means every element of the reference is on the page. Sigma
 // records no source for some of them. Those are drawn in their place and say
 // so the only honest way a number can: an em dash. He has the list:
-//   • a holder's average entry and their profit ("Avg. entry: —", "—"):
-//     there is no position or balance-history model (see useTv2Tables);
+//   • a holder's average entry and their move, for a wallet with no recorded
+//     buy on Sigma (tokens sent in or granted, the creator's own allocation),
+//     and on a token that did not launch here: "Avg. entry: —", "—". Every
+//     other holder's is read from the trade ledger (see below);
 //   • a thesis's repost, reply and view counts: only hearts are counted;
 //   • the Following switch and the Closed half of Open / Closed: the holders
 //     read knows neither who the viewer follows nor who has sold out. They
@@ -50,8 +54,9 @@
 // (The chart's "Avg. entry" switch was on this list. It now draws the
 // account's own average entry wherever its trades are on record, a Sigma
 // launch or a registry stock: lib/portfolio/positionEntry.ts. A HOLDER's
-// average entry, the first item above, could be read off the same tapes by
-// wallet; that is not built.)
+// average entry was on it too: the holders route now replays each listed
+// wallet's fills (readHolderEntryRatios) and the rows show the market cap
+// they came in at and their move since.)
 // The reference's "Long press to see who liked this" bubble is NOT drawn: it
 // is a one-time tip for a gesture this page does not have.
 // When a source arrives, this is the file to feed. Do not fill any of these
@@ -85,6 +90,27 @@
 //                   on." A tap turns it on and opens the Quick trades drawer
 //                   (QuickTrades); its gear holds the switch that turns it
 //                   off.
+//   a holder's row  the drawer about that holder (HolderDrawer: who they are,
+//                   their buys and sells on the chart, their average entry,
+//                   their position, their trades), and from it the Position
+//                   card to share. His third set of reference screenshots,
+//                   2026-12-23: "we want to mimic these exactly".
+//   the clock       (on sample tokens only, see ORDERS_PREVIEW) beside the
+//                   back arrow, drawn as the top bar's own icons are: the
+//                   Limit order drawer, one order per chart, a buy under
+//                   today's price or a sell over it, read as a price or a
+//                   market cap and set by a bar, a buy with its own take
+//                   profit and stop. Its bolt is the page's: on, "Set limit
+//                   order" takes the preset amount at once; off, it opens
+//                   the buy screen for the amount, and the slide sets it.
+//                   A fill slides a bubble across the top (OrderFilled).
+//   TP/SL           (the same) the words, at the head of the range row, left
+//                   of LIVE: the TP / SL drawer, a take profit and a stop
+//                   loss, each set by the gain wanted on the position, with
+//                   the price and market cap it comes to in small print.
+//                   Both are OrderDrawers; orderMath.ts has his words for
+//                   them, where he placed them, and what is behind an order
+//                   today.
 //   after a trade   TradeDone: the confetti screen with the diamonds earned,
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
@@ -97,9 +123,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
+  AlarmClock,
   ChartLine,
   Check,
   ChevronLeft,
+  ChevronRight,
   ChevronsUpDown,
   Copy,
   Eye,
@@ -147,14 +175,37 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { BuyKeypad } from "./BuyKeypad";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
+import { copyText } from "./copyText";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
+import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
+import hd from "./holderDrawer.module.css";
+import { holderPosition, sampleFills, windowFor } from "./holderPosition";
+import { LimitOrderDrawer, TakeProfitStopDrawer, type LimitPlan } from "./OrderDrawers";
+import { OrderFilled } from "./OrderFilled";
+import { OrderNotes } from "./OrderNotes";
+import {
+  ORDER_NAME,
+  drawnOrders,
+  fillWords,
+  isLimit,
+  levelText,
+  limitSize,
+  orderLevels,
+  orderNotes,
+  orderWords,
+  ordersOnChart,
+  type TokenOrder,
+} from "./orderMath";
 import s from "./phoneToken.module.css";
+import { PositionShare } from "./PositionShare";
 import {
   RANGES,
   SAMPLE_HANDLES,
   countCompact,
   movePct,
   pctAbs,
+  holderEntry,
+  ratioNow,
   sampleHolding,
   sampleThesis,
   usdCompact,
@@ -174,14 +225,20 @@ import {
   type TradeSide,
 } from "./phoneTradeMath";
 import { QuickTrades } from "./QuickTrades";
-import { TokenChart } from "./TokenChart";
+import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
-import { practiceTrade, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
+import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
+import { TargetChart } from "./TargetChart";
+import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
+import { useLineUnit, useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
+import { useTokenTargets } from "./useTokenTarget";
 import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
+import { useHolderFills } from "./useHolderFills";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
+import { usePracticePosition } from "./usePracticePosition";
 
 // The after-trade screen is needed only once a trade lands: fetched when the
 // page opens, so the trade finds it ready.
@@ -206,6 +263,12 @@ function devPreview(name: string): string | null {
 }
 
 const PRACTICE_KEY = "sigma:practice";
+/** Development only: the `?tradeDone=sell` preview opens the after-sale
+ *  screen with no trade behind it, so it has no position to take a profit
+ *  from: it stands in one entered at this share of today's price. (A practice
+ *  sale needs none: it sells what the practice run bought.) A production
+ *  build never reads it. */
+const PRACTICE_SALE_ENTRY = 0.8;
 
 /** DEVELOPMENT ONLY: is this a practice run? On one, the whole buy flow is
  *  walked as it is built and nothing is sent at the end of it
@@ -229,35 +292,43 @@ function practiceOn(): boolean {
 
 type TabKey = "holders" | "thesis" | "activity" | "about";
 
+/** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
+ *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
+ *  in the browser and draw it on the chart, and NOTHING FILLS IT: the app has
+ *  no order to place for a spot asset yet (orderMath.ts has the whole of it).
+ *  A control that cannot act is hidden until it can, by the founder's own rule
+ *  (2026-10-19, verify-honest-actions), and a stop loss that only looks armed
+ *  is the worst case of that. So a production build shows them on SAMPLE
+ *  tokens alone (the Demo switch's), where every trade is already a sample
+ *  that sends nothing and says so (usePhoneTrade): the founder signed the
+ *  screens off on 2026-12-24 and asked to see them on beta. A development
+ *  build shows them everywhere. When the order system is real, this is the
+ *  one switch. */
+const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
+
+/** On a practice run (development only) and on a sample token, a limit order
+ *  fills by itself this long after it is set, at its own price, so that what
+ *  follows a fill can be seen (the bubble across the top, the trade it
+ *  becomes). Nothing is sent, and the price does not have to come to it: a
+ *  real order waits for that. */
+const PRACTICE_FILL_MS = 8_000;
+
+/** A holder's chart carries none of the reader's own levels. */
+const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
+
+/** `value` as it stood when `read` last changed: the market cap that a read
+ *  of the ledger's ratios was made at (phoneTokenMath.ratioNow). */
+function useAtRead(read: unknown, value: number | null): number | null {
+  const [kept, setKept] = useState({ read, value });
+  if (kept.read !== read || (kept.value === null && value !== null)) {
+    setKept({ read, value });
+    return value;
+  }
+  return kept.value;
+}
+
 /** "@max". A holder with no Sigma handle is their wallet, shortened. */
 const atHandle = (handle: string) => `@${handle.replace(/^@/, "")}`;
-
-/** Works on a page that is not served securely too (a phone reaching the dev
- *  server by address), where navigator.clipboard does not exist. */
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fall through to the selection route.
-  }
-  try {
-    const box = document.createElement("textarea");
-    box.value = text;
-    box.setAttribute("readonly", "");
-    box.style.position = "fixed";
-    box.style.opacity = "0";
-    document.body.appendChild(box);
-    box.select();
-    const ok = document.execCommand("copy");
-    box.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 /** ▲ or ▼, the reference's sign. Nothing when the move is not known. */
 function Tri({ n }: { n: number | null }) {
@@ -345,6 +416,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
 
   const [range, setRange] = useState<RangeKey>("1h");
+  const rangeBefore = useRef<RangeKey | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
   const [tool, setTool] = useState<DrawingKind | null>(null);
@@ -353,15 +425,64 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [stat, setStat] = useState<"cap" | "volume">("cap");
   const [pinned, setPinned] = useState(false);
   const [copied, setCopied] = useState(false);
+  // The holder whose drawer is open (HolderDrawer), and when it was opened:
+  // a sample holder's trades are placed against that moment. `holderShow` is
+  // what that drawer's own chart draws, once the reader has changed it.
+  // `cap` is the market cap as they were tapped, which their entry's ratio is
+  // to (phoneTokenMath.ratioNow).
+  const [holder, setHolder] = useState<{ who: HolderSubject; at: number; cap: number | null } | null>(null);
+  const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
+  // The Position card of the holder whose drawer is open (PositionShare).
+  const [sharing, setSharing] = useState(false);
+  // The chart's order drawer that is open: Limit order, or TP / SL.
+  const [orderSheet, setOrderSheet] = useState<"limit" | "tpsl" | null>(null);
+  // The limit order whose amount is being chosen on the buy screen, over the
+  // drawer it was drawn up in; and the one that has just filled.
+  const [sizing, setSizing] = useState<LimitPlan | null>(null);
+  const [filled, setFilled] = useState<TokenOrder | null>(null);
+  const filledGone = useCallback(() => setFilled(null), []);
+  const rangeBeforeHolder = useRef<RangeKey | null>(null);
+  const backFromChart = useRef(false);
   // The buy flow: the keypad screen (and which way it trades), the Quick
   // trades drawer, and the trade that just landed.
   const [pad, setPad] = useState<TradeSide | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [done, setDone] = useState<TradeDone | null>(null);
-  const liveTrade = usePhoneTrade(stock);
+  // WHAT THE PAGE WAS OPENED WITH: the board row's price and market cap (a
+  // marked stock's are its venue's), as they stood when it opened.
+  const capAtOpen = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
+  const priceAtOpen = launch.priceUsd > 0 ? launch.priceUsd : null;
+  // A token that did not launch on Sigma reads its candles from the board's
+  // market feed, under the board's own name for its chain.
+  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
+  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen);
+  // TODAY'S VALUE IS THE LINE'S END. The chart's series is hung from the
+  // figures above once, and every later read moves its end as the source's
+  // own latest close moves (usePhoneTokenChart, LIVE): the price and the
+  // market cap on this page follow it, so on LIVE they move with the line
+  // (founder, 2026-12-23: "It should be moving up and down in real time").
+  // A SAMPLE series (the demo switch's stand-in) moves a demo token's
+  // figures only. It never moves a real token's or a stock's: a made-up
+  // line does not get to set a real price.
+  // ⚠️ `cap` AND `priceNow` ARE A PAIR, and every screen this page opens is
+  // handed these two and never the row's own: a live market cap beside the
+  // price the page opened with turns every figure worked out from both (a
+  // target's price as a market cap, what a holding comes to) quietly wrong.
+  const demoToken = useMemo(
+    () => tradeKindOf(stock, { mint: launch.mint, chain: launch.chain }) === "demo",
+    [stock, launch.mint, launch.chain]
+  );
+  const lineEnd = chart.today && (!chart.today.sample || demoToken) ? chart.today.value : null;
+  const cap = lineEnd != null && capAtOpen != null ? lineEnd : capAtOpen;
+  const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
+  const liveTrade = usePhoneTrade(stock, priceNow);
   // Development only: a practice run walks every step and sends nothing.
   const [practice] = useState(practiceOn);
-  const trade = practice ? practiceTrade(liveTrade) : liveTrade;
+  // What the practice run itself holds in this token: what it has bought on
+  // this run and not sold. Sell shows only with something held, as on a real
+  // run (usePhoneTrade.practiceTrade has the founder's words).
+  const pretend = usePracticePosition(mint, priceNow, practice);
+  const trade = practice ? practiceTrade(liveTrade, pretend.heldUsd) : liveTrade;
   const quick = useQuickBuy();
   // The account's recorded position in this asset, for its average entry: a
   // Sigma launch's trades and a registry stock's filled buys are on record;
@@ -379,16 +500,33 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const hero = useRef<HTMLElement | null>(null);
   const priceRow = useRef<HTMLDivElement | null>(null);
 
-  const cap = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
-  const priceNow = launch.priceUsd > 0 ? launch.priceUsd : null;
   // Where the account's own position was entered, as the chart counts (market
   // cap): the "Avg. entry" line of Toggle displays.
-  const heldEntry = recordedEntryPrice(recorded, priceNow);
+  // A launch's comes as a ratio to its latest trade as it was read: brought
+  // to today's price (ratioNow), so the entry stays put while the price moves.
+  const recordedCap = useAtRead(recorded, cap);
+  const recordedNow = useMemo(
+    () => (recorded ? { ...recorded, avgRatio: ratioNow(recorded.avgRatio, recordedCap, cap) } : null),
+    [recorded, recordedCap, cap]
+  );
+  const heldEntry = recordedEntryPrice(recordedNow, priceNow);
   const avgEntryCap = heldEntry != null && priceNow != null && cap != null ? cap * (heldEntry / priceNow) : null;
-  // A token that did not launch on Sigma reads its candles from the board's
-  // market feed, under the board's own name for its chain.
-  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
-  const chart = usePhoneTokenChart(mint, range, cap, marketChain);
+  // A SELL'S ENTRY IS KEPT AS THE SELL LANDS. Once the records show a position
+  // sold out they hold no entry for it any more, and the after-trade screen
+  // still needs it: a sale's profit is counted from it.
+  const [soldEntry, setSoldEntry] = useState<number | null>(null);
+  const land = useCallback(
+    (landed: TradeDone) => {
+      // On a practice run the position sold from is the run's own, where it
+      // has one; its entry is read before the sale is counted.
+      const entry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
+      setSoldEntry(landed.side === "sell" && !landed.sample ? entry : null);
+      if (practice && !landed.sample) pretend.fill(landed.side, landed.usd);
+      setDone(landed);
+    },
+    [heldEntry, practice, pretend]
+  );
+  const sellEntry = soldEntry ?? (devPreview("tradeDone") === "sell" && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
   const callouts = useTv2Callouts(mint);
   const spec = RANGES.find((r) => r.key === range) ?? RANGES[1];
 
@@ -400,11 +538,178 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // not belong beside a real price.
   const chartMove = chart.points && !(chart.sample && stockMark) ? movePct(chart.points) : null;
   const move = chartMove ?? (cap != null ? launch.change24h : null);
-  const moveWindow = chartMove != null ? spec.label.toLowerCase() : "24h";
+  // Named for the window the candles ON SCREEN were read for: while another
+  // range is being read, the move and its name are still the last one's, and
+  // they change together when the new candles arrive.
+  const shownSpec = RANGES.find((r) => r.key === chart.range) ?? spec;
+  const moveWindow = chartMove != null ? shownSpec.label.toLowerCase() : "24h";
   const prefs = useChartPrefs(mint);
+  // The levels the reader has set for this token on the target chart (with a
+  // thesis or without one): where they would sell and where they would buy
+  // back. Drawn on the chart in its own unit, market cap, in grey, under the
+  // names the founder gave them there ("Target sell", "Target buy").
+  const kept = useTokenTargets(mint);
+  // The orders set from the chart's own buttons (the clock and the target):
+  // limit orders, and a take profit and a stop loss. Kept in the browser and
+  // drawn as levels beside the targets (orderMath.ts says what is behind them).
+  // On a sample token they are samples, as its Buy is: kept for the visit, and
+  // filled by nobody (PRACTICE_FILL_MS).
+  const pretends = practice || demoToken;
+  const ordersOn = ORDERS_PREVIEW || demoToken;
+  const orders = useTokenOrders(mint, pretends);
+  // The unit the Limit order drawer reads a level in, which its small arrows
+  // set, and the unit of the line along the top of the chart, which a tap on
+  // that line sets. Two choices: neither changes the other.
+  const [orderUnit, setOrderUnit] = useOrderUnit();
+  const [lineUnit, setLineUnit] = useLineUnit();
+  // Whether each drawer's orders are drawn on the chart: on until its own
+  // small switch turns them off. A hidden order is still kept and listed,
+  // and its button is still lit.
+  const [orderLines, setOrderLine] = useOrderLines();
+  // The reader's own average entry (a practice run's is its own, where it
+  // has one): the drawers show it, and a take profit's and a stop's gains
+  // are counted from it.
+  const ownEntry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
+  const limitOrders = orders.orders.filter(isLimit);
+  const takeProfit = orders.orders.find((o) => o.kind === "take-profit") ?? null;
+  const stopLoss = orders.orders.find((o) => o.kind === "stop-loss") ?? null;
+  // What the chart draws of them, by each drawer's own switch.
+  const drawnNow = drawnOrders(ordersOnChart(orders.orders, orderLines));
+  const keptLevels =
+    priceNow != null && cap != null
+      ? [
+          ...kept.targets.map((level) => ({
+            value: cap * (level.priceUsd / priceNow),
+            label: chartLevelName(level.kind),
+            // Written at the plot's edge when the level is out of the chart's view.
+            text: targetUsdText(level.priceUsd),
+          })),
+          // An order's level is drawn as a line while it is in the chart's
+          // view. Its words are written along the top of it (OrderNotes).
+          ...orderLevels(drawnNow, priceNow, cap).map((level) => ({ ...level, quiet: true })),
+        ]
+      : [];
+  const notesLine = (
+    <OrderNotes
+      {...orderNotes(drawnNow, priceNow, cap, lineUnit)}
+      unit={lineUnit}
+      onUnit={setLineUnit}
+      canCap={cap != null}
+    />
+  );
+  // A limit order's level, in the unit its drawer reads: "$0.666", "$666M MC".
+  const limitLevel = (priceUsd: number) =>
+    orderUnit === "mc" && cap != null ? `${levelText(priceUsd, "mc", priceNow, cap)} MC` : levelText(priceUsd, "usd", priceNow, cap);
+  // "Set limit order". The bolt on: it is set at once, for the preset amount,
+  // and the page says what was set, since no amount was on screen. The bolt
+  // off: the buy screen asks for the amount.
+  const setLimit = (plan: LimitPlan) => {
+    if (!quick.on) {
+      setSizing(plan);
+      return;
+    }
+    const order = { ...plan, ...limitSize(plan.kind, quick.amountUsd, trade.heldUsd) };
+    orders.place(order);
+    setOrderSheet(null);
+    const words = orderWords(order, limitLevel(order.priceUsd));
+    toast(`Limit order set: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
+  };
+  // A practice run fills its limit order, and so does a sample token
+  // (PRACTICE_FILL_MS); a practice run also forgets a filled one once it holds
+  // nothing.
+  const practiceWaits = pretends ? limitOrders.find((o) => o.filledAt == null) : undefined;
+  const practiceHeld = pretends ? limitOrders.find((o) => o.filledAt != null) : undefined;
+  // A sample token has no position of its own: what its filled order bought is
+  // the one the drawers show.
+  const sampleHeld =
+    !practice && practiceHeld?.usd != null && priceNow != null
+      ? { usd: practiceHeld.usd * (priceNow / practiceHeld.priceUsd), entryUsd: practiceHeld.priceUsd }
+      : null;
+  const fillPractice = useRef<() => void>(() => {});
+  useEffect(() => {
+    fillPractice.current = () => {
+      if (!practiceWaits || priceNow == null) return;
+      const buys = practiceWaits.kind === "limit-buy";
+      const share = ((pretend.heldUsd * (practiceWaits.pct ?? 0)) / 100) * (practiceWaits.priceUsd / priceNow);
+      pretend.fill(buys ? "buy" : "sell", practiceWaits.usd ?? share, practiceWaits.priceUsd);
+      orders.practiceFill(practiceWaits.id);
+      setFilled(practiceWaits);
+    };
+  });
+  const waitsId = practiceWaits?.id ?? null;
+  const waitsSince = practiceWaits?.at ?? 0;
+  useEffect(() => {
+    if (waitsId === null) return;
+    const timer = window.setTimeout(() => fillPractice.current(), Math.max(1_200, waitsSince + PRACTICE_FILL_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waitsId, waitsSince]);
+  const forget = orders.cancel;
+  const soldOutId = practice && practiceHeld && pretend.heldUsd <= 0 ? practiceHeld.id : null;
+  useEffect(() => {
+    if (soldOutId !== null) forget(soldOutId);
+  }, [soldOutId, forget]);
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
+
+  // ── The holder whose drawer is open ──
+  // A real holder's trades are read from the ledger by wallet. A sample
+  // holder's (the Demo switch) are made to agree with their row
+  // (holderPosition.sampleFills): the demo library has no trades for a person.
+  const holderRead = useHolderFills(mint, holder && holder.who.sample === null ? holder.who.owner : null);
+  const fillsRead = useMemo(() => {
+    if (!holder) return null;
+    const who = holder.who;
+    if (who.sample === null) return holderRead.fills;
+    return who.tokens != null && who.entryRatio != null ? sampleFills(mint, who.sample, who.tokens, who.entryRatio, holder.at) : [];
+  }, [holder, holderRead.fills, mint]);
+  const holderMarks = useMemo<TradeMark[]>(() => (fillsRead ?? []).map((f) => ({ t: f.at, side: f.side })), [fillsRead]);
+  // What each fill came to and where they came in stay as they were read;
+  // what they hold, and their gain on it, follow today's price (ratioNow).
+  const fillsCap = useAtRead(fillsRead, cap);
+  const holderFills = useMemo(
+    () => fillsRead?.map((f) => ({ ...f, ratio: ratioNow(f.ratio, fillsCap, cap) })) ?? null,
+    [fillsRead, fillsCap, cap]
+  );
+  const holderPos = useMemo(
+    () =>
+      holder
+        ? holderPosition(
+            holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
+            ratioNow(holder.who.entryRatio, holder.cap, cap),
+            cap
+          )
+        : null,
+    [holder, priceNow, cap]
+  );
+  // The drawer's chart always starts with their buys, their sells and their
+  // entry drawn; its "Toggle displays" changes this chart alone.
+  const drawerShow: ChartShow = holderShow ?? { ...prefs.show, buys: true, sells: true, avgEntry: true };
+  // The drawer opens on the shortest window that holds their first trade (the
+  // reference stood on 4H over a page on 1H). The page's own window is put
+  // back as the drawer goes.
+  const holderKey = holder?.who.key ?? null;
+  const firstFillAt = fillsRead && fillsRead.length > 0 ? fillsRead[0].at : null;
+  useEffect(() => {
+    if (!holderKey) return;
+    const want = windowFor(firstFillAt, Date.now());
+    if (!want) return;
+    setRange((now) => {
+      if (rangeBeforeHolder.current === null) rangeBeforeHolder.current = now;
+      return want;
+    });
+  }, [holderKey, firstFillAt]);
+  const closeHolder = useCallback(() => {
+    setHolder(null);
+    setHolderShow(null);
+    setSharing(false);
+    const was = rangeBeforeHolder.current;
+    rangeBeforeHolder.current = null;
+    if (was !== null) setRange(was);
+  }, []);
+  useEffect(() => {
+    if (!expanded) backFromChart.current = false;
+  }, [expanded]);
 
   // The page behind must not scroll with this one.
   useEffect(() => {
@@ -442,11 +747,13 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       else if (quickOpen) setQuickOpen(false);
       else if (tool) setTool(null);
       else if (expanded) setExpanded(false);
+      else if (sharing) setSharing(false);
+      else if (holder) closeHolder();
       else onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, tool, expanded, done, pad, quickOpen]);
+  }, [onClose, tool, expanded, done, pad, quickOpen, holder, closeHolder, sharing]);
 
   // Once the big price has scrolled under the token row, that row carries
   // the market cap and the move (the reference's scrolled state).
@@ -545,13 +852,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     points: chart.loading && !chart.points ? null : chart.points,
     history: chart.history,
     candles: prefs.candles,
-    spanMs: spec.ms,
+    spanMs: shownSpec.ms,
+    // LIVE, once its own candles are the ones on screen: the window ends now
+    // and the line stops short of the right edge (TokenChart `live`).
+    live: range === "live" && chart.range === "live",
     emptyText: "No price history yet",
     show: prefs.show,
     indicators: prefs.indicators,
     trades: tradeMarks,
     // The account's own average entry, where its trades are on record.
     avgEntry: avgEntryCap,
+    levels: keptLevels,
     drawings: prefs.drawings,
     selected,
     onSelect: setSelected,
@@ -560,6 +871,16 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setTool(null);
     },
     onMoved: prefs.moveDrawing,
+  };
+  // The same chart about the holder whose drawer is open: their trades,
+  // lettered, and their average entry, in place of the reader's own.
+  const holderChartProps = {
+    ...chartProps,
+    show: drawerShow,
+    trades: holderMarks,
+    avgEntry: holderPos?.entryCapUsd ?? null,
+    levels: NO_LEVELS,
+    lettered: true,
   };
   const rangeButtons = RANGES.map((r) => (
     <button
@@ -585,6 +906,124 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       {prefs.candles ? <Activity size={19} strokeWidth={2.4} color="#4ade80" /> : <CandlesIcon />}
     </button>
   );
+  const logo = (
+    <div className={s.logo}>
+      {launch.imageUrl ? (
+        <ArtImg src={launch.imageUrl} />
+      ) : (
+        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
+      )}
+    </div>
+  );
+  // The chart screen's head (the way back, the token's picture, its name, its
+  // market cap and move): the expanded chart's, and the target chart's too
+  // (founder, 2026-12-23: "The target chart should look really close to a
+  // regular chart with token graphic, market cap and everything else").
+  const chartHead = (close: () => void, closeLabel: string) => (
+    <div className={s.expHead}>
+      <button type="button" className={cn(s.back, s.expClose)} aria-label={closeLabel} onClick={close}>
+        <X size={20} strokeWidth={2.4} />
+      </button>
+      {logo}
+      <div className={s.names}>
+        <div className={s.titleRow}>
+          <span className={s.title}>{title}</span>
+          {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
+        </div>
+        <div className={s.subRow}>
+          <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
+        </div>
+      </div>
+      <div className={cn(s.pinned, s.pinnedOn)}>
+        <div className={s.pinnedCap}>{usdCompact(cap, 1)}</div>
+        <div className={cn(s.pinnedMove, tone(move))}>
+          <Tri n={move} />
+          {pctAbs(move)}
+        </div>
+      </div>
+    </div>
+  );
+  // The market cap at the right of the price row, with its switch to 24h
+  // volume. The holder drawer's token row carries the same one.
+  const statButton = (flush: boolean) => (
+    <button
+      type="button"
+      className={cn(s.stat, flush && hd.statFlush)}
+      aria-label={stat === "cap" ? "Show 24h volume" : "Show market cap"}
+      onClick={() => setStat((v) => (v === "cap" ? "volume" : "cap"))}
+    >
+      <span className={s.statValue}>
+        <ChevronsUpDown size={14} strokeWidth={2.4} />
+        {stat === "cap" ? usdCompact3(cap) : usdCompact3(launch.volumeUsd24h > 0 ? launch.volumeUsd24h : null)}
+      </span>
+      <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
+    </button>
+  );
+  // The token page's range row: the four windows, the chart type, Toggle
+  // displays and the expanded chart. The holder drawer's is the same row.
+  // `withOrders` puts "TP/SL" at its head, left of LIVE (founder, 2026-12-23:
+  // "instead of using the icon I want it to just be the text TP/SL and move
+  // it to sit left of the LIVE chart timeframe option"). It is written as the
+  // windows are and turns white while a take profit or a stop is kept. It is
+  // on the page's own row only, where orders are shown (ORDERS_PREVIEW): a
+  // holder's drawer is about THEIR trades, so its row has none.
+  const openOrderSheet = (which: "limit" | "tpsl") => {
+    if (priceNow == null) toast("No price for this token yet");
+    else setOrderSheet(which);
+  };
+  const pageRanges = (withOrders: boolean) => (
+    <div className={cn(s.ranges, withOrders && s.rangesLed)}>
+      {withOrders ? (
+        <button
+          type="button"
+          className={cn(s.range, (takeProfit || stopLoss) && s.rangeSet)}
+          aria-label={takeProfit || stopLoss ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
+          aria-haspopup="dialog"
+          onClick={() => openOrderSheet("tpsl")}
+        >
+          TP/SL
+        </button>
+      ) : null}
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+      <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
+        <MarksIcon />
+      </button>
+      <button
+        type="button"
+        className={s.chartTool}
+        aria-label="Expand the chart"
+        onClick={() => {
+          // Coming back, an open drawer is already up: it does not rise again.
+          backFromChart.current = holder !== null;
+          setExpanded(true);
+        }}
+      >
+        <Maximize2 size={16} strokeWidth={2.2} />
+      </button>
+    </div>
+  );
+  // The same screen's range row, for the target chart.
+  const targetRanges = (
+    <div className={cn(s.ranges, s.expRanges)}>
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+    </div>
+  );
+  // While a target is being set the chart shows its widest window (a target
+  // is read against where the token has been, not against its last hour).
+  // The window the page had is put back as the target chart goes.
+  const targetOpened = () => {
+    if (rangeBefore.current === null) rangeBefore.current = range;
+    setRange("all");
+  };
+  const targetGone = () => {
+    const was = rangeBefore.current;
+    rangeBefore.current = null;
+    if (was !== null) setRange(was);
+  };
   const padLogo = launch.imageUrl ? (
     // A round coin logo is enlarged to cover its rounded-square tile: token
     // art is never a circle inside a square (ui/ArtImg).
@@ -595,7 +1034,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const padPlate = chain ? <ChainPlate chain={chain} size={18} className="rounded-[5px]" /> : null;
   const sheets = (
     <>
-      {sheet === "displays" ? <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} /> : null}
+      {sheet === "displays" ? (
+        holder ? (
+          <DisplaysSheet
+            show={drawerShow}
+            onToggle={(key) => setHolderShow({ ...drawerShow, [key]: !drawerShow[key] })}
+            onClose={() => setSheet(null)}
+          />
+        ) : (
+          <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} />
+        )
+      ) : null}
       {sheet === "indicators" ? (
         <IndicatorsSheet picked={prefs.indicators} onToggle={prefs.pickIndicator} onClose={() => setSheet(null)} />
       ) : null}
@@ -610,7 +1059,82 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onClose={() => setSheet(null)}
         />
       ) : null}
-      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={setDone} /> : null}
+      {orderSheet === "limit" && priceNow != null ? (
+        <LimitOrderDrawer
+          priceNow={priceNow}
+          capNow={cap}
+          unit={orderUnit}
+          onUnit={setOrderUnit}
+          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
+          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
+          drawn={orderLines.limit}
+          onDrawn={(on) => setOrderLine("limit", on)}
+          canSell={trade.canSell}
+          orders={limitOrders}
+          quickOn={quick.on}
+          onQuick={(on) => writeQuickBuy({ ...quick, on })}
+          onSet={setLimit}
+          onCancel={orders.cancel}
+          onSell={async (order) => {
+            // Only a practice run and a sample token have a filled order to
+            // sell today, and neither sale sends anything. A real one's is the
+            // order system's to make.
+            if (!pretends || priceNow == null) return;
+            const worth = (order.usd ?? 0) * (priceNow / order.priceUsd);
+            const sold = await trade.sell({ usd: Math.min(worth, trade.heldUsd ?? worth) });
+            if (sold.status !== "done") return;
+            orders.cancel(order.id);
+            setOrderSheet(null);
+            land(sold.done);
+          }}
+          // The buy screen stands over the drawer: one step back at a time.
+          onClose={() => (sizing ? setSizing(null) : setOrderSheet(null))}
+        />
+      ) : null}
+      {sizing && !done ? (
+        <BuyKeypad
+          side={sizing.kind === "limit-buy" ? "buy" : "sell"}
+          trade={trade}
+          title={title}
+          logo={padLogo}
+          plate={padPlate}
+          capUsd={cap}
+          priceUsd={priceNow ?? 0}
+          move={move}
+          onClose={() => setSizing(null)}
+          onDone={() => {}}
+          limit={{
+            words: `${ORDER_NAME[sizing.kind]} at ${limitLevel(sizing.priceUsd)}`,
+            confirm: (size) => {
+              orders.place({ ...sizing, ...("pct" in size ? { usd: null, pct: size.pct } : limitSize(sizing.kind, size.usd, trade.heldUsd)) });
+              setSizing(null);
+              setOrderSheet(null);
+            },
+          }}
+        />
+      ) : null}
+      {orderSheet === "tpsl" && priceNow != null ? (
+        <TakeProfitStopDrawer
+          priceNow={priceNow}
+          capNow={cap}
+          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
+          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
+          drawn={orderLines.exit}
+          onDrawn={(on) => setOrderLine("exit", on)}
+          takeProfit={takeProfit?.priceUsd ?? null}
+          stopLoss={stopLoss?.priceUsd ?? null}
+          onSave={(levels) => {
+            // Each sells the whole position. A level the drawer does not name
+            // was not moved and stays as it is kept; null forgets it.
+            if (levels.takeProfit === null) orders.clear("take-profit");
+            else if (levels.takeProfit !== undefined) orders.place({ kind: "take-profit", priceUsd: levels.takeProfit, usd: null, pct: null });
+            if (levels.stopLoss === null) orders.clear("stop-loss");
+            else if (levels.stopLoss !== undefined) orders.place({ kind: "stop-loss", priceUsd: levels.stopLoss, usd: null, pct: null });
+          }}
+          onClose={() => setOrderSheet(null)}
+        />
+      ) : null}
+      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
       {pad && !done ? (
         <BuyKeypad
           side={pad}
@@ -619,12 +1143,12 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           logo={padLogo}
           plate={padPlate}
           capUsd={cap}
-          priceUsd={launch.priceUsd}
+          priceUsd={priceNow ?? 0}
           move={move}
           onClose={() => setPad(null)}
           onDone={(d) => {
             setPad(null);
-            setDone(d);
+            land(d);
           }}
         />
       ) : null}
@@ -641,10 +1165,30 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
           seededPreview={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
-          // A target may be typed as a market cap where both are known.
+          // The target is set on this page's own chart screen, with a line
+          // to slide laid over it.
           priceNow={priceNow}
           capNow={cap}
-          entryUsd={done.sample ? null : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded })}
+          targetPad={(ask) => (
+            <TargetChart
+              {...ask}
+              head={chartHead(ask.onClose, "Close")}
+              ranges={targetRanges}
+              chart={chartProps}
+              onOpened={targetOpened}
+              onGone={targetGone}
+            />
+          )}
+          // The "Auto sell" switch has nothing behind it yet: shown while it
+          // is being designed, never in a production build (TargetChart.tsx).
+          autoSellPreview={process.env.NODE_ENV === "development"}
+          // A target set from either door is kept for this token.
+          savedTargets={kept.targets}
+          onTarget={(next, kind) => (next ? kept.save(next) : kept.clear(kind))}
+          // A sale's entry is the one kept as it landed (see `land`).
+          entryUsd={
+            done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded: recordedNow })
+          }
           practice={practice}
           // Seeding a market is the buy screen again, in its seed mode.
           seedPad={({ onClose: closeSeed, confirm }) => (
@@ -655,7 +1199,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
               logo={padLogo}
               plate={padPlate}
               capUsd={cap}
-              priceUsd={launch.priceUsd}
+              priceUsd={priceNow ?? 0}
               move={move}
               onClose={closeSeed}
               onDone={() => {}}
@@ -665,6 +1209,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onClose={() => setDone(null)}
         />
       ) : null}
+      {filled ? <OrderFilled key={filled.id} words={fillWords(filled, title, limitLevel(filled.priceUsd), !practice)} onGone={filledGone} /> : null}
     </>
   );
   const buyBar = (
@@ -710,15 +1255,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       </div>
     </>
   );
-  const logo = (
-    <div className={s.logo}>
-      {launch.imageUrl ? (
-        <ArtImg src={launch.imageUrl} />
-      ) : (
-        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
-      )}
-    </div>
-  );
 
   // ── THE EXPANDED CHART ──
   // The chart alone (his reference: close, the token and its cap in one row,
@@ -729,28 +1265,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     return (
       <div className={s.root} role="dialog" aria-modal="true" aria-label={`${d.ticker} chart`}>
         <div className={s.exp}>
-          <div className={s.expHead}>
-            <button type="button" className={cn(s.back, s.expClose)} aria-label="Close the expanded chart" onClick={() => setExpanded(false)}>
-              <X size={20} strokeWidth={2.4} />
-            </button>
-            {logo}
-            <div className={s.names}>
-              <div className={s.titleRow}>
-                <span className={s.title}>{title}</span>
-                {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
-              </div>
-              <div className={s.subRow}>
-                <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
-              </div>
-            </div>
-            <div className={cn(s.pinned, s.pinnedOn)}>
-              <div className={s.pinnedCap}>{usdCompact(cap, 1)}</div>
-              <div className={cn(s.pinnedMove, tone(move))}>
-                <Tri n={move} />
-                {pctAbs(move)}
-              </div>
-            </div>
-          </div>
+          {chartHead(() => setExpanded(false), "Close the expanded chart")}
           <div className={s.expChart}>
             {tool ? (
               <button type="button" className={s.chip} onClick={() => setTool(null)} aria-label={`Stop drawing: ${toolOf(tool).label}`}>
@@ -770,7 +1285,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                 Delete drawing
               </button>
             ) : null}
-            <TokenChart {...chartProps} tool={tool} editable />
+            <TokenChart {...(holder ? holderChartProps : chartProps)} tool={tool} editable />
+            {holder ? null : notesLine}
           </div>
           <div className={cn(s.ranges, s.expRanges)}>
             {rangeButtons}
@@ -810,9 +1326,33 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
           <div className={s.bar}>
-            <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
-              <ChevronLeft size={22} strokeWidth={2.6} />
-            </button>
+            <div className={s.barLeft}>
+              <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
+                <ChevronLeft size={22} strokeWidth={2.6} />
+              </button>
+              {/* The Limit order clock (founder, 2026-12-23: "put in the top
+                  left next to the back arrow, and ... reconfigure the look of
+                  that icon to match the icons on that eyeline to the left of
+                  the maxx AI orb"). So: the tools' own icon, in their size and
+                  weight and white, in their ground and border, the back
+                  arrow's round. It turns the page's cyan while this token has
+                  a limit order kept, as the star turns yellow on a watched
+                  one. An ALARM clock, by his word once the plain one stood
+                  there ("should look more like an alarm clock"); it also
+                  keeps it apart from the tools' own clock face (Activity).
+                  On sample tokens only, for now (ORDERS_PREVIEW). */}
+              {ordersOn ? (
+                <button
+                  type="button"
+                  className={cn(s.headTool, limitOrders.length > 0 && s.headToolOn)}
+                  aria-label={limitOrders.length > 0 ? "Limit order, set" : "Limit order"}
+                  aria-haspopup="dialog"
+                  onClick={() => openOrderSheet("limit")}
+                >
+                  <AlarmClock size={20} strokeWidth={2.2} />
+                </button>
+              ) : null}
+            </div>
             <div className={s.barRight}>
               <div className={s.tools}>
                 <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
@@ -867,44 +1407,24 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         <section className={s.hero} ref={hero} aria-label="Price">
           <div className={s.priceRow} ref={priceRow}>
             <div>
-              <div className={s.price}>{usdPrice(launch.priceUsd)}</div>
+              <div className={s.price}>{usdPrice(priceNow)}</div>
               <div className={cn(s.move, tone(move))}>
                 <Tri n={move} />
                 {pctAbs(move)}
                 {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
               </div>
             </div>
-            <button
-              type="button"
-              className={s.stat}
-              aria-label={stat === "cap" ? "Show 24h volume" : "Show market cap"}
-              onClick={() => setStat((v) => (v === "cap" ? "volume" : "cap"))}
-            >
-              <span className={s.statValue}>
-                <ChevronsUpDown size={14} strokeWidth={2.4} />
-                {stat === "cap" ? usdCompact3(cap) : usdCompact3(launch.volumeUsd24h > 0 ? launch.volumeUsd24h : null)}
-              </span>
-              <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
-            </button>
+            {statButton(false)}
           </div>
           <div className={s.chart}>
             <TokenChart {...chartProps} height={281} tool={null} editable={false} />
+            {notesLine}
           </div>
           <div className={s.handle} aria-hidden="true" />
         </section>
 
         <div className={s.bar2}>
-          <div className={s.ranges}>
-            {rangeButtons}
-            <span className={s.divider} aria-hidden="true" />
-            {chartTypeButton}
-            <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
-              <MarksIcon />
-            </button>
-            <button type="button" className={s.chartTool} aria-label="Expand the chart" onClick={() => setExpanded(true)}>
-              <Maximize2 size={16} strokeWidth={2.2} />
-            </button>
-          </div>
+          {pageRanges(ordersOn)}
           <div className={s.tabs} role="tablist">
             {tabs.map((t) => (
               <button
@@ -921,20 +1441,88 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           </div>
         </div>
 
-        {tab === "holders" ? <HoldersTab mint={mint} priceUsd={launch.priceUsd} capUsd={cap} callouts={callouts.rows} onShare={share} /> : null}
+        {tab === "holders" ? (
+          <HoldersTab
+            mint={mint}
+            priceUsd={priceNow ?? 0}
+            capUsd={cap}
+            capAtOpen={capAtOpen}
+            callouts={callouts.rows}
+            onShare={share}
+            onOpen={(who) => {
+              setHolderShow(null);
+              setHolder({ who, at: Date.now(), cap });
+            }}
+          />
+        ) : null}
         {tab === "thesis" ? <ThesisTab callouts={callouts.rows} loading={callouts.loading} onShare={share} /> : null}
         {tab === "activity" ? <ActivityTab mint={mint} /> : null}
-        {tab === "about" ? <AboutTab mint={mint} copied={copied} onCopy={copyAddress} /> : null}
+        {tab === "about" ? <AboutTab capUsd={cap} mint={mint} copied={copied} onCopy={copyAddress} /> : null}
       </div>
 
-      {quickOpen ? null : <div className={s.buyBar}>{buyBar}</div>}
+      {holder && holderPos ? (
+        <HolderDrawer
+          // A fresh drawer for each holder.
+          key={holder.who.key}
+          subject={holder.who}
+          ticker={title}
+          position={holderPos}
+          fills={holderFills}
+          priceUsd={priceNow}
+          capUsd={cap}
+          tokenRow={(close) => (
+            <div className={hd.token}>
+              <button type="button" className={hd.tokenName} aria-label={`Back to ${title}`} onClick={close}>
+                {logo}
+                <span className={s.title}>{title}</span>
+                <ChevronRight size={16} strokeWidth={2.6} className={hd.chev} aria-hidden="true" />
+              </button>
+              {statButton(true)}
+            </div>
+          )}
+          chart={<TokenChart {...holderChartProps} height={156} tool={null} editable={false} />}
+          ranges={pageRanges(false)}
+          still={backFromChart.current}
+          // The card shows a gain: a holder with no entry on record has none.
+          onShare={holderPos.gainPct != null ? () => setSharing(true) : undefined}
+          onClose={closeHolder}
+        />
+      ) : null}
+      {holder && holderPos && sharing ? (
+        <PositionShare
+          name={holder.who.name}
+          avatarUrl={holder.who.avatarUrl}
+          ticker={title}
+          tokenName={launch.name || title}
+          tokenImage={launch.imageUrl ?? null}
+          position={holderPos}
+          capUsd={cap}
+          priceUsd={priceNow}
+          fills={holderFills ?? []}
+          points={chartProps.points ?? []}
+          // A real holder's position has a page of its own to link to. A
+          // sample holder (the Demo switch) is nobody's position: the link is
+          // the token's.
+          link={
+            holder.who.sample === null && holder.who.owner
+              ? `${window.location.origin}/position/${encodeURIComponent(mint)}/${encodeURIComponent(holder.who.owner)}`
+              : `${window.location.origin}${tokenHref(launch.mint)}`
+          }
+          linkTakesLook={holder.who.sample === null && holder.who.owner !== null}
+          onClose={() => setSharing(false)}
+        />
+      ) : null}
+      {/* The Buy bar stands over an open drawer's foot, as it does over the page. */}
+      {quickOpen ? null : <div className={cn(s.buyBar, holder && s.buyBarOver)}>{buyBar}</div>}
       {sheets}
     </div>
   );
 }
 
 /** One person's thesis: the text, when, and the reference's row of actions.
- *  Only the heart and the share do anything; see the header. */
+ *  Only the heart and the share do anything; see the header. In the Holders
+ *  list the row around it opens the holder's drawer, so each button here
+ *  keeps its tap to itself. */
 type ThesisRow = Pick<Tv2CalloutRow, "key" | "note" | "time" | "hearts">;
 
 function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) {
@@ -962,7 +1550,14 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
       <p className={s.thesisText}>
         {open || !long ? text : `${text.slice(0, 104).trimEnd()}…`}
         {long && !open ? (
-          <button type="button" className={s.more} onClick={() => setOpen(true)}>
+          <button
+            type="button"
+            className={s.more}
+            onClick={(e) => {
+              e.stopPropagation();
+              setOpen(true);
+            }}
+          >
             Read more
           </button>
         ) : null}
@@ -974,7 +1569,10 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
           className={cn(s.action, lit && s.actionLit)}
           aria-label={`Heart this thesis, ${hearts} so far`}
           aria-pressed={lit}
-          onClick={() => void heart()}
+          onClick={(e) => {
+            e.stopPropagation();
+            void heart();
+          }}
         >
           <Heart size={15} strokeWidth={2} fill={lit ? "currentColor" : "none"} />
           {hearts}
@@ -989,7 +1587,15 @@ function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) 
         <span className={s.action} aria-hidden="true">
           <Eye size={15} strokeWidth={2} />—
         </span>
-        <button type="button" className={cn(s.action, s.actionEnd)} aria-label="Share" onClick={onShare}>
+        <button
+          type="button"
+          className={cn(s.action, s.actionEnd)}
+          aria-label="Share"
+          onClick={(e) => {
+            e.stopPropagation();
+            onShare();
+          }}
+        >
           <Share size={14} strokeWidth={2.2} />
         </button>
       </div>
@@ -1001,16 +1607,24 @@ function HoldersTab({
   mint,
   priceUsd,
   capUsd,
+  capAtOpen,
   callouts,
   onShare,
+  onOpen,
 }: {
   mint: string;
   priceUsd: number;
   capUsd: number | null;
+  /** The market cap the page opened with: a sample holder is made from it. */
+  capAtOpen: number | null;
   callouts: Tv2CalloutRow[];
   onShare: () => void;
+  /** A row was tapped: open that holder's drawer. */
+  onOpen: (who: HolderSubject) => void;
 }) {
   const holders = useTv2Holders(mint);
+  // The market cap as this list was read: its entries are ratios to it.
+  const readCap = useAtRead(holders.rows, capUsd);
   // Each holder's latest thesis, by handle (the list arrives newest first).
   const thesisOf = useMemo(() => {
     const map = new Map<string, Tv2CalloutRow>();
@@ -1054,19 +1668,23 @@ function HoldersTab({
           // anywhere."
           // ── REAL ROWS never take that path ──
           // A real holder is their @handle (or their wallet), their tokens at
-          // today's price, and an em dash for entry and move: nothing records
-          // those yet.
+          // today's price, and their average entry and move since, replayed
+          // from the launch's trade ledger by the holders route (holderEntry).
+          // A wallet with no recorded buy still held (tokens sent in, the
+          // creator's allocation) keeps its em dashes.
           const sampleCall = holders.sample ? callouts[i] : undefined;
           const sample = holders.sample
-            ? sampleHolding(mint, i, capUsd, sampleCall?.calledAtMcUsd ?? null)
+            ? sampleHolding(mint, i, capAtOpen, sampleCall?.calledAtMcUsd ?? null, capUsd)
             : null;
           const handle = sample
             ? (sampleCall?.handle ?? SAMPLE_HANDLES[(i - callouts.length + SAMPLE_HANDLES.length * 4) % SAMPLE_HANDLES.length])
             : h.handle;
           const name = handle ? atHandle(handle) : h.wallet;
           const value = sample ? sample.valueUsd : priceUsd > 0 ? h.amount * priceUsd : null;
-          const entry = sample?.entryCapUsd ?? null;
-          const since = sample?.movePct ?? null;
+          const ratio = sample ? null : ratioNow(h.entryRatio, readCap, capUsd);
+          const real = sample ? null : holderEntry(ratio, capUsd);
+          const entry = sample ? sample.entryCapUsd : (real?.entryCapUsd ?? null);
+          const since = sample ? sample.movePct : (real?.movePct ?? null);
           // A sample holder's thesis is the token's own sample one when it
           // has any, else a line from the sample book. Its id is a demo id,
           // so a heart on it is never sent (lib/hearts/postCalloutHeart).
@@ -1080,8 +1698,39 @@ function HoldersTab({
             : h.handle
               ? thesisOf.get(h.handle.replace(/^@/, "").toLowerCase())
               : undefined;
+          // A tap on the row (their name, their figures or their thesis)
+          // opens the drawer about them. Their picture still leads to their
+          // profile, and the thesis's own buttons still do what they did.
+          const open = () =>
+            onOpen({
+              key: h.key,
+              name,
+              handle: sample ? null : h.handle,
+              avatarUrl: sample ? (sampleCall?.avatarUrl ?? null) : h.avatarUrl,
+              owner: sample ? null : h.fullWallet,
+              sample: sample ? i : null,
+              tokens: sample ? (priceUsd > 0 ? sample.valueUsd / priceUsd : null) : h.amount,
+              valueUsd: value,
+              entryRatio: sample
+                ? sample.entryCapUsd != null && capUsd != null && capUsd > 0
+                  ? sample.entryCapUsd / capUsd
+                  : null
+                : ratio,
+            });
           return (
-            <article key={h.key} className={s.holder}>
+            <article
+              key={h.key}
+              className={cn(s.holder, s.holderTap)}
+              role="button"
+              tabIndex={0}
+              aria-haspopup="dialog"
+              onClick={open}
+              onKeyDown={(e) => {
+                if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+                e.preventDefault();
+                open();
+              }}
+            >
               <div className={s.holderHead}>
                 <span className={s.holderPic}>
                   <Avatar
@@ -1176,7 +1825,7 @@ function ActivityTab({ mint }: { mint: string }) {
   );
 }
 
-function AboutTab({ mint, copied, onCopy }: { mint: string; copied: boolean; onCopy: () => void }) {
+function AboutTab({ mint, capUsd, copied, onCopy }: { mint: string; capUsd: number | null; copied: boolean; onCopy: () => void }) {
   const d = useTv2Display();
   const launch = useTv2Launch();
   const words = d.about || launch.tagline;
@@ -1203,7 +1852,7 @@ function AboutTab({ mint, copied, onCopy }: { mint: string; copied: boolean; onC
       </div>
       <div className={s.fact}>
         <span className={s.factLabel}>Market cap</span>
-        <span className={s.factValue}>{usdCompact(launch.marketCapUsd > 0 ? launch.marketCapUsd : null, 2)}</span>
+        <span className={s.factValue}>{usdCompact(capUsd, 2)}</span>
       </div>
       <div className={s.fact}>
         <span className={s.factLabel}>24h volume</span>

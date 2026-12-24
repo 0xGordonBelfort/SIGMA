@@ -69,10 +69,10 @@ export function AffiliateShareCard({
 
   return (
     <div>
-      {/* The rates said "lifetime", which the shipped gate contradicts — a
-          referrer who drops Matrix and their Delta seat earns $0 on the very
-          next renewal. Duration now comes from REFERRAL_DURATION_LABEL (one
-          exported string, shared with /settings, /subscribe and /referrals). */}
+      {/* No "lifetime": how long the program runs is not promised. The clause
+          after the rates is REFERRAL_DURATION_LABEL (one exported string,
+          shared with /settings, /subscribe and /referrals), which since
+          2026-12-23 says the referrer needs no subscription of their own. */}
       <p className="text-sm text-ink-300 mb-2">
         Share your referral code. You earn{" "}
         <strong className="text-white">{REFERRAL_SUB_PCT_MATRIX}%</strong> on

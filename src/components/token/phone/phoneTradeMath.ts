@@ -123,43 +123,63 @@ export function seedDiamonds(usd: number): number {
   return tradeDiamonds("buy", usd, "stock");
 }
 
-// ── A thesis target typed as a market cap ───────────────────────────────
+// ── How long a thesis market stays open ─────────────────────────────────
+// Founder, 2026-12-23, on the three presets (24h, 7d, 30d) the drawer first
+// had: "you should have a sliding bar to pick between 24 hours and 30 days.
+// As it sits we only have a few basic options." So every whole day from one
+// to thirty, on a bar. The route takes the hours (1 to 720).
+
+export const CLOSES_MIN_DAYS = 1;
+export const CLOSES_MAX_DAYS = 30;
+/** Where the bar starts: a week, the middle of his old three. */
+export const CLOSES_DEFAULT_DAYS = 7;
+/** The days that carry a small mark on the bar: one, two and three weeks
+ *  (the desktop margin slider it is drawn after has three marks too). */
+export const CLOSES_WEEKS = [7, 14, 21] as const;
+
+/** The days a place on the bar stands for, kept inside the bar. */
+export function closesDays(days: number): number {
+  if (!Number.isFinite(days)) return CLOSES_DEFAULT_DAYS;
+  return Math.max(CLOSES_MIN_DAYS, Math.min(CLOSES_MAX_DAYS, Math.round(days)));
+}
+
+/** The words a market's question uses: "24 hours" for the first day (his
+ *  own words for that end of the bar), then "2 days" to "30 days". */
+export function closesWords(days: number): string {
+  const d = closesDays(days);
+  return d === 1 ? "24 hours" : `${d} days`;
+}
+
+// ── What a plain sell took ──────────────────────────────────────────────
+// Founder, 2026-12-23: "Obviously if you just sold you don't have a position.
+// So on a plain spot sell, the position metric should read exit. The user
+// will still see what they took for profits and the target bubble becomes a
+// 're-entry' bubble."
+
+/** The profit a sale of `usd` dollars took: what was sold, less what those
+ *  same tokens cost at the position's average entry. Null where the entry is
+ *  not known: a profit is never guessed. */
+export function saleProfit(usd: number, entryUsd: number | null, priceUsd: number | null): number | null {
+  if (!Number.isFinite(usd) || !(usd > 0)) return null;
+  if (entryUsd == null || priceUsd == null || !(entryUsd > 0) || !(priceUsd > 0)) return null;
+  const profit = usd * (1 - entryUsd / priceUsd);
+  return Number.isFinite(profit) ? profit : null;
+}
+
+// ── A thesis target read as a market cap ────────────────────────────────
 // Founder, 2026-12-23: "When I choose my target for my thesis I should be
 // able to choose market cap or USD with a tiny little arrow toggle type
 // thing." A thesis keeps ONE price as its target (the route's
-// `targetPriceUsd`), so a target typed as a market cap is turned into the
-// price it stands for: a token's market cap moves with its price (the supply
-// moves with neither), so the two targets stand in today's own ratio.
+// `targetPriceUsd`). A token's market cap moves with its price (the supply
+// moves with neither), so a price target and the market cap it stands for
+// are in today's own ratio.
 
-/** The price a market-cap target stands for, from today's price and today's
+/** The market cap a price target stands for, from today's price and today's
  *  market cap. Null when either of today's figures is missing. */
-export function capTargetToPrice(capTargetUsd: number, priceUsd: number | null, capUsd: number | null): number | null {
-  if (!(capTargetUsd > 0) || priceUsd == null || capUsd == null || !(priceUsd > 0) || !(capUsd > 0)) return null;
-  const price = capTargetUsd * (priceUsd / capUsd);
-  return Number.isFinite(price) && price > 0 ? price : null;
-}
-
-/** The market cap a price target stands for: the same ratio, the other way. */
 export function priceTargetToCap(priceTargetUsd: number, priceUsd: number | null, capUsd: number | null): number | null {
   if (!(priceTargetUsd > 0) || priceUsd == null || capUsd == null || !(priceUsd > 0) || !(capUsd > 0)) return null;
   const cap = priceTargetUsd * (capUsd / priceUsd);
   return Number.isFinite(cap) && cap > 0 ? cap : null;
-}
-
-/** A market cap as it is typed into the target field, three figures and the
- *  Filters sheet's own letters: "1.5b", "807m", "25k" (lib/filters/parse's
- *  parseAbbrev reads it back). */
-export function capText(usd: number): string {
-  if (!Number.isFinite(usd) || usd <= 0) return "";
-  for (const [size, letter] of [
-    [1e9, "b"],
-    [1e6, "m"],
-    [1e3, "k"],
-  ] as const) {
-    const n = Number((usd / size).toPrecision(3));
-    if (n >= 1) return `${n}${letter}`;
-  }
-  return String(Number(usd.toPrecision(3)));
 }
 
 // ── The position's average entry, after the trade just made ──────────────
@@ -216,3 +236,37 @@ export function slideProgress(dx: number, track: number): number {
 
 /** A slide confirms once the thumb is let go this far along. */
 export const SLIDE_COMMIT = 0.86;
+
+// ── A TRADE THAT MAY HAVE GONE THROUGH ──────────────────────────────────────
+// An engine that throws has not always failed. A trade can be sent, and the
+// answer to it lost: the network never confirmed in time, the phone went
+// through a tunnel. Told "that failed, try again", the reader trades twice; an
+// order filled by a slide would be offered for a second one. So an error is
+// asked which side of the send it is on, and anything that may have gone out
+// is said to have, never that nothing happened.
+
+/** What is said of one, in place of the engine's own words for the step that
+ *  failed. */
+export const MAY_HAVE_SENT = "Your trade may have gone through. Check your position before trying again.";
+
+/** A node that ANSWERED a send with a no: the trade did not go out. */
+const NODE_REFUSED = /simulation failed|blockhash not found|signature verification|too large|too many requests|\b(400|401|403|413|429)\b|insufficient/i;
+
+/** Could the trade that ended in this error have gone out all the same?
+ *  Told from the code the engines put on it:
+ *    CONFIRM_FAILED  Solana: sent, and its confirmation could not be read
+ *    TIMEOUT         Robinhood: sent, and its receipt could not be read
+ *    UNCONFIRMED     a stock: signed, and the rail's answer was lost
+ *    SEND_FAILED     Solana, the send itself: nothing went out where the node
+ *                    refused it (it gave the program's logs, or its reason);
+ *                    where no answer came back, nobody knows
+ *  Every other code is a trade that never left, or one that landed and
+ *  failed: either way nothing was traded. */
+export function mayHaveSent(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown; logs?: unknown; programError?: unknown };
+  if (e.code === "CONFIRM_FAILED" || e.code === "TIMEOUT" || e.code === "UNCONFIRMED") return true;
+  if (e.code !== "SEND_FAILED") return false;
+  if ((Array.isArray(e.logs) && e.logs.length > 0) || e.programError) return false;
+  return !NODE_REFUSED.test(typeof e.message === "string" ? e.message : "");
+}

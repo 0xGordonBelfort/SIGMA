@@ -4,25 +4,35 @@
 // Pure: fetches nothing, stores nothing. The expected strings are the ones on
 // the founder's reference screenshots.
 import {
+  LIVE_LEAD,
   RANGES,
   SAMPLE_HANDLES,
   chartScale,
   countCompact,
+  freshest,
+  liveTick,
+  liveWindow,
   movePct,
   pctAbs,
+  ratioNow,
   respread,
   sampleHolding,
   sampleThesis,
+  scaleBy,
   scalePoints,
   studyReadout,
   timeLabel,
+  tradeDiscs,
   unitOf,
   usdAxis,
   usdCompact,
   usdCompact3,
   usdFull,
   usdPrice,
+  withEnd,
   type ChartPoint,
+  type TodayValue,
+  holderEntry,
 } from "./phoneTokenMath";
 
 let failed = 0;
@@ -137,6 +147,143 @@ check("sample handles are plain handles, each once", SAMPLE_HANDLES.every((h) =>
   const withOne = Array.from({ length: 24 }, (_, i) => sampleThesis("mint-a", i)).filter(Boolean).length;
   check("about half of the rest have one", withOne >= 6 && withOne <= 20, withOne);
   check("the same row, the same thesis", JSON.stringify(sampleThesis("mint-a", 3)) === JSON.stringify(sampleThesis("mint-a", 3)), sampleThesis("mint-a", 3));
+}
+
+// ── A real holder's entry, from the ledger's ratio ───────────────────────
+{
+  const close = (a: number | null, b: number) => a !== null && Math.abs(a - b) <= Math.abs(b) * 1e-9 + 1e-9;
+  const half = holderEntry(0.5, 1_000_000_000);
+  check("entered at half today's price: half the cap, up 100%", close(half.entryCapUsd, 500_000_000) && close(half.movePct, 100), half);
+  const twice = holderEntry(2, 1_000_000_000);
+  check("entered at twice today's price: twice the cap, down 50%", close(twice.entryCapUsd, 2_000_000_000) && close(twice.movePct, -50), twice);
+  const flat = holderEntry(1, 740_000_000);
+  check("entered at today's price: today's cap, no move", close(flat.entryCapUsd, 740_000_000) && close(flat.movePct, 0), flat);
+  const noCap = holderEntry(0.8, null);
+  check("no market cap today: the move is still known, the entry cap is not", noCap.entryCapUsd === null && close(noCap.movePct, 25), noCap);
+  check(
+    "no ratio, no figures",
+    [null, undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY].every((r) => {
+      const e = holderEntry(r, 1_000_000);
+      return e.entryCapUsd === null && e.movePct === null;
+    }),
+    holderEntry(null, 1_000_000)
+  );
+}
+
+// ── The chart's buy and sell discs ──
+{
+  const times = [0, 60, 120, 180];
+  const j = (v: unknown) => JSON.stringify(v);
+  const three = tradeDiscs([{ t: 5, side: "buy" }, { t: 62, side: "sell" }, { t: 170, side: "buy" }], times);
+  check("each trade lands on the candle nearest its moment", j(three) === j([{ at: 0, side: "buy" }, { at: 1, side: "sell" }, { at: 3, side: "buy" }]), three);
+  const lastBuy = tradeDiscs([{ t: 58, side: "buy" }, { t: 61, side: "sell" }, { t: 64, side: "buy" }], times);
+  const lastSell = tradeDiscs([{ t: 58, side: "buy" }, { t: 64, side: "buy" }, { t: 66, side: "sell" }], times);
+  check("one disc a candle: its latest trade's", j(lastBuy) === j([{ at: 1, side: "buy" }]) && j(lastSell) === j([{ at: 1, side: "sell" }]), [lastBuy, lastSell]);
+  const shuffled = tradeDiscs([{ t: 64, side: "buy" }, { t: 58, side: "sell" }], times);
+  check("the latest by its moment, whatever order the tape came in", j(shuffled) === j([{ at: 1, side: "buy" }]), shuffled);
+  const half = [tradeDiscs([{ t: 30, side: "sell" }], times)[0].at, tradeDiscs([{ t: 31, side: "sell" }], times)[0].at];
+  check("halfway between two candles: the earlier", half[0] === 0 && half[1] === 1, half);
+  const ends = [tradeDiscs([{ t: -500, side: "buy" }], times)[0].at, tradeDiscs([{ t: 9000, side: "buy" }], times)[0].at];
+  check("before the first candle and after the last", ends[0] === 0 && ends[1] === 3, ends);
+  const day = tradeDiscs(
+    Array.from({ length: 50 }, (_, i) => ({ t: 171 + i * 0.1, side: i % 2 === 0 ? ("buy" as const) : ("sell" as const) })),
+    times
+  );
+  check("a year's chart: a day's tape is one disc on the last candle", j(day) === j([{ at: 3, side: "sell" }]), day);
+  const mixed = tradeDiscs([{ t: 175, side: "buy" }, { t: 3, side: "sell" }, { t: 118, side: "buy" }, { t: 59, side: "sell" }], times);
+  check("the discs come back in time order", j(mixed.map((d) => d.at)) === j([0, 1, 2, 3]), mixed);
+  const none = [tradeDiscs([{ t: 5, side: "buy" }], []).length, tradeDiscs([], times).length];
+  check("no candles, or no trades: no discs", none[0] === 0 && none[1] === 0, none);
+  const timeless = tradeDiscs([{ t: Number.NaN, side: "buy" }], times);
+  check("a trade with no moment is not drawn", timeless.length === 0, timeless);
+  const lone = tradeDiscs([{ t: 1, side: "sell" }, { t: 999, side: "buy" }], [50]);
+  check("one candle takes every trade", j(lone) === j([{ at: 0, side: "buy" }]), lone);
+}
+
+// ── LIVE ──
+{
+  const raw = [
+    { t: 1000, o: 1, h: 2, l: 1, c: 2, v: 5 },
+    { t: 2000, o: 2, h: 4, l: 2, c: 4, v: 0 },
+  ];
+  const pinned = scalePoints(raw, 100);
+  const held = scaleBy(raw, 25);
+  check("a held factor scales as the first read did", JSON.stringify(pinned) === JSON.stringify(held), held);
+  // The next read of the same token: its close has moved, and so does the line's end.
+  const later = scaleBy([...raw, { t: 3000, o: 4, h: 4.4, l: 4, c: 4.4, v: 1 }], 25);
+  check("a later close moves the line's end, and is not pinned back", Math.abs(later[later.length - 1].c - 110) < 1e-9 && later[1].c === 100, later[later.length - 1]);
+  check("the gap is small and is a gap", LIVE_LEAD > 0.03 && LIVE_LEAD < 0.2, LIVE_LEAD);
+  const young = liveWindow(1_000_000, 1_500_000, 1_560_000, 900_000);
+  check("LIVE's window ends now and reaches back its length", young.t1 === 1_560_000 && young.t0 === 1_560_000 - 900_000, young);
+  const ahead = liveWindow(1_000_000, 1_570_000, 1_560_000, 900_000);
+  check("a candle stamped ahead of the clock ends the window", ahead.t1 === 1_570_000 && ahead.t0 === 1_570_000 - 900_000, ahead);
+  const sparse = liveWindow(100_000, 5_000_000, 5_060_000, 900_000);
+  check("a source's longer window is drawn whole", sparse.t0 === 100_000 && sparse.t1 === 5_060_000, sparse);
+  // The sample's tick: small, either way, and never far from the page's figure.
+  let v = 100;
+  let lo = v;
+  let hi = v;
+  let seed = 7;
+  let ups = 0;
+  let downs = 0;
+  for (let i = 0; i < 5000; i += 1) {
+    seed = (seed * 16807) % 2147483647;
+    const next = liveTick(v, 100, seed / 2147483647);
+    if (next > v) ups += 1;
+    else if (next < v) downs += 1;
+    v = next;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  check("the sample's line moves both ways", ups > 1500 && downs > 1500, { ups, downs });
+  check("the sample's line stays about the page's figure", lo > 96 && hi < 104, { lo, hi });
+  check("a tick is a small step", Math.abs(liveTick(100, 100, 0.999) - 100) < 0.25 && Math.abs(liveTick(100, 100, 0) - 100) < 0.25, [liveTick(100, 100, 0.999), liveTick(100, 100, 0)]);
+  check("a line away from the figure is pulled back toward it", liveTick(110, 100, 0.5) < 110 && liveTick(90, 100, 0.5) > 90, [liveTick(110, 100, 0.5), liveTick(90, 100, 0.5)]);
+  check("no figure, no tick", liveTick(5, 0, 0.5) === 5 && liveTick(5, Number.NaN, 0.5) === 5, liveTick(5, 0, 0.5));
+}
+
+// ── A ratio, and the price it was read at ──
+{
+  const near = (x: number | null, y: number) => x !== null && Math.abs(x - y) <= Math.abs(y) * 1e-9;
+  // Read at $740M: they came in at half of that. The price then goes to $814M.
+  const then = holderEntry(ratioNow(0.5, 740e6, 740e6), 740e6);
+  const now = holderEntry(ratioNow(0.5, 740e6, 814e6), 814e6);
+  check("as it is read, a ratio is what it was", near(ratioNow(0.5, 740e6, 740e6), 0.5) && near(then.entryCapUsd, 370e6) && near(then.movePct, 100), then);
+  check("the price moves: the entry stays, the gain moves", near(now.entryCapUsd, 370e6) && near(now.movePct, 120), now);
+  const under = holderEntry(ratioNow(0.5, 740e6, 296e6), 296e6);
+  check("and moves to a loss under the entry", near(under.entryCapUsd, 370e6) && near(under.movePct, -20), under);
+  check("a market cap not known: the ratio as it came", ratioNow(0.5, null, 740e6) === 0.5 && ratioNow(0.5, 740e6, null) === 0.5 && ratioNow(0.5, 0, 740e6) === 0.5, ratioNow(0.5, null, 740e6));
+  check("no ratio stays no ratio", [null, undefined, 0, -1, Number.NaN].every((r) => ratioNow(r, 740e6, 814e6) === null), ratioNow(null, 740e6, 814e6));
+
+  // A sample holder, the same: made from the cap the page opened with.
+  const opened = sampleHolding("mint-a", 3, 740e6);
+  const later = sampleHolding("mint-a", 3, 740e6, null, 814e6);
+  check("a sample holder's entry stays as the price moves", opened.entryCapUsd !== null && near(later.entryCapUsd, opened.entryCapUsd), [opened, later]);
+  check("what they hold moves with it", near(later.valueUsd, opened.valueUsd * 1.1), [opened.valueUsd, later.valueUsd]);
+  check("and so does their gain", later.entryCapUsd !== null && near(later.movePct, (814e6 / later.entryCapUsd - 1) * 100), later);
+  const same = sampleHolding("mint-a", 3, 740e6, null, 740e6);
+  check("with the price where it opened, nothing changes", JSON.stringify(same) === JSON.stringify(opened), same);
+}
+
+// ── Today's value, whichever window it was read on ──
+{
+  const at = (value: number, asOf: number, sample = false): TodayValue => ({ value, asOf, sample });
+  check("the first reading is today's value", freshest(null, at(740, 100))?.value === 740, freshest(null, at(740, 100)));
+  check("a later reading takes its place", freshest(at(740, 100), at(745, 160))?.value === 745, freshest(at(740, 100), at(745, 160)));
+  check("LIVE to ALL: an answer that may be older does not", freshest(at(745, 160), at(730, 40))?.value === 745, freshest(at(745, 160), at(730, 40)));
+  check("a sample never stands in for a real reading, however new", freshest(at(745, 160), at(9, 999, true))?.value === 745, freshest(at(745, 160), at(9, 999, true)));
+  check("a real reading takes a sample's place, however old", freshest(at(9, 999, true), at(745, 160))?.value === 745, freshest(at(9, 999, true), at(745, 160)));
+  check("the sample's opening figure gives way to where LIVE has ticked", freshest(at(738, 500, true), at(740, 0, true))?.value === 738, freshest(at(738, 500, true), at(740, 0, true)));
+  check("nothing read, nothing changes", freshest(at(745, 160), null)?.value === 745 && freshest(at(745, 160), at(0, 999))?.value === 745 && freshest(at(745, 160), at(Number.NaN, 999))?.value === 745, freshest(at(745, 160), at(0, 999)));
+
+  const candle = (t: number, o: number, h: number, l: number, c: number): ChartPoint => ({ t, o, h, l, c, v: 1 });
+  const series = [candle(1, 10, 12, 9, 11), candle(2, 11, 13, 10, 12)];
+  const up = withEnd(series, 15);
+  check("the forming candle closes on today's value, and reaches it", up[1].c === 15 && up[1].h === 15 && up[1].l === 10 && up[1].o === 11, up[1]);
+  const down = withEnd(series, 8);
+  check("under its low as well", down[1].c === 8 && down[1].l === 8 && down[1].h === 13, down[1]);
+  check("the candles before it are left alone", up[0] === series[0] && series[1].c === 12, up[0]);
+  check("already there, or nothing to end on: the same series", withEnd(series, 12) === series && withEnd(series, 0) === series && withEnd([], 5).length === 0, withEnd(series, 12));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

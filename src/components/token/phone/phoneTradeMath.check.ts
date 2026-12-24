@@ -3,26 +3,30 @@
 //   npx tsx src/components/token/phone/phoneTradeMath.check.ts
 // Pure: fetches nothing, stores nothing.
 import { SELL_DIAMONDS_PER_USD, TRADE_DIAMONDS_PER_USD } from "@/lib/points";
-import { parseAbbrev } from "@/lib/filters/parse";
-import { fmtUsd, parseUsdInput } from "@/lib/thesis/math";
 import {
   MAX_ORDER_USD,
   QUICK_AMOUNTS,
   SHARES,
+  CLOSES_DEFAULT_DAYS,
+  CLOSES_MAX_DAYS,
+  CLOSES_MIN_DAYS,
+  CLOSES_WEEKS,
   SEED_AMOUNTS,
   SEED_MAX_USD,
   SEED_MIN_USD,
   SLIDE_COMMIT,
   amountLabel,
   amountOf,
-  capTargetToPrice,
-  capText,
+  closesDays,
+  closesWords,
   dollars,
   entryAfterTrade,
+  mayHaveSent,
   priceTargetToCap,
   recordedEntryPrice,
   type RecordedEntry,
   pressKey,
+  saleProfit,
   seedDiamonds,
   shareOf,
   slideProgress,
@@ -88,24 +92,33 @@ check("nothing and nonsense earn none", tradeDiamonds("buy", 0) === 0 && tradeDi
 check("a market is seeded with a hundred dollars or more", SEED_MIN_USD === 100 && SEED_AMOUNTS[0] === SEED_MIN_USD && SEED_AMOUNTS.every((v) => v >= SEED_MIN_USD && v <= SEED_MAX_USD), [SEED_MIN_USD, SEED_AMOUNTS]);
 check("a seed earns as a buy does: one for every five dollars", seedDiamonds(100) === 20 && seedDiamonds(250) === 50 && seedDiamonds(1000) === 200 && seedDiamonds(0) === 0, [seedDiamonds(100), seedDiamonds(1000)]);
 
-// ── A thesis target typed as a market cap ───────────────────────────────
+// ── How long a thesis market stays open ──────────────────────────────────────
+check("the bar runs from one day to thirty and starts on a week", CLOSES_MIN_DAYS === 1 && CLOSES_MAX_DAYS === 30 && CLOSES_DEFAULT_DAYS === 7, [CLOSES_MIN_DAYS, CLOSES_MAX_DAYS, CLOSES_DEFAULT_DAYS]);
+check("a place on the bar is a whole day inside it", closesDays(0) === 1 && closesDays(31) === 30 && closesDays(6.6) === 7 && closesDays(Number.NaN) === 7, [closesDays(0), closesDays(31), closesDays(6.6)]);
+check("the first day reads 24 hours, the rest in days", closesWords(1) === "24 hours" && closesWords(2) === "2 days" && closesWords(7) === "7 days" && closesWords(30) === "30 days", [closesWords(1), closesWords(2), closesWords(30)]);
+check("the bar is marked at one, two and three weeks, all on it", CLOSES_WEEKS.join() === "7,14,21" && CLOSES_WEEKS.every((d) => d > CLOSES_MIN_DAYS && d < CLOSES_MAX_DAYS), CLOSES_WEEKS);
+check("the box beside the bar reads a number and its unit", closesWords(1).split(" ").join("|") === "24|hours" && closesWords(12).split(" ").join("|") === "12|days", [closesWords(1).split(" "), closesWords(12).split(" ")]);
+check("every day of the bar is hours the route takes (1 to 720)", Array.from({ length: 30 }, (_, i) => (i + 1) * 24).every((h) => h >= 1 && h <= 720), 30 * 24);
+
+// ── What a plain sell took ───────────────────────────────────────────────────
+const about = (a: number | null, b: number) => a !== null && Math.abs(a - b) < 1e-9;
+// $100 sold at $2 is 50 tokens; entered at $1.60 they cost $80.
+check("a sale's profit is what was sold less what it cost", about(saleProfit(100, 1.6, 2), 20) && about(saleProfit(250, 1, 4), 187.5), [saleProfit(100, 1.6, 2), saleProfit(250, 1, 4)]);
+check("sold under the entry is a loss", about(saleProfit(100, 2.5, 2), -25), saleProfit(100, 2.5, 2));
+check("sold at the entry is nothing either way", about(saleProfit(100, 2, 2), 0), saleProfit(100, 2, 2));
+check("no entry on record, or no price: no profit is said", saleProfit(100, null, 2) === null && saleProfit(100, 1.6, null) === null && saleProfit(100, 0, 2) === null && saleProfit(0, 1.6, 2) === null && saleProfit(Number.NaN, 1.6, 2) === null, null);
+
+// ── A thesis target read as a market cap ────────────────────────────────
 const near = (a: number | null, b: number, tol = 1e-9) => a !== null && Math.abs(a - b) <= Math.abs(b) * tol + 1e-18;
-check("a market-cap target is the price in today's ratio", near(capTargetToPrice(1_500_000_000, 0.74, 740_000_000), 1.5) && near(capTargetToPrice(370_000_000, 0.74, 740_000_000), 0.37), capTargetToPrice(1_500_000_000, 0.74, 740_000_000));
-check("a tiny meme price keeps its figures", near(capTargetToPrice(5_000_000, 0.00001234, 1_234_000), 0.00005), capTargetToPrice(5_000_000, 0.00001234, 1_234_000));
 check(
-  "no target without today's price and today's market cap",
-  capTargetToPrice(1e9, null, 7e8) === null && capTargetToPrice(1e9, 0.7, null) === null && capTargetToPrice(1e9, 0, 7e8) === null && capTargetToPrice(1e9, 0.7, 0) === null && capTargetToPrice(0, 0.7, 7e8) === null && capTargetToPrice(Number.NaN, 0.7, 7e8) === null,
-  null
+  "a price target's market cap is today's cap in the same ratio",
+  near(priceTargetToCap(1.5, 0.74, 740_000_000), 1_500_000_000) && near(priceTargetToCap(0.37, 0.74, 740_000_000), 370_000_000) && near(priceTargetToCap(0.00005, 0.00001234, 1_234_000), 5_000_000),
+  priceTargetToCap(1.5, 0.74, 740_000_000)
 );
-check("price to market cap is the same ratio the other way", near(priceTargetToCap(1.5, 0.74, 740_000_000), 1_500_000_000) && near(priceTargetToCap(capTargetToPrice(2.5e9, 0.74, 7.4e8) ?? 0, 0.74, 7.4e8), 2.5e9), priceTargetToCap(1.5, 0.74, 740_000_000));
-check("a market cap is typed in three figures and a letter", capText(1_500_000_000) === "1.5b" && capText(807_290_000) === "807m" && capText(25_000) === "25k" && capText(20_320_000) === "20.3m" && capText(950) === "950", [capText(1_500_000_000), capText(807_290_000), capText(25_000), capText(20_320_000), capText(950)]);
-check("a figure that rounds up moves to the next letter", capText(999_600_000) === "1b" && capText(999_600) === "1m" && capText(2_000_000_000_000) === "2000b", [capText(999_600_000), capText(999_600), capText(2e12)]);
-check("nothing and nonsense type nothing", capText(0) === "" && capText(-5) === "" && capText(Number.NaN) === "", null);
-check("the Filters sheet's reader reads it back", [1.5e9, 8.07e8, 2.5e4, 2.03e7, 950].every((v) => parseAbbrev(capText(v)) === v), [1.5e9, 8.07e8, 2.5e4, 2.03e7, 950].map((v) => parseAbbrev(capText(v))));
 check(
-  "a price carried into the dollar field reads back as itself",
-  [1.5, 0.37, 0.00005, 93190].every((v) => near(parseUsdInput(fmtUsd(v).replace(/[^0-9.]/g, "")), v, 1e-3)),
-  [1.5, 0.37, 0.00005, 93190].map((v) => fmtUsd(v).replace(/[^0-9.]/g, ""))
+  "no market cap without today's price and today's market cap",
+  priceTargetToCap(1.5, null, 7e8) === null && priceTargetToCap(1.5, 0.7, null) === null && priceTargetToCap(1.5, 0, 7e8) === null && priceTargetToCap(1.5, 0.7, 0) === null && priceTargetToCap(0, 0.7, 7e8) === null && priceTargetToCap(Number.NaN, 0.7, 7e8) === null,
+  null
 );
 
 // ── The position's average entry, after the trade just made ──────────────
@@ -125,6 +138,21 @@ check("no price today: only what the records can say alone", entryAfterTrade({ s
 // ── The slide ───────────────────────────────────────────────────────────────
 check("the thumb's progress stays between the ends", slideProgress(-10, 300) === 0 && slideProgress(150, 300) === 0.5 && slideProgress(400, 300) === 1 && slideProgress(10, 0) === 0, [slideProgress(150, 300), slideProgress(400, 300)]);
 check("a slide confirms near the end, not half way", SLIDE_COMMIT > 0.8 && SLIDE_COMMIT < 1, SLIDE_COMMIT);
+
+// ── A trade that may have gone through ──
+{
+  const err = (code: string, message = "", more: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...more });
+  const sent = [err("CONFIRM_FAILED", "Confirm failed: block height exceeded"), err("TIMEOUT", "The network didn't confirm in time."), { ok: false, code: "UNCONFIRMED", detail: "x" }];
+  check("sent, and its confirmation lost: it may have gone through", sent.every((e) => mayHaveSent(e)), sent.map((e) => mayHaveSent(e)));
+  const lost = ["Send failed: Failed to fetch", "Send failed: Load failed", "Send failed: fetch failed", "Send failed: Network request failed", "Send failed: The operation timed out", "Send failed: 502 Bad Gateway", "Send failed: "];
+  check("a send that got no answer may have gone through", lost.every((m) => mayHaveSent(err("SEND_FAILED", m))), lost.filter((m) => !mayHaveSent(err("SEND_FAILED", m))));
+  const no = ["Send failed: failed to send transaction: Transaction simulation failed: Error processing Instruction 2", "Send failed: Blockhash not found", "Send failed: Transaction signature verification failure", "Send failed: 429 Too Many Requests", "Send failed: 403 Forbidden", "Send failed: Transaction too large: 1281 > 1232"];
+  check("a send the node refused did not", no.every((m) => !mayHaveSent(err("SEND_FAILED", m))), no.filter((m) => mayHaveSent(err("SEND_FAILED", m))));
+  check("nor one that came back with the program's logs", !mayHaveSent(err("SEND_FAILED", "Send failed: x", { logs: ["Program log: no"] })) && !mayHaveSent(err("SEND_FAILED", "Send failed: x", { programError: { code: 6001 } })), "logs");
+  const before = ["SIGN_REJECTED", "TX_ERROR", "TX_REVERTED", "USER_REJECTED", "INSUFFICIENT_FUNDS", "MARKET_NOT_FOUND", "TRADE_FAILED", "RPC_FAILED"];
+  check("one that never left, or landed and failed, did not", before.every((k) => !mayHaveSent(err(k, "anything timed out"))), before.filter((k) => mayHaveSent(err(k, "anything timed out"))));
+  check("an error with no code says nothing of a send", !mayHaveSent(new Error("Failed to fetch")) && !mayHaveSent(null) && !mayHaveSent("TIMEOUT") && !mayHaveSent(undefined), mayHaveSent(new Error("x")));
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

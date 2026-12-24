@@ -74,7 +74,8 @@
 }
 
 .back,
-.tools {
+.tools,
+.headTool {
   background: #090a09;
   border: 1px solid rgba(255, 255, 255, 0.11);
 }
@@ -96,6 +97,29 @@
   height: 36px;
   padding: 0 4px;
   border-radius: 18px;
+}
+
+/* The back arrow, then the Limit order clock: one of the tools' icons (their
+   size, their weight, white) in the tools' ground and border, round as the
+   back arrow is, with the gap the tools keep from the orb. */
+.barLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.headTool {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  color: #fff;
+}
+
+/* A limit order is kept for this token. */
+.headToolOn {
+  color: #4de6fb;
 }
 
 /* The tools, then the Max AI orb in the corner. The tools stand where they
@@ -319,7 +343,37 @@
 }
 
 .chart {
+  position: relative;
   margin: 18px -16px 0;
+}
+
+/* The saved orders, on one line along the top of the chart (OrderNotes.tsx):
+   in the gap between the price row and the plot, over the scale's first
+   label, so the chart gives up nothing for it. The size, the weight and the
+   grey are the chart's own level text, which is where they were first
+   written. Its touch area is drawn around it, short of the market cap's own
+   over it and of the plot under it. */
+.orderNotes {
+  position: absolute;
+  top: -8px;
+  right: 16px;
+  left: 16px;
+  z-index: 2;
+  display: flex;
+  justify-content: space-between;
+  color: #9899a3;
+  font-size: 10px;
+  font-weight: inherit;
+  font-variant-numeric: tabular-nums;
+  line-height: 12px;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.orderNotes::after {
+  content: "";
+  position: absolute;
+  inset: -7px -16px -13px;
 }
 
 .handle {
@@ -378,6 +432,38 @@
   margin-left: 12.3px;
 }
 
+/* With "TP/SL" at its head (PhoneTokenPage ORDERS_PREVIEW) the row has nine
+   pieces: the words stand a window's gap left of LIVE, and every piece after
+   them keeps the distance it had, one place along. */
+.rangesLed > :nth-child(2),
+.rangesLed > :nth-child(3) {
+  margin-left: 26.5px;
+}
+
+.rangesLed > :nth-child(4) {
+  margin-left: 26.6px;
+}
+
+.rangesLed > :nth-child(5) {
+  margin-left: 25.3px;
+}
+
+.rangesLed > :nth-child(6) {
+  margin-left: 14.7px;
+}
+
+.rangesLed > :nth-child(7) {
+  margin-left: 11px;
+}
+
+.rangesLed > :nth-child(8) {
+  margin-left: 14px;
+}
+
+.rangesLed > :nth-child(9) {
+  margin-left: 12.3px;
+}
+
 .range {
   position: relative;
   isolation: isolate;
@@ -399,6 +485,12 @@
 }
 
 .rangeOn {
+  color: #fff;
+}
+
+/* "TP/SL" while a take profit or a stop is kept: lit, with no pill (the pill
+   is the chosen window's). */
+.rangeSet {
   color: #fff;
 }
 
@@ -547,6 +639,17 @@
 
 .holder {
   margin-bottom: 33px;
+}
+
+/* A row in the Holders list opens the drawer about that holder. */
+.holderTap {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.holderTap:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 6px;
 }
 
 .holderHead {
@@ -737,6 +840,12 @@
 
 .buyBar > * {
   pointer-events: auto;
+}
+
+/* Over an open holder drawer (holderDrawer.module.css), whose foot it covers
+   as it covers the page's. */
+.buyBarOver {
+  z-index: 7;
 }
 
 .unverified {
@@ -1057,4 +1166,350 @@
 .boxOn {
   border-color: transparent;
   background: #4de6fb;
+}
+
+
+/* ── The chart's order drawers: Limit order, and TP / SL (OrderDrawers.tsx) ──
+   The same card as Toggle displays. Inside it, in its 12px rhythm:
+     where the reader stands (their position, the market), small and grey;
+     a choice of two (Buy, Sell);
+     a limit's level: a field (its name, its figure, and the small arrows
+       that switch the figure between dollars and market cap: the thesis
+       drawer's Target field) over a sliding bar with the distance from
+       today's price in the box beside it (the market drawer's closing bar,
+       phoneTrade.module.css .bar, and its box);
+     a take profit or a stop: its name and, small and grey, the price and
+       market cap it comes to, over the same bar with the gain in its box;
+     a row of four amounts (the keypad's share chips);
+     "Show on chart" and its switch;
+     the buy screen's slide bar;
+     and the orders already kept, each with a way to cancel it. */
+/* Where the reader stands: their position and the market, small and grey
+   (the holder drawer's label-and-figure pairs, a notch dimmer). Two columns:
+   theirs on the left, the market's on the right. */
+.orderNow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin: -2px 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: #9899a3;
+  white-space: nowrap;
+}
+
+.orderNow > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.orderNow > div:last-child {
+  justify-items: end;
+}
+
+.orderNow em {
+  margin-right: 7px;
+  font-style: normal;
+  font-weight: 400;
+  color: #6b6c76;
+}
+
+.orderNow b {
+  margin-left: 6px;
+  font-weight: 600;
+}
+
+.orderChoice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.orderChoiceItem {
+  height: 40px;
+  border: 1px solid #262a26;
+  border-radius: 10px;
+  background: #151815;
+  color: #9899a3;
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.orderChoiceItem:disabled {
+  color: #4a4d4a;
+}
+
+.orderChoiceUp {
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(74, 222, 128, 0.13);
+  color: #4ade80;
+}
+
+.orderChoiceDown {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.13);
+  color: #fb7185;
+}
+
+/* One level: what it reads as, over its bar. */
+.orderSet {
+  display: grid;
+  gap: 8px;
+}
+
+.orderField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 44px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.orderFieldName {
+  flex: none;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #8b938b;
+}
+
+.orderFieldFigure {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The unit's small arrows: "USD" or "MC", and the token page's own arrows. */
+.orderUnit {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 36px;
+  margin-right: -6px;
+  padding: 0 6px;
+  border-radius: 6px;
+  color: #8b938b;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A take profit's or a stop's name, with what its gain comes to. */
+.orderHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.orderMetrics {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The bar, and the box beside it that carries its percent. */
+.orderSlide {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 8px;
+}
+
+.orderPct {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 44px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  white-space: nowrap;
+}
+
+.orderPctNumber {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.orderPctWord {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  color: #8b938b;
+}
+
+.orderGain {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* "Show on chart": its name and the app's switch, at the right over the
+   slide (the target chart's "Auto sell" row, with the drawer's own label). */
+.orderShow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 36px;
+  margin: -6px -4px -10px 0;
+}
+
+.orderShowName {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #8b938b;
+}
+
+/* The foot: the slide, and "Clear" beside it where levels are kept. */
+.orderFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.orderSlideTo {
+  flex: 1;
+  min-width: 0;
+}
+
+.orderClear {
+  flex: none;
+  height: 56px;
+  padding: 0 18px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+/* The limit order once it is set (OrderDrawers.LimitTrade), in the fields' own
+   frame: what it will do and its cancel, or what it has made and its slide. */
+.limitTrade {
+  padding: 6px 10px 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.limitTradeRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.limitTradeWords {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.limitTradeAway {
+  flex: none;
+  color: #8b938b;
+  font-size: 13px;
+}
+
+.limitTradeGain {
+  flex: none;
+  margin-right: 4px;
+  font-weight: 700;
+}
+
+.limitTradeX {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: -4px;
+  color: #6b6c76;
+}
+
+.limitTradeExits {
+  display: flex;
+  gap: 12px;
+  margin: -4px 0 6px;
+  color: #8b938b;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.limitTradeSlide {
+  margin: 4px 0 4px -4px;
+}
+
+/* "TP / SL" at the left and "Show on chart" at the right, on one row. */
+.orderSwitches {
+  display: flex;
+  align-items: center;
+}
+
+.orderSwitches > .orderShow:last-child {
+  margin-left: auto;
+}
+
+/* A limit sell's button: the Buy button in the slide's own rose. */
+.orderSetSell {
+  background: #fb7185;
+  color: #450a12;
+}
+
+.orderSetSell:active {
+  background: #fc8a9a;
+}
+
+/* The order drawers' card is a little wider inside than the other sheets',
+   to give its bars their length, and ends closer under its slide. */
+.cardOrders {
+  padding-right: 16px;
+  padding-bottom: 22px;
+  padding-left: 16px;
 }

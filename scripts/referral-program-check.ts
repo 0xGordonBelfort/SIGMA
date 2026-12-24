@@ -12,7 +12,6 @@ import {
   REFERRAL_VOLUME_BPS,
   REFERRAL_VOLUME_LABEL,
   REFERRAL_VOLUME_MAX_MARKET_CAP_USD,
-  REFERRAL_ENTITLEMENT_BADGE_KINDS,
   referralSubCutCents,
   referralSubCutAtListUsd,
   referralVolumeBpsAtMarketCap,
@@ -45,37 +44,43 @@ const padL = (s: string, n: number) => s.padStart(n);
 console.log("\n[rule sheet ↔ fees.ts]");
 const drift = verifyReferralRuleSheet();
 ok("no drift from the founder-specified numbers", drift.length === 0, drift.join("; "));
-ok(
-  `entitlement = ${REFERRAL_ENTITLEMENT_BADGE_KINDS.join(" or ")}`,
-  REFERRAL_ENTITLEMENT_BADGE_KINDS.length === 2 &&
-    REFERRAL_ENTITLEMENT_BADGE_KINDS.includes("GREEN_MATRIX") &&
-    REFERRAL_ENTITLEMENT_BADGE_KINDS.includes("DELTA")
-);
 
-/* ── 0b. ENTITLEMENT PREDICATE ──────────────────────────────────────── */
-// The exact predicate the server gate uses (badgesGrantReferralAccess), fed
-// the badge shapes getBadgesForUsers actually emits. Proven here because the
-// DB-backed wrappers are just this function plus a fetch.
-console.log("\n[entitlement · who may earn]");
-const badgeCases: { label: string; badges: { kind?: string | null }[]; want: boolean }[] = [
-  { label: "$18 Matrix subscriber", badges: [{ kind: "GREEN_MATRIX" }], want: true },
-  { label: "$9 Delta seat holder", badges: [{ kind: "DELTA" }], want: true },
-  { label: "Matrix + Delta", badges: [{ kind: "GREEN_MATRIX" }, { kind: "DELTA" }], want: true },
-  { label: "$99 ORG owner ONLY (gold check)", badges: [{ kind: "ORG" }], want: false },
-  { label: "ORG owner who also holds a seat", badges: [{ kind: "ORG" }, { kind: "DELTA" }], want: true },
-  { label: "FOUNDER badge only", badges: [{ kind: "FOUNDER" }], want: false },
-  { label: "PLATFORM_DELTA (granted, unbilled)", badges: [{ kind: "PLATFORM_DELTA" }], want: false },
-  { label: "no badges at all", badges: [], want: false },
-  { label: "lapsed (badge layer returns none)", badges: [], want: false },
-  { label: "malformed badge (no kind)", badges: [{ kind: null }], want: false },
+/* ── 0b. WHO MAY EARN: EVERY ACCOUNT ────────────────────────────────── */
+// Founder, 2026-12-23: "Referrals will go to anyone signed up, we had other
+// thoughts on this but referrals will be for everyone moving forward."
+//
+// This section used to prove the GATE: true for a $18 Matrix subscriber or a
+// $9 Delta seat, false for everyone else (an ORG owner with no seat, a
+// founder badge, a granted platform Delta, nobody at all). It now proves the
+// opposite for the same ten holders, deliberately: each of them, including
+// the account that holds nothing, may earn. A change that brings any gate
+// back makes these fail, which is the point: who is paid is the founder's
+// rule, and it is pinned here.
+//
+// The predicate tested is the one the server asks (badgesGrantReferralAccess;
+// the DB-backed wrappers in src/lib/referral.ts are this function and nothing
+// else now).
+console.log("\n[who may earn · every account]");
+const badgeCases: { label: string; badges: { kind?: string | null }[] | null | undefined }[] = [
+  { label: "no badges at all", badges: [] },
+  { label: "nothing known about the account", badges: undefined },
+  { label: "badge layer answered null", badges: null },
+  { label: "$18 Matrix subscriber", badges: [{ kind: "GREEN_MATRIX" }] },
+  { label: "$9 Delta seat holder", badges: [{ kind: "DELTA" }] },
+  { label: "Matrix + Delta", badges: [{ kind: "GREEN_MATRIX" }, { kind: "DELTA" }] },
+  { label: "$99 ORG owner ONLY (gold check)", badges: [{ kind: "ORG" }] },
+  { label: "FOUNDER badge only", badges: [{ kind: "FOUNDER" }] },
+  { label: "PLATFORM_DELTA (granted, unbilled)", badges: [{ kind: "PLATFORM_DELTA" }] },
+  { label: "malformed badge (no kind)", badges: [{ kind: null }] },
 ];
 console.log(`\n  ${pad("holder", 38)} ${padL("may earn?", 10)}`);
 console.log(`  ${"-".repeat(49)}`);
 for (const c of badgeCases) {
   const got = badgesGrantReferralAccess(c.badges);
   console.log(`  ${pad(c.label, 38)} ${padL(String(got), 10)}`);
-  ok(`${c.label} → ${c.want}`, got === c.want);
+  ok(`${c.label} → may earn`, got === true);
 }
+ok("with no argument at all → may earn", badgesGrantReferralAccess() === true);
 
 /* ── 1. SUBSCRIPTION SIDE — 39% of $18, 20% of $99 ──────────────────── */
 console.log("\n[subscription side]");

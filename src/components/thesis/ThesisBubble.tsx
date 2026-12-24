@@ -126,6 +126,7 @@ export function ThesisAssetBubble({
   chain,
   positionUsd,
   profitUsd,
+  positionLabel = "Position",
 }: {
   name: string;
   ticker: string;
@@ -133,6 +134,11 @@ export function ThesisAssetBubble({
   chain: DexChain | null;
   positionUsd: number | null;
   profitUsd: number | null;
+  /** The first figure's name. "Position" everywhere but the phone's thesis
+   *  about a plain spot sell, where nothing is held any more and the figure is
+   *  what was sold: "Exit" (founder, 2026-12-23: "on a plain spot sell, the
+   *  position metric should read exit"). */
+  positionLabel?: string;
 }) {
   const profitColour = profitUsd == null ? "#ffffff" : profitUsd < 0 && fmtSignedUsd(profitUsd) !== "$0.00" ? ROSE : GREEN;
   return (
@@ -150,7 +156,7 @@ export function ThesisAssetBubble({
       <dl className="m-0 flex flex-none items-start gap-8">
         <div className="flex flex-col items-end">
           <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
-            Position
+            {positionLabel}
           </dt>
           <dd className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white">
             {fmtUsd(positionUsd)}

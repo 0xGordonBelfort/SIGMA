@@ -14,10 +14,20 @@
 // PDA holds nearly the entire supply, so it is dropped from the ranking and
 // percentages are measured against the CIRCULATING remainder.
 //
-// What this route deliberately does NOT return, because nothing backs it:
-//   • entry market cap / P&L / realized gains — there is no Position or Holding
-//     model, and no historical per-wallet balance snapshots exist. Derivable
-//     only by replaying the trade ledger, which misses transfers and airdrops.
+// AVERAGE ENTRY (2026-12-23, founder: "Build the avg entry on the holder rows
+// too"). Each row carries `entryRatio`: the wallet's average entry over the
+// price of the launch's latest trade, replayed from the trade ledger
+// (lib/portfolio/positionEntry.ts readHolderEntryRatios; averageEntry.ts is
+// the arithmetic). A caller multiplies today's market cap by it for the
+// entry market cap, and takes 1 over it, less one, for the move since entry.
+// This route used to leave it out on purpose, and the reason is still the
+// method's limit, so it is said here: a replay knows only what was TRADED
+// here. A wallet that never bought (the creator's allocation, tokens sent in
+// or granted) has no entry and its ratio is null; a wallet that bought some
+// and was sent more is averaged over what it bought.
+//
+// What this route still does NOT return, because nothing backs it:
+//   • realized gains — no per-wallet balance history exists.
 //   • per-holder hearts / token-specific diamonds — no such aggregate exists.
 // Callers render "—" for those columns.
 //
@@ -32,6 +42,7 @@ import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
 import { getConnection } from "@/lib/solanaConfig";
 import { deriveSigmaVault, isSigmaConfigured } from "@/lib/solana/programs";
 import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
+import { readHolderEntryRatios } from "@/lib/portfolio/positionEntry";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
@@ -64,6 +75,10 @@ export interface HolderRow {
   handle: string | null;
   displayName: string | null;
   avatarUrl: string | null;
+  /** The wallet's average entry ÷ the price of the launch's latest trade
+   *  (0.5 = entered at half today's price). Null with no recorded buy still
+   *  held, or when the ledger could not be read. See the header. */
+  entryRatio: number | null;
 }
 
 interface Payload {
@@ -251,6 +266,18 @@ async function computeHolders(mint: string): Promise<Payload> {
       owners.filter((o): o is string => !!o)
     );
 
+    // Each holder's average entry, from the trade ledger. Never the reason
+    // the holders themselves fail to load: a failed read is "no entry".
+    let entries: Map<string, number> | null = null;
+    try {
+      entries = await readHolderEntryRatios(mint, owners.filter((o): o is string => !!o));
+    } catch (e) {
+      console.warn(
+        `[/api/launchpad/${mint}/holders] entry read failed:`,
+        e instanceof Error ? e.message : e
+      );
+    }
+
     // Floor to basis points in bigint before converting, so rounding can't
     // inflate a slot's share.
     const pctOf = (raw: string) =>
@@ -271,6 +298,7 @@ async function computeHolders(mint: string): Promise<Payload> {
         handle: id?.handle ?? null,
         displayName: id?.displayName ?? null,
         avatarUrl: id?.avatarUrl ?? null,
+        entryRatio: owner ? (entries?.get(owner) ?? null) : null,
       };
     });
 

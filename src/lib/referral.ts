@@ -1,6 +1,7 @@
 // Referral resolution shared by signup attribution and the runtime ?ref= swap
-// path, PLUS the server-side entitlement gate for the whole referral /
-// affiliate program. Server-only: touches Prisma.
+// path, PLUS the server-side answer to who may earn in the referral /
+// affiliate program (every account, since 2026-12-23). Server-only: touches
+// Prisma.
 //
 // The program's numbers (39% / 20% / 0.15% / $15M) live in the pure rule
 // sheet src/lib/referralProgram.ts. This file owns the "may this user earn
@@ -9,52 +10,39 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import { chooseReferrerWallet } from "@/lib/referralCore";
-import { getBadgesForUsers } from "@/lib/badges";
 import { badgesGrantReferralAccess } from "@/lib/referralProgram";
 
-/* ══ ENTITLEMENT GATE ═══════════════════════════════════════════════════
+/* ══ WHO MAY EARN ═══════════════════════════════════════════════════════
  *
  * THE single server-side answer to "may this user earn referral money?".
- * Every earning path — the on-chain volume slice and the recurring
- * subscription payout — must pass through this before crediting anyone.
+ * Every earning path (the on-chain volume slice and the recurring
+ * subscription payout) still passes through this before crediting anyone.
  *
- * It is built ON TOP of getBadgesForUsers, deliberately: that function is
- * already the app's one entitlement authority (it encodes the ACTIVE /
- * GRACE_PERIOD rules for GREEN_MATRIX and the "member ACTIVE **and** org
- * ACTIVE" rule for DELTA). Re-implementing those predicates here would be a
- * SECOND source of truth that could drift — so we ask the badge layer what
- * this user holds and hand the result to the one shared predicate,
- * badgesGrantReferralAccess (src/lib/referralProgram.ts).
+ * THE ANSWER IS YES FOR EVERY ACCOUNT. Founder, 2026-12-23: "Referrals will
+ * go to anyone signed up, we had other thoughts on this but referrals will be
+ * for everyone moving forward." The rule itself is one body,
+ * badgesGrantReferralAccess in src/lib/referralProgram.ts, which has the
+ * history: until that day an account earned only while it held the $18
+ * Matrix subscription or a $9 Delta seat, and this function fetched every
+ * candidate's badges (getBadgesForUsers) to find out, failing CLOSED when the
+ * badge layer could not be read.
+ *
+ * With nothing to hold there is nothing to fetch, so no badge read is made:
+ * a badge-layer failure can no longer stop anyone being paid. The functions
+ * stay, with their shapes, because they are where a later rule would go: a
+ * rule that depends on what an account holds puts its read back HERE and
+ * every caller keeps working.
  */
 
 /** Batched: userId → may they earn referral money. Every requested id is
- *  present in the result. One badge fan-out regardless of list length. */
+ *  present in the result. */
 export async function getReferralProgramAccess(
   userIds: string[]
 ): Promise<Map<string, boolean>> {
   const out = new Map<string, boolean>();
-  const ids = [...new Set(userIds.filter(Boolean))];
-  if (ids.length === 0) return out;
-  for (const id of ids) out.set(id, false);
-
-  // A badge-layer failure must FAIL CLOSED. This gate decides who gets paid;
-  // degrading to "everyone is entitled" would pay lapsed users real money,
-  // which is strictly worse than a referrer briefly earning nothing (the
-  // volume slice stays with the CREATOR, exactly as an unreferred trade
-  // already leaves it, and a subscription payout simply is not written for
-  // that payment — so failing closed costs Sigma nothing and the creator
-  // nothing either).
-  let badges: Awaited<ReturnType<typeof getBadgesForUsers>>;
-  try {
-    badges = await getBadgesForUsers(ids);
-  } catch {
-    return out;
+  for (const id of new Set(userIds.filter(Boolean))) {
+    out.set(id, badgesGrantReferralAccess());
   }
-
-  // One shared predicate (badgesGrantReferralAccess) so a surface that
-  // already holds the viewer's badges — e.g. the (app) layout's cached
-  // viewerBadges — answers the question identically without re-querying.
-  for (const id of ids) out.set(id, badgesGrantReferralAccess(badges.get(id)));
   return out;
 }
 
@@ -141,6 +129,11 @@ export async function resolveReferrer(
  * authoritative Affiliate FK, never by parsing User.referredByCode (raw
  * signup text, write-only and unreliable). Precedence + wallet selection
  * lives in the pure chooseReferrerWallet, whose contract is unchanged.
+ *
+ * ⚠️ SINCE 2026-12-23 EVERY ACCOUNT MAY EARN (see "Who may earn" above), so
+ * the gate described below lets every candidate through and only a missing
+ * WALLET drops one now. The paragraph is kept for what it says about
+ * precedence and about where a rule belongs if one returns.
  *
  * ── THE VOLUME-SIDE GATE ──
  * This is where the volume slice is gated (REFERRAL_VOLUME_BPS — 10 bps

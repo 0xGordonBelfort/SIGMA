@@ -142,6 +142,38 @@ export function pctAbs(n: number | null | undefined): string {
   return `${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
 }
 
+/** THE CHART'S BUY AND SELL DISCS. Each trade lands on the candle nearest its
+ *  moment (halfway between two, the earlier), and a candle carries ONE disc:
+ *  its latest trade's. Trades that land on one candle would be drawn one
+ *  exactly on another, and only the last would be seen, so only the last is
+ *  drawn: a year's chart, where a whole day's tape lands on the last candle,
+ *  draws one disc there and not fifty. `times` are the candles' moments,
+ *  ascending. The discs come back in time order, so a later one is drawn over
+ *  an earlier neighbour. */
+export function tradeDiscs(
+  trades: readonly { t: number; side: "buy" | "sell" }[],
+  times: readonly number[]
+): { at: number; side: "buy" | "sell" }[] {
+  if (times.length === 0) return [];
+  const latest = new Map<number, { t: number; side: "buy" | "sell" }>();
+  for (const trade of trades) {
+    if (!Number.isFinite(trade.t)) continue;
+    // The first candle not before the trade, or the one before it if that is
+    // as near or nearer.
+    let lo = 0;
+    let hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] < trade.t) lo = mid + 1;
+      else hi = mid;
+    }
+    const at = lo > 0 && Math.abs(times[lo - 1] - trade.t) <= Math.abs(times[lo] - trade.t) ? lo - 1 : lo;
+    const was = latest.get(at);
+    if (!was || trade.t >= was.t) latest.set(at, trade);
+  }
+  return [...latest.entries()].sort((p, q) => p[0] - q[0]).map(([at, trade]) => ({ at, side: trade.side }));
+}
+
 /** How far apart the price scale's labels stand, at the least. Both
  *  references agree on it: three labels fifty thousand apart on the token
  *  page's 230px plot, six twenty-five thousand apart on the expanded view's
@@ -227,7 +259,17 @@ export function scalePoints(
   if (raw.length === 0) return [];
   const lastRaw = raw[raw.length - 1].c;
   if (!(lastRaw > 0) || lastValue == null || !(lastValue > 0)) return null;
-  const k = lastValue / lastRaw;
+  return scaleBy(raw, lastValue / lastRaw);
+}
+
+/** A source's candles brought to the page's dollars by a factor worked out
+ *  once (usePhoneTokenChart holds it): every later read of the same token is
+ *  scaled alike, so a new close moves the line's end and is not pinned back
+ *  to the figure the page was opened with. */
+export function scaleBy(
+  raw: readonly { t: string | number; o: number; h: number; l: number; c: number; v?: number }[],
+  k: number
+): ChartPoint[] {
   return raw.map((p) => ({
     t: typeof p.t === "number" ? p.t : new Date(p.t).getTime(),
     o: p.o * k,
@@ -236,6 +278,77 @@ export function scalePoints(
     c: p.c * k,
     v: typeof p.v === "number" && Number.isFinite(p.v) && p.v > 0 ? p.v : 0,
   }));
+}
+
+// ── LIVE ────────────────────────────────────────────────────────────────────
+// Founder, 2026-12-23: "Can you make sure the LIVE timeframe works properly?
+// It should be moving up and down in real time and it never quite reaches all
+// the way to the right side of the chart. A small gap shows the user the
+// chart is filling in as data comes through."
+
+/** The share of the plot's width LIVE keeps empty to the right of the line's
+ *  end: the gap the chart fills into. */
+export const LIVE_LEAD = 0.08;
+
+/** LIVE's window at one moment. It ends NOW, however old the newest candle
+ *  is (a clock that ran slow against a candle stamped in its future ends at
+ *  that candle). It reaches back the window's length, or to the oldest
+ *  candle where the source's own window is longer: an outside token's LIVE
+ *  is its last thirty one-minute candles, and a quiet pool's thirty can go
+ *  back over an hour; every one of them is drawn, as it was before the
+ *  window had a clock. A token younger than the window starts part-way
+ *  across, and fills in. */
+export function liveWindow(firstT: number, lastT: number, now: number, spanMs: number): { t0: number; t1: number } {
+  const t1 = Math.max(now, lastT);
+  return { t0: Math.min(firstT, t1 - spanMs), t1 };
+}
+
+// ── TODAY'S VALUE, WHICHEVER WINDOW IT WAS READ ON ──────────────────────────
+// The page's price is the line's end, and each window is its own read. They
+// are not equally fresh: an outside token's LIVE answer is at most fifteen
+// seconds old, its ALL answer can be half an hour old. Taken from whichever
+// window is on screen, the price would jump back in time as a reader went
+// from LIVE to ALL. So the freshest reading of any window is kept, and every
+// window's line ends on it.
+
+/** The latest value a token is known to have (its market cap, in the page's
+ *  dollars). */
+export interface TodayValue {
+  value: number;
+  /** The moment it is known to be good for: when it was read, less how old
+   *  the answer may have been. */
+  asOf: number;
+  /** It came off the demo library's series, not off this token's trades. */
+  sample: boolean;
+}
+
+/** Which of two readings is today's value: the one good for the later moment.
+ *  A sample's never stands in for a real one, however new it is. */
+export function freshest(was: TodayValue | null, next: TodayValue | null): TodayValue | null {
+  if (!next || !(next.value > 0)) return was;
+  if (!was) return next;
+  if (was.sample !== next.sample) return next.sample ? was : next;
+  return next.asOf >= was.asOf ? next : was;
+}
+
+/** A series that ends on `value`: its newest candle, the one still forming,
+ *  closes there and stretches to reach it if it has to. */
+export function withEnd(points: ChartPoint[], value: number): ChartPoint[] {
+  const last = points[points.length - 1];
+  if (!last || !(value > 0) || last.c === value) return points;
+  return [...points.slice(0, -1), { ...last, c: value, h: Math.max(last.h, value), l: Math.min(last.l, value) }];
+}
+
+/** THE SAMPLE'S NEXT TICK, for a sample chart on LIVE (the viewer's demo
+ *  switch only: a real token's line moves by its own feed and by nothing
+ *  else). A small step either way with a pull back toward `base`, so the line
+ *  wanders about the figure the token's page shows and never away from it.
+ *  `rand` is a number in [0, 1). */
+export function liveTick(prev: number, base: number, rand: number): number {
+  if (!(base > 0)) return prev;
+  const from = prev > 0 ? prev : base;
+  const next = from + (base - from) * 0.06 + base * (rand - 0.5) * 0.004;
+  return next > 0 ? next : base;
 }
 
 /** Sample candles have their own clock (the fixture library spaces them over
@@ -297,6 +410,37 @@ export const SAMPLE_HANDLES = [
   "longonly",
 ] as const;
 
+// ── A RATIO, AND THE PRICE IT WAS READ AT ───────────────────────────────────
+// The trade ledger sends an entry, and each fill, as a ratio to the launch's
+// latest trade AS IT WAS READ (holderPosition.ts has the case). While the
+// page's price stood still, that was a ratio to today's. On LIVE the price
+// goes on moving after the read, and a ratio left as it came would carry the
+// entry along with it: "Avg. entry" would drift and the gain never change.
+// So a ratio is brought to today's price before anything is worked out from
+// it. The entry then stays where it was, and the gain moves.
+
+/** `ratio`, read when the market cap was `capAtRead`, as a ratio to `capNow`.
+ *  With either cap unknown it is left as it came. */
+export function ratioNow(ratio: number | null | undefined, capAtRead: number | null, capNow: number | null): number | null {
+  if (ratio == null || !Number.isFinite(ratio) || ratio <= 0) return null;
+  if (capAtRead == null || !(capAtRead > 0) || capNow == null || !(capNow > 0)) return ratio;
+  return ratio * (capAtRead / capNow);
+}
+
+/** A real holder's entry, from the holders route's ratio (the wallet's
+ *  average entry ÷ the price of the launch's latest trade, replayed from the
+ *  trade ledger): the market cap they came in at, read at today's market cap,
+ *  and their move since. Founder, 2026-12-23: "Build the avg entry on the
+ *  holder rows too". Both null with no ratio: a wallet with no recorded buy
+ *  still held (tokens sent in or granted, the creator's own allocation). */
+export function holderEntry(ratio: number | null | undefined, capUsd: number | null): { entryCapUsd: number | null; movePct: number | null } {
+  if (ratio == null || !Number.isFinite(ratio) || ratio <= 0) return { entryCapUsd: null, movePct: null };
+  return {
+    entryCapUsd: capUsd != null && Number.isFinite(capUsd) && capUsd > 0 ? capUsd * ratio : null,
+    movePct: (1 / ratio - 1) * 100,
+  };
+}
+
 /** Sample holder `i` of a token: the dollars they hold, the market cap they
  *  came in at, and their move since. The book falls away from the largest
  *  holder the way the reference's does ($7,863.55, $5,899.40, $4,150.28).
@@ -305,17 +449,22 @@ export const SAMPLE_HANDLES = [
 export function sampleHolding(
   seed: string,
   i: number,
+  /** The market cap the page opened with: the holding is made from it. */
   capUsd: number | null,
-  entryCapUsd?: number | null
+  entryCapUsd?: number | null,
+  /** The market cap now. On LIVE it moves, and what is held and the gain on
+   *  it move with it; the entry does not. */
+  capNow: number | null = capUsd
 ): { valueUsd: number; entryCapUsd: number | null; movePct: number | null } {
-  const valueUsd = Math.round(7900 * Math.pow(0.76, i) * (0.9 + 0.2 * unitOf(`${seed}:v${i}`)) * 100) / 100;
+  const held = Math.round(7900 * Math.pow(0.76, i) * (0.9 + 0.2 * unitOf(`${seed}:v${i}`)) * 100) / 100;
+  const valueUsd = capUsd != null && capUsd > 0 && capNow != null && capNow > 0 ? held * (capNow / capUsd) : held;
   const entry =
     entryCapUsd != null && entryCapUsd > 0
       ? entryCapUsd
       : capUsd != null && capUsd > 0
         ? capUsd * (0.5 + 1.5 * unitOf(`${seed}:e${i}`))
         : null;
-  const move = entry != null && capUsd != null && capUsd > 0 ? ((capUsd - entry) / entry) * 100 : null;
+  const move = entry != null && capNow != null && capNow > 0 ? ((capNow - entry) / entry) * 100 : null;
   return { valueUsd, entryCapUsd: entry, movePct: move };
 }
 

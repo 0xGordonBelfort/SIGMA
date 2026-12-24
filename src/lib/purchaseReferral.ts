@@ -195,6 +195,11 @@ export function resolvePayoutPayee(opts: {
  * unentitled referrer simply produces no AffiliatePayout row — the cut stays
  * with the House, exactly as an unreferred payment does. Fails CLOSED: a
  * badge-layer error resolves to null rather than paying a lapsed user.
+ *
+ * Since 2026-12-23 every account may earn (src/lib/referralProgram.ts has
+ * the founder's words), so the rule asked below says yes to every payee, with
+ * no badge read to fail: whoever resolvePayoutPayee names is paid. The call
+ * stays, because it is where a rule would bite if one returns.
  */
 export async function resolveGatedPayoutPayee(opts: {
   buyerId: string;

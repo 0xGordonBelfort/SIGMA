@@ -189,7 +189,13 @@ export interface Tv2HolderRow {
   /** The same balance as a number of tokens, for a surface that prices it
    *  (the phone token page shows each holder's dollars: amount × price). */
   amount: number;
-  /** No Position/Holding model and no balance snapshots exist — see route. */
+  /** The wallet's average entry ÷ the price of the launch's latest trade,
+   *  replayed from the trade ledger by the holders route (0.5 = entered at
+   *  half today's price). Null with no recorded buy still held. The phone
+   *  token page turns it into an entry market cap and a move since entry. */
+  entryRatio: number | null;
+  /** Not filled here: the desktop table's own entry and P&L columns still
+   *  read "—" (they could be worked out from entryRatio; not done). */
   entry: null;
   pnlUsd: null;
   pnlPct: null;
@@ -209,6 +215,7 @@ interface HoldersResponse {
     handle: string | null;
     displayName: string | null;
     avatarUrl: string | null;
+    entryRatio?: number | null;
   }[];
   error?: string;
 }
@@ -249,6 +256,8 @@ export function useTv2Holders(mint: string) {
         supplyPct: h.pct,
         balance: tv2Compact(h.amount),
         amount: h.amount,
+        // The demo rows carry none: they are not wallets with a ledger.
+        entryRatio: "entryRatio" in h && typeof h.entryRatio === "number" && h.entryRatio > 0 ? h.entryRatio : null,
         entry: null,
         pnlUsd: null,
         pnlPct: null,

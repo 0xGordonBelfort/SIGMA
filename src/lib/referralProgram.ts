@@ -21,24 +21,25 @@
 // ║       • 0.10% of transaction volume, UP TO $15M market cap             ║
 // ║       • at/above $15M market cap the referral slice is 0               ║
 // ║                                                                        ║
-// ║  ── ENTITLEMENT (who may earn at all) ──────────────────────────────── ║
-// ║  The program is GATED. A referrer earns only while they hold EITHER    ║
-// ║  the $18/mo Matrix subscription OR a $9/mo Delta badge seat. The gate  ║
-// ║  is evaluated server-side against the SAME entitlement source the      ║
-// ║  badges use (src/lib/badges.ts → getBadgesForUsers), never a second    ║
-// ║  hand-rolled subscription query. See hasReferralProgramAccess() in     ║
-// ║  src/lib/referral.ts.                                                  ║
+// ║  ── WHO MAY EARN: EVERY ACCOUNT ────────────────────────────────────── ║
+// ║  The program is OPEN. Founder, 2026-12-23: "Referrals will go to       ║
+// ║  anyone signed up, we had other thoughts on this but referrals will    ║
+// ║  be for everyone moving forward." Every account's code earns on both   ║
+// ║  sides, from the moment the account exists, with nothing to hold.      ║
 // ║                                                                        ║
-// ║  ── LAPSE (perk-only, per the badge-billing phase-2 decision) ───────── ║
-// ║  A lapse pauses the PERK, never the money already earned:              ║
-// ║    • ACCRUED payouts (AffiliatePayout rows, pending or paid) survive   ║
-// ║      and stay claimable — POST /api/affiliates/claim is NOT gated.     ║
-// ║    • NEW accrual STOPS at the moment of lapse: the gate is evaluated   ║
-// ║      at payout-write time (subscription side) and at swap-build time   ║
-// ║      (volume side).                                                    ║
-// ║    • GRACE_PERIOD still counts as held — that is the badge rule        ║
-// ║      (src/lib/badges.ts treats ACTIVE + GRACE_PERIOD as live), and     ║
-// ║      this module does not invent a stricter one.                       ║
+// ║  It was GATED from 2026-08-01 until then: a referrer earned only       ║
+// ║  while holding the $18/mo Matrix subscription or a $9/mo Delta badge   ║
+// ║  seat, and a lapse stopped new accrual. That rule is gone, and with    ║
+// ║  it the lapse: there is nothing left to lapse from.                    ║
+// ║                                                                        ║
+// ║  The question "may this account earn?" is still asked in ONE place     ║
+// ║  (badgesGrantReferralAccess below; hasReferralProgramAccess in         ║
+// ║  src/lib/referral.ts on the server), and every earning path still      ║
+// ║  asks it. So a later rule has one body to go into, and no call site    ║
+// ║  to find.                                                              ║
+// ║                                                                        ║
+// ║  Unchanged: every rate above, and that ACCRUED payouts stay            ║
+// ║  claimable (POST /api/affiliates/claim was never gated).               ║
 // ╚═══════════════════════════════════════════════════════════════════════╝
 //
 // PURE MODULE — no Prisma, no `server-only`, no React. That is deliberate:
@@ -56,83 +57,63 @@ import {
   BPS_DENOMINATOR,
 } from "@/lib/launchpad/fees";
 
-/* ══ 1. ENTITLEMENT ═════════════════════════════════════════════════════ */
+/* ══ 1. WHO MAY EARN ════════════════════════════════════════════════════ */
 
 /**
- * The badge kinds that unlock the referral program. These are `UserBadge.kind`
- * values as produced by getBadgesForUsers — NOT a parallel enum:
- *
- *   GREEN_MATRIX → the $18/mo personal Matrix subscription
- *                  (Subscription kind GREEN_MATRIX, status ACTIVE|GRACE_PERIOD)
- *   DELTA        → the $9/seat/mo Δ team seat
- *                  (OrganizationMember ACTIVE **and** Organization ACTIVE)
- *
- * DELIBERATELY EXCLUDED, because the founder named exactly two paid tiers:
- *   ORG (the $99 gold-check owner badge), FOUNDER, PLATFORM_DELTA
- *     (founder-GRANTED, never billed — not a "$9 Delta badge").
- * An org OWNER who does not also hold a paid seat therefore has no referral
- * access. Flagged to the founder as an open decision rather than assumed.
- */
-export const REFERRAL_ENTITLEMENT_BADGE_KINDS = [
-  "GREEN_MATRIX",
-  "DELTA",
-] as const;
-
-export type ReferralEntitlementBadgeKind =
-  (typeof REFERRAL_ENTITLEMENT_BADGE_KINDS)[number];
-
-/**
- * THE entitlement predicate, in pure form: given the badges getBadgesForUsers
- * produced for a user, may they earn referral money?
+ * THE rule, in pure form: may this account earn referral money? EVERY ACCOUNT
+ * MAY (the header has the founder's words, 2026-12-23).
  *
  * Pure and exported so there is exactly ONE expression of the rule. The DB
  * wrappers (hasReferralProgramAccess / getReferralProgramAccess in
- * src/lib/referral.ts) call this after fetching badges; surfaces that ALREADY
- * hold a user's badges — the (app) layout has `viewerBadges` cached — call it
- * directly instead of re-querying. Both paths therefore answer identically.
+ * src/lib/referral.ts) answer with it, and so do the surfaces that used to
+ * test the viewer's badges themselves (the (app) layout's referral link, the
+ * profile's referrals page).
+ *
+ * ⚠️ THE NAME AND THE ARGUMENT ARE THE OLD RULE'S. Until 2026-12-23 this
+ * returned true only for a badge list holding GREEN_MATRIX (the $18 Matrix
+ * subscription) or DELTA (a $9 seat). The badge list is still accepted, and
+ * is NOT read: it is kept so that every caller already hands the rule what a
+ * stricter one would need, and a change of rule is a change to this one body.
  */
 export function badgesGrantReferralAccess(
-  badges: readonly { kind?: string | null }[] | null | undefined
+  badges?: readonly { kind?: string | null }[] | null
 ): boolean {
-  if (!badges) return false;
-  const entitling = new Set<string>(REFERRAL_ENTITLEMENT_BADGE_KINDS);
-  return badges.some((b) => b.kind != null && entitling.has(b.kind));
+  void badges;
+  return true;
 }
 
-/** Monthly USD price of each entitling tier. Display/copy only — billing
- *  amounts come from Stripe / the USDC rails, never from these. */
-export const REFERRAL_UNLOCK_MATRIX_USD = 18;
-export const REFERRAL_UNLOCK_DELTA_USD = 9;
-
-/** One-line, user-facing statement of what unlocks the program. Single
- *  string so every surface says the same thing. */
-export const REFERRAL_UNLOCK_LABEL = `Unlocked by the $${REFERRAL_UNLOCK_MATRIX_USD}/mo Matrix subscription or a $${REFERRAL_UNLOCK_DELTA_USD}/mo Delta badge`;
+/**
+ * Who the program is open to, as copy. Single string so every surface says
+ * the same thing.
+ *
+ * (The name is from the gated program, when this read "Unlocked by the $18/mo
+ * Matrix subscription or a $9/mo Delta badge" and was shown beside a locked
+ * code. No account is locked now; where a surface still prints it after its
+ * "you earn N%" sentence, it says who may earn.)
+ */
+export const REFERRAL_UNLOCK_LABEL = "Open to every Sigma account";
 
 /**
- * THE duration statement — the ONE place the program's permanence is
- * described, and the companion to REFERRAL_UNLOCK_LABEL above.
+ * The fragment every surface appends to its own "you earn N%…" clause, after
+ * a comma or the word "paid". Import it; never restate it inline, or the
+ * surfaces drift apart.
  *
- * ⚠️ This REPLACES the old "forever" / "39% lifetime" / "in perpetuity"
- * marketing copy (settings subtitle, AffiliateShareCard, /subscribe), which
- * flatly contradicted the gate: a referrer who drops Matrix AND their Delta
- * seat earns $0 on the very next renewal, so "forever" was false. Do not
- * reintroduce those words anywhere near referral copy.
+ * It says what is NEW since 2026-12-23: the referrer needs nothing of their
+ * own. Until then it carried the gate's condition ("for as long as you hold
+ * Matrix or a Delta seat — everything you have already earned stays yours"),
+ * which is why it is still named for a duration.
  *
- * Its two halves map 1:1 onto the LAPSE rule in the header comment:
- *   • NEW accrual is conditional → "for as long as you hold Matrix or a
- *     Delta seat"
- *   • ACCRUED money is not       → "everything you have already earned
- *     stays yours"
- *
- * A sentence FRAGMENT on purpose, so call sites can append it to their own
- * "you earn N%…" clause with a comma or dash. Import it — never restate the
- * duration inline, or the four surfaces drift apart again.
+ * ⚠️ It does NOT say "forever", "lifetime" or "in perpetuity", and nothing
+ * near referral copy should: how long the program runs is the founder's to
+ * promise, and he has not. What IS true and may be said: every payment and
+ * every trade a referral makes pays its share, and what has accrued stays
+ * claimable.
  */
-export const REFERRAL_DURATION_LABEL =
-  "for as long as you hold Matrix or a Delta seat — everything you have already earned stays yours";
+export const REFERRAL_DURATION_LABEL = "whether or not you subscribe yourself";
 
-/** Machine-readable reason returned by the APIs when the program is locked,
- *  so a client can route to the right upsell without string-matching copy. */
+/** Machine-readable reason the APIs returned while the program could be
+ *  locked. No path produces it since 2026-12-23 (see the header); it stays
+ *  for the response shape the clients were built against. */
 export const REFERRAL_LOCKED_REASON = "NO_REFERRAL_ENTITLEMENT" as const;
 
 /* ══ 2. SUBSCRIPTION SIDE ═══════════════════════════════════════════════ */

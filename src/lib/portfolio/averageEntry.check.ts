@@ -2,7 +2,7 @@
 // Run:
 //   npx tsx src/lib/portfolio/averageEntry.check.ts
 // Pure: fetches nothing, stores nothing.
-import { averageEntry, type EntryFill } from "./averageEntry";
+import { averageEntry, averageEntryByOwner, type EntryFill } from "./averageEntry";
 
 let failed = 0;
 let passed = 0;
@@ -64,6 +64,24 @@ check("lamports over raw tokens: the ratio is the average", near(raw.avg, (2 * 1
 // Wei over 18-decimal units stays exact enough to compare prices.
 const wei = averageEntry([buy(5e23, 1e17, 1), buy(5e23, 3e17, 2)]);
 check("wei over 18-decimal tokens too", near(wei.avg, 4e17 / 1e24, 1e-12), wei.avg);
+
+// ── Many wallets, each its own position ────────────────────────────────
+{
+  const of = (owner: string, f: EntryFill) => ({ ...f, owner });
+  const book = averageEntryByOwner([
+    of("ann", buy(100, 100, 1)),
+    of("bob", buy(100, 300, 2)),
+    of("ann", buy(100, 300, 3)),
+    of("cy", buy(50, 50, 4)),
+    of("cy", sell(50, 80, 5)),
+    of("dee", sell(10, 5, 6)),
+    of("bob", sell(40, 999, 7)),
+  ]);
+  check("each wallet is averaged over its own fills only", near(book.get("ann")?.avg ?? null, 2) && near(book.get("bob")?.avg ?? null, 3), [book.get("ann"), book.get("bob")]);
+  check("a part sale leaves the wallet's average where it was", book.get("bob")?.tokens === 60, book.get("bob"));
+  check("a wallet that sold out, or only ever sold, is absent", !book.has("cy") && !book.has("dee") && book.size === 2, [...book.keys()]);
+  check("no fills, no wallets", averageEntryByOwner([]).size === 0, null);
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

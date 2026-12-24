@@ -25,9 +25,10 @@
 // ── THE COPY MUST MATCH WHAT THE SERVER HONOURS ──────────────────────
 // Two sibling workstreams own the enforcement; this file only describes
 // it, so these two rules are the contract between us:
-//   • referral access  = $18 Matrix OR $9 Delta. NOT the gold check on
-//     its own — the Gold card must not advertise referrals.
-//     (src/lib/referralProgram.ts REFERRAL_ENTITLEMENT_BADGE_KINDS)
+//   • referral access  = EVERY ACCOUNT since 2026-12-23
+//     (src/lib/referralProgram.ts has the founder's words). It was $18
+//     Matrix or $9 Delta until then, so no card here sells referrals as
+//     a perk of its own: none of them is what unlocks it any more.
 //   • Vault scan cost  = 500 (gold check) / 1,000 (Delta or Matrix) /
 //     2,000 (free).       (src/lib/diamonds/vault.ts)
 //
@@ -116,8 +117,8 @@
 // platform-delta grant rows), so a founder-granted holder still lands in
 // the locked branch here. Their real standing also differs from a paid
 // seat's — src/lib/diamonds/vault.ts DOES count PLATFORM_DELTA for the
-// 1,000-diamond scan, while REFERRAL_ENTITLEMENT_BADGE_KINDS in
-// src/lib/referralProgram.ts deliberately EXCLUDES it — so this file
+// 1,000-diamond scan, while the referral program (open to every account
+// since 2026-12-23) never depended on it — so this file
 // cannot honestly fold them into the seat branch. Fixing it means the
 // endpoint exposing the grant (or the modal reading badges); flagged,
 // not guessed.

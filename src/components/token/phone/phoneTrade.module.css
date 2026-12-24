@@ -179,6 +179,11 @@
   color: #4a4d4a;
 }
 
+/* The level of the limit order being sized: it is what the slide confirms. */
+.padLimit {
+  color: #9899a3;
+}
+
 .padShares {
   display: grid;
   flex: none;
@@ -377,6 +382,178 @@
     0 0 0 1px rgba(74, 222, 128, 0.45),
     0 0 14px rgba(74, 222, 128, 0.5),
     inset 0 0 10px rgba(74, 222, 128, 0.12);
+}
+
+/* ── The bubble a filled limit order slides across the top (OrderFilled) ── */
+
+/* The strip it crosses. It cuts the bubble off at the screen's edges and lets
+   the confetti fall a little way under it; a touch goes through to the page. */
+.filled {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 170;
+  height: calc(env(safe-area-inset-top) + 250px);
+  overflow: hidden;
+  padding: calc(env(safe-area-inset-top) + 8px) 12px 0;
+  pointer-events: none;
+}
+
+.filledBubble {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  min-height: 64px;
+  padding: 10px 18px 10px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  /* Nearly solid: the page's own icons stand right under it. */
+  background: linear-gradient(to bottom, rgba(24, 28, 24, 0.97), rgba(8, 10, 8, 0.985));
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.62);
+  color: #fff;
+  text-align: left;
+  pointer-events: auto;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  -webkit-tap-highlight-color: transparent;
+  animation: filledIn 0.62s both;
+}
+
+.filledLeaving {
+  animation: filledOut 0.38s cubic-bezier(0.55, 0, 0.9, 0.5) both;
+}
+
+@keyframes filledIn {
+  0% {
+    transform: translateX(calc(-100% - 24px));
+    animation-timing-function: cubic-bezier(0.2, 0.75, 0.3, 1);
+  }
+
+  72% {
+    transform: translateX(7px);
+    animation-timing-function: ease-in-out;
+  }
+
+  100% {
+    transform: translateX(0);
+  }
+}
+
+@keyframes filledOut {
+  from {
+    transform: translateX(0);
+  }
+
+  to {
+    transform: translateX(calc(100% + 24px));
+  }
+}
+
+.filledMark {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+}
+
+.filledLogo {
+  position: relative;
+  z-index: 1;
+  filter: drop-shadow(0 0 10px rgba(0, 212, 243, 0.38));
+  animation: filledPop 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.2) 0.38s both;
+}
+
+@keyframes filledPop {
+  from {
+    transform: scale(0.72);
+  }
+
+  60% {
+    transform: scale(1.16);
+  }
+
+  to {
+    transform: scale(1);
+  }
+}
+
+.filledPiece {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  opacity: 0;
+  pointer-events: none;
+  animation: filledBurst 1.35s both;
+}
+
+/* Out fast, then it slows, tips over and falls away. */
+@keyframes filledBurst {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, -50%) rotate(0deg) scale(0.3);
+    animation-timing-function: cubic-bezier(0.1, 0.8, 0.3, 1);
+  }
+
+  52% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y))) rotate(var(--turn)) scale(1);
+    animation-timing-function: ease-in;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--x) * 1.08), calc(-50% + var(--y) + 54px)) rotate(calc(var(--turn) + 150deg)) scale(0.9);
+  }
+}
+
+.filledWords {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.filledWords strong {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.filledWords span {
+  overflow: hidden;
+  color: #9899a3;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .filledBubble {
+    animation: filledFade 0.3s ease-out both;
+  }
+
+  .filledLeaving {
+    animation: filledFade 0.3s ease-in reverse both;
+  }
+
+  .filledLogo {
+    animation: none;
+  }
+
+  .filledPiece {
+    display: none;
+  }
+}
+
+@keyframes filledFade {
+  from {
+    opacity: 0;
+  }
 }
 
 /* ── The Quick trades drawer ───────────────────────────────────────────── */
@@ -582,4 +759,144 @@
   margin: 0 auto;
   border-radius: 2px;
   background: #3f3f46;
+}
+
+/* ── The sliding bar ───────────────────────────────────────────────────────
+   The desktop perps ticket's margin slider (PerpsTicket.tsx: a field with a
+   green tint behind a thin green handle and three small marks along it),
+   brought here by the founder's word, 2026-12-23: "Bring that look to this
+   mobile layout". Its sizes are that slider's own, grown from the ticket's
+   32px field to this drawer's 44px ones; the field itself is a pane of the
+   drawer's glass, as the drawer's other fields are. */
+
+.bar {
+  position: relative;
+  min-width: 0;
+  height: 44px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.045);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.bar:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.barFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: rgba(74, 222, 128, 0.14);
+  pointer-events: none;
+}
+
+.barTick {
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 8px;
+  margin-top: -4px;
+  background: rgba(255, 255, 255, 0.18);
+  pointer-events: none;
+}
+
+.barHandle {
+  position: absolute;
+  top: 50%;
+  width: 5px;
+  height: 22px;
+  margin: -11px 0 0 -2.5px;
+  border-radius: 2px;
+  background: #4ade80;
+  pointer-events: none;
+}
+
+.barHeld .barHandle {
+  box-shadow: 0 0 10px rgba(74, 222, 128, 0.6);
+}
+
+/* A bar that sets a sell or a stop: the page's rose in place of its green. */
+.barDown .barFill {
+  background: rgba(251, 113, 133, 0.14);
+}
+
+.barDown .barHandle {
+  background: #fb7185;
+}
+
+.barDown.barHeld .barHandle {
+  box-shadow: 0 0 10px rgba(251, 113, 133, 0.6);
+}
+
+/* ── The target chart ──────────────────────────────────────────────────────
+   The screen a tap on the drawer's Target opens: the keypad screen's ground
+   and rise, holding the token page's own chart screen (its parts and their
+   styles are phoneToken.module.css's). */
+
+.pick {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: flex;
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  background: var(--token-ground, #000000);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  animation: padUp 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.pickFoot {
+  flex: none;
+  padding: 20px 16px calc(12px + env(safe-area-inset-bottom));
+}
+
+/* "Auto sell": its name and the app's switch, over the right end of "Set". */
+.pickAuto {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 36px;
+  margin: -8px -4px 8px 0;
+}
+
+.pickAutoName {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #c4c4cc;
+}
+
+/* "Clear" beside "Set": the bolt's own surface, as a word. */
+.pickClear {
+  flex: none;
+  height: 48px;
+  padding: 0 18px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+/* "Set" before a thumb has put the line anywhere: the Buy button, at rest. */
+.pickSetOff,
+.pickSetOff:active {
+  background: #232723 !important;
+  color: #8b938b !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pick {
+    animation: none;
+  }
 }
