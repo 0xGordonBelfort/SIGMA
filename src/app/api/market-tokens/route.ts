@@ -22,6 +22,8 @@ import {
   isMissingColumn,
 } from "@/lib/marketTokens/legacyColumns";
 import { servable7d } from "@/lib/marketTokens/coingecko7d";
+import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
+import { sharesPerToken } from "@/lib/stocks/stockShares";
 
 export const dynamic = "force-dynamic";
 
@@ -133,6 +135,14 @@ export async function GET(req: Request) {
     );
     const stale = rows.length === 0 || Date.now() - newest > STALE_AFTER_MS;
 
+    // A stock's pool prices a raw token, which can stand for several shares.
+    // The row says what one share costs, as the stock's own page does.
+    const stocks = [...new Set(rows.flatMap((r) => stockTokenFor(r.chain, r.tokenAddress)?.chain ?? []))];
+    const shares = new Map<string, (address: string) => number>(
+      await Promise.all(stocks.map(async (c: StockToken["chain"]) => [c, await sharesPerToken(c)] as const))
+    );
+    const perShare = (chain: string, address: string, usd: number) => usd / (shares.get(chain)?.(address) ?? 1);
+
     return NextResponse.json({
       tokens: rows.map((r) => ({
         chain: r.chain,
@@ -146,7 +156,7 @@ export async function GET(req: Request) {
         // Decimals cross the wire as numbers here (the board only ever
         // formats them); null stays null so the UI can print an em dash
         // instead of inventing a zero.
-        priceUsd: r.priceUsd === null ? null : Number(r.priceUsd),
+        priceUsd: r.priceUsd === null ? null : perShare(r.chain, r.tokenAddress, Number(r.priceUsd)),
         marketCapUsd: r.marketCapUsd === null ? null : Number(r.marketCapUsd),
         fdvUsd: r.fdvUsd === null ? null : Number(r.fdvUsd),
         volume24hUsd: r.volume24hUsd === null ? null : Number(r.volume24hUsd),

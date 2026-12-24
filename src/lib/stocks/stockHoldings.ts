@@ -16,8 +16,9 @@ import "server-only";
 // Solana: the jsonParsed uiAmount of a Token-2022 account already applies the
 // scaled-UI multiplier (verified live 2026-11-24: an SNDK account holding raw
 // 74.416856 reads uiAmount 595.33487, ×8). So the displayed amount is the
-// RPC's; the RAW amount is kept beside it for valuation, because a venue price
-// is per unscaled token (stockPrices.ts).
+// RPC's; the RAW amount is kept beside it for valuation.
+// Base: an ERC-20 balance is raw, and the token's own multiplier makes it
+// shares (stockShares.ts), so both chains read in the same unit.
 //
 // ── FAIL CLOSED, LEG BY LEG ──
 // A chain that cannot be read makes the result `partial` — the caller tells
@@ -36,15 +37,16 @@ import {
   type StockToken,
 } from "@/lib/stocks/spotEquities";
 import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
+import { sharesPerToken } from "@/lib/stocks/stockShares";
 
 export type StockHolding = {
   token: StockToken;
   /** Raw units held, summed across the user's wallets on that chain. */
   raw: bigint;
-  /** What the user sees: share-equivalents for a scaled Solana stock (the
-   *  RPC's uiAmount), raw / 10^decimals for an EVM token. */
+  /** What the user sees: shares (Solana: the RPC's uiAmount; EVM: raw /
+   *  10^decimals × the token's own multiplier). */
   uiAmount: number;
-  /** raw / 10^decimals × the venue's per-token price. Null = unpriced. */
+  /** The shares held × the mark for one. Null = unpriced. */
   valueUsd: number | null;
   /** valueUsd per displayed unit (so it agrees with uiAmount). */
   priceUsd: number | null;
@@ -168,6 +170,7 @@ export async function readStockHoldings(args: {
       const client = createPublicClient({
         transport: http(evmRpcUrl("base"), { timeout: READ_TIMEOUT_MS, retryCount: 1 }),
       });
+      const shares = await sharesPerToken("base");
       for (const owner of args.baseOwners) {
         const results = await client.multicall({
           multicallAddress: MULTICALL3,
@@ -189,7 +192,7 @@ export async function readStockHoldings(args: {
           const t = baseTokens[i];
           const token = stockTokenFor("base", t.address);
           if (!token) return;
-          add(token, bal, Number(bal) / 10 ** t.decimals);
+          add(token, bal, (Number(bal) / 10 ** t.decimals) * shares(t.address));
         });
       }
     } catch (e) {
@@ -214,9 +217,10 @@ export async function readStockHoldings(args: {
   const holdings: StockHolding[] = [];
   for (const [k, h] of held) {
     const mark = (h.token.chain === "solana" ? solMarks : baseMarks).get(k) ?? null;
-    // raw / 10^decimals × per-unscaled-token price: the multiplier-safe value.
+    // From the raw amount, by the multiplier the mark itself was made with:
+    // the two cannot be a dividend apart.
     const units = Number(h.raw) / 10 ** h.token.decimals;
-    const valueUsd = mark ? units * mark.priceUsd : null;
+    const valueUsd = mark ? units * mark.sharesPerToken * mark.priceUsd : null;
     const priceUsd =
       valueUsd !== null && h.ui > 0 ? valueUsd / h.ui : null;
     holdings.push({

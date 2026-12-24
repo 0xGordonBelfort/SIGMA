@@ -16,6 +16,7 @@ import {
   isTokenAddress,
   ohlcvPath,
   parseOhlcv,
+  upToNow,
 } from "@/lib/marketTokens/priceHistory";
 import {
   DRAWING_TOOLS,
@@ -160,11 +161,26 @@ check("the four ranges, and nothing else, are ranges", HISTORY_RANGES.join() ===
   check("a call asks for the window and its run-up, under the ceiling", historyLimit(hour) === 60 + HISTORY_RUNUP && historyLimit({ ...hour, limit: 990 }) === HISTORY_MAX, [historyLimit(hour), historyLimit({ ...hour, limit: 990 })]);
   const path = ohlcvPath("eth", "0xPool", "0xToken", hour);
   check("the token is always named in the call", path.startsWith("/networks/eth/pools/0xPool/ohlcv/minute?") && path.includes("token=0xToken") && path.includes("currency=usd") && path.includes("limit=260"), path);
+  check("and so are the quiet minutes, or 1H is not an hour", path.includes("include_empty_intervals=true"), path);
 }
 {
   const parsed = parseOhlcv({ data: { attributes: { ohlcv_list: [[1798004640, 2, 3, 1, 2.5, 10], [1798004580, 1, 2, 1, 2, 5], ["x", 1, 1, 1, 1, 1], [1798004700, 0, 0, 0, 0, 0], [1]] } } });
   check("candles come back oldest first, bad rows dropped", parsed.length === 2 && parsed[0].c === 2 && parsed[1].c === 2.5 && parsed[0].t < parsed[1].t, parsed);
   check("anything else is no candles", parseOhlcv(null).length === 0 && parseOhlcv({ data: {} }).length === 0 && parseOhlcv({ errors: [{ title: "x" }] }).length === 0, [parseOhlcv(null).length]);
+}
+{
+  const at = (min: number) => new Date(Date.UTC(2026, 11, 24, 8, min)).toISOString();
+  const candle = (min: number, c: number) => ({ t: at(min), o: c, h: c, l: c, c, v: 5 });
+  const hour = historyWindow("1h", null);
+  const now = Date.UTC(2026, 11, 24, 8, 44, 30);
+  const quiet = upToNow([candle(32, 47), candle(33, 48)], hour, now);
+  check("a token quiet since 8:33 is level from there to this minute", quiet.length === 13 && quiet[12].t === at(44) && quiet.slice(1).every((p, i) => p.c === 48 && p.t === at(33 + i)) && quiet[12].v === 0, quiet.map((p) => p.t));
+  check("one that is trading now is left as it is", upToNow([candle(43, 47), candle(44, 48)], hour, now).length === 2, "now");
+  const dead = upToNow([{ ...candle(0, 3), t: "2025-12-24T08:00:00.000Z" }], hour, now);
+  check("one that has not traded for a year is a level line, no longer than any other", dead.length === historyLimit(hour) && dead[dead.length - 1].t === at(44) && dead.every((p) => p.c === 3), dead.length);
+  const day = historyWindow("all", null);
+  check("ALL in its own candle size", upToNow([{ ...candle(0, 3), t: "2026-12-21T00:00:00.000Z" }], day, now).map((p) => p.t.slice(0, 10)).join() === "2026-12-21,2026-12-22,2026-12-23,2026-12-24", "days");
+  check("no candles is still no candles", upToNow([], hour, now).length === 0, "none");
 }
 check("addresses are checked by shape before the database is asked", isTokenAddress("base", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf") && !isTokenAddress("base", "nope") && isTokenAddress("solana", "So11111111111111111111111111111111111111112") && !isTokenAddress("solana", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"), "shapes");
 

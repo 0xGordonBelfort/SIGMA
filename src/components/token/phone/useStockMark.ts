@@ -1,8 +1,8 @@
 "use client";
 
-// What a registry stock trades at now, and its market cap, for the phone
-// token page: GET /api/stocks/mark (the route has the case). Null until it
-// answers, and when the venue has no pool deep enough to mark the stock.
+// What a share of a registry stock trades at now, and its market cap, for the
+// phone token page: GET /api/stocks/mark (the route has the case). Null until
+// it answers, and when no feed has a pool deep enough to mark the stock.
 
 import { useEffect, useState } from "react";
 import type { StockToken } from "@/lib/stocks/spotEquities";
@@ -24,7 +24,7 @@ export function useStockMark(stock: StockToken | null): StockMarkView | null {
   const address = stock?.address ?? null;
   useEffect(() => {
     setMark(null);
-    if (!chain || !address || (chain !== "solana" && chain !== "base")) return;
+    if (!chain || !address) return;
     let live = true;
     const read = async () => {
       try {

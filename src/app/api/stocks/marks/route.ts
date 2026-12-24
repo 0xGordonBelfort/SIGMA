@@ -2,16 +2,16 @@
 //
 //   { ok, marks: { [mint]: { priceUsd, change24hPct, marketCapUsd } } }
 //
-// What every registry stock is trading at right now: the Stocks board's
-// price feed. Founder, 2026-12-23: "put real prices on the stocks list".
+// What a share of every registry stock is trading at right now: the Stocks
+// board's price feed. Founder, 2026-12-23: "put real prices on the stocks list".
 //
 // The board used to draw a fixture's sample prices under a "Sample prices"
 // banner, because no equity feed was wired (lib/stocks/equityFixture.ts has
 // that history, and the three steps it said a feed would take; this is step
-// one and two). The feed is the venue mark lib/stocks/stockPrices.ts already
-// reads for the portfolio: each stock token's deepest pool, as DexScreener
-// reports it. /api/stocks/mark answers for one stock; this answers for all
-// of them in one read, so a list of 65 rows costs one request.
+// one and two). The feed is the mark lib/stocks/stockPrices.ts already reads
+// for the portfolio: the market each stock trades in, from DexScreener or
+// CoinGecko. /api/stocks/mark answers for one stock; this answers for all of
+// them in one read, so a list of 65 rows costs one request.
 //
 // A stock the venue cannot mark (no pool deep enough) is LEFT OUT: its row
 // reads an em dash, never a sample and never 0. `ok` is false when the venue
@@ -33,10 +33,10 @@ export async function GET() {
   // The registry alone: its mints, with no figures (the switch-off rows).
   const mints = equityFixtureRows(false).map((r) => r.mint);
   const found = await stockMarks("solana", mints);
-  const marks: Record<string, StockMark> = {};
+  const marks: Record<string, Pick<StockMark, "priceUsd" | "change24hPct" | "marketCapUsd">> = {};
   for (const mint of mints) {
     const mark = found.get(stockMarkKey("solana", mint));
-    if (mark) marks[mint] = mark;
+    if (mark) marks[mint] = { priceUsd: mark.priceUsd, change24hPct: mark.change24hPct, marketCapUsd: mark.marketCapUsd };
   }
   const ok = Object.keys(marks).length > 0;
   return NextResponse.json(

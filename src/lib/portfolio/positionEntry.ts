@@ -16,7 +16,8 @@ import "server-only";
 //
 // ── WHAT THE ANSWER IS IN ──
 // A stock's fills are recorded in dollars, so its average entry is a dollar
-// price as paid at the time (`avgEntryUsd`).
+// price as paid at the time (`avgEntryUsd`), for one share: a fill delivers raw
+// tokens, and lib/stocks/stockShares.ts says how many shares each stands for.
 // A launch's fills are recorded in SOL or ETH, and nothing in the database
 // says what a SOL was worth when each landed (the chart route reads the same
 // tapes and says the same: "We don't have a SOL/USD oracle inline here").
@@ -38,11 +39,13 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 import { averageEntry, averageEntryByOwner, type EntryFill } from "./averageEntry";
 
 export interface PositionEntry {
-  /** Tokens the records leave the account holding, in whole tokens. */
+  /** Tokens the records leave the account holding, in whole tokens; a stock,
+   *  in shares. */
   tokens: number;
   /** A launch: average entry ÷ the asset's latest trade price, in the venue's
    *  own unit. Null for a stock, or when the asset has no trade to compare. */
@@ -171,10 +174,11 @@ export async function readPositionEntry(
       at: r.createdAt.getTime(),
     }));
     const pos = averageEntry(fills);
+    const per = (await sharesPerToken(stock.chain))(stock.address);
     return {
-      tokens: pos.tokens,
+      tokens: pos.tokens * per,
       avgRatio: null,
-      avgEntryUsd: pos.avg,
+      avgEntryUsd: pos.avg === null ? null : pos.avg / per,
       included: sig !== null && rows.some((r) => r.id === sig || r.sourceTxId === sig || r.destTxId === sig),
     };
   }

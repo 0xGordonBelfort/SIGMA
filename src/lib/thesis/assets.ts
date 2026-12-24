@@ -8,9 +8,7 @@ import "server-only";
 // posting, or null (the row draws "—"), never a guess and never a zero:
 //   MEME   the launch's last-trade price (TokenLaunch.lastPriceUsd)
 //   PERP   mainnet's mid, the figure the search rows show
-//   STOCK  null: the only venue mark is per RAW token, and xStocks carry a
-//          scaled-UI multiplier (SNDK ×8 on 2026-11-24), so it is not a
-//          share price. Per-share pricing is a later pass.
+//   STOCK  what a share trades at (src/lib/stocks/stockPrices.ts)
 //   NFT    null: no reliable floor is recorded.
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
@@ -18,6 +16,7 @@ import { CRYPTO_NAMES, baseSymbol, describeCoin, tickerOf, venueIconUrl } from "
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
 import { perpMainnetMid } from "./perpsFill";
 import { thesisSubjectId, type ThesisAssetClass } from "./types";
 
@@ -76,9 +75,12 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
     const stock = stockTokenFor(k.slice(0, i), k.slice(i + 1));
     if (!stock) return null;
     const tokenAddress = stock.chain === "solana" ? stock.address : stock.address.toLowerCase();
-    const art = await prisma.marketToken
-      .findFirst({ where: { chain: stock.chain, tokenAddress }, select: { imageUrl: true } })
-      .catch(() => null);
+    const [art, marks] = await Promise.all([
+      prisma.marketToken
+        .findFirst({ where: { chain: stock.chain, tokenAddress }, select: { imageUrl: true } })
+        .catch(() => null),
+      stockMarks(stock.chain, [stock.address]),
+    ]);
     return {
       assetClass,
       subjectId: thesisSubjectId(assetClass, `${stock.chain}:${tokenAddress}`),
@@ -86,7 +88,7 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
       ticker: stock.symbol,
       imageUrl: art?.imageUrl ?? null,
       chain: stock.chain,
-      entryUsd: null,
+      entryUsd: num(marks.get(stockMarkKey(stock.chain, stock.address))?.priceUsd),
       marketCapUsd: null,
       coin: null,
     };
