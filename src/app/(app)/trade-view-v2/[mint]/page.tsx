@@ -138,6 +138,9 @@ export default async function TradeViewV2MintPage({
         ...fixture,
         diamondReward: null,
         heartCount: null,
+        // A real row always says which mechanics it launched with, and the
+        // page's cards read it; a sample has none.
+        features: { gold: false, bigRed: false, goldenHour: false, tokenizedAgent: false, marketing: false },
       } as unknown as LaunchCardData;
       const handle = fixture.creator?.replace(/^@/, "") ?? null;
       const token: Tv2TokenData = {
