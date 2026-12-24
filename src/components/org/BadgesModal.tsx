@@ -917,9 +917,16 @@ export function BadgesModal({
 
             The referral input sits in the SAME 200px column the tier
             CTAs use, so the modal reads as one right-hand action rail
-            from the top of the frame to the bottom. */}
+            from the top of the frame to the bottom. On a phone it stands
+            under the period, as each tier's own CTAs do under its words:
+            side by side the two halves lay over each other there. */}
         <div className="px-6 pt-4">
-          <div className="rounded-2xl border border-white/10 bg-ink-900/60 p-4 flex items-start justify-between gap-4">
+          <div
+            className={cn(
+              "rounded-2xl border border-white/10 bg-ink-900/60 p-4 flex gap-4",
+              inline ? "items-start justify-between" : "flex-col sm:flex-row sm:items-start sm:justify-between"
+            )}
+          >
             <div className="min-w-0">
               <div
                 role="group"
@@ -951,7 +958,7 @@ export function BadgesModal({
               </p>
             </div>
 
-            <div className="w-[200px] shrink-0">
+            <div className={cn("shrink-0", inline ? "w-[200px]" : "w-full sm:w-[200px]")}>
               <span className="block text-[10px] font-bold uppercase tracking-wide text-ink-500 mb-1">
                 Referral (optional)
               </span>

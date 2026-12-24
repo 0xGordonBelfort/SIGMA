@@ -23,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import h from "./holderDrawer.module.css";
 import { cardDate, holderPosition, windowFor } from "./holderPosition";
+import { usdCompact } from "./phoneTokenMath";
 import type { PositionCardInput } from "./positionCard";
 import { PositionCardView } from "./PositionCardView";
 import { useHolderFills } from "./useHolderFills";
@@ -134,8 +135,8 @@ export function PublicPosition({
       gainUsd: position.gainUsd,
       gainPct: position.gainPct,
       investedUsd: position.investedUsd,
-      entryCapUsd: position.entryCapUsd,
-      currentCapUsd: token.capUsd,
+      entryWords: usdCompact(position.entryCapUsd, 1),
+      currentWords: usdCompact(token.capUsd, 1),
       refCode,
     };
     // `position` is worked out from token and holder on every render.

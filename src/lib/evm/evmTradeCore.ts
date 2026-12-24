@@ -24,6 +24,10 @@
  * (slippage, paused, Bagwork wall, not open) is a sentence before the user
  * signs, not a failed transaction after.
  *
+ * A trade ends one of two ways: its receipt, or a sentence that says why it did
+ * not happen. A send whose answer got lost is neither, so it is looked up on
+ * chain until it is one of them (`landTrade`).
+ *
  * ── INTEGER MATH ONLY ──
  * Slippage is converted to whole bps once and applied in bigint. A float
  * multiply on an 18-decimal amount loses precision past 2^53 and can round a
@@ -53,6 +57,7 @@ import {
   POOL_TRADE_ABI,
   POOL_TRADE_ABI_WITH_ERRORS,
 } from "@/lib/evm/tradeAbi";
+import { CURVE_TRADE_EVENT, POOL_SWAP_EVENT } from "@/lib/evm/poolEvents";
 
 export type Address = `0x${string}`;
 export type Hex = `0x${string}`;
@@ -73,12 +78,26 @@ export type EvmVenue =
   /** Undeployed env, unknown market, not yet open (reason says when). */
   | { kind: "unavailable"; reason: string };
 
+/** A trade that did not happen, as a sentence. */
 export class EvmTradeError extends Error {
   code: string;
   constructor(code: string, message: string) {
     super(message);
     this.name = "EvmTradeError";
     this.code = code;
+  }
+}
+
+/**
+ * A send nobody answered for: the transaction may be on chain or not.
+ *
+ * Not an ending, which is why it is no EvmTradeError and carries no sentence:
+ * nobody is ever shown it. The chain knows, so `landTrade` goes and looks.
+ */
+export class NoAnswer extends Error {
+  constructor() {
+    super("the send got no answer");
+    this.name = "NoAnswer";
   }
 }
 
@@ -113,6 +132,13 @@ export interface TxRequest {
 
 /** Signs and broadcasts one transaction from the trader, returns its hash. */
 export type SendTx = (tx: TxRequest) => Promise<Hex>;
+
+/** A transaction that was broadcast. `another`: a second one may be out too
+ *  (the wallet screen's Retry), so this hash is not the whole story. */
+export interface SentTx {
+  hash: Hex;
+  another?: boolean;
+}
 
 const ZERO: Address = "0x0000000000000000000000000000000000000000";
 const ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
@@ -763,12 +789,110 @@ export function decodeTradeError(err: unknown): EvmTradeError {
     return new EvmTradeError("WALLET_NOT_READY", "Your Sigma wallet is still loading. Try again in a moment.");
   }
   if (/timed? ?out|timeout/i.test(text)) {
-    return new EvmTradeError(
-      "TIMEOUT",
-      "The network didn't confirm in time. Check your wallet activity before trying again."
-    );
+    return new EvmTradeError("NO_ANSWER", "The network didn't answer in time. Nothing was traded; try again.");
   }
   return new EvmTradeError("TRADE_FAILED", "The trade couldn't be completed. Nothing was traded; try again.");
+}
+
+/* ─────────────────────────── the send itself ─────────────────────────── */
+
+/** What is known about a send beyond the error it threw. */
+export interface SendFacts {
+  /** Confirms on the wallet's own screen that came back without a hash
+   *  (EvmSendReport.failed). 0 = the person never confirmed. Absent = one
+   *  plain send with no screen in between. */
+  failed?: number;
+  /** Privy's server sends it and pays the gas. */
+  sponsored?: boolean;
+}
+
+/** The node has this transaction, or one with its nonce: an earlier send of
+ *  the same trade got there. */
+const NODE_HAS_IT =
+  /already known|already imported|\bknown transaction|nonce too low|nonce has already been used|replacement transaction|transaction underpriced/i;
+
+/** The node read the transaction and turned it away. */
+const NODE_REFUSED =
+  /execution reverted|less than block base fee|higher than max fee|intrinsic gas too|exceeds block gas limit|transaction type not|rate limit|too many requests|exceeds defined limit/i;
+
+/** HTTP answers that mean the request was turned away unread. Not 408 or 5xx:
+ *  a gateway can say those after it passed the transaction on. */
+const HTTP_REFUSED = new Set([400, 401, 402, 403, 404, 405, 413, 422, 429]);
+
+interface ErrorLink {
+  name?: unknown;
+  message?: unknown;
+  details?: unknown;
+  status?: unknown;
+  cause?: unknown;
+}
+
+/** An error and everything it was caused by, outermost first. */
+function errorChain(err: unknown): ErrorLink[] {
+  const chain: ErrorLink[] = [];
+  let e = err;
+  while (e && typeof e === "object" && chain.length < 8 && !chain.includes(e as ErrorLink)) {
+    chain.push(e as ErrorLink);
+    e = (e as ErrorLink).cause;
+  }
+  return chain;
+}
+
+/**
+ * What a failed SEND means, which is a different question from why it failed.
+ *
+ * It is a refusal (an EvmTradeError) only when that is known: the person never
+ * confirmed, or the node or its gateway answered this very send with a no.
+ * Anything else may have landed all the same, and comes back as NoAnswer.
+ *
+ * Privy's screen has a Retry button and rejects with the LAST thing that
+ * happened on it, so one confirm whose answer was lost can end as "The user
+ * rejected the request". `failed` (its events, counted) is what tells the two
+ * apart; with one failed confirm the error counts only if it is that send's
+ * own answer, and with two nothing about the first is known.
+ *
+ * Sponsored, Privy's server does the sending and its client repeats a lost
+ * request by itself, up to three times. "Insufficient funds" can then be the
+ * second attempt speaking after the first one spent them, so only an answer
+ * that rejects the caller outright is a refusal.
+ */
+export function decodeSendError(err: unknown, facts: SendFacts = {}): EvmTradeError | NoAnswer {
+  if (err instanceof EvmTradeError || err instanceof NoAnswer) return err;
+  const { failed, sponsored = false } = facts;
+
+  const chain = errorChain(err);
+  const text = chain.length ? chain.map((e) => `${e.message ?? ""} ${e.details ?? ""}`).join(" ") : String(err ?? "");
+  // Privy gives this answer while its screen stays up with a Retry button on
+  // it: a trade can still go out after we have been told it failed.
+  if (/unable to connect to wallet/i.test(text)) return new NoAnswer();
+  if (failed === 0) return decodeTradeError(err);
+  if (failed !== undefined && failed > 1) return new NoAnswer();
+
+  const known = decodeTradeError(err);
+  if (known.code === "USER_REJECTED" || known.code === "WALLET_NOT_READY") return failed === undefined ? known : new NoAnswer();
+
+  const refused = () => (known.code === "NO_ANSWER" ? decodeTradeError(null) : known);
+  const status = chain.map((e) => e.status).find((s): s is number => typeof s === "number");
+  if (sponsored) {
+    return status === 401 || status === 403 || /cannot sponsor|sponsoring is only supported/i.test(text) ? refused() : new NoAnswer();
+  }
+  // Paid by the user: Privy only signs, and the send is the last step after it.
+  if (chain.some((e) => e.name === "PrivyApiError") || /unable to sign transaction/i.test(text)) return refused();
+  if (NODE_HAS_IT.test(text)) return new NoAnswer();
+  if (failed === 1 && !/eth_send(?:Raw)?Transaction/.test(text)) return new NoAnswer();
+  if (known.code !== "TRADE_FAILED" && known.code !== "NO_ANSWER") return known;
+  if (NODE_REFUSED.test(text) || (status !== undefined && HTTP_REFUSED.has(status))) return refused();
+  return new NoAnswer();
+}
+
+/** Send one transaction. It throws a refusal, or NoAnswer. */
+async function sendOne(send: ExecuteContext["send"], tx: TxRequest): Promise<SentTx> {
+  try {
+    const sent = await send(tx);
+    return typeof sent === "string" ? { hash: sent } : sent;
+  } catch (e) {
+    throw decodeSendError(e);
+  }
 }
 
 /* ─────────────────────────── simulate / receipts ─────────────────────────── */
@@ -883,7 +1007,14 @@ export async function estimateTradeGas(client: PublicClient, from: Address, tx: 
   return (est * GAS_BUFFER_NUM + GAS_BUFFER_DEN - 1n) / GAS_BUFFER_DEN + TRADE_GAS_HEADROOM;
 }
 
-/** Wait for a trade's receipt; throws EvmTradeError if it reverted. */
+const reverted = () =>
+  new EvmTradeError(
+    "TX_REVERTED",
+    "The transaction was included but reverted on chain, so nothing was traded. Only the network fee was spent."
+  );
+
+/** Wait for a transaction's receipt. Throws EvmTradeError if it reverted, and
+ *  NoAnswer if no receipt could be read in time. */
 export async function waitForTrade(
   client: PublicClient,
   hash: Hex,
@@ -892,23 +1023,140 @@ export async function waitForTrade(
   let receipt: TransactionReceipt;
   try {
     receipt = await client.waitForTransactionReceipt({ hash, timeout: opts.timeoutMs ?? 90_000 });
-  } catch (e) {
-    const known = decodeTradeError(e);
-    // The trade is already sent. A receipt that cannot be read, for whatever
-    // reason, is a trade nobody has seen fail: the catch-all's "Nothing was
-    // traded; try again" would invite a second one.
-    if (known.code === "TRADE_FAILED") {
-      throw new EvmTradeError("TIMEOUT", "The network didn't confirm in time. Check your wallet activity before trying again.");
-    }
-    throw known;
+  } catch {
+    throw new NoAnswer();
   }
-  if (receipt.status !== "success") {
-    throw new EvmTradeError(
-      "TX_REVERTED",
-      "The transaction was included but reverted on chain, so nothing was traded. Only the network fee was spent."
-    );
-  }
+  if (receipt.status !== "success") throw reverted();
   return receipt;
+}
+
+/* ─────────────────────────── finding a trade on chain ─────────────────────────── */
+
+const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** One trade that is about to be sent, as the chain will show it. */
+interface TradeToLand {
+  venue: Extract<EvmVenue, { kind: "curve" | "pool" }>;
+  isBuy: boolean;
+  tx: TxRequest;
+  /** The chain's last block before the send: the trade can only be after it. */
+  since: bigint;
+  /** The trade's own deadline. The contract refuses it in any later block. */
+  until: bigint;
+  /** What is left of it, by the chain's own clock, and when that was read
+   *  (Date.now). On a quiet chain no new block comes to show the time, so it is
+   *  the time that has PASSED since then that counts. What the device's clock
+   *  is set to does not matter. */
+  leftMs: number;
+  readAt: number;
+}
+
+/** Passed on top of `leftMs` before a quiet chain counts as past a deadline. */
+const QUIET_CHAIN_MARGIN_MS = 20_000;
+
+/** The last things read before a trade is built: its deadline, and where the
+ *  chain is. */
+async function beforeSend(ctx: ExecuteContext): Promise<Pick<TradeToLand, "since" | "until" | "leftMs" | "readAt">> {
+  const readAt = Date.now();
+  const [until, head] = await Promise.all([chainDeadline(ctx.client, ctx.nowSec), ctx.client.getBlock({ blockTag: "latest" })]);
+  return { until, since: head.number, leftMs: Number(until - head.timestamp) * 1000, readAt };
+}
+
+/** This wallet's trades at the venue in this direction, after `since` and up to
+ *  `upTo`: the curve's and the pool's own records, which name the trader. */
+async function walletTrades(ctx: ExecuteContext, t: TradeToLand, upTo: bigint): Promise<Hex[]> {
+  if (upTo <= t.since) return [];
+  const range = { address: t.venue.address, fromBlock: t.since + 1n, toBlock: upTo, strict: true } as const;
+  if (t.venue.kind === "curve") {
+    const logs = await ctx.client.getLogs({ ...range, event: CURVE_TRADE_EVENT, args: { token: ctx.token, trader: ctx.account } });
+    return logs.filter((l) => l.args.isBuy === t.isBuy).map((l) => l.transactionHash);
+  }
+  const logs = await ctx.client.getLogs({ ...range, event: POOL_SWAP_EVENT, args: { trader: ctx.account } });
+  return logs.filter((l) => l.args.quoteIn === t.isBuy).map((l) => l.transactionHash);
+}
+
+/**
+ * What became of a trade whose send got no answer: its receipt, or null once it
+ * can no longer happen.
+ *
+ * Both answers are the chain's. A trade that happened left a record under the
+ * wallet's address, and it is this one if that transaction carries this trade's
+ * own call data (which holds its deadline and its floor, so no other trade has
+ * the same; a sponsor's transaction wraps the same bytes). A trade that is not
+ * there when the chain is past its deadline never will be: the contract refuses
+ * it from then on. Most are found within a second or two; the wait to say no is
+ * the deadline's, two minutes at most.
+ *
+ * The chain not answering says nothing about the trade, so it is asked again
+ * for as long as that takes.
+ */
+async function findTrade(ctx: ExecuteContext, t: TradeToLand, hash?: Hex): Promise<TransactionReceipt | null> {
+  const { client } = ctx;
+  const call = t.tx.data.slice(2).toLowerCase();
+  let over = 0;
+  for (let turn = 0; ; turn++) {
+    if (turn > 0) await pause(turn < 20 ? 1_000 : 2_000);
+    try {
+      if (hash) {
+        const receipt = await client.getTransactionReceipt({ hash }).catch(() => null);
+        if (receipt?.status === "success") return receipt;
+        if (receipt) throw reverted();
+      }
+      const head = await client.getBlock({ blockTag: "latest" });
+      const late =
+        head.timestamp > t.until ||
+        // A fork runs on its own clock (nowSec): time passing here means nothing.
+        (ctx.nowSec === undefined && Date.now() - t.readAt > t.leftMs + QUIET_CHAIN_MARGIN_MS);
+      for (const found of await walletTrades(ctx, t, head.number)) {
+        const { input } = await client.getTransaction({ hash: found });
+        // A sponsor may pack its transaction so the call cannot be read in it.
+        // The wallet did trade here in this window, so that is not a no.
+        if (input.toLowerCase().includes(call) || (late && ctx.sponsored)) {
+          return await client.getTransactionReceipt({ hash: found });
+        }
+      }
+      // Read twice: nodes behind one address are not always at the same block.
+      if (late && ++over >= 2) return null;
+    } catch (e) {
+      if (e instanceof EvmTradeError) throw e;
+    }
+  }
+}
+
+/** Send a trade and come back with its receipt, or with the reason there is
+ *  none and never will be. */
+async function landTrade(ctx: ExecuteContext, t: TradeToLand): Promise<TransactionReceipt> {
+  let sent: SentTx | null = null;
+  try {
+    sent = await sendOne(ctx.send, t.tx);
+    return await waitForTrade(ctx.client, sent.hash);
+  } catch (e) {
+    // With a second send out too, one that reverted is not the whole story.
+    if (!(e instanceof NoAnswer) && !sent?.another) throw e;
+  }
+  const receipt = await findTrade(ctx, t, sent?.another ? undefined : sent?.hash);
+  if (receipt) return receipt;
+  throw new EvmTradeError("NOT_LANDED", "The network didn't take the trade in time. Nothing was traded; try again.");
+}
+
+/** Approve exactly `amount`. An approval trades nothing, and the token itself
+ *  says whether it went through, so a lost answer is settled by asking it. */
+async function landApproval(ctx: ExecuteContext, spender: Address, amount: bigint): Promise<Hex | null> {
+  const approve = buildApprove(ctx.token, spender, amount);
+  await simulateTx(ctx.client, ctx.account, approve, "erc20");
+  let hash: Hex | null = null;
+  try {
+    hash = (await sendOne(ctx.send, approve)).hash;
+    await waitForTrade(ctx.client, hash);
+    return hash;
+  } catch (e) {
+    if (!(e instanceof NoAnswer)) throw e;
+  }
+  for (let turn = 0; turn < 30; turn++) {
+    if (!(await needsApproval(ctx.client, ctx.token, ctx.account, spender, amount).catch(() => true))) return hash;
+    await pause(1_000);
+  }
+  throw new EvmTradeError("NO_ANSWER", "The network didn't answer in time. Nothing was sold; try again.");
 }
 
 /* ─────────────────────────── orchestration ─────────────────────────── */
@@ -918,7 +1166,8 @@ export interface ExecuteContext {
   curve: Address | null;
   token: Address;
   account: Address;
-  send: SendTx;
+  /** A `SendTx`, or one that can also say a second send may be out. */
+  send: (tx: TxRequest) => Promise<Hex | SentTx>;
   /** Sponsorship on: the user pays no gas, so no reserve is held back. */
   sponsored?: boolean;
   /** Override the clock for the deadline (a fork's block time). */
@@ -939,17 +1188,17 @@ export interface BuyResult {
 }
 
 export async function executeBuy(ctx: ExecuteContext, weiIn: bigint, slippagePct: number): Promise<BuyResult> {
-  const { client, token, account, send } = ctx;
+  const { client, token, account } = ctx;
   if (weiIn <= 0n) throw new EvmTradeError("TRADE_TOO_SMALL", "Enter an amount to buy.");
-  // Always re-resolved against the chain: a venue the UI cached before a
-  // migration must not send a curve buy to a closed curve (or vice versa).
-  const venue = await resolveVenue(client, ctx.curve, token);
-  const refusal = venueRefusal(venue, "buy");
-  if (refusal) throw refusal;
-  const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
-  const target = v.address;
-
   try {
+    // Always re-resolved against the chain: a venue the UI cached before a
+    // migration must not send a curve buy to a closed curve (or vice versa).
+    const venue = await resolveVenue(client, ctx.curve, token);
+    const refusal = venueRefusal(venue, "buy");
+    if (refusal) throw refusal;
+    const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
+    const target = v.address;
+
     const [balance, reserve, minBuy] = await Promise.all([
       client.getBalance({ address: account }),
       gasReserveWei(client, { sponsored: ctx.sponsored }),
@@ -974,12 +1223,11 @@ export async function executeBuy(ctx: ExecuteContext, weiIn: bigint, slippagePct
         : new EvmTradeError("InsufficientCurveTokens", ERROR_COPY.InsufficientCurveTokens);
     }
     const floor = minOut(quote.tokensOut, slippagePct);
-    const dl = await chainDeadline(client, ctx.nowSec);
-    const tx = v.kind === "pool" ? buildPoolBuy(target, weiIn, floor, dl) : buildBuy(target, token, weiIn, floor, dl);
+    const start = await beforeSend(ctx);
+    const tx = v.kind === "pool" ? buildPoolBuy(target, weiIn, floor, start.until) : buildBuy(target, token, weiIn, floor, start.until);
     await simulateTx(client, account, tx, v.kind);
-    const hash = await send(tx);
-    const receipt = await waitForTrade(client, hash);
-    return { hash, quote, minTokensOut: floor, receipt, venueKind: v.kind, venueAddress: target };
+    const receipt = await landTrade(ctx, { venue: v, isBuy: true, tx, ...start });
+    return { hash: receipt.transactionHash, quote, minTokensOut: floor, receipt, venueKind: v.kind, venueAddress: target };
   } catch (e) {
     throw decodeTradeError(e);
   }
@@ -998,17 +1246,17 @@ export interface SellResult {
 }
 
 export async function executeSell(ctx: ExecuteContext, tokensRaw: bigint, slippagePct: number): Promise<SellResult> {
-  const { client, token, account, send } = ctx;
+  const { client, token, account } = ctx;
   if (tokensRaw <= 0n) throw new EvmTradeError("TRADE_TOO_SMALL", "Enter an amount to sell.");
-  const venue = await resolveVenue(client, ctx.curve, token);
-  const refusal = venueRefusal(venue, "sell");
-  if (refusal) throw refusal;
-  const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
-  // The spender is the contract that pulls the tokens: the curve on the
-  // curve, the POOL on the pool (swapTokenForQuote's transferFrom).
-  const target = v.address;
-
   try {
+    const venue = await resolveVenue(client, ctx.curve, token);
+    const refusal = venueRefusal(venue, "sell");
+    if (refusal) throw refusal;
+    const v = venue as Extract<EvmVenue, { kind: "curve" | "pool" }>;
+    // The spender is the contract that pulls the tokens: the curve on the
+    // curve, the POOL on the pool (swapTokenForQuote's transferFrom).
+    const target = v.address;
+
     const held = await readTokenBalance(client, token, account);
     if (tokensRaw > held) throw new EvmTradeError("ERC20InsufficientBalance", ERROR_COPY.ERC20InsufficientBalance);
     const quote = v.kind === "pool" ? await quotePoolSell(client, target, tokensRaw) : await quoteSell(client, target, token, tokensRaw);
@@ -1021,20 +1269,16 @@ export async function executeSell(ctx: ExecuteContext, tokensRaw: bigint, slippa
 
     let approveHash: Hex | null = null;
     if (await needsApproval(client, token, account, target, tokensRaw)) {
-      const approve = buildApprove(token, target, tokensRaw);
-      await simulateTx(client, account, approve, "erc20");
-      approveHash = await send(approve);
-      await waitForTrade(client, approveHash);
+      approveHash = await landApproval(ctx, target, tokensRaw);
     }
 
     // The deadline is taken AFTER the approve landed (a fresh block read), so a
     // slow approval does not eat the sell's 120 s.
-    const dl = await chainDeadline(client, ctx.nowSec);
-    const tx = v.kind === "pool" ? buildPoolSell(target, tokensRaw, floor, dl) : buildSell(target, token, tokensRaw, floor, dl);
+    const start = await beforeSend(ctx);
+    const tx = v.kind === "pool" ? buildPoolSell(target, tokensRaw, floor, start.until) : buildSell(target, token, tokensRaw, floor, start.until);
     await simulateTx(client, account, tx, v.kind);
-    const hash = await send(tx);
-    const receipt = await waitForTrade(client, hash);
-    return { hash, approveHash, quote, minWeiOut: floor, receipt, venueKind: v.kind, venueAddress: target };
+    const receipt = await landTrade(ctx, { venue: v, isBuy: false, tx, ...start });
+    return { hash: receipt.transactionHash, approveHash, quote, minWeiOut: floor, receipt, venueKind: v.kind, venueAddress: target };
   } catch (e) {
     throw decodeTradeError(e);
   }

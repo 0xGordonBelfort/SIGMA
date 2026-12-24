@@ -1,0 +1,354 @@
+"use client";
+
+// What stands under the token page's tab row: the open tab, what each is set to
+// show, and everything a tab opens over the page. The page keeps the row
+// itself, which tab is open, and the place its sheets go.
+//
+//   Holders    HoldersTab: who holds it, who has sold out of it, of everybody
+//              or of the people the reader follows
+//   Thesis     ThesisTab: what has been said about it (useTokenTheses)
+//   Activity   ActivityTab: its buys and sells
+//   About      AboutTab: what it is, and its figures
+//
+// WHAT THEY OPEN
+//   the open tab, tapped again   how its list is ordered, or what it shows
+//                                (Thesis and Activity: the mark beside them)
+//   a thesis's market            the market's page (MarketPage), and from it the
+//                                app's own buy screen with Yes and No on it
+//   the blue money sign          the drawer that posts a market (SeedMarket),
+//                                its seed screen, and the screen after
+//   a thesis's "..."             its post, a market on it, a link to it
+//   Concentration                how much of the token its holders have
+//   Apply for a verified team    the app's own badges window
+//
+// ESCAPE steps back one of these at a time: each listens before the page does
+// and keeps the key to itself.
+
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { useBadgesLauncher } from "@/components/dock/BadgesDockView";
+import { DEX_CHAIN_META, type DexChain } from "@/components/launchpad/dexScreenerData";
+import { useTv2Launch } from "@/components/launchpad/tradeViewV2/tokenContext";
+import type { TapeKey } from "@/lib/marketTokens/tokenFeed";
+import type { QuickBuyState } from "@/lib/quickbuy";
+import type { LiveThesisMarket, MarketSide } from "@/lib/thesis/market";
+import type { TokenThesis } from "@/lib/thesis/tokenTheses";
+import { AboutTab } from "./AboutTab";
+import { ActivityTab } from "./ActivityTab";
+import type { HolderSubject } from "./HolderDrawer";
+import type { HolderBook } from "./HoldersParts";
+import { HoldersTab } from "./HoldersTab";
+import { MarketPage } from "./MarketPage";
+import { SeedMarketSheet, type SeedPad } from "./SeedMarket";
+import { shareLink } from "./shareLink";
+import type { ThesisOrder, TradeFilter } from "./tabMath";
+import { sampleSeed, type SampleToken } from "./tabSamples";
+import { PickSheet, SplitSheet, ThesisSheet } from "./TabSheets";
+import { THESIS_ORDERS, TRADE_FILTERS, type TabToken } from "./tabToken";
+import { ThesisTab, type ThesisActions } from "./ThesisTab";
+import type { Seeded } from "./TradeDone";
+import { useMarketBook } from "./useMarketBook";
+import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
+
+export type TokenTab = "holders" | "thesis" | "activity" | "about";
+
+/** A market being bought on the app's buy screen, and what its slide does with
+ *  the side picked there and the dollars. */
+export interface MarketBuy {
+  market: LiveThesisMarket;
+  confirm: (side: MarketSide, usd: number) => Promise<boolean>;
+}
+
+/** The most one buy of a market may be (the order book's own ceiling, and the
+ *  ledger's). */
+export const MARKET_MAX_USD = 10_000;
+/** The theses, and so the odds under them, are read again this often while the
+ *  list or a market is open. */
+const THESES_MS = 30_000;
+
+export interface TokenTabsView {
+  /** The open tab. */
+  body: ReactNode;
+  /** Whether a tab is showing less than everything; undefined where there is
+   *  nothing to set. */
+  filterOn: (tab: TokenTab) => boolean | undefined;
+  openFilter: (tab: TokenTab) => void;
+  /** What is open over the page. */
+  sheets: ReactNode;
+}
+
+type Small =
+  | { kind: "order" }
+  | { kind: "trades" }
+  | { kind: "thesis"; thesis: TokenThesis }
+  | { kind: "split"; split: readonly { label: string; pct: number }[] };
+
+export function useTokenTabs({
+  tab,
+  token,
+  priceNow,
+  capNow,
+  priceAtOpen,
+  capAtOpen,
+  art,
+  copied,
+  onCopy,
+  onShareToken,
+  practice,
+  quick,
+  cash,
+  marketOrders,
+  onHolder,
+  onClose,
+  renderBuy,
+  seedPad,
+  renderSeeded,
+}: {
+  tab: TokenTab;
+  token: TabToken;
+  priceNow: number | null;
+  capNow: number | null;
+  priceAtOpen: number | null;
+  capAtOpen: number | null;
+  /** The token's picture, as the page's own screens draw it. */
+  art: ReactNode;
+  copied: boolean;
+  onCopy: () => void;
+  onShareToken: () => void;
+  /** Development only: nothing is sent on a practice run. */
+  practice: boolean;
+  /** Quick Buy, and the dollars there are to spend: the page's own. */
+  quick: QuickBuyState;
+  cash: number | null;
+  /** Show the market page's two order buttons, which open nothing yet. */
+  marketOrders: boolean;
+  /** A holder's row was tapped. */
+  onHolder: (who: HolderSubject) => void;
+  /** Leaves the token page. */
+  onClose: () => void;
+  /** The app's buy screen, for a market. */
+  renderBuy: (buy: MarketBuy, close: () => void) => ReactNode;
+  /** The same, for a market's seed. */
+  seedPad: SeedPad;
+  /** The screen after a seed. */
+  renderSeeded: (seeded: Seeded, close: () => void) => ReactNode;
+}): TokenTabsView {
+  const launch = useTv2Launch();
+  const router = useRouter();
+  const demo = useDemoMode();
+  const badges = useBadgesLauncher();
+  const [opened] = useState(() => Date.now());
+  const [now, setNow] = useState(opened);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // What each tab is set to show.
+  const [following, setFollowing] = useState(false);
+  const [book, setBook] = useState<HolderBook>("open");
+  const [order, setOrder] = useState<ThesisOrder>("newest");
+  const [trades, setTrades] = useState<TradeFilter>("all");
+  const [span, setSpan] = useState<TapeKey>("1h");
+  // What is open over the page.
+  const [small, setSmall] = useState<Small | null>(null);
+  const [tapped, setTapped] = useState<TokenThesis | null>(null);
+  const [buying, setBuying] = useState(false);
+  const [seeding, setSeeding] = useState<TokenThesis | null>(null);
+  const [seeded, setSeeded] = useState<Seeded | null>(null);
+
+  const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
+  const sample = useMemo<SampleToken | null>(
+    () =>
+      priceAtOpen !== null && capAtOpen !== null
+        ? {
+            mint: token.address,
+            name: launch.name,
+            ticker: launch.ticker.replace(/^\$/, ""),
+            imageUrl: launch.imageUrl ?? null,
+            chain,
+            priceUsd: priceAtOpen,
+            capUsd: capAtOpen,
+            stock: token.kind === "stock",
+          }
+        : null,
+    [token.address, token.kind, launch.name, launch.ticker, launch.imageUrl, chain, priceAtOpen, capAtOpen]
+  );
+  const face = useMemo<TokenFace>(
+    () => ({ name: launch.name, ticker: launch.ticker.replace(/^\$/, ""), imageUrl: launch.imageUrl ?? null, chain }),
+    [launch.name, launch.ticker, launch.imageUrl, chain]
+  );
+  const theses = useTokenTheses({ token, face, demo, sample, opened, every: tab === "thesis" || tapped !== null ? THESES_MS : 0 });
+
+  // The market whose page is open: the thesis as it was tapped until the list
+  // has it newer, and its market still when it has closed and left the list.
+  const thesis = tapped === null ? null : (theses.theses.find((t) => t.id === tapped.id) ?? tapped);
+  const market = useMarketBook({
+    market: thesis?.market ?? tapped?.market ?? null,
+    author: thesis?.author.handle ?? "",
+    practice,
+    opened,
+    onTraded: theses.reload,
+  });
+
+  const { heart, repost } = theses;
+  const openPost = useCallback(
+    (t: TokenThesis) => {
+      if (t.postId === null) return;
+      onClose();
+      router.push(`/posts/${encodeURIComponent(t.postId)}`);
+    },
+    [onClose, router]
+  );
+  const shareThesis = useCallback(
+    (t: TokenThesis) => {
+      // A call without a post, and a sample, have no page of their own.
+      if (t.postId === null) onShareToken();
+      else void shareLink(`@${t.author.handle.replace(/^@/, "")} on ${t.ticker || t.name}`, `/posts/${encodeURIComponent(t.postId)}`);
+    },
+    [onShareToken]
+  );
+  const on = useMemo<ThesisActions>(
+    () => ({
+      onHeart: heart,
+      onRepost: repost,
+      onReply: openPost,
+      onShare: shareThesis,
+      onMore: (t) => setSmall({ kind: "thesis", thesis: t }),
+      onMarket: setTapped,
+      onSeed: setSeeding,
+    }),
+    [heart, repost, openPost, shareThesis]
+  );
+
+  // The two full screens this opens over the page, the later over the earlier.
+  const back = seeded !== null ? "seeded" : buying ? "buying" : null;
+  useEffect(() => {
+    if (back === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (back === "seeded") setSeeded(null);
+      else setBuying(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [back]);
+
+  const body =
+    tab === "holders" ? (
+      <HoldersTab
+        token={token}
+        priceUsd={priceNow}
+        capUsd={capNow}
+        capAtOpen={capAtOpen}
+        priceAtOpen={priceAtOpen}
+        demo={demo}
+        opened={opened}
+        now={now}
+        following={following}
+        onFollowing={setFollowing}
+        book={book}
+        onBook={setBook}
+        theses={theses}
+        on={on}
+        onOpen={onHolder}
+      />
+    ) : tab === "thesis" ? (
+      <ThesisTab theses={theses} order={order} now={now} priceUsd={priceNow} capUsd={capNow} on={on} />
+    ) : tab === "activity" ? (
+      <ActivityTab token={token} priceUsd={priceNow} capUsd={capNow} capAtOpen={capAtOpen} demo={demo} opened={opened} now={now} filter={trades} />
+    ) : (
+      <AboutTab
+        token={token}
+        capUsd={capNow}
+        capAtOpen={capAtOpen}
+        priceAtOpen={priceAtOpen}
+        now={now}
+        span={span}
+        onSpan={setSpan}
+        copied={copied}
+        onCopy={onCopy}
+        onTeam={badges.open}
+        onSplit={(split) => setSmall({ kind: "split", split })}
+      />
+    );
+
+  const closeSmall = () => setSmall(null);
+  const about = small?.kind === "thesis" ? small.thesis : null;
+  const pretends = practice || (seeding !== null && isSample(seeding));
+
+  return {
+    body,
+    filterOn: (which) => (which === "thesis" ? order !== "newest" : which === "activity" ? trades !== "all" : undefined),
+    openFilter: (which) => setSmall(which === "thesis" ? { kind: "order" } : which === "activity" ? { kind: "trades" } : null),
+    sheets: (
+      <>
+        {thesis && market ? (
+          <MarketPage
+            // A fresh page for each market.
+            key={market.market.id}
+            view={market}
+            thesis={thesis}
+            theses={theses.theses}
+            art={art}
+            priceUsd={priceNow}
+            capUsd={capNow}
+            on={on}
+            quick={quick}
+            cash={cash}
+            maxUsd={MARKET_MAX_USD}
+            orders={marketOrders}
+            covered={buying || small !== null || seeding !== null || seeded !== null || badges.modalOpen}
+            onBuy={() => setBuying(true)}
+            onShare={() => {
+              // A sample market is nowhere to be linked to.
+              if (market.sample) onShareToken();
+              else void shareLink(market.market.question, `/prediction-markets?market=${encodeURIComponent(market.market.slug)}`);
+            }}
+            onClose={() => setTapped(null)}
+          />
+        ) : null}
+        {buying && market ? renderBuy({ market: market.market, confirm: market.buy }, () => setBuying(false)) : null}
+        {seeding ? (
+          <SeedMarketSheet
+            key={seeding.id}
+            thesis={seeding}
+            priceUsd={priceNow}
+            capUsd={capNow}
+            pretends={pretends}
+            seedPad={seedPad}
+            onSeeded={({ usd, side, question, days }) => {
+              if (pretends) theses.stand(seeding, sampleSeed({ question, side: side === "YES" ? "Yes" : "No", usd, days }, Date.now()));
+              else theses.reload();
+              setSeeding(null);
+              // A practice run shows it as a real-money seed reads; a real one
+              // goes to the paper ledger today, and says so.
+              setSeeded({ usd, side, paper: !practice, sample: pretends && !practice });
+            }}
+            onTaken={() => {
+              setSeeding(null);
+              theses.reload();
+            }}
+            onClose={() => setSeeding(null)}
+          />
+        ) : null}
+        {seeded ? renderSeeded(seeded, () => setSeeded(null)) : null}
+        {small?.kind === "order" ? <PickSheet title="Sort theses" options={THESIS_ORDERS} value={order} onPick={setOrder} onClose={closeSmall} /> : null}
+        {small?.kind === "trades" ? <PickSheet title="Show" options={TRADE_FILTERS} value={trades} onPick={setTrades} onClose={closeSmall} /> : null}
+        {small?.kind === "split" ? <SplitSheet split={small.split} onClose={closeSmall} /> : null}
+        {about ? (
+          <ThesisSheet
+            thesis={about}
+            onPost={about.postId !== null ? () => openPost(about) : undefined}
+            onSeed={about.market === null && about.marketMint !== null ? () => setSeeding(about) : undefined}
+            onShare={() => shareThesis(about)}
+            onClose={closeSmall}
+          />
+        ) : null}
+        {badges.modal}
+      </>
+    ),
+  };
+}

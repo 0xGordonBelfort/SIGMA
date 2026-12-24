@@ -39,10 +39,21 @@ export function fmtSignedUsd(n: number | null | undefined): string {
   return n > 0 ? `+${fmtUsd(n)}` : fmtUsd(n);
 }
 
-/** A perp's leverage as the app writes it: "3×" (U+00D7), never a plain x. */
+/** A perp's leverage as a thesis writes it, in front of its side: "x10". */
 export function leverageLabel(n: number | null | undefined): string | null {
   if (n == null || !Number.isFinite(n) || n <= 0) return null;
-  return `${Math.round(n)}×`;
+  return `x${Math.round(n)}`;
+}
+
+/** The side a thesis is on, as its card writes it. Founder, 2026-12-24: "the
+ *  long or short needs the multiplier next to it like x10 LONG. And can switch
+ *  to short or bullish or bearish". And his rule of 2026-12-11: "Plain thesis
+ *  with no leverage uses bullish or bearish. Leveraged positions use long or
+ *  short." Only a perp is leveraged. */
+export function stanceLabel(t: { assetClass: ThesisAssetClass; stance: ThesisStance; leverage: number | null }): string {
+  if (t.assetClass !== "PERP") return t.stance === "SHORT" ? "BEARISH" : "BULLISH";
+  const lev = leverageLabel(t.leverage);
+  return lev ? `${lev} ${t.stance}` : t.stance;
 }
 
 /** A target or price typed into Create Thesis: digits with one optional
@@ -65,6 +76,39 @@ export interface VenueFill {
   dir: string;
   oid: number;
   coin: string;
+  /** When, in milliseconds, and what it closed made. */
+  time?: number;
+  closedPnl?: string;
+  /** The position before this line, signed. */
+  startPosition?: string;
+}
+
+/** How a perp thesis ended, from its author's own fills since it was posted:
+ *  the average price it was closed at, the dollars closed and what they made.
+ *  The run stops where the position reached zero; a later trade in the coin
+ *  is another trade. Null while nothing has closed it. */
+export function perpExit(
+  fills: readonly VenueFill[],
+  ask: { coin: string; stance: ThesisStance; since: number }
+): { exitUsd: number; sizeUsd: number; profitUsd: number } | null {
+  const side = ask.stance === "LONG" ? "Long" : "Short";
+  const other = ask.stance === "LONG" ? "Short" : "Long";
+  const closing: VenueFill[] = [];
+  let profitUsd = 0;
+  const run = fills
+    .filter((f) => f.coin === ask.coin && (f.time ?? 0) > ask.since)
+    .sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+  for (const f of run) {
+    // "Close Long", a turn round ("Long > Short"), or a liquidation of it.
+    const shuts = f.dir === `Close ${side}` || f.dir === `${side} > ${other}` || (/liquidat|deleverag/i.test(f.dir) && !f.dir.includes(other));
+    if (!shuts) continue;
+    closing.push(f);
+    profitUsd += Number.isFinite(Number(f.closedPnl)) ? Number(f.closedPnl) : 0;
+    const before = Math.abs(Number(f.startPosition));
+    if (Number.isFinite(before) && before - Math.abs(Number(f.sz)) <= before * 1e-9) break;
+  }
+  const avg = vwap(closing);
+  return avg ? { exitUsd: avg.entryUsd, sizeUsd: avg.sizeUsd, profitUsd } : null;
 }
 
 /** The volume-weighted average price and the notional of one order's fills.

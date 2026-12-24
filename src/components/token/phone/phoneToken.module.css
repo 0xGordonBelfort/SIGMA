@@ -352,7 +352,7 @@
    label, so the chart gives up nothing for it. The size, the weight and the
    grey are the chart's own level text, which is where they were first
    written. Its touch area is drawn around it, short of the market cap's own
-   over it and of the plot under it. */
+   over it and of the plot under it: the unit's, and at its end the count's. */
 .orderNotes {
   position: absolute;
   top: -8px;
@@ -367,13 +367,33 @@
   font-variant-numeric: tabular-nums;
   line-height: 12px;
   white-space: nowrap;
+  pointer-events: none;
   -webkit-tap-highlight-color: transparent;
 }
 
-.orderNotes::after {
-  content: "";
+.orderNotesUnit {
   position: absolute;
   inset: -7px -16px -13px;
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+/* How many more figures there are. A tap brings the next order's. */
+.orderNotesMore {
+  position: relative;
+  color: #4ade80;
+  text-shadow:
+    0 0 3px rgba(74, 222, 128, 0.7),
+    0 0 8px rgba(74, 222, 128, 0.75),
+    0 0 14px rgba(74, 222, 128, 0.6);
+  pointer-events: auto;
+  touch-action: manipulation;
+}
+
+.orderNotesMore::after {
+  content: "";
+  position: absolute;
+  inset: -7px -16px -13px -20px;
 }
 
 .handle {
@@ -526,6 +546,13 @@
 
 .chartToolOn {
   color: #fff;
+}
+
+/* What the open tab holds. At least as tall as the page under the pinned tabs
+   (111px of token row, 82px of ranges and tabs, the Buy bar's 150px), so a
+   short list or an empty one never makes the page jump back up. */
+.tabHeld {
+  min-height: calc(100% - 193px);
 }
 
 .tabs {
@@ -773,57 +800,6 @@
   min-width: 0;
   margin-right: 9px;
   margin-left: auto;
-}
-
-/* ── Activity and About ── */
-.trade {
-  display: flex;
-  align-items: center;
-  margin-bottom: 22px;
-}
-
-.tradeNames {
-  flex: 1;
-  min-width: 0;
-}
-
-.fact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 44px;
-  border-bottom: 1px solid #1b1e1b;
-  font-size: 14px;
-}
-
-.factLabel {
-  color: #9899a3;
-}
-
-.factValue {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-weight: 600;
-  text-align: right;
-}
-
-.about {
-  margin: 0 0 18px;
-  font-size: 15px;
-  line-height: 21px;
-  color: #f4f4f5;
-  overflow-wrap: anywhere;
-}
-
-.empty {
-  margin: 40px 0;
-  font-size: 14px;
-  line-height: 20px;
-  color: #6b6c76;
-  text-align: center;
 }
 
 /* ── The Buy bar: it floats over the end of the list, which fades under it ── */
@@ -1396,7 +1372,7 @@
   color: #8b938b;
 }
 
-/* The foot: the slide, and "Clear" beside it where levels are kept. */
+/* The foot: the slide, or the button and the bolt. */
 .orderFoot {
   display: flex;
   align-items: center;
@@ -1409,20 +1385,9 @@
   min-width: 0;
 }
 
-.orderClear {
-  flex: none;
-  height: 56px;
-  padding: 0 18px;
-  border: 1px solid #262a26;
-  border-radius: 14px;
-  background: #171a17;
-  font-size: 16px;
-  font-weight: 700;
-  color: #fff;
-}
-
-/* The limit order once it is set (OrderDrawers.LimitTrade), in the fields' own
-   frame: what it will do and its cancel, or what it has made and its slide. */
+/* An order once it is set (OrderDrawers: LimitTrade, ExitTrade), in the
+   fields' own frame: what it will do with its pencil and its X, and the slide
+   the X brings out; or what it has made and its slide. */
 .limitTrade {
   padding: 6px 10px 6px 14px;
   border: 1px solid rgba(255, 255, 255, 0.09);
@@ -1442,18 +1407,11 @@
   line-height: 18px;
 }
 
+/* A long figure goes onto a second line: it is never cut short. */
 .limitTradeWords {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.limitTradeAway {
-  flex: none;
-  color: #8b938b;
-  font-size: 13px;
+  padding: 4px 0;
 }
 
 .limitTradeGain {
@@ -1462,14 +1420,58 @@
   font-weight: 700;
 }
 
-.limitTradeX {
-  display: grid;
+/* The pencil and the X. Each is a thumb's 40px, drawn past the row so that
+   the row stays its own height. */
+.limitTradeTools {
+  display: flex;
   flex: none;
+  margin: -4px -6px -4px 0;
+  color: #9899a3;
+}
+
+.limitTradeTool {
+  display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  margin-right: -4px;
-  color: #6b6c76;
+  width: 40px;
+  height: 40px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.limitTradeTool[aria-expanded="true"] {
+  color: #fff;
+}
+
+.exitTrade {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.exitTradeRows {
+  display: grid;
+  flex: 1;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  column-gap: 6px;
+  row-gap: 4px;
+  min-width: 0;
+  padding: 6px 0;
+}
+
+.exitTradeRow {
+  display: contents;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.exitTradeRow > .orderMetrics {
+  overflow: visible;
+  padding-left: 8px;
+  color: #8b938b;
+  white-space: normal;
 }
 
 .limitTradeExits {
@@ -1512,4 +1514,19 @@
   padding-right: 16px;
   padding-bottom: 22px;
   padding-left: 16px;
+}
+
+/* On a phone narrower than 375 the row of windows, and the marks under a
+   thesis, close up so that neither runs off the screen. */
+@media (max-width: 374px) {
+  .rangesLed > :nth-child(2),
+  .rangesLed > :nth-child(3),
+  .rangesLed > :nth-child(4),
+  .rangesLed > :nth-child(5) {
+    margin-left: 21.5px;
+  }
+
+  .action:not(.actionEnd) {
+    min-width: 60px;
+  }
 }

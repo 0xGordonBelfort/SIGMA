@@ -347,13 +347,19 @@ export function ordersOnChart(orders: readonly TokenOrder[], lines: OrderLines):
   return orders.filter((o) => (isLimit(o) ? lines.limit : lines.exit));
 }
 
+/** An order as the chart draws it. `of`: the limit buy that carries this take
+ *  profit or stop. Left out on an order of its own. */
+export interface DrawnOrder extends TokenOrder {
+  of?: string;
+}
+
 /** The orders as the chart draws them. A limit buy stands with the take
  *  profit and the stop it carries, so the whole plan is on the chart; once it
  *  has filled its own level is behind it and only those two still wait. */
-export function drawnOrders(orders: readonly TokenOrder[]): TokenOrder[] {
+export function drawnOrders(orders: readonly TokenOrder[]): DrawnOrder[] {
   return orders.flatMap((o) => {
-    const exit = (kind: ExitKind, pct: number | null | undefined): TokenOrder[] =>
-      o.kind === "limit-buy" && pct != null ? [{ id: `${o.id}:${kind}`, kind, priceUsd: gainLevel(o.priceUsd, pct), usd: null, pct: null, at: o.at }] : [];
+    const exit = (kind: ExitKind, pct: number | null | undefined): DrawnOrder[] =>
+      o.kind === "limit-buy" && pct != null ? [{ id: `${o.id}:${kind}`, of: o.id, kind, priceUsd: gainLevel(o.priceUsd, pct), usd: null, pct: null, at: o.at }] : [];
     const exits = [...exit("take-profit", o.tpPct), ...exit("stop-loss", o.slPct)];
     return o.filledAt != null ? exits : [o, ...exits];
   });
@@ -371,6 +377,13 @@ export function drawnOrders(orders: readonly TokenOrder[]): TokenOrder[] {
 // chart's view or not, highest first, with an arrow for the side of today's
 // price it stands on. Its unit is its own (useTokenOrders.useLineUnit): it
 // never changes how a drawer reads.
+//
+// WITH MORE THAN ONE LINE HOLDS, the count at its end turns it. The same day,
+// shown an open trade's take profit and stop beside a limit order's own, "+2"
+// counting the two there was no room for: "I like the plus two with one line
+// better. Maybe if I hit the plus two with my thumb it'll cycle to the next
+// open order metrics". So the orders are laid into lines, one of them is on
+// the chart, and a tap on the count brings the next.
 
 /** As many as fit on the line, spread out. */
 export const NOTES_MOST = 3;
@@ -384,23 +397,31 @@ const SHORT_NAME: Record<OrderKind, string> = {
   "stop-loss": "SL",
 };
 
-/** "Take profit $1.11 \u25b2", "Limit buy $0.666 \u25bc", highest first. With more
- *  than there is room for, the nearest to today's price of each kind is kept
- *  (a take profit, a stop, a limit order), and `more` counts the rest. */
+/** The orders laid into lines of at most NOTES_MOST. A limit buy that carries a
+ *  take profit or a stop has a line of its own, with them: next to the open
+ *  trade's nobody could say whose was whose. After those come the open trade's
+ *  take profit and stop, with any limit order that carries none. */
+export function noteLines(orders: readonly DrawnOrder[]): DrawnOrder[][] {
+  const carriers = [...new Set(orders.flatMap((o) => (o.of != null ? [o.of] : [])))];
+  const lines = carriers.map((id) => orders.filter((o) => o.of === id || o.id === id));
+  const rest = orders.filter((o) => o.of == null && !carriers.includes(o.id)).sort((a, b) => Number(isLimit(a)) - Number(isLimit(b)));
+  for (let i = 0; i < rest.length; i += NOTES_MOST) lines.push(rest.slice(i, i + NOTES_MOST));
+  return lines;
+}
+
+/** One of those lines: "Take profit $1.11 \u25b2", "Limit buy $0.666 \u25bc", highest
+ *  first. `turn` is how many times its count has been tapped, and `more` is
+ *  that count: the figures that stand on the other lines. */
 export function orderNotes(
-  orders: readonly TokenOrder[],
+  orders: readonly DrawnOrder[],
   priceUsd: number | null,
   capUsd: number | null,
-  unit: LevelUnit
+  unit: LevelUnit,
+  turn = 0
 ): { notes: { id: string; text: string }[]; more: number } {
   if (priceUsd == null || !(priceUsd > 0)) return { notes: [], more: 0 };
-  let shown = [...orders];
-  if (shown.length > NOTES_MOST) {
-    const near = [...shown].sort((a, b) => Math.abs(a.priceUsd - priceUsd) - Math.abs(b.priceUsd - priceUsd));
-    const first = near.filter((o, i) => near.findIndex((other) => placeOf(other.kind) === placeOf(o.kind)) === i);
-    shown = [...first, ...near.filter((o) => !first.includes(o))].slice(0, NOTES_MOST);
-  }
-  shown.sort((a, b) => b.priceUsd - a.priceUsd);
+  const lines = noteLines(orders);
+  const shown = [...(lines[turn % lines.length] ?? [])].sort((a, b) => b.priceUsd - a.priceUsd);
   const line = (names: Record<OrderKind, string>) =>
     shown.map((o) => ({
       id: o.id,

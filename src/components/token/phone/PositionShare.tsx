@@ -86,6 +86,7 @@ import { cn } from "@/lib/utils";
 import { copyText } from "./copyText";
 import h from "./holderDrawer.module.css";
 import { cardDate, positionAt, valueAt, type HolderFill, type HolderPosition } from "./holderPosition";
+import { usdCompact, usdPrice } from "./phoneTokenMath";
 import { CARD_H, CARD_W, type PositionCardInput } from "./positionCard";
 import { PositionCardView } from "./PositionCardView";
 import { usePositionPicture } from "./usePositionPicture";
@@ -101,6 +102,8 @@ export interface PositionShareProps {
   position: HolderPosition;
   capUsd: number | null;
   priceUsd: number | null;
+  /** A stock: the card's entry and current are the price of a share. */
+  perShare?: boolean;
   /** Their trades, oldest first. */
   fills: readonly HolderFill[];
   /** The chart's line over the window the drawer stood on. */
@@ -134,6 +137,7 @@ export function PositionShare({
   position,
   capUsd,
   priceUsd,
+  perShare = false,
   fills,
   points,
   link,
@@ -208,11 +212,11 @@ export function PositionShare({
       gainUsd: position.gainUsd,
       gainPct: position.gainPct,
       investedUsd: position.investedUsd,
-      entryCapUsd: position.entryCapUsd,
-      currentCapUsd: capUsd,
+      entryWords: perShare ? usdPrice(position.entryUsd) : usdCompact(position.entryCapUsd, 1),
+      currentWords: perShare ? usdPrice(priceUsd) : usdCompact(capUsd, 1),
       refCode: ref?.shown ?? null,
     }),
-    [name, avatarUrl, fills, tokenName, tokenImage, points, position, capUsd, ref]
+    [name, avatarUrl, fills, tokenName, tokenImage, points, position, capUsd, priceUsd, perShare, ref]
   );
   const canReplay = points.length >= 2 && fills.length > 0;
   // The card as a picture, taken at the tap (usePositionPicture has how it is

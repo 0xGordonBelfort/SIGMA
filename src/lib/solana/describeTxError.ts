@@ -292,6 +292,8 @@ function lookup(pe: ProgramError): [name: string, sentence: string] | null {
 /** Codes the client raises BEFORE the wallet prompt with a sentence already
  *  written for the user; their message is the description. */
 const SELF_DESCRIBING = new Set([
+  // Sent, never on chain, and past the last block it could be in (landSigned).
+  "NOT_LANDED",
   "PAPER_HANDS_TAX_UNAFFORDABLE",
   // The P8 disclosure: a claimant's first sell needs the acknowledgement.
   "PAPER_HANDS_ACK_REQUIRED",
@@ -432,4 +434,36 @@ export function describeTxError(e: DescribableTxError): string {
     default:
       return `The transaction failed (${e.code}).`;
   }
+}
+
+/**
+ * Why a trade did not happen, in one plain sentence, whatever threw it. The
+ * Robinhood and stock engines word theirs already, and so does a refusal made
+ * before anything is signed. Never a code, and never a maybe: a trade that
+ * throws did not happen (landSigned.ts, evmTradeCore's landTrade).
+ */
+export function tradeFailureWords(e: unknown): string {
+  const known = e as Partial<DescribableTxError> | null | undefined;
+  if (known?.programError) {
+    switch (known.programError.name) {
+      case "SlippageExceeded":
+        return "The price moved past your limit first. Nothing was traded; try again.";
+      case "Paused":
+        return "Trading is paused right now. Nothing was traded.";
+    }
+    return describeTxError(known as DescribableTxError);
+  }
+  switch (known?.code) {
+    case "SIGN_REJECTED":
+      return "It wasn't signed, so nothing was traded.";
+    case "RPC_FAILED":
+      return "The network didn't answer in time. Nothing was traded; try again.";
+    case "SEND_FAILED":
+      return "The network refused it. Nothing was traded; try again.";
+    case "TX_ERROR":
+      return "It didn't go through. Nothing was traded; try again.";
+    case "NOT_LANDED":
+      return "The network didn't take it in time. Nothing was traded; try again.";
+  }
+  return e instanceof Error && e.message ? e.message : "Nothing was traded. Try again.";
 }

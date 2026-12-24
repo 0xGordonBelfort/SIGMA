@@ -29,12 +29,20 @@
 //   • ⚠️ `token=<address>` is NOT optional for us. Without it the candles are
 //     the pool's base token as THEY order the pair, which is not always the
 //     token the board lists (a USDC/WETH pool answered with WETH by default
-//     and with USDC when asked for USDC). Always name the token.
+//     and with USDC when asked for USDC). Always name the token;
+//   • ⚠️ neither is `include_empty_intervals=true`. Without it a minute nobody
+//     traded in is left out, so sixty one-minute candles of a quiet token
+//     were its last sixty TRADED minutes: a "1H" chart of nearly ten hours,
+//     and a "1h" move to match (CRCL, 2026-12-24). With it each window is the
+//     time it says, and a quiet minute is level at the last price;
+//   • it still stops at the pool's LAST trade, not at this moment. upToNow
+//     carries the candles on from there.
 //
 // ── WHAT IS SERVED, AND TO WHOM ──
 // Only tokens in MarketToken (the route looks the pool up there; it is not an
-// open proxy to the vendor), and only to a signed-in member: each cold read
-// spends vendor quota. Answers are kept in Next's shared fetch cache for a
+// open proxy to the vendor) and the registry's stocks (the pool their price
+// is read from, lib/stocks/stockPrices.ts), and only to a signed-in member:
+// each cold read spends vendor quota. Answers are kept in Next's shared fetch cache for a
 // short time that depends on the window (HISTORY_WINDOWS), so a token many
 // people are looking at costs one upstream call per window per interval, not
 // one per viewer.
@@ -53,6 +61,12 @@ export const GT_NETWORK: Record<Chain, string> = {
   hyperevm: "hyperevm",
   robinhood: "robinhood",
 };
+
+/** CoinGecko's on-chain API under one of cgConfig's answers: a path of the
+ *  keyed base, or GeckoTerminal's own public one, which serves the same JSON
+ *  without a key (local runs only: cgConfig is never keyless in production). */
+export const onchainBase = (cfg: { base: string; keyless: boolean }): string =>
+  cfg.keyless ? "https://api.geckoterminal.com/api/v2" : `${cfg.base}/onchain`;
 
 export const HISTORY_RANGES = ["live", "1h", "4h", "all"] as const;
 export type HistoryRange = (typeof HISTORY_RANGES)[number];
@@ -80,6 +94,7 @@ export interface HistoryWindow {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const UNIT_MS: Record<HistoryWindow["timeframe"], number> = { minute: 60_000, hour: 60 * 60_000, day: DAY_MS };
 
 /** The candles to ask for. LIVE, 1H and 4H are fixed. ALL has no fixed
  *  window (the token's whole life), so its candle size follows the pool's
@@ -128,6 +143,29 @@ export function parseOhlcv(json: unknown): HistoryPoint[] {
   return out;
 }
 
+/** The candles carried on to this moment, level at the last price: nothing
+ *  traded since, so that is still what it costs. Without this the last hour
+ *  of a quiet token is the hour before its last trade. */
+export function upToNow(points: HistoryPoint[], w: HistoryWindow, nowMs: number): HistoryPoint[] {
+  const last = points[points.length - 1];
+  if (!last) return points;
+  const step = UNIT_MS[w.timeframe] * w.aggregate;
+  const from = Date.parse(last.t);
+  const quiet = Math.floor((nowMs - from) / step);
+  if (!(quiet > 0)) return points;
+  const most = historyLimit(w);
+  const added = Math.min(quiet, most);
+  const level = Array.from({ length: added }, (_, i) => ({
+    t: new Date(from + (quiet - added + 1 + i) * step).toISOString(),
+    o: last.c,
+    h: last.c,
+    l: last.c,
+    c: last.c,
+    v: 0,
+  }));
+  return [...points, ...level].slice(-most);
+}
+
 /** The path and query for one pool's candles (the same under either base). */
 export function ohlcvPath(network: string, pool: string, token: string, w: HistoryWindow): string {
   const q = new URLSearchParams({
@@ -135,6 +173,7 @@ export function ohlcvPath(network: string, pool: string, token: string, w: Histo
     limit: String(historyLimit(w)),
     currency: "usd",
     token,
+    include_empty_intervals: "true",
   });
   return `/networks/${encodeURIComponent(network)}/pools/${encodeURIComponent(pool)}/ohlcv/${w.timeframe}?${q.toString()}`;
 }

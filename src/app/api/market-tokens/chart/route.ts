@@ -5,13 +5,18 @@
 // lib/marketTokens/priceHistory.ts has the whole case: why, the vendor, what
 // was verified, and the one parameter that must never be left off.
 //
+// A REGISTRY STOCK has a chart whether or not the board lists it: the pool its
+// price is read from (lib/stocks/stockPrices.ts). A pool's candles are for one
+// raw token, so they are divided into shares, as that price is.
+//
 //   { range, source, shown, points: [{ t, o, h, l, c, v }] }     oldest first
 //
 // `points` carries a run-up BEFORE the window, for indicators that need one;
 // the window itself is the last `shown` of them.
 //
 // `points` is empty, with a `reason`, when there is nothing to draw:
-//   unknown-token   not on the board (this is not an open proxy to the vendor)
+//   unknown-token   not on the board, nor a registry stock (this is not an open
+//                   proxy to the vendor)
 //   no-pool         on the board, but no pool address was recorded for it
 //   no-key          production with no COINGECKO_API_KEY: no feed is used
 //   no-history      the vendor does not know the pool
@@ -31,42 +36,13 @@ import {
   isTokenAddress,
   ohlcvPath,
   parseOhlcv,
+  upToNow,
 } from "@/lib/marketTokens/priceHistory";
-import { prisma } from "@/lib/prisma";
+import { feedGet, poolOf, type TokenPool } from "@/lib/marketTokens/tokenPool";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 20;
-
-/** GeckoTerminal's own public base: the same JSON, no key. Local runs only
- *  (cgConfig never answers keyless in production). */
-const KEYLESS_BASE = "https://api.geckoterminal.com/api/v2";
-const TIMEOUT_MS = 8_000;
-
-// Which pool a board token trades in does not change between two looks at
-// its chart: one database read per token every ten minutes, not one per poll.
-const POOL_MS = 10 * 60_000;
-const POOLS_MAX = 2_000;
-type Pool = { token: string; pool: string | null; createdAt: number | null } | null;
-const pools = new Map<string, { at: number; pool: Pool }>();
-
-async function poolOf(chain: Chain, address: string): Promise<Pool> {
-  const key = `${chain}:${chain === "solana" ? address : address.toLowerCase()}`;
-  const hit = pools.get(key);
-  if (hit && Date.now() - hit.at < POOL_MS) return hit.pool;
-  const row = await prisma.marketToken.findFirst({
-    // A Solana mint is case-sensitive; an EVM address is not, and the board
-    // stores it in mixed case.
-    where: { chain, tokenAddress: chain === "solana" ? address : { equals: address, mode: "insensitive" } },
-    select: { tokenAddress: true, pairAddress: true, pairCreatedAt: true },
-  });
-  const pool: Pool = row
-    ? { token: row.tokenAddress, pool: row.pairAddress || null, createdAt: row.pairCreatedAt?.getTime() ?? null }
-    : null;
-  if (pools.size >= POOLS_MAX) pools.clear();
-  pools.set(key, { at: Date.now(), pool });
-  return pool;
-}
 
 const PRIVATE = { "Cache-Control": "private, max-age=10" };
 
@@ -90,7 +66,7 @@ export async function GET(req: Request) {
   const empty = (reason: string) =>
     NextResponse.json({ range, source: null, shown: 0, points: [], reason }, { headers: PRIVATE });
 
-  let pool: Pool;
+  let pool: TokenPool;
   try {
     pool = await poolOf(chain as Chain, address);
   } catch {
@@ -101,37 +77,23 @@ export async function GET(req: Request) {
 
   const cfg = cgConfig();
   if (!cfg) return empty("no-key");
-  const base = cfg.keyless ? KEYLESS_BASE : `${cfg.base}/onchain`;
   const window = historyWindow(range, pool.createdAt != null ? Date.now() - pool.createdAt : null);
   // The token is named, always: see priceHistory.ts.
-  const url = `${base}${ohlcvPath(GT_NETWORK[chain as Chain], pool.pool, pool.token, window)}`;
-
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-  try {
-    const res = await fetch(url, {
-      headers: { accept: "application/json", ...cfg.headers },
-      signal: ctrl.signal,
-      // Shared by every instance: one upstream call per pool and window per
-      // interval, whoever is looking.
-      next: { revalidate: window.ttlS },
-    });
-    if (res.status === 404) return empty("no-history");
-    if (!res.ok) return NextResponse.json({ error: "UPSTREAM", status: res.status }, { status: 503 });
-    const points = parseOhlcv(await res.json());
-    return NextResponse.json(
-      {
-        range,
-        source: cfg.keyless ? "geckoterminal" : "coingecko",
-        shown: Math.min(points.length, window.limit),
-        points,
-        ...(points.length ? {} : { reason: "no-history" }),
-      },
-      { headers: PRIVATE }
-    );
-  } catch {
-    return NextResponse.json({ error: "UPSTREAM", status: 0 }, { status: 503 });
-  } finally {
-    clearTimeout(timer);
-  }
+  const { status, json } = await feedGet(ohlcvPath(GT_NETWORK[chain as Chain], pool.pool, pool.token, window), window.ttlS);
+  if (status === 404) return empty("no-history");
+  if (json === null) return NextResponse.json({ error: "UPSTREAM", status }, { status: 503 });
+  const { per } = pool;
+  const raw = parseOhlcv(json);
+  const shares = per === 1 ? raw : raw.map((p) => ({ ...p, o: p.o / per, h: p.h / per, l: p.l / per, c: p.c / per }));
+  const points = upToNow(shares, window, Date.now());
+  return NextResponse.json(
+    {
+      range,
+      source: cfg.keyless ? "geckoterminal" : "coingecko",
+      shown: Math.min(points.length, window.limit),
+      points,
+      ...(points.length ? {} : { reason: "no-history" }),
+    },
+    { headers: PRIVATE }
+  );
 }

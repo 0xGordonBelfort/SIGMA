@@ -20,8 +20,11 @@
 //
 // An amount the cash cannot cover is dimmed, as the reference dims $250
 // beside $100.03.
+//
+// The drawer (QuickDrawer) and a line of amounts in it (QuickLine) are also a
+// thesis market's, which has a line for Yes and one for No (MarketBuy).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Settings, Zap } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useQuickBuy } from "@/lib/quickbuy";
@@ -41,7 +44,93 @@ const settings = warmableLazy<typeof import("@/components/chrome/TradeSettingsPa
 const TradeSettingsPanel = settings.Component;
 
 /** How long an armed amount waits for its second tap (the DEX screener row's). */
-const ARM_MS = 5_000;
+export const ARM_MS = 5_000;
+
+/** The drawer: the bolt and its gear, the lines it is given, the cash, Close. */
+export function QuickDrawer({ cash, onClose, children }: { cash: number | null; onClose: () => void; children: ReactNode }) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  useEffect(() => {
+    void settings.warm();
+  }, []);
+  return (
+    <>
+      <div className={s.quick} role="region" aria-label="Quick trades">
+        <div className={s.quickHead}>
+          <Zap size={16} strokeWidth={0} fill="currentColor" aria-hidden="true" />
+          <span className={s.quickTitle}>Quick trades</span>
+          <button type="button" className={s.quickGear} aria-label="Quick Buy settings" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
+            <Settings size={18} strokeWidth={2.2} />
+          </button>
+        </div>
+        {children}
+        <div className={s.quickCash}>Cash {cash == null ? "—" : usdFull(cash)}</div>
+        <button type="button" className={s.quickClose} onClick={onClose}>
+          Close
+        </button>
+      </div>
+      {settingsOpen ? (
+        <>
+          <div className={s.settingsScrim} onClick={() => setSettingsOpen(false)} aria-hidden="true" />
+          <div className={s.settings} role="dialog" aria-modal="true" aria-label="Quick Buy settings">
+            <TradeSettingsPanel onDone={() => setSettingsOpen(false)} />
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
+/** One line of it: what is bought, and the three amounts. */
+export function QuickLine({
+  name,
+  of,
+  armed,
+  reads,
+  busy,
+  locked,
+  over,
+  onTap,
+}: {
+  name: string;
+  /** The side of a thesis market this line buys, in that side's colour. */
+  of?: "Yes" | "No";
+  /** The amount waiting for its second tap, and what it reads meanwhile when
+   *  that is not the amount itself (a stock's all-in total). */
+  armed: number | null;
+  reads?: string;
+  /** The amount on its way. */
+  busy: number | null;
+  /** Something is on its way, on this line or another. */
+  locked: boolean;
+  /** More than the cash covers. */
+  over?: (amount: number) => boolean;
+  onTap: (amount: number) => void;
+}) {
+  const what = of ? ` of ${of}` : "";
+  return (
+    <div className={cn(s.quickRow, of === "Yes" && s.quickYes, of === "No" && s.quickNo)}>
+      <span className={s.quickSide}>{name}</span>
+      <div className={s.quickChips}>
+        {QUICK_AMOUNTS.map((amount) => {
+          const on = armed === amount;
+          return (
+            <button
+              key={amount}
+              type="button"
+              className={cn(s.quickChip, on && s.quickChipArmed)}
+              aria-pressed={on}
+              aria-label={on ? `Buy ${dollars(amount)}${what}: tap again to confirm` : `Buy ${dollars(amount)}${what}`}
+              disabled={locked || (over?.(amount) ?? false)}
+              onClick={() => onTap(amount)}
+            >
+              {busy === amount ? "…" : on && reads ? reads : dollars(amount)}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function QuickTrades({
   trade,
@@ -55,12 +144,8 @@ export function QuickTrades({
   const quick = useQuickBuy();
   const [armed, setArmed] = useState<{ amount: number; totalMicro: bigint | null } | null>(null);
   const [busy, setBusy] = useState<number | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const isStock = trade.kind === "stock";
 
-  useEffect(() => {
-    void settings.warm();
-  }, []);
   useEffect(() => {
     if (!armed) return;
     const t = window.setTimeout(() => setArmed(null), isStock ? STOCK_ARM_MS : ARM_MS);
@@ -111,51 +196,18 @@ export function QuickTrades({
 
   const cash = trade.availableUsd;
   return (
-    <>
-      <div className={s.quick} role="region" aria-label="Quick trades">
-        <div className={s.quickHead}>
-          <Zap size={16} strokeWidth={0} fill="currentColor" aria-hidden="true" />
-          <span className={s.quickTitle}>Quick trades</span>
-          <button type="button" className={s.quickGear} aria-label="Quick Buy settings" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
-            <Settings size={18} strokeWidth={2.2} />
-          </button>
-        </div>
-        <div className={s.quickRow}>
-          <span className={s.quickSide}>Buy</span>
-          <div className={s.quickChips}>
-            {QUICK_AMOUNTS.map((amount) => {
-              const on = armed?.amount === amount;
-              return (
-                <button
-                  key={amount}
-                  type="button"
-                  className={cn(s.quickChip, on && s.quickChipArmed)}
-                  aria-pressed={on}
-                  aria-label={on ? `Buy ${dollars(amount)}: tap again to confirm` : `Buy ${dollars(amount)}`}
-                  // A demo token's sample fill spends nothing, and neither does a
-                  // practice run, so cash dims nothing there.
-                  disabled={busy !== null || (trade.kind !== "demo" && !trade.practice && cash != null && amount > cash)}
-                  onClick={() => void tap(amount)}
-                >
-                  {busy === amount ? "…" : on && armed.totalMicro != null ? microMoney(armed.totalMicro) : dollars(amount)}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-        <div className={s.quickCash}>Cash {cash == null ? "—" : usdFull(cash)}</div>
-        <button type="button" className={s.quickClose} onClick={onClose}>
-          Close
-        </button>
-      </div>
-      {settingsOpen ? (
-        <>
-          <div className={s.settingsScrim} onClick={() => setSettingsOpen(false)} aria-hidden="true" />
-          <div className={s.settings} role="dialog" aria-modal="true" aria-label="Quick Buy settings">
-            <TradeSettingsPanel onDone={() => setSettingsOpen(false)} />
-          </div>
-        </>
-      ) : null}
-    </>
+    <QuickDrawer cash={cash} onClose={onClose}>
+      <QuickLine
+        name="Buy"
+        armed={armed?.amount ?? null}
+        reads={armed?.totalMicro != null ? microMoney(armed.totalMicro) : undefined}
+        busy={busy}
+        locked={busy !== null}
+        // A demo token's sample fill spends nothing, and neither does a
+        // practice run, so cash dims nothing there.
+        over={(amount) => trade.kind !== "demo" && !trade.practice && cash != null && amount > cash}
+        onTap={(amount) => void tap(amount)}
+      />
+    </QuickDrawer>
   );
 }

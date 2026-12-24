@@ -140,6 +140,7 @@ import type { FakePumpFunToken } from "@/lib/fake-pumpfun-tokens";
 // the AMM referral payout, useSigmaWallet is the Privy-backed wallet
 // snapshot, and tradePresets supplies the shared slippage default.
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import { tradeFailureWords } from "@/lib/solana/describeTxError";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
@@ -15705,10 +15706,6 @@ function TradeSheet({
   const [estOut, setEstOut] = useState<string | null>(null);
   const [signature, setSignature] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  // Signature of a BROADCAST tx whose confirmation failed/timed out
-  // (TxError.signature) — it may still land on-chain, so the error
-  // card must surface it and warn before inviting a retry.
-  const [errorSignature, setErrorSignature] = useState<string | null>(null);
 
   const numeric = Number(amount);
   const isBuy = side === "buy";
@@ -15786,7 +15783,6 @@ function TradeSheet({
     if (step === "sending") return; // double-send guard
     setStep("sending");
     setErrorMsg(null);
-    setErrorSignature(null);
     // Tell the parent a tx is (about to be) in flight so the sheet
     // can't be unmounted out from under an already-broadcast send.
     onSendingChange(true);
@@ -15832,12 +15828,9 @@ function TradeSheet({
       if (e instanceof NoWalletError) {
         setErrorMsg("Wallet not ready to sign — reload and try again.");
       } else if (e instanceof TxError) {
-        setErrorMsg(`${e.code}: ${e.message}`);
-        // CONFIRM_FAILED / TX_ERROR carry the broadcast signature —
-        // the tx may still land within blockhash validity, so the
-        // error card shows it + a "check before retrying" warning
-        // instead of a bare retry invitation.
-        setErrorSignature(e.signature ?? null);
+        // A trade that throws did not happen: the engine asks the chain
+        // before it says so (lib/solana/landSigned.ts).
+        setErrorMsg(tradeFailureWords(e));
         // A rejected phase:"live" trade is the classic graduation-
         // while-the-sheet-was-open symptom (our phase snapshot is up
         // to 60s stale). Re-fetch the feed so a retry — and every
@@ -15919,41 +15912,17 @@ function TradeSheet({
           </button>
         </div>
       ) : step === "error" ? (
-        // ── Error — readable message, never stuck: back to input.
-        // When the failure carries a SIGNATURE (confirm timeout on a
-        // BROADCAST tx), the trade may still land on-chain — so show
-        // the sig + explorer link and warn before the retry CTA;
-        // blindly resubmitting would be a second real trade. ──
+        // ── Error — why nothing was traded, and back to input. ──
         <div className="space-y-2">
           <div className="rounded-xl border border-rose-400/45 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200 font-bold break-words space-y-1">
             <div>{errorMsg}</div>
-            {errorSignature && (
-              <>
-                <div className="font-mono text-[10px] font-normal text-rose-100/90 break-all">
-                  tx: {errorSignature.slice(0, 32)}…
-                </div>
-                <div className="font-normal text-rose-200/90">
-                  This transaction WAS broadcast and may still confirm —
-                  check the explorer before retrying, or you could trade
-                  twice.
-                </div>
-                <a
-                  href={`https://explorer.solana.com/tx/${errorSignature}${EXPLORER_CLUSTER_PARAM}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-block text-[11px] underline text-rose-100 hover:text-white"
-                >
-                  View on Solana Explorer
-                </a>
-              </>
-            )}
           </div>
           <button
             type="button"
             onClick={() => setStep("input")}
             className="w-full h-10 rounded-xl bg-white/10 border border-white/15 text-white text-[12px] font-extrabold tracking-wide hover:bg-white/15 transition"
           >
-            {errorSignature ? "Back (check explorer first)" : "Try again"}
+            Try again
           </button>
         </div>
       ) : step === "confirm" || step === "sending" ? (

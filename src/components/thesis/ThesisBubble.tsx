@@ -8,12 +8,12 @@
 //   │           TICKER           $972.50       +$127.00             │
 //   └───────────────────────────────────────────────────────────────┘
 //    5 px
-//   [ Entry $… Target $… Exit —            LONG 3× ]  12 px  [ $ ]
+//   [ Entry $… Target $… Exit —           x3 LONG ]  12 px  [ $ ]
 //
 // The bubble is pure (no icon inside it). Entry, Target, Exit, the stance and
 // a perp's leverage live in the metrics card under it; the market icon sits at
 // the card's right, under the bubble's bottom-right corner. Blue = a thesis
-// with no market; green = a market is live (attaching one is a later pass).
+// with no market; green = somebody has seeded one (lib/thesis/market.ts).
 //
 // Every surface is the one flat charcoal #151815 with a #232723 hairline, in
 // literal hex (TwoToneTheme repaints the ink scale on (app) routes).
@@ -28,8 +28,9 @@ import { ArtImg } from "@/components/ui/ArtImg";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { fmtSignedUsd, fmtUsd, leverageLabel } from "@/lib/thesis/math";
-import type { ShapedThesis, ThesisStance } from "@/lib/thesis/types";
+import { fmtSignedUsd, fmtUsd, stanceLabel } from "@/lib/thesis/math";
+import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "@/lib/thesis/types";
+import { cn } from "@/lib/utils";
 
 const GREEN = "#4ade80";
 const ROSE = "#fb7185";
@@ -78,10 +79,12 @@ export function ThesisAssetArt({
       {showImage ? (
         // The tile clips the picture to its own rounded square. A round coin
         // logo is enlarged until its disc covers the tile (ArtImg), so the
-        // picture is a rounded square too, never a circle on a tile.
+        // picture is a rounded square too, never a circle on a tile. A logo
+        // with clear parts stands on the token page's own dark tile; the
+        // letters' colours are for art with no picture.
         <span
           className="absolute inset-0 overflow-hidden"
-          style={{ borderRadius: radius, background: tileFill(ticker || name), boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
+          style={{ borderRadius: radius, background: "#1b1e1b", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
         >
           <ArtImg src={imageUrl!} onError={() => setBroken(true)} className="h-full w-full object-cover" />
         </span>
@@ -127,6 +130,7 @@ export function ThesisAssetBubble({
   positionUsd,
   profitUsd,
   positionLabel = "Position",
+  narrow = false,
 }: {
   name: string;
   ticker: string;
@@ -139,6 +143,8 @@ export function ThesisAssetBubble({
    *  what was sold: "Exit" (founder, 2026-12-23: "on a plain spot sell, the
    *  position metric should read exit"). */
   positionLabel?: string;
+  /** The phone's shorter card: the figures stand closer, for the name's sake. */
+  narrow?: boolean;
 }) {
   const profitColour = profitUsd == null ? "#ffffff" : profitUsd < 0 && fmtSignedUsd(profitUsd) !== "$0.00" ? ROSE : GREEN;
   return (
@@ -153,7 +159,7 @@ export function ThesisAssetBubble({
           {ticker}
         </span>
       </span>
-      <dl className="m-0 flex flex-none items-start gap-8">
+      <dl className={cn("m-0 flex flex-none items-start gap-8", narrow && "gap-5")}>
         <div className="flex flex-col items-end">
           <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
             {positionLabel}
@@ -190,55 +196,113 @@ function MetricPair({ k, v }: { k: string; v: string }) {
 }
 
 /** The 44 px card under the bubble: Entry, Target, Exit at its left; the
- *  stance and a perp's leverage, in the stance's colour, at its right. */
+ *  side it is on ("x10 LONG", "BULLISH"), in the side's colour, at its right.
+ *
+ *  The phone's token page gives it three more things (phone/ThesisTab.tsx): its
+ *  own way of writing the figures (a meme's are market caps there), the
+ *  target's other name after a sale, and the odds of the market on the thesis.
+ *  And it leaves one out: with no `exitUsd` given at all there is no Exit. */
 export function ThesisMetricsCard({
   entryUsd,
   targetUsd,
   exitUsd,
+  assetClass,
   stance,
   leverage,
+  say = fmtUsd,
+  targetLabel = "Target",
+  odds,
+  narrow = false,
 }: {
   entryUsd: number | null;
   targetUsd: number | null;
-  exitUsd: number | null;
+  exitUsd?: number | null;
+  assetClass: ThesisAssetClass;
   stance: ThesisStance | null;
   leverage: number | null;
+  say?: (n: number | null) => string;
+  targetLabel?: string;
+  odds?: ReactNode;
+  /** The phone's shorter card: the same row, its gaps drawn in. */
+  narrow?: boolean;
 }) {
   const tint = stance === "LONG" ? GREEN : stance === "SHORT" ? ROSE : MUTED;
-  const lev = leverageLabel(leverage);
-  return (
-    <div
-      className="box-border flex h-11 min-w-0 flex-1 items-center justify-between gap-6 whitespace-nowrap rounded-[10px] border border-[#232723] bg-[#151815] px-[23px] font-sans"
-      data-testid="thesis-metrics"
-    >
-      <span className="flex items-center gap-6">
-        <MetricPair k="Entry" v={fmtUsd(entryUsd)} />
-        <MetricPair k="Target" v={fmtUsd(targetUsd)} />
-        <MetricPair k="Exit" v={fmtUsd(exitUsd)} />
+  const line = (
+    <>
+      <span className={cn("flex items-center gap-6", narrow && "gap-[15px]")}>
+        <MetricPair k="Entry" v={say(entryUsd)} />
+        <MetricPair k={targetLabel} v={say(targetUsd)} />
+        {exitUsd !== undefined ? <MetricPair k="Exit" v={say(exitUsd)} /> : null}
       </span>
-      <span className="flex items-center gap-3">
+      <span className={cn("flex items-center gap-3", narrow && "gap-[9px]")}>
         {stance && (
           <span className="text-[13px] font-extrabold leading-[18px] tracking-[0.04em]" style={{ color: tint }}>
-            {stance}
+            {stanceLabel({ assetClass, stance, leverage })}
           </span>
         )}
-        {lev && (
-          <span className="text-[14px] font-semibold leading-[18px] tabular-nums" style={{ color: tint }}>
-            {lev}
-          </span>
-        )}
+        {odds}
       </span>
+    </>
+  );
+  return (
+    <div
+      className={cn(
+        "box-border flex h-11 min-w-0 flex-1 items-center justify-between gap-6 whitespace-nowrap rounded-[10px] border border-[#232723] bg-[#151815] px-[23px] font-sans",
+        narrow && "gap-0 px-[15px]"
+      )}
+      data-testid="thesis-metrics"
+    >
+      {narrow ? <FitLine>{line}</FitLine> : line}
     </div>
   );
 }
 
+/** One line that stays inside its box: drawn at its own size, and the whole of
+ *  it a little smaller when its figures are longer than the box is wide. */
+function FitLine({ children }: { children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const line = useRef<HTMLDivElement>(null);
+  const [k, setK] = useState(1);
+
+  useLayoutEffect(() => {
+    const b = box.current;
+    const l = line.current;
+    if (!b || !l) return;
+    // The line's own width, which a transform does not change.
+    const measure = () => setK(l.offsetWidth > b.clientWidth && b.clientWidth > 0 ? b.clientWidth / l.offsetWidth : 1);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(b);
+    ro.observe(l);
+    return () => ro.disconnect();
+  }, []);
+
+  return (
+    <div ref={box} className="min-w-0 flex-1">
+      <div
+        ref={line}
+        className="flex w-max min-w-full items-center justify-between gap-3"
+        style={k < 1 ? { transform: `scale(${k})`, transformOrigin: "left center" } : undefined}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** The money sign's two looks. Founder, 2026-12-24: it "is supposed to be
+ *  blue ... until someone seeds a market". The phone's token page draws its
+ *  own size of it, as a button, from these. */
+export const MARKET_SIGN = {
+  live: { border: "1px solid #328550", background: "#1a2c20", color: GREEN },
+  none: { border: "1px solid #3e6693", background: "#1c262c", color: "#60a5fa" },
+} as const;
+
 /** The market icon: the hollow dollar in a tinted 44 px square. Blue until a
- *  market is attached, then green. It is an indicator in this pass, not a
- *  control: attaching a market is the follow-up pass. */
+ *  market is seeded on the thesis, then green. In the feed it is an indicator;
+ *  the phone's token page has the control (phone/ThesisTab.tsx). */
 export function ThesisMarketIcon({ live }: { live: boolean }) {
-  const look = live
-    ? { border: "1px solid #328550", background: "#1a2c20", color: GREEN }
-    : { border: "1px solid #3e6693", background: "#1c262c", color: "#60a5fa" };
+  const look = live ? MARKET_SIGN.live : MARKET_SIGN.none;
   return (
     <span
       role="img"
@@ -264,12 +328,14 @@ export function ThesisPair({ thesis }: { thesis: ShapedThesis }) {
         chain={thesis.chain}
         positionUsd={thesis.positionUsd}
         profitUsd={thesis.profitUsd}
+        positionLabel={thesis.exitUsd != null ? "Exit" : undefined}
       />
       <div className="flex items-center gap-3">
         <ThesisMetricsCard
           entryUsd={thesis.entryUsd}
           targetUsd={thesis.targetUsd}
           exitUsd={thesis.exitUsd}
+          assetClass={thesis.assetClass}
           stance={thesis.stance}
           leverage={thesis.leverage}
         />

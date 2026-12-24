@@ -26,6 +26,7 @@ const INSET = 3;
 export function SlideToConfirm({
   label,
   side,
+  blue = false,
   ready,
   busy,
   onConfirm,
@@ -33,6 +34,8 @@ export function SlideToConfirm({
 }: {
   label: string;
   side: TradeSide;
+  /** Blue in place of a buy's green: the Yes of a thesis market. */
+  blue?: boolean;
   /** There is an order to confirm. */
   ready: boolean;
   /** The order is on its way: the thumb waits at the far end. */
@@ -95,7 +98,7 @@ export function SlideToConfirm({
   return (
     <div
       ref={bar}
-      className={cn(s.slide, ready && s.slideReady, side === "sell" && s.slideSell, !dragging && s.slideBack)}
+      className={cn(s.slide, ready && s.slideReady, side === "sell" && s.slideSell, blue && s.slideYes, !dragging && s.slideBack)}
     >
       <div className={s.slideFill} style={{ width: shown > 0 ? shown + THUMB + INSET : 0 }} aria-hidden="true" />
       <div className={s.slideLabel} aria-hidden="true">

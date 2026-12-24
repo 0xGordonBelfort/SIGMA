@@ -162,15 +162,11 @@ export async function refreshAuthorPositions(userId: string): Promise<void> {
   }
 }
 
-/** What each author holds now, per coin, on the test network. An author with
- *  no wallet, no position in a coin, or whose read failed is simply absent:
- *  the bubble then draws "—". */
-export async function livePerpPositions(
-  authorIds: readonly string[]
-): Promise<Map<string, Map<string, LivePosition>>> {
-  const out = new Map<string, Map<string, LivePosition>>();
+/** Each author's perps address. */
+async function evmAddresses(authorIds: readonly string[]): Promise<Map<string, Hex>> {
+  const addressOf = new Map<string, Hex>();
   const ids = [...new Set(authorIds)];
-  if (ids.length === 0) return out;
+  if (ids.length === 0) return addressOf;
   // embeddedEvmAddress's own rule, batched: the primary row wins, then the
   // newest (one Privy EOA is fanned out into one row per EVM chain).
   const rows = await prisma.wallet.findMany({
@@ -178,15 +174,56 @@ export async function livePerpPositions(
     select: { userId: true, address: true },
     orderBy: [{ isPrimary: "desc" }, { updatedAt: "desc" }],
   });
-  const addressOf = new Map<string, Hex>();
   for (const r of rows) {
     const a = r.address.toLowerCase();
     if (!addressOf.has(r.userId) && isHex(a)) addressOf.set(r.userId, a);
   }
+  return addressOf;
+}
+
+/** What each author holds now, per coin, on the test network. An author with
+ *  no wallet, no position in a coin, or whose read failed is simply absent:
+ *  the bubble then draws "—". */
+export async function livePerpPositions(
+  authorIds: readonly string[]
+): Promise<Map<string, Map<string, LivePosition>>> {
+  const out = new Map<string, Map<string, LivePosition>>();
+  const addressOf = await evmAddresses(authorIds);
   await Promise.all(
     [...addressOf].map(async ([id, address]) => {
       const byCoin = await positionsOf(address);
       if (byCoin) out.set(id, byCoin);
+    })
+  );
+  return out;
+}
+
+/** This instance's copy of each account's last fills: a closed trade does not
+ *  reopen, so a minute old is fresh enough. A failed read is remembered as
+ *  long as a failed position read is. */
+const FILLS_MS = 60_000;
+const fillsCache = new Map<string, { at: number; fills: VenueFill[] | null }>();
+
+/** The recent fills of each author, by author. An author with no wallet, or
+ *  whose read failed, is absent: their thesis then has no exit to show. */
+export async function recentPerpFills(authorIds: readonly string[]): Promise<Map<string, VenueFill[]>> {
+  const out = new Map<string, VenueFill[]>();
+  await Promise.all(
+    [...(await evmAddresses(authorIds))].map(async ([id, address]) => {
+      const hit = fillsCache.get(address);
+      let fills = hit && Date.now() - hit.at < (hit.fills ? FILLS_MS : CACHE_MS) ? hit.fills : undefined;
+      if (fills === undefined) {
+        try {
+          const all = (await withTimeout(testnetInfo().userFills({ user: address }), FEED_TIMEOUT_MS)) as unknown as VenueFill[];
+          fills = Array.isArray(all) ? all : null;
+        } catch {
+          fills = null;
+        }
+        fillsCache.delete(address);
+        fillsCache.set(address, { at: Date.now(), fills });
+        if (fillsCache.size > 500) fillsCache.delete(fillsCache.keys().next().value as string);
+      }
+      if (fills) out.set(id, fills);
     })
   );
   return out;

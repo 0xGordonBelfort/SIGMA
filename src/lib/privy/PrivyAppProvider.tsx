@@ -70,6 +70,7 @@ import {
 } from "react";
 import type { Transaction } from "@solana/web3.js";
 import type { PrivyChainType } from "@/lib/wallets/chains";
+import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
 import type {
   SignedTestnetApproval,
   TestnetApprovalRequest,
@@ -193,6 +194,9 @@ export type EvmEoaSendArgs = {
    *  buffer, evmTradeCore `estimateTradeGas`) so a swap whose once-per-block
    *  writes a "latest" estimate skipped does not run out of gas on chain. */
   gas?: bigint;
+  /** Filled in when the send settles: what happened on Privy's screen beyond
+   *  its last answer. Optional and additive, like `gas`. */
+  report?: EvmSendReport;
 };
 
 export type PrivySnapshot = {

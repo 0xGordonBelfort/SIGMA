@@ -6,7 +6,8 @@
 //       nothing priced from the client
 //   §C  the feed shaper attaches a thesis without ever risking the feed
 //   §D  PostCard draws the row and moves ◆ into the 📣 slot on thesis posts only
-//   §E  the row's pieces: square art, × leverage, the market icon is not a control
+//   §E  the row's pieces: square art, "x10 LONG" / "BULLISH", the money sign
+//       blue until a market is live and then green, and not a control
 //   §F  Create Thesis (design 3): one search, no default stance, posts to /api/theses
 //   §G  the perps ticket: still one caller of testnet.place; the popup only after a fill
 //   §H  the profile's Call Outs tab never meets a thesis row
@@ -28,6 +29,7 @@ import {
   parseUsdInput,
   rankResults,
   stanceFromDir,
+  stanceLabel,
   vwap,
 } from "../src/lib/thesis/math";
 import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src/lib/thesis/types";
@@ -150,11 +152,12 @@ section("§B  POST /api/theses");
   check("no demo seam in the route", !/DEMO_MODE/.test(r) && !/FAKE_|fixture/i.test(r));
   const assets = read("src/lib/thesis/assets.ts");
   check(
-    "the resolver reads Sigma's own rows; a stock or NFT entry is null, never a guess",
+    "the resolver reads Sigma's own rows; a stock's entry is the price per share the app quotes (founder 2026-12-24), an NFT's is null, never a guess",
     /import "server-only"/.test(raw("src/lib/thesis/assets.ts")) &&
       /status: \{ in: \["LIVE", "GRADUATED"\] \}/.test(assets) &&
       /ROBINHOOD_NETWORK_FILTER\.OR/.test(assets) &&
-      (assets.match(/entryUsd: null,/g) ?? []).length === 2 &&
+      /entryUsd: num\(marks\.get\(stockMarkKey\(stock\.chain, stock\.address\)\)\?\.priceUsd\),/.test(assets) &&
+      (assets.match(/entryUsd: null,/g) ?? []).length === 1 &&
       !/: 0,/.test(assets.replace(/calledAtMarketCapUsd[^\n]*/g, ""))
   );
   const fill = read("src/lib/thesis/perpsFill.ts");
@@ -184,7 +187,24 @@ section("§C  The feed shaper");
     "Position and Profit are the venue's own figures for the author's live position on the thesis's side, else none",
     /held\.long === \(stance === "LONG"\)/.test(shape) && /positionUsd = held\.positionUsd;/.test(shape) && /profitUsd = held\.profitUsd;/.test(shape)
   );
-  check("Exit is always empty in this pass, and the market icon is blue", /exitUsd: null,/.test(shape) && /market: "none",/.test(shape));
+  check(
+    "Exit is where the author really got out, from their own fills and only with their positions in hand (founder 2026-12-24)",
+    /else if \(positions\.has\(r\.userId\)\) \{\s*const end = perpExit\(fills\.get\(r\.userId\) \?\? \[\], \{ coin, stance, since: r\.createdAt\.getTime\(\) \}\);/.test(shape) &&
+      /let exitUsd: number \| null = null;/.test(shape) &&
+      /exitUsd = end\.exitUsd;/.test(shape)
+  );
+  check(
+    "the money sign is green only once somebody has seeded a market on that very thesis",
+    /market: markets\.has\(r\.id\) \? "live" : "none",/.test(shape) && /liveThesisMarkets\(rows\)\.catch\(\(\) => new Map\(\)\)/.test(shape)
+  );
+  const seed = read("src/app/api/launchpad/[mint]/thesis-markets/route.ts");
+  check(
+    "a market seeded on a thesis names it, the thesis must be about that token, and a thesis has one open market at most",
+    /thesisMarketMint\(thesis\.subjectId\) !== mint/.test(seed) &&
+      /note = thesisMarketNote\(thesis\.id\);/.test(seed) &&
+      /if \(already\) throw new ThesisHasMarket\(already\.id\);/.test(seed) &&
+      /description: note,/.test(seed)
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -212,6 +232,8 @@ section("§E  The row's pieces");
   check("square art, never a circle", !/rounded-full/.test(b) && !/borderRadius: "50%"/.test(b));
   check("literal radii (this app's rounded-lg is 5 px): 10 px surfaces, an 8 px market icon", /rounded-\[10px\]/.test(b) && /h-11 w-11 flex-none items-center justify-center rounded-\[8px\]/.test(b) && !/rounded-(sm|md|lg|xl|2xl)\b/.test(b));
   check("the market icon is an indicator in this pass, not a control", /role="img"/.test(b) && !/<button/.test(b) && /#3e6693/.test(b) && /#1c262c/.test(b) && /#60a5fa/.test(b));
+  check("…blue until a market is live, then green (founder 2026-12-24)", /live: \{ border: "1px solid #328550", background: "#1a2c20", color: GREEN \}/.test(b) && /const GREEN = "#4ade80";/.test(b) && /none: \{ border: "1px solid #3e6693", background: "#1c262c", color: "#60a5fa" \}/.test(b));
+  check("the stance is written by stanceLabel, one wording everywhere", /stanceLabel\(/.test(b) && !/>\s*\{stance\}\s*</.test(b));
   check("one scale factor below 592 px, never a breakpoint", /THESIS_ROW_WIDTH = 592/.test(b) && /transform: `scale\(\$\{fit\.k\}\)`/.test(b) && !/\b(sm|md|lg|xl):/.test(b));
   check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/ThesisBubble.tsx")));
 }
@@ -286,7 +308,15 @@ section("§I  Pure helpers");
 {
   check("fmtUsd: grouped dollars, four significant digits under a dollar, — for none", fmtUsd(93190) === "$93,190.00" && fmtUsd(0.5) === "$0.50" && fmtUsd(0.00001234) === "$0.00001234" && fmtUsd(null) === "—" && fmtUsd(Number.NaN) === "—");
   check("fmtSignedUsd: +$, $0.00 unsigned, U+2212 on a loss", fmtSignedUsd(127) === "+$127.00" && fmtSignedUsd(0) === "$0.00" && fmtSignedUsd(-12.4) === `${MINUS}$12.40` && MINUS === "−" && fmtSignedUsd(null) === "—");
-  check("leverage is written N× (U+00D7), never a plain x", leverageLabel(3) === "3×" && leverageLabel(null) === null && leverageLabel(0) === null);
+  check('leverage is written in front of the side, "x10" (founder 2026-12-24)', leverageLabel(3) === "x3" && leverageLabel(10) === "x10" && leverageLabel(null) === null && leverageLabel(0) === null);
+  check(
+    'a perp reads "x10 LONG" / "x10 SHORT"; anything without leverage reads BULLISH or BEARISH',
+    stanceLabel({ assetClass: "PERP", stance: "LONG", leverage: 10 }) === "x10 LONG" &&
+      stanceLabel({ assetClass: "PERP", stance: "SHORT", leverage: 3 }) === "x3 SHORT" &&
+      stanceLabel({ assetClass: "PERP", stance: "LONG", leverage: null }) === "LONG" &&
+      stanceLabel({ assetClass: "MEME", stance: "LONG", leverage: null }) === "BULLISH" &&
+      stanceLabel({ assetClass: "STOCK", stance: "SHORT", leverage: 5 }) === "BEARISH"
+  );
   const v = vwap([
     { px: "100", sz: "1" },
     { px: "110", sz: "3" },

@@ -80,13 +80,13 @@ import { LIVE_LEAD, chartScale, liveWindow, studyReadout, timeLabel, tradeDiscs,
 import { ChartGrid } from "./ChartGrid";
 import { domainTicks } from "./targetPick";
 
-const HEIGHT = 281;
-const PLOT_TOP = 18;
+export const HEIGHT = 281;
+export const PLOT_TOP = 18;
 /** Under the plot: the time labels' row. */
-const FOOT = 33;
-const RIGHT_GUTTER = 77.5;
+export const FOOT = 33;
+export const RIGHT_GUTTER = 77.5;
 /** Where the four time labels stand, as fractions of the line's width. */
-const TIME_AT = [0.074, 0.344, 0.611, 0.881];
+export const TIME_AT = [0.074, 0.344, 0.611, 0.881];
 /** One indicator strip (RSI, MACD) under the plot. Measured off the founder's
  *  reference of the chart "with indicators turned on" (2026-12-23): each is
  *  63px tall, its name and readings written over its top-left corner.
@@ -106,7 +106,9 @@ const MACD_SPAN = 40;
  *  sit closer under a strip than under the bare plot). */
 const STACK_FOOT = 24;
 /** Where the price scale's labels, and the strips' own, begin. */
-const SCALE_X = 58;
+export const SCALE_X = 58;
+/** Where the last value's tag begins. */
+export const TAG_X = 64;
 /** The holder drawer's average entry (see `lettered`): its pills' height,
  *  where the name's pill begins, and how wide that pill is. */
 const ENTRY_PILL_H = 21;
@@ -657,7 +659,11 @@ export function TokenChart({
   const readWidth = readText.length * 5.7 + 16;
 
   return (
-    <div ref={box} style={{ height: fixedHeight ?? "100%", position: "relative" }}>
+    // How a touch is shared with the page is said on this box and not on the
+    // shape inside the drawing that takes the finger: a browser that does not
+    // heed it there takes a finger moved along the chart for the page's own
+    // scroll, and the reading is lost after a few pixels.
+    <div ref={box} style={{ height: fixedHeight ?? "100%", position: "relative", touchAction: tool || editable ? "none" : "pan-y" }}>
       {drawn && points ? (
         <svg width={width} height={height} style={{ display: "block" }} role="img" aria-label="Price chart">
           <defs>
@@ -763,7 +769,7 @@ export function TokenChart({
             <g>
               <line
                 x1={ENTRY_PILL_X + ENTRY_NAME_W}
-                x2={width - 64}
+                x2={width - TAG_X}
                 y1={entryY}
                 y2={entryY}
                 stroke={INK}
@@ -786,7 +792,7 @@ export function TokenChart({
             </g>
           ) : null}
 
-          <line x1="0" x2={width - 64} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
+          <line x1="0" x2={width - TAG_X} y1={lastY} y2={lastY} stroke={color} strokeWidth="1" strokeDasharray="3 3" />
           {!candles && (
             <>
               <circle cx={drawn.end} cy={lastY} r="9" fill={color} opacity="0.2" />
@@ -833,7 +839,7 @@ export function TokenChart({
           {entryY != null ? (
             <>
               <rect
-                x={width - 64}
+                x={width - TAG_X}
                 y={entryY - ENTRY_PILL_H / 2}
                 width={entryWidth}
                 height={ENTRY_PILL_H}
@@ -842,14 +848,14 @@ export function TokenChart({
                 stroke={NOTE}
                 strokeWidth="1"
               />
-              <text x={width - 64 + entryWidth / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={INK}>
+              <text x={width - TAG_X + entryWidth / 2} y={entryY + 4.2} textAnchor="middle" fontSize="12" fill={INK}>
                 {entryText}
               </text>
             </>
           ) : null}
-          <rect x={width - 64} y={tagY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
+          <rect x={width - TAG_X} y={tagY - 10} width={tagWidth} height="20" rx="4" fill={tagColor} />
           <text
-            x={width - 64 + tagWidth / 2}
+            x={width - TAG_X + tagWidth / 2}
             y={tagY + 4}
             textAnchor="middle"
             fontSize="11"
@@ -861,15 +867,15 @@ export function TokenChart({
 
           {studies?.strips.map((strip) => (
             <g key={strip.key}>
-              <line x1="0" x2={width - 64} y1={strip.top} y2={strip.top} stroke="#101210" strokeWidth="1" />
+              <line x1="0" x2={width - TAG_X} y1={strip.top} y2={strip.top} stroke="#101210" strokeWidth="1" />
               {strip.band ? (
-                <rect x="0" y={strip.band.y} width={width - 64} height={strip.band.h} fill={strip.band.color} opacity="0.08" />
+                <rect x="0" y={strip.band.y} width={width - TAG_X} height={strip.band.h} fill={strip.band.color} opacity="0.08" />
               ) : null}
               {strip.guides.map((g, i) => (
                 <line
                   key={i}
                   x1="0"
-                  x2={width - 64}
+                  x2={width - TAG_X}
                   y1={g.y}
                   y2={g.y}
                   stroke={GUIDE}
@@ -1006,7 +1012,7 @@ export function TokenChart({
               width={width}
               height={plotBottom - PLOT_TOP + 16}
               fill="transparent"
-              style={{ touchAction: tool || editable ? "none" : "pan-y", cursor: tool ? "crosshair" : "default" }}
+              style={{ cursor: tool ? "crosshair" : "default" }}
               onPointerDown={onDown}
               onPointerMove={onMove}
               onPointerUp={onUp}

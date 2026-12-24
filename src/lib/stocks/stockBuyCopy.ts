@@ -106,15 +106,17 @@ export function stockNotSignedSentence(symbol: string, why: "bridge" | "moved"):
     : `The total for ${symbol} changed after it was checked. Nothing was signed — the money held for it is released within about a minute. Price it again to see the new total.`;
 }
 
-/** The server replayed an order placed with the same size moments ago. */
+/** The same order is being placed from another window: the server handed its
+ *  unsent copy back instead of making a second one. */
 export function stockReplayRefusal(symbol: string): string {
-  return `An order for ${symbol} at this size was placed a moment ago — check your portfolio before buying again.`;
+  return `You're already placing this ${symbol} order. Nothing new was charged.`;
 }
 
-/** buy() answers every outcome itself; if its answer is ever lost, whether the
- *  order went out is unknown — say only that, never invite a blind re-buy. */
+/** The order is with Sigma and its answer is not back yet. It is followed until
+ *  it is. Never "it may have gone through" (founder, 2026-12-24: "We don't want
+ *  any little text informing buyers that they may have gone through"). */
 export function stockUnconfirmedSentence(symbol: string): string {
-  return `Couldn't confirm the ${symbol} order — check your portfolio before buying again.`;
+  return `Your ${symbol} order is still confirming.`;
 }
 
 export function stockFilledSentence(symbol: string, amountUsd: number): string {

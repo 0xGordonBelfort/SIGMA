@@ -17,8 +17,8 @@
 // 2026-12-23: "buying and selling both work just fine".
 //
 // LAUNCHED WITH US, OR JUST TRADED WITH US (his D3, the decisions register).
-// A Sigma launch pays 1.30% on its curve and its pool (0.30% past the size
-// line on Solana); a token that did not launch here is the lower tier (0.70%
+// A token launched here pays 1.30% in all on its curve and its pool (0.30%
+// past the size line on Solana); one that did not is the lower tier (0.70%
 // on Solana, FEE-MAP.md), and a stock counts as not launched with us and
 // buys through the USD balance. The tier is the program's and the server's
 // to charge: this screen shows no fee of its own, as the desktop ticket
@@ -70,6 +70,7 @@ import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
+import { tradeFailureWords } from "@/lib/solana/describeTxError";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { getConnection } from "@/lib/solanaConfig";
@@ -85,7 +86,7 @@ import {
 } from "@/lib/stocks/stockBuyCopy";
 import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
 import { toast } from "@/lib/ui/toast";
-import { MAX_ORDER_USD, MAY_HAVE_SENT, mayHaveSent, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
+import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
 
 export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
 
@@ -109,10 +110,13 @@ export type TradeOutcome =
   | { status: "priced"; totalMicro: bigint }
   /** Sent, and not filled yet (a stock order still working). */
   | { status: "pending"; message: string }
-  /** Nothing was sent. Unless it says `mayHaveSent`: the trade may have gone
-   *  out and its answer been lost (phoneTradeMath.mayHaveSent), and nothing
-   *  may be sent again on the strength of this. */
-  | { status: "refused"; message: string; mayHaveSent?: boolean }
+  /** Not traded, and `message` says why. Every engine finds out before it says
+   *  so: a trade whose answer got lost is looked up on chain, and the slide
+   *  keeps saying "Buying…" until that is known. Nobody is told a trade may
+   *  have gone through (founder, 2026-12-24).
+   *  `mayHaveSent` FALSE IS A PROMISE that nothing was traded. True only for a
+   *  stock order the server itself has not settled, with its `txId` if known. */
+  | { status: "refused"; message: string; mayHaveSent: boolean; txId?: string }
   /** The slide did something else first: sign-in, funding, a wallet connect. */
   | { status: "handled" };
 
@@ -179,7 +183,7 @@ export function practiceTrade(live: PhoneTrade, pretendHeldUsd: number): PhoneTr
         PRACTICE_MS
       );
     });
-  const none: TradeOutcome = { status: "refused", message: "Enter an amount first." };
+  const none: TradeOutcome = { status: "refused", message: "Enter an amount first.", mayHaveSent: false };
   return {
     ...live,
     practice: true,
@@ -216,11 +220,7 @@ async function checkCurveWhitelist(mint: string, wallet: string): Promise<{ allo
   }
 }
 
-const refused = (message: string): TradeOutcome => ({ status: "refused", message });
-/** A trade that ended in an error: in the words given, or, where it may have
- *  gone out all the same, saying so. */
-const endedIn = (error: unknown, message: string): TradeOutcome =>
-  mayHaveSent(error) ? { status: "refused", message: MAY_HAVE_SENT, mayHaveSent: true } : refused(message);
+const notSent = (message: string): TradeOutcome => ({ status: "refused", message, mayHaveSent: false });
 
 /** The DEX screener's own words for an order no venue can take yet. */
 const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't live yet. Nothing was charged.";
@@ -457,9 +457,23 @@ export function usePhoneTrade(
     [isStock]
   );
 
-  const buy = useCallback<PhoneTrade["buy"]>(
+  // ONE TRADE A SIDE AT A TIME. The buy screen can be closed while a trade is
+  // still being looked up. A slide made after opening it again waits for that
+  // trade and gets its answer; it never sends a second one.
+  const running = useRef<Partial<Record<TradeSide, Promise<TradeOutcome>>>>({});
+  const oneAtATime = useCallback((side: TradeSide, start: () => Promise<TradeOutcome>) => {
+    const now = running.current[side];
+    if (now) return now;
+    const trading = start().finally(() => {
+      delete running.current[side];
+    });
+    running.current[side] = trading;
+    return trading;
+  }, []);
+
+  const sendBuy = useCallback<PhoneTrade["buy"]>(
     async (usd, opts) => {
-      if (!(usd > 0)) return refused("Enter an amount first.");
+      if (!(usd > 0)) return notSent("Enter an amount first.");
       const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
 
       // ── A demo token: the dock's sample fill. Nothing is sent. ──
@@ -475,7 +489,7 @@ export function usePhoneTrade(
           return { status: "handled" };
         }
         // Never a real buy beside a sample price: the viewer's own switch.
-        if (demo) return refused(stockDemoRefusal(symbol));
+        if (demo) return notSent(stockDemoRefusal(symbol));
         if (opts?.confirmTotalMicro === undefined) {
           let p: StockPreview;
           try {
@@ -483,7 +497,7 @@ export function usePhoneTrade(
           } catch {
             p = { ok: false, code: "PREVIEW_FAILED", detail: "" };
           }
-          if (!p.ok) return refused(ticketRefusal(symbol, p.detail));
+          if (!p.ok) return notSent(ticketRefusal(symbol, p.detail));
           return { status: "priced", totalMicro: p.notionalMicroUsd + p.sigmaFeeMicroUsd };
         }
         try {
@@ -491,18 +505,22 @@ export function usePhoneTrade(
             onLate: (late) => toast(late.ok ? stockLateFillSentence(symbol, usd) : late.detail),
             // The total the second slide confirmed: a quote above it is never signed.
             expectTotalMicroUsd: opts.confirmTotalMicro,
+            // The slide says "Buying…" until the order is bought or not.
+            untilFinal: true,
           });
           if (r.ok) {
             return r.state === "filled"
               ? done("buy", usd, r.txId)
               : { status: "pending", message: stockPendingSentence(symbol, usd) };
           }
+          if (r.code === "UNCONFIRMED") return { status: "pending", message: r.detail };
+          if (r.mayHaveSent) {
+            return { status: "refused", message: r.detail, mayHaveSent: true, ...(r.txId ? { txId: r.txId } : {}) };
+          }
           // "Nothing was charged" is said only where it is true: before the lock.
-          if (mayHaveSent(r)) return { status: "refused", message: r.detail, mayHaveSent: true };
-          return refused(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
+          return notSent(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
         } catch {
-          // Whether the order went out is unknown: say only that.
-          return { status: "refused", message: stockUnconfirmedSentence(symbol), mayHaveSent: true };
+          return { status: "pending", message: stockUnconfirmedSentence(symbol) };
         } finally {
           void refreshLedger();
         }
@@ -516,39 +534,37 @@ export function usePhoneTrade(
             g.act();
             return { status: "handled" };
           }
-          return refused(g.notice ?? g.label);
+          return notSent(g.notice ?? g.label);
         }
         const wei = usdToWei(usd, ethUsd);
-        if (wei === null) return refused("Live price unavailable. Try again in a moment.");
-        if (wei <= 0n) return refused("That amount is too small to trade.");
+        if (wei === null) return notSent("Live price unavailable. Try again in a moment.");
+        if (wei <= 0n) return notSent("That amount is too small to trade.");
         try {
           const { hash } = await evm.buy(wei, slippagePct);
           evm.refresh();
           return done("buy", usd, hash);
         } catch (e) {
-          // useEvmTrade words every failure as a sentence.
-          if (mayHaveSent(e)) evm.refresh();
-          return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
+          return notSent(tradeFailureWords(e));
         }
       }
 
       // ── The bonding curve or the Sigma pool ──
-      if (outside && !solanaMint) return refused(OUTSIDE_NOT_LIVE);
+      if (outside && !solanaMint) return notSent(OUTSIDE_NOT_LIVE);
       const g = gate("buy");
       if (g) {
         if (g.act) {
           g.act();
           return { status: "handled" };
         }
-        return refused(g.notice ?? g.label);
+        return notSent(g.notice ?? g.label);
       }
-      if (!trade.configured) return refused("Trading isn't set up in this environment.");
+      if (!trade.configured) return notSent("Trading isn't set up in this environment.");
       try {
         if (!trade.isAmm && trade.walletAddress) {
           const allow = await checkCurveWhitelist(launch.mint, trade.walletAddress);
-          if (!allow.allowed) return refused(allow.reason || "This coin's bonding curve is whitelist-only.");
+          if (!allow.allowed) return notSent(allow.reason || "This coin's bonding curve is whitelist-only.");
         }
-        if (!solUsd || solUsd <= 0) return refused("Live price unavailable. Try again in a moment.");
+        if (!solUsd || solUsd <= 0) return notSent("Live price unavailable. Try again in a moment.");
         // A presale contribution has no tokens-out leg, so no slippage guard.
         const result = await trade.buy(usd / solUsd, slippagePct, isPresale ? { minTokensOut: 0n } : { referrer });
         if (alive.current) setPositionVersion((v) => v + 1);
@@ -558,19 +574,26 @@ export function usePhoneTrade(
         }
         return done("buy", usd, result.signature);
       } catch (e) {
-        if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
-        if (mayHaveSent(e) && alive.current) setPositionVersion((v) => v + 1);
-        return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
+        if (e instanceof NoWalletError) return notSent("Wallet not ready. Reconnect and try again.");
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return notSent(OUTSIDE_NOT_LIVE);
+        return notSent(tradeFailureWords(e));
       }
     },
     [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, solUsd, referrer, outside, solanaMint, isPresale]
   );
 
-  const sell = useCallback<PhoneTrade["sell"]>(
+  // Pricing a stock (the first of its two slides) sends nothing, so it neither
+  // waits for a trade nor stands in for one.
+  const buy = useCallback<PhoneTrade["buy"]>(
+    (usd, opts) =>
+      stock && opts?.confirmTotalMicro === undefined ? sendBuy(usd, opts) : oneAtATime("buy", () => sendBuy(usd, opts)),
+    [stock, sendBuy, oneAtATime]
+  );
+
+  const sendSell = useCallback<PhoneTrade["sell"]>(
     async (sizing, opts) => {
       const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
-      if (stock) return refused(stockSellRefusal(stock.symbol));
+      if (stock) return notSent(stockSellRefusal(stock.symbol));
       if (kind === "demo") {
         const usd = "usd" in sizing ? sizing.usd : 0;
         return { status: "done", done: { side: "sell", usd, id: "", sample: true, diamonds: null } };
@@ -581,7 +604,7 @@ export function usePhoneTrade(
           g.act();
           return { status: "handled" };
         }
-        return refused(g.notice ?? g.label);
+        return notSent(g.notice ?? g.label);
       }
       // The dollars this sale comes to, for the after-trade screen: the typed
       // amount, or the share of the position at today's price.
@@ -592,51 +615,54 @@ export function usePhoneTrade(
           let tokensRaw: bigint;
           const held = evm.tokenBalanceRaw;
           if ("pct" in sizing) {
-            if (held === null) return refused("Still loading your balance. Try again in a moment.");
-            if (held <= 0n) return refused(`You don't hold any ${launch.ticker} in your Sigma wallet.`);
+            if (held === null) return notSent("Still loading your balance. Try again in a moment.");
+            if (held <= 0n) return notSent(`You don't hold any ${launch.ticker} in your Sigma wallet.`);
             tokensRaw = (held * BigInt(Math.round(sizing.pct))) / 100n;
           } else {
             const wei = usdToWei(sizing.usd, ethUsd);
-            if (wei === null) return refused("Live price unavailable. Try again in a moment.");
+            if (wei === null) return notSent("Live price unavailable. Try again in a moment.");
             tokensRaw = wei > 0n ? await evm.tokensForWei(wei) : 0n;
             // Never more than is held: a typed figure a hair over the
             // position sells the position.
             if (held !== null && tokensRaw > held) tokensRaw = held;
           }
-          if (tokensRaw <= 0n) return refused("That amount is too small to sell.");
+          if (tokensRaw <= 0n) return notSent("That amount is too small to sell.");
           const { hash } = await evm.sell(tokensRaw, slippagePct);
           evm.refresh();
           return done("sell", usd, hash);
         } catch (e) {
-          if (mayHaveSent(e)) evm.refresh();
-          return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
+          return notSent(tradeFailureWords(e));
         }
       }
 
-      if (outside && !solanaMint) return refused(OUTSIDE_NOT_LIVE);
-      if (!trade.configured) return refused("Trading isn't set up in this environment.");
+      if (outside && !solanaMint) return notSent(OUTSIDE_NOT_LIVE);
+      if (!trade.configured) return notSent("Trading isn't set up in this environment.");
       try {
         let tokensRaw: bigint;
         if ("pct" in sizing) {
-          if (!position || position.raw <= 0n) return refused(`You don't hold any ${launch.ticker} in this wallet.`);
+          if (!position || position.raw <= 0n) return notSent(`You don't hold any ${launch.ticker} in this wallet.`);
           tokensRaw = (position.raw * BigInt(Math.round(sizing.pct))) / 100n;
         } else {
-          if (!solUsd || solUsd <= 0) return refused("Live price unavailable. Try again in a moment.");
+          if (!solUsd || solUsd <= 0) return notSent("Live price unavailable. Try again in a moment.");
           tokensRaw = await trade.tokensForSol(sizing.usd / solUsd);
           if (position && tokensRaw > position.raw) tokensRaw = position.raw;
         }
-        if (tokensRaw <= 0n) return refused("No live market for this token yet, or the amount is too small.");
+        if (tokensRaw <= 0n) return notSent("No live market for this token yet, or the amount is too small.");
         const result = await trade.sell(tokensRaw, slippagePct, { referrer });
         if (alive.current) setPositionVersion((v) => v + 1);
         return done("sell", usd, result.signature);
       } catch (e) {
-        if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
-        if (mayHaveSent(e) && alive.current) setPositionVersion((v) => v + 1);
-        return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
+        if (e instanceof NoWalletError) return notSent("Wallet not ready. Reconnect and try again.");
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return notSent(OUTSIDE_NOT_LIVE);
+        return notSent(tradeFailureWords(e));
       }
     },
     [stock, kind, gate, heldUsd, isEvm, evm, launch.ticker, ethUsd, done, trade, position, solUsd, referrer, outside, solanaMint]
+  );
+
+  const sell = useCallback<PhoneTrade["sell"]>(
+    (sizing, opts) => oneAtATime("sell", () => sendSell(sizing, opts)),
+    [sendSell, oneAtATime]
   );
 
   return { kind, gate, availableUsd, maxBuyUsd, heldTokens, heldUsd, canSell, deposit, buy, sell };

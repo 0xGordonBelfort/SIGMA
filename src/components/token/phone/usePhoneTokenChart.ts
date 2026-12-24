@@ -9,15 +9,15 @@
 // the trade view does (tradeViewV2/useTv2Series.ts).
 //
 // AN OUTSIDE TOKEN (one that did not launch on Sigma: cbBTC, WETH, SOL, most
-// of the board) has no trades here. Its candles come from the board's own
+// of the board, and every stock) has no trades here. Its candles come from the board's own
 // market-data vendor by way of GET /api/market-tokens/chart (founder
 // 2026-12-23: "Wire a feed"; lib/marketTokens/priceHistory.ts has the case).
 // Dollar prices, hung from the market cap the same way. That route also
 // sends a run-up of candles BEFORE the window, so a long indicator is real by
 // the time the window starts: `history` is everything, `points` the window.
 //
-// WHAT STILL HAS NO CHART. A stock, an EVM launch of Sigma's own, a token the
-// board does not list, and anything at all when the vendor cannot be read.
+// WHAT STILL HAS NO CHART. An EVM launch of Sigma's own, a token the board
+// does not list, and anything at all when the vendor cannot be read.
 // The chart then says so; it never draws a made-up line.
 //
 // SAMPLE CANDLES, ONLY UNDER THE VIEWER'S DEMO SWITCH. With Demo content on
