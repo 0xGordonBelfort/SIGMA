@@ -408,16 +408,25 @@
 
 /* ── The Position screen: the card to share, over a glow of its own frame
    (green, as the card is: "we are gna make it green instead of blue") ──
-   "Position" centred 68px down with the way out in the corner; the card 101px
-   down (16px from the sides); Replay trade and its line under it; three
-   switches for what the card shows; three round buttons (52px) at the foot. */
+   Measured off the reference, from under the phone's status bar: "Position"
+   centred 65px down with the way out in the corner; the card 14px under it,
+   16px from the sides; Replay trade 18px under the card and its line 14px
+   under that; the three switches 27px on; the three round buttons (52px,
+   their names under them) 47px on; 24px to the foot.
+
+   ONE SCREEN, NO SCROLLING (founder, 2026-12-23: "it all ha[s] to fit in one
+   screen view, no scrolling down to see the other buttons"). Those gaps are
+   the reference's, and it is a native screen with the whole height. A page in
+   a browser has less, so each gap is a flexible one: its measured size where
+   there is room, closing up with the others where there is not, down to a
+   least of its own. PositionShare.tsx works out the rest (how wide the card
+   may be when even the least gaps do not fit, and where the way out stands). */
 .shareRoot {
   position: fixed;
   inset: 0;
   z-index: 145;
-  display: flex;
-  flex-direction: column;
   overflow-x: hidden;
+  /* Only a screen too short for the card at its narrowest ever scrolls. */
   overflow-y: auto;
   background:
     radial-gradient(120% 46% at 50% 44%, rgba(34, 197, 94, 0.1), rgba(34, 197, 94, 0) 72%),
@@ -426,10 +435,68 @@
   animation: scrimIn 0.2s ease-out;
 }
 
+.shareColumn {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 430px;
+  height: 100%;
+  margin: 0 auto;
+}
+
+/* The gaps: the reference's size, and the least each may close to. */
+.gapTop,
+.gapCard,
+.gapReplay,
+.gapLine,
+.gapLooks,
+.gapActs,
+.gapFoot {
+  flex-grow: 0;
+  flex-shrink: 1;
+}
+
+.gapTop {
+  flex-basis: 65px;
+  min-height: 12px;
+}
+
+.gapCard {
+  flex-basis: 14px;
+  min-height: 8px;
+}
+
+.gapReplay {
+  flex-basis: 18px;
+  min-height: 10px;
+}
+
+.gapLine {
+  flex-basis: 14px;
+  min-height: 8px;
+}
+
+.gapLooks {
+  flex-basis: 27px;
+  min-height: 12px;
+}
+
+.gapActs {
+  flex-basis: 47px;
+  min-height: 14px;
+}
+
+.gapFoot {
+  flex-basis: calc(24px + env(safe-area-inset-bottom));
+  min-height: calc(8px + env(safe-area-inset-bottom));
+}
+
 .shareClose {
   position: absolute;
-  top: 15px;
+  top: var(--share-x, 13px);
   right: 13px;
+  z-index: 1;
   display: grid;
   place-items: center;
   width: 34px;
@@ -439,7 +506,7 @@
 
 .shareTitle {
   flex: none;
-  margin: 65px 0 0;
+  margin: 0;
   font-size: 18px;
   font-weight: 600;
   line-height: 22px;
@@ -448,23 +515,18 @@
 
 .shareCard {
   flex: none;
-  margin: 14px 16px 0;
-}
-
-.shareCard canvas {
-  display: block;
-  width: 100%;
-  height: auto;
+  align-self: center;
+  width: var(--share-card, calc(100% - 32px));
 }
 
 .replay {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 13px;
   align-self: flex-start;
+  gap: 13px;
   height: 24px;
-  margin: 18px 27px 0;
+  margin: 0 27px;
   color: #fff;
   font-size: 16px;
   font-weight: 600;
@@ -473,7 +535,7 @@
 .replayLine {
   flex: none;
   height: 3px;
-  margin: 14px 24px 0;
+  margin: 0 24px;
   overflow: hidden;
   border-radius: 1.5px;
   background: #1e211e;
@@ -490,10 +552,9 @@
 .looks {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   justify-content: center;
   gap: 6px;
-  margin: 27px 16px 0;
+  margin: 0 16px;
 }
 
 .look {
@@ -523,7 +584,7 @@
   flex: none;
   justify-content: center;
   gap: 32px;
-  margin: 47px 16px calc(24px + env(safe-area-inset-bottom));
+  margin: 0 16px;
 }
 
 .act {
@@ -552,7 +613,6 @@
   background: #232723;
 }
 
-
 /* ── The page a copied link opens (PublicPosition): the same card on the same
    ground, and the way into the app under it. A column no wider than a phone. ── */
 .publicRoot {
@@ -568,7 +628,12 @@
   flex-direction: column;
   max-width: 430px;
   margin: 0 auto;
-  padding-bottom: calc(32px + env(safe-area-inset-bottom));
+  padding: 65px 0 calc(32px + env(safe-area-inset-bottom));
+}
+
+.publicBody .shareCard {
+  width: calc(100% - 32px);
+  margin-top: 14px;
 }
 
 /* Where the card will stand, and what is said when there is none. */

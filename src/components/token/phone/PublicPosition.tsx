@@ -23,7 +23,8 @@ import { useEffect, useMemo, useState } from "react";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import h from "./holderDrawer.module.css";
 import { cardDate, holderPosition, windowFor } from "./holderPosition";
-import { PositionCardCanvas, type PositionCardInput } from "./PositionCardCanvas";
+import type { PositionCardInput } from "./positionCard";
+import { PositionCardView } from "./PositionCardView";
 import { useHolderFills } from "./useHolderFills";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
 
@@ -157,7 +158,7 @@ export function PublicPosition({
         <h1 className={h.shareTitle}>Position</h1>
         <div className={h.shareCard}>
           {input ? (
-            <PositionCardCanvas
+            <PositionCardView
               input={input}
               look={look}
               label={`${name}'s ${token?.ticker ?? ""} position on Sigma: ${(position?.gainPct ?? 0) >= 0 ? "up" : "down"} ${Math.abs(position?.gainPct ?? 0).toFixed(2)}%`}

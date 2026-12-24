@@ -11,9 +11,25 @@
 // screen shot and that's what le[a]ds to the larger PNL card."
 //
 // Top to bottom, as the reference has it (holderDrawer.module.css has the
-// measurements): the way out and "Position"; the card (positionCard.ts draws
-// it, and says why on a canvas); Replay trade and its line; three switches
-// for what the card shows; Share, Copy link, Copy image.
+// measurements): the way out and "Position"; the card; Replay trade and its
+// line; three switches for what the card shows; Share, Copy link, Copy image.
+//
+// ── THE CARD IS DRAWN TWICE, FROM ONE SET OF MEASUREMENTS ──
+// What is LOOKED AT is PositionCardView: letters and shapes, as sharp as the
+// phone can draw them (it has his words on that). What is HANDED OVER is the
+// same card as a PNG, drawn by positionCard.ts on a canvas nobody sees
+// (usePositionPicture), because a picture is the one thing a share sheet and
+// a clipboard take.
+//
+// ── ONE SCREEN, NO SCROLLING ──
+// Founder, 2026-12-23: "it all ha[s] to fit in one screen view, no scrolling
+// down to see the other buttons". The reference is a native app with the
+// whole screen; this is a page in a browser, which keeps part of the screen
+// for its own bars. So the screen is laid out to the height it actually has:
+// with room to spare, every gap is the reference's own; with less, the gaps
+// close up together, each down to a least it may not pass; and only when even
+// those do not fit does the card itself get narrower. Nothing is ever below
+// the fold.
 //
 // ── WHAT EACH CONTROL DOES ──
 //   Replay trade   draws the card's chart again from its start, each buy and
@@ -63,14 +79,16 @@
 // The small print's words are the founder's (positionCard.REFERRAL_LINE has
 // them, and what the code gives a referred account today, which is less).
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Copy, Eye, EyeOff, Link2, Pause, Play, Share, X } from "lucide-react";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { copyText } from "./copyText";
 import h from "./holderDrawer.module.css";
 import { cardDate, positionAt, valueAt, type HolderFill, type HolderPosition } from "./holderPosition";
-import { PositionCardCanvas, type CardPictureHandle, type PositionCardInput } from "./PositionCardCanvas";
+import { CARD_H, CARD_W, type PositionCardInput } from "./positionCard";
+import { PositionCardView } from "./PositionCardView";
+import { usePositionPicture } from "./usePositionPicture";
 
 export interface PositionShareProps {
   /** "@rowdy", or their wallet, shortened. */
@@ -98,6 +116,15 @@ export interface PositionShareProps {
 /** How long a replay takes. */
 const REPLAY_MS = 4200;
 
+// ── The screen's heights (see "One screen, no scrolling") ──
+// Each gap as the reference has it, and the least it may close to. The same
+// figures are the gaps' own in holderDrawer.module.css.
+const GAPS = { top: [65, 12], card: [14, 8], replay: [18, 10], line: [14, 8], looks: [27, 12], acts: [47, 14], foot: [24, 8] } as const;
+/** The title, the Replay row, its line, the switches, the three buttons. */
+const ROWS = { title: 22, replay: 24, line: 3, looks: 32, acts: 76 } as const;
+/** The widest the screen's column is drawn. */
+const COLUMN_MAX = 430;
+
 export function PositionShare({
   name,
   avatarUrl,
@@ -122,10 +149,9 @@ export function PositionShare({
   // there is none to read) and the referral programme's own code for them.
   const [handle, setHandle] = useState<string | null | undefined>(undefined);
   const [programmeCode, setProgrammeCode] = useState<string | null>(null);
-  // The card as a picture, taken at the tap (PositionCardCanvas has how it is
-  // always ready).
-  const card = useRef<CardPictureHandle | null>(null);
   const raf = useRef<number | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  const footGap = useRef<HTMLDivElement | null>(null);
 
   // The sharer's own referral code (see "The referral line").
   useEffect(() => {
@@ -189,6 +215,45 @@ export function PositionShare({
     [name, avatarUrl, fills, tokenName, tokenImage, points, position, capUsd, ref]
   );
   const canReplay = points.length >= 2 && fills.length > 0;
+  // The card as a picture, taken at the tap (usePositionPicture has how it is
+  // always ready).
+  const picture = usePositionPicture(input, usd, marks, refOn);
+
+  // Fit the screen to the height it has (see "One screen, no scrolling"): how
+  // wide the card may be, and where the way out stands once the title has
+  // moved up beside it.
+  useLayoutEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    const fit = () => {
+      const h = node.clientHeight;
+      const column = Math.min(node.clientWidth, COLUMN_MAX);
+      const cardH = ((column - 32) * CARD_H) / CARD_W;
+      const gaps = (Object.keys(GAPS) as (keyof typeof GAPS)[]).filter((k) => canReplay || (k !== "replay" && k !== "line"));
+      const rows = ROWS.title + ROWS.looks + ROWS.acts + (canReplay ? ROWS.replay + ROWS.line : 0);
+      // The foot's gap also keeps clear of the phone's own home bar.
+      const footLeast = footGap.current ? parseFloat(window.getComputedStyle(footGap.current).minHeight) || GAPS.foot[1] : GAPS.foot[1];
+      const natural = rows + cardH + gaps.reduce((sum, k) => sum + GAPS[k][0], 0);
+      const least = rows + cardH + gaps.reduce((sum, k) => sum + GAPS[k][1], 0) - GAPS.foot[1] + footLeast;
+      const tight = natural > least ? Math.max(0, Math.min(1, (natural - h) / (natural - least))) : 0;
+      // With every gap at its least and still no room, the card gives way.
+      const room = h - (least - cardH);
+      node.style.setProperty("--share-card", `${Math.round(Math.max(140, Math.min(column - 32, (room * CARD_W) / CARD_H)))}px`);
+      node.style.setProperty("--share-x", `${13 - 5 * tight}px`);
+    };
+    fit();
+    // Every way the room can change: the screen itself, and a phone browser
+    // showing or hiding its own bars (which moves the visible height alone).
+    const ro = new ResizeObserver(fit);
+    ro.observe(node);
+    window.addEventListener("resize", fit);
+    window.visualViewport?.addEventListener("resize", fit);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", fit);
+      window.visualViewport?.removeEventListener("resize", fit);
+    };
+  }, [canReplay]);
   // What the card shows: the three switches, and where a replay stands with
   // the gain as it stood at that moment.
   const look = useMemo(() => {
@@ -244,7 +309,7 @@ export function PositionShare({
   const fileName = `sigma-${ticker.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "position"}.png`;
 
   const share = async () => {
-    const blob = card.current?.take() ?? null;
+    const blob = picture.take();
     const file = blob ? new File([blob], fileName, { type: "image/png" }) : null;
     try {
       if (file && typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
@@ -267,7 +332,7 @@ export function PositionShare({
   };
 
   const copyImage = async () => {
-    const blob = card.current?.take() ?? null;
+    const blob = picture.take();
     if (!blob) {
       toast("Couldn't make the picture");
       return;
@@ -299,57 +364,65 @@ export function PositionShare({
   if (ref) looks.push({ key: "ref", label: "Ref code", on: refOn, set: setRefOn });
 
   return (
-    <div className={h.shareRoot} role="dialog" aria-modal="true" aria-label={`${name}'s position card`}>
-      <button type="button" className={h.shareClose} aria-label="Close" onClick={onClose}>
-        <X size={22} strokeWidth={2.2} />
-      </button>
-      <h2 className={h.shareTitle}>Position</h2>
-      <div className={h.shareCard}>
-        <PositionCardCanvas
-          input={input}
-          look={look}
-          label={`${words}${position.gainPct != null ? `: ${position.gainPct >= 0 ? "up" : "down"} ${Math.abs(position.gainPct).toFixed(2)}%` : ""}`}
-          handle={card}
-        />
-      </div>
-      {canReplay ? (
-        <>
-          <button type="button" className={h.replay} aria-pressed={playing} onClick={replay}>
-            {playing ? <Pause size={20} strokeWidth={0} fill="currentColor" /> : <Play size={20} strokeWidth={0} fill="currentColor" />}
-            Replay trade
+    <div ref={root} className={h.shareRoot} role="dialog" aria-modal="true" aria-label={`${name}'s position card`}>
+      <div className={h.shareColumn}>
+        <button type="button" className={h.shareClose} aria-label="Close" onClick={onClose}>
+          <X size={22} strokeWidth={2.2} />
+        </button>
+        <div className={h.gapTop} />
+        <h2 className={h.shareTitle}>Position</h2>
+        <div className={h.gapCard} />
+        <div className={h.shareCard}>
+          <PositionCardView
+            input={input}
+            look={look}
+            label={`${words}${position.gainPct != null ? `: ${position.gainPct >= 0 ? "up" : "down"} ${Math.abs(position.gainPct).toFixed(2)}%` : ""}`}
+          />
+        </div>
+        {canReplay ? (
+          <>
+            <div className={h.gapReplay} />
+            <button type="button" className={h.replay} aria-pressed={playing} onClick={replay}>
+              {playing ? <Pause size={20} strokeWidth={0} fill="currentColor" /> : <Play size={20} strokeWidth={0} fill="currentColor" />}
+              Replay trade
+            </button>
+            <div className={h.gapLine} />
+            <div className={h.replayLine} aria-hidden="true">
+              <div className={h.replayFill} style={{ transform: `scaleX(${playing ? progress : 0})` }} />
+            </div>
+          </>
+        ) : null}
+        <div className={h.gapLooks} />
+        <div className={h.looks}>
+          {looks.map((l) => (
+            <button key={l.key} type="button" className={cn(h.look, !l.on && h.lookOff)} aria-pressed={l.on} onClick={() => l.set(!l.on)}>
+              {l.on ? <Eye size={16} strokeWidth={2} /> : <EyeOff size={16} strokeWidth={2} />}
+              {l.label}
+            </button>
+          ))}
+        </div>
+        <div className={h.gapActs} />
+        <div className={h.acts}>
+          <button type="button" className={h.act} onClick={() => void share()}>
+            <span className={h.actDisc}>
+              <Share size={21} strokeWidth={2.2} />
+            </span>
+            Share
           </button>
-          <div className={h.replayLine} aria-hidden="true">
-            <div className={h.replayFill} style={{ transform: `scaleX(${playing ? progress : 0})` }} />
-          </div>
-        </>
-      ) : null}
-      <div className={h.looks}>
-        {looks.map((l) => (
-          <button key={l.key} type="button" className={cn(h.look, !l.on && h.lookOff)} aria-pressed={l.on} onClick={() => l.set(!l.on)}>
-            {l.on ? <Eye size={16} strokeWidth={2} /> : <EyeOff size={16} strokeWidth={2} />}
-            {l.label}
+          <button type="button" className={h.act} onClick={() => void copyLink()}>
+            <span className={h.actDisc}>
+              <Link2 size={22} strokeWidth={2.2} />
+            </span>
+            Copy link
           </button>
-        ))}
-      </div>
-      <div className={h.acts}>
-        <button type="button" className={h.act} onClick={() => void share()}>
-          <span className={h.actDisc}>
-            <Share size={21} strokeWidth={2.2} />
-          </span>
-          Share
-        </button>
-        <button type="button" className={h.act} onClick={() => void copyLink()}>
-          <span className={h.actDisc}>
-            <Link2 size={22} strokeWidth={2.2} />
-          </span>
-          Copy link
-        </button>
-        <button type="button" className={h.act} onClick={() => void copyImage()}>
-          <span className={h.actDisc}>
-            <Copy size={20} strokeWidth={2.2} />
-          </span>
-          Copy image
-        </button>
+          <button type="button" className={h.act} onClick={() => void copyImage()}>
+            <span className={h.actDisc}>
+              <Copy size={20} strokeWidth={2.2} />
+            </span>
+            Copy image
+          </button>
+        </div>
+        <div ref={footGap} className={h.gapFoot} />
       </div>
     </div>
   );

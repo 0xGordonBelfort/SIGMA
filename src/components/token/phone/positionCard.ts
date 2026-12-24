@@ -1,4 +1,7 @@
-// The Position card: one holder's position in one token, drawn as a picture.
+// The Position card: one holder's position in one token. This file is the
+// card's measurements and its drawing AS A PICTURE (a canvas, for "Copy
+// image" and Share); PositionCardView draws the same card on screen, as
+// letters and shapes, from the same measurements.
 //
 // Founder, 2026-12-23, with FOMO's own card for reference: "the shareable
 // link for said PNL position and we want to mimic these exactly but the PNL
@@ -17,16 +20,18 @@
 // is, a grey Sigma mark where its small grey glyph is, his figure in the
 // small print, and rounded-square pictures.
 //
-// ── WHY IT IS DRAWN ON A CANVAS ──
+// ── WHY THE PICTURE IS DRAWN ON A CANVAS ──
 // "Copy image" and sharing the picture need the card AS a picture. A page
 // cannot photograph its own elements, the app has no image library, and
 // iPhone Safari refuses the usual trick (an SVG holding HTML is treated as
 // unreadable there). A canvas is the one thing every phone hands back as a
-// PNG. So the card on screen IS the canvas: what is shared is exactly what
-// was looked at, and there is one drawing to keep right, not two.
-// Nothing is drawn onto it that the page may not read back: a picture from a
-// host that does not allow it is left out (its initial stands in), or the
-// phone would refuse to hand the PNG over at all (loadPicture).
+// PNG. The card was at first SHOWN as that canvas too; it is now shown as
+// vector (PositionCardView has his words on why), and this drawing is made
+// only when a picture is asked for (usePositionPicture). The two share every
+// measurement, colour and the chart's geometry below, so they are one card.
+// Nothing is drawn onto the canvas that the page may not read back: a picture
+// from a host that does not allow it is left out (its initial stands in), or
+// the phone would refuse to hand the PNG over at all (loadPicture).
 //
 // ── MEASURED OFF THE REFERENCE ──
 // A 1179 x 2556 file, 3 file pixels to the point, read pixel by pixel. The
@@ -86,6 +91,12 @@ const FAINT = "#474b52";
 const FRAME = "#22c55e";
 const PANEL = "#111311";
 const EDGE = "#232723";
+/** The same colours for the card's on-screen drawing (PositionCardView). */
+export const CARD_COLORS = { GROUND, UP, DOWN, INK, SOFT, DIM, FAINT, FRAME, PANEL, EDGE } as const;
+/** How strongly the foot's small print stands on the green. The reference's
+ *  is white at half strength on its blue; on this lighter green that is too
+ *  faint to read (founder, 2026-12-23: "sharper, and more legible"). */
+export const SMALL_PRINT_ALPHA = 0.88;
 
 /** The foot's small print: the founder's words for it, 2026-12-23 ("our ref
  *  fees small print should read 20-27%"), in the reference's sentence.
@@ -95,6 +106,26 @@ const EDGE = "#232723";
  *  cross-chain buy"). Making this line true is build work, and on Solana it
  *  is a contract change (the fee's legs are fixed on chain). Told to him. */
 export const REFERRAL_LINE = "20-27% off fees with code";
+
+/** Everything the card says, before any picture is fetched for it. Both of
+ *  the card's drawings start from this: the one on screen (PositionCardView)
+ *  and the picture handed to other apps (this file's canvas). */
+export interface PositionCardInput {
+  name: string;
+  avatarUrl: string | null;
+  open: boolean;
+  dateText: string;
+  tokenName: string;
+  tokenImage: string | null;
+  points: readonly { t: number; c: number }[];
+  marks: readonly { t: number; side: "buy" | "sell" }[];
+  gainUsd: number | null;
+  gainPct: number | null;
+  investedUsd: number | null;
+  entryCapUsd: number | null;
+  currentCapUsd: number | null;
+  refCode: string | null;
+}
 
 /** A picture the card may draw: its image, and for token art how a round
  *  logo is made to fill its tile (ui/ArtImg). */
@@ -145,14 +176,14 @@ type Ctx = CanvasRenderingContext2D;
 // Founder, 2026-12-23, of the first card on his phone beside the reference:
 // "the ref screenshot font looked a little more sharp and clear. Ours feel
 // like 720p instead of their 1080p."
-// The canvas already has one pixel for every pixel of the screen (see
-// PositionCardCanvas). What a page's own text gets and a canvas's does not is
-// PLACEMENT: a page sets each line's foot and each hairline on a whole screen
-// pixel, and a line that falls between two is smeared over both. The card's
-// units are not whole pixels (a 358px-wide card on a 3x phone is 2.98 pixels
-// to the unit), so everything with a straight edge is put on the nearest
+// What a page's own text gets and a canvas's does not is PLACEMENT: a page
+// sets each line's foot and each hairline on a whole pixel, and a line that
+// falls between two is smeared over both. The card's units are not always
+// whole pixels, so everything with a straight edge is put on the nearest
 // pixel here: every line of text's foot and start, every hairline, every
-// panel's and picture's edges.
+// panel's and picture's edges. (The card he was looking at is drawn as
+// vector now, PositionCardView; this keeps the PICTURE as crisp as a picture
+// can be.)
 
 /** How many screen pixels one of the card's units is, as it is being drawn. */
 const density = (ctx: Ctx) => Math.max(0.01, Math.abs(ctx.getTransform().a));
@@ -290,16 +321,81 @@ function flatMark(ctx: Ctx, mark: HTMLImageElement, x: number, y: number, h: num
   return w;
 }
 
-const signedUsd = (n: number) => `${n < 0 ? "\u2212" : "+"}${usdFull(Math.abs(n))}`;
-const pctText = (n: number) => `${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+export const signedUsd = (n: number) => `${n < 0 ? "\u2212" : "+"}${usdFull(Math.abs(n))}`;
+export const pctText = (n: number) => `${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+
+// ── Measuring words ──
+// Both drawings set some words by their width (the token's name is centred
+// with its picture, a long name or code is cut or shrunk to fit). One hidden
+// canvas measures for both, so they agree.
+let ruler: CanvasRenderingContext2D | null = null;
+
+/** How wide `text` is at this size and weight in the page's typeface. */
+export function textWidth(text: string, size: number, weight: number, family: string): number {
+  if (typeof document === "undefined") return text.length * size * 0.56;
+  if (!ruler) ruler = document.createElement("canvas").getContext("2d");
+  if (!ruler) return text.length * size * 0.56;
+  ruler.font = `${weight} ${size}px ${family}`;
+  return ruler.measureText(text).width;
+}
+
+/** The text, cut with an ellipsis to fit `max`. */
+export function fitText(text: string, size: number, weight: number, family: string, max: number): string {
+  if (textWidth(text, size, weight, family) <= max) return text;
+  let cut = text;
+  while (cut.length > 1 && textWidth(`${cut}…`, size, weight, family) > max) cut = cut.slice(0, -1);
+  return `${cut}…`;
+}
 
 // The chart's line, and the dotted ground behind it (ChartGrid has the
 // measurements: 8.33 between dots, 1.5 across, fading from the middle).
-const LINE_X0 = 12;
-const LINE_X1 = 348;
-const LINE_TOP = 94;
-const LINE_FOOT = 192;
-const GRID = { x: 4, y: 74, w: 352, h: 134, step: 25 / 3, dot: 0.75, alpha: 0.13, reach: 0.725, left: 5 };
+export const LINE_X0 = 12;
+export const LINE_X1 = 348;
+export const LINE_TOP = 94;
+export const LINE_FOOT = 192;
+export const GRID = { x: 4, y: 74, w: 352, h: 134, step: 25 / 3, dot: 0.75, alpha: 0.13, reach: 0.725, left: 5 };
+
+/** The chart, worked out once for both drawings: where the line runs, whether
+ *  it ends above where it began, and where each trade's disc sits (on the
+ *  candle that covers its moment, as the page's own chart places it). Null
+ *  with fewer than two candles. */
+export interface ChartShape {
+  up: boolean;
+  line: { x: number; y: number }[];
+  marks: { x: number; y: number; side: "buy" | "sell" }[];
+}
+
+export function chartShape(
+  pts: readonly { t: number; c: number }[],
+  marks: readonly { t: number; side: "buy" | "sell" }[]
+): ChartShape | null {
+  if (pts.length < 2) return null;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const p of pts) {
+    if (p.c < lo) lo = p.c;
+    if (p.c > hi) hi = p.c;
+  }
+  if (!(hi > lo)) {
+    hi = lo * 1.05 + 1e-9;
+    lo *= 0.95;
+  }
+  const t0 = pts[0].t;
+  const t1 = pts[pts.length - 1].t;
+  const tx = (t: number) => (t1 > t0 ? LINE_X0 + ((t - t0) / (t1 - t0)) * (LINE_X1 - LINE_X0) : LINE_X1);
+  const vy = (v: number) => LINE_FOOT - ((v - lo) / (hi - lo)) * (LINE_FOOT - LINE_TOP);
+  return {
+    up: pts[pts.length - 1].c >= pts[0].c,
+    line: pts.map((p) => ({ x: tx(p.t), y: vy(p.c) })),
+    marks: marks
+      .filter((m) => m.t >= t0 && m.t <= t1)
+      .map((m) => {
+        let best = pts[0];
+        for (const p of pts) if (Math.abs(p.t - m.t) < Math.abs(best.t - m.t)) best = p;
+        return { x: tx(best.t), y: vy(best.c), side: m.side };
+      }),
+  };
+}
 
 function chart(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   // The ground.
@@ -318,23 +414,9 @@ function chart(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   }
   ctx.globalAlpha = 1;
 
-  const pts = m.points;
-  if (pts.length < 2) return;
-  let lo = Infinity;
-  let hi = -Infinity;
-  for (const p of pts) {
-    if (p.c < lo) lo = p.c;
-    if (p.c > hi) hi = p.c;
-  }
-  if (!(hi > lo)) {
-    hi = lo * 1.05 + 1e-9;
-    lo *= 0.95;
-  }
-  const t0 = pts[0].t;
-  const t1 = pts[pts.length - 1].t;
-  const tx = (t: number) => (t1 > t0 ? LINE_X0 + ((t - t0) / (t1 - t0)) * (LINE_X1 - LINE_X0) : LINE_X1);
-  const vy = (v: number) => LINE_FOOT - ((v - lo) / (hi - lo)) * (LINE_FOOT - LINE_TOP);
-  const color = pts[pts.length - 1].c >= pts[0].c ? UP : DOWN;
+  const shape = chartShape(m.points, m.marks);
+  if (!shape) return;
+  const color = shape.up ? UP : DOWN;
   const progress = Math.max(0, Math.min(1, look.progress));
   const edge = LINE_X0 + (LINE_X1 - LINE_X0) * progress;
 
@@ -345,11 +427,11 @@ function chart(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   ctx.clip();
   const trace = () => {
     ctx.beginPath();
-    pts.forEach((p, i) => (i === 0 ? ctx.moveTo(tx(p.t), vy(p.c)) : ctx.lineTo(tx(p.t), vy(p.c))));
+    shape.line.forEach((p, i) => (i === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   };
   const tint = ctx.createLinearGradient(0, LINE_TOP, 0, GRID.y + GRID.h);
-  tint.addColorStop(0, color === UP ? "rgba(74, 222, 128, 0.13)" : "rgba(251, 113, 133, 0.13)");
-  tint.addColorStop(1, color === UP ? "rgba(74, 222, 128, 0)" : "rgba(251, 113, 133, 0)");
+  tint.addColorStop(0, shape.up ? "rgba(74, 222, 128, 0.13)" : "rgba(251, 113, 133, 0.13)");
+  tint.addColorStop(1, shape.up ? "rgba(74, 222, 128, 0)" : "rgba(251, 113, 133, 0)");
   trace();
   ctx.lineTo(LINE_X1, GRID.y + GRID.h);
   ctx.lineTo(LINE_X0, GRID.y + GRID.h);
@@ -365,24 +447,18 @@ function chart(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   ctx.restore();
 
   if (!look.marks) return;
-  for (const mark of m.marks) {
-    if (mark.t < t0 || mark.t > t1) continue;
-    // On the candle that covers its moment, as the page's chart places it.
-    let best = pts[0];
-    for (const p of pts) if (Math.abs(p.t - mark.t) < Math.abs(best.t - mark.t)) best = p;
-    const cx = tx(best.t);
-    if (cx > edge + 0.5) continue;
-    const cy = vy(best.c);
+  for (const mark of shape.marks) {
+    if (mark.x > edge + 0.5) continue;
     const buy = mark.side === "buy";
     ctx.beginPath();
-    ctx.arc(cx, cy, 11, 0, Math.PI * 2);
+    ctx.arc(mark.x, mark.y, 11, 0, Math.PI * 2);
     ctx.fillStyle = GROUND;
     ctx.fill();
     ctx.beginPath();
-    ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+    ctx.arc(mark.x, mark.y, 9, 0, Math.PI * 2);
     ctx.fillStyle = buy ? UP : DOWN;
     ctx.fill();
-    write(ctx, family, buy ? "B" : "S", cx, cy + 3.4, { size: 9.5, weight: 800, color: buy ? "#052e16" : "#2b0a10", align: "center" });
+    write(ctx, family, buy ? "B" : "S", mark.x, mark.y + 3.4, { size: 9.5, weight: 800, color: buy ? "#052e16" : "#2b0a10", align: "center" });
   }
 }
 
@@ -494,8 +570,8 @@ function foot(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   const right = 343.3;
   // The code, as large as the room beside the name allows.
   const room = right - (x + widthOf(ctx, family, "Sigma", 26, 700) + 16);
-  const lineSize = Math.max(9, Math.min(13.8, (13.8 * room) / Math.max(1, widthOf(ctx, family, REFERRAL_LINE, 13.8, 500))));
-  write(ctx, family, REFERRAL_LINE, right, 386, { size: lineSize, weight: 500, color: INK, align: "right", alpha: 0.5 });
+  const lineSize = Math.max(9, Math.min(13.8, (13.8 * room) / Math.max(1, widthOf(ctx, family, REFERRAL_LINE, 13.8, 600))));
+  write(ctx, family, REFERRAL_LINE, right, 386, { size: lineSize, weight: 600, color: INK, align: "right", alpha: SMALL_PRINT_ALPHA });
   const codeSize = Math.max(9, Math.min(15.6, (15.6 * room) / Math.max(1, widthOf(ctx, family, m.refCode, 15.6, 700))));
   write(ctx, family, fitted(ctx, family, m.refCode, codeSize, 700, room), right, 406, { size: codeSize, weight: 700, color: INK, align: "right" });
 }
