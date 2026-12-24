@@ -27,9 +27,14 @@
 //              a token that did not launch on Sigma reads the board's
 //              market feed instead, GET /api/market-tokens/chart ("Wire a
 //              feed", 2026-12-23; lib/marketTokens/priceHistory.ts)
-//   holders    GET /api/launchpad/[mint]/holders      (useTv2Holders)
-//   thesis     GET /api/callouts/by-mint              (useTv2Callouts)
-//   activity   GET /api/launchpad/[mint]/trades       (useTv2Trades)
+//   the four tabs (TokenTabs.tsx, for every token there is):
+//     Holders    a launch's largest wallets and its closed trades, off its own
+//                ledger; any other token's, the Sigma members who hold it; and
+//                either of them for the people the reader follows
+//     Thesis     GET /api/theses/by-token, and a thesis's market
+//                GET /api/prediction-markets/[slug]/book
+//     Activity   a launch's own tape, or the market feed's
+//     About      the launch, or the market feed's facts
 //   a holder's trades, in the drawer their row opens
 //              GET /api/launchpad/[mint]/holders/[owner] (useHolderFills)
 //   Buy, Sell  the desktop ticket's own engines (usePhoneTrade), behind the
@@ -44,19 +49,16 @@
 //   • a holder's average entry and their move, for a wallet with no recorded
 //     buy on Sigma (tokens sent in or granted, the creator's own allocation),
 //     and on a token that did not launch here: "Avg. entry: —", "—". Every
-//     other holder's is read from the trade ledger (see below);
-//   • a thesis's repost, reply and view counts: only hearts are counted;
-//   • the Following switch and the Closed half of Open / Closed: the holders
-//     read knows neither who the viewer follows nor who has sold out. They
-//     are drawn and are not controls (plain marks, not buttons).
+//     other holder's is read from the trade ledger, and a stock's from the
+//     buys on record;
+//   • a thesis's view count: views are counted nowhere;
+//   • a token launched on Robinhood Chain has no trade records kept yet, so
+//     its holders have no entries and no closed trades;
 //   • on the chart: Buys / Sells mark a Sigma launch's own trades only (an
 //     outside token has no trades here).
-// (The chart's "Avg. entry" switch was on this list. It now draws the
-// account's own average entry wherever its trades are on record, a Sigma
-// launch or a registry stock: lib/portfolio/positionEntry.ts. A HOLDER's
-// average entry was on it too: the holders route now replays each listed
-// wallet's fills (readHolderEntryRatios) and the rows show the market cap
-// they came in at and their move since.)
+// (The Following switch and the Closed half of Open / Closed were on this list
+// until 2026-12-24, as marks and not controls: "Let's pipe these in
+// correctly".)
 // The reference's "Long press to see who liked this" bubble is NOT drawn: it
 // is a one-time tip for a gesture this page does not have.
 // When a source arrives, this is the file to feed. Do not fill any of these
@@ -115,6 +117,9 @@
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
 //                   market square, Skip).
+//   an open tab, tapped again
+//                   how the theses are ordered, or which trades are shown (the
+//                   small mark beside Thesis and Activity).
 //
 // "Unverified token" stands on every token except a registry stock, which is
 // the one kind of asset Sigma lists itself. Its (i) opens the About tab.
@@ -124,21 +129,18 @@ import { createPortal } from "react-dom";
 import {
   Activity,
   AlarmClock,
+  ArrowUp,
   ChartLine,
   Check,
   ChevronLeft,
   ChevronRight,
   ChevronsUpDown,
   Copy,
-  Eye,
-  Heart,
   History,
   Info,
   Maximize2,
   Minimize2,
   Pencil,
-  Repeat2,
-  Reply,
   Share,
   Star,
   Trash2,
@@ -156,16 +158,8 @@ import {
   useTv2Launch,
   type Tv2TokenData,
 } from "@/components/launchpad/tradeViewV2/tokenContext";
-import {
-  useTv2Callouts,
-  useTv2Holders,
-  useTv2Trades,
-  type Tv2CalloutRow,
-} from "@/components/launchpad/tradeViewV2/useTv2Tables";
-import { Avatar } from "@/components/ui/Avatar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ArtImg } from "@/components/ui/ArtImg";
-import { calloutHeartVerdict, postCalloutHeart } from "@/lib/hearts/postCalloutHeart";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
@@ -200,21 +194,17 @@ import s from "./phoneToken.module.css";
 import { PositionShare } from "./PositionShare";
 import {
   RANGES,
-  SAMPLE_HANDLES,
   countCompact,
   movePct,
   pctAbs,
-  holderEntry,
   ratioNow,
-  sampleHolding,
-  sampleThesis,
   usdCompact,
   usdCompact3,
-  usdFull,
   usdPrice,
   type RangeKey,
 } from "./phoneTokenMath";
 import t from "./phoneTrade.module.css";
+import x from "./tokenTabs.module.css";
 import {
   SEED_AMOUNTS,
   SEED_MAX_USD,
@@ -225,8 +215,14 @@ import {
   type TradeSide,
 } from "./phoneTradeMath";
 import { QuickTrades } from "./QuickTrades";
+import type { SeedPad } from "./SeedMarket";
+import { shareLink } from "./shareLink";
+import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "./pageParts";
+import { FilterGlyph } from "./TabParts";
+import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
+import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "./TokenTabs";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
@@ -239,6 +235,7 @@ import { useChartPrefs, useTradeMarks } from "./useChartPrefs";
 import { useHolderFills } from "./useHolderFills";
 import { usePhoneTokenChart } from "./usePhoneTokenChart";
 import { usePracticePosition } from "./usePracticePosition";
+import { useAtRead } from "./useRead";
 
 // The after-trade screen is needed only once a trade lands: fetched when the
 // page opens, so the trade finds it ready.
@@ -290,8 +287,6 @@ function practiceOn(): boolean {
   }
 }
 
-type TabKey = "holders" | "thesis" | "activity" | "about";
-
 /** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
  *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
  *  in the browser and draw it on the chart, and NOTHING FILLS IT: the app has
@@ -316,52 +311,6 @@ const PRACTICE_FILL_MS = 30_000;
 
 /** A holder's chart carries none of the reader's own levels. */
 const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
-
-/** `value` as it stood when `read` last changed: the market cap that a read
- *  of the ledger's ratios was made at (phoneTokenMath.ratioNow). */
-function useAtRead(read: unknown, value: number | null): number | null {
-  const [kept, setKept] = useState({ read, value });
-  if (kept.read !== read || (kept.value === null && value !== null)) {
-    setKept({ read, value });
-    return value;
-  }
-  return kept.value;
-}
-
-/** "@max". A holder with no Sigma handle is their wallet, shortened. */
-const atHandle = (handle: string) => `@${handle.replace(/^@/, "")}`;
-
-/** ▲ or ▼, the reference's sign. Nothing when the move is not known. */
-function Tri({ n }: { n: number | null }) {
-  if (n == null || !Number.isFinite(n)) return null;
-  return <span aria-hidden="true">{n >= 0 ? "▲" : "▼"} </span>;
-}
-
-const tone = (n: number | null) => (n == null || !Number.isFinite(n) ? s.flat : n >= 0 ? s.up : s.down);
-
-/** The reference's candle glyph: four bars, two rising and two falling. */
-function CandlesIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
-      <rect x="1" y="5" width="2.6" height="10" rx="1.3" fill="#4ade80" />
-      <rect x="5.6" y="9" width="2.6" height="8" rx="1.3" fill="#fb7185" />
-      <rect x="10.2" y="1" width="2.6" height="12" rx="1.3" fill="#4ade80" />
-      <rect x="14.8" y="7" width="2.6" height="8" rx="1.3" fill="#fb7185" />
-    </svg>
-  );
-}
-
-/** The reference's marks glyph: two dots, each with a dash. */
-function MarksIcon() {
-  return (
-    <svg width="17" height="14" viewBox="0 0 17 14" fill="currentColor" aria-hidden="true">
-      <circle cx="3" cy="3" r="2.6" />
-      <rect x="9" y="2" width="6" height="2" rx="1" />
-      <rect x="1" y="10" width="6" height="2" rx="1" />
-      <circle cx="13" cy="11" r="2.6" />
-    </svg>
-  );
-}
 
 export interface PhoneTokenPageProps {
   /** The token, as the opener built it for the ticket. */
@@ -422,7 +371,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
   const [tool, setTool] = useState<DrawingKind | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabKey>("holders");
+  const [tab, setTab] = useState<TokenTab>("holders");
   const [stat, setStat] = useState<"cap" | "volume">("cap");
   const [pinned, setPinned] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -528,7 +477,18 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     [heldEntry, practice, pretend]
   );
   const sellEntry = soldEntry ?? (devPreview("tradeDone") === "sell" && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
-  const callouts = useTv2Callouts(mint);
+  // The token, as the four tabs know it (tabToken.ts).
+  const token = useMemo<TabToken>(
+    () =>
+      demoToken
+        ? { kind: "demo", chain: marketChain ?? "solana", address: mint }
+        : stock
+          ? { kind: "stock", chain: marketChain ?? stock.chain, address: stock.address }
+          : marketChain === null
+            ? { kind: "launch", chain: launch.chain === "robinhood" ? "robinhood" : "solana", address: mint }
+            : { kind: "outside", chain: marketChain, address: mint },
+    [demoToken, stock, marketChain, mint, launch.chain]
+  );
   const spec = RANGES.find((r) => r.key === range) ?? RANGES[1];
 
   // The move beside the price is the chart's own, for the window picked.
@@ -784,28 +744,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     return () => io.disconnect();
   }, []);
 
-  const showTab = useCallback((next: TabKey, jump: boolean) => {
+  const showTab = useCallback((next: TokenTab, jump: boolean) => {
     setTab(next);
     const root = scroller.current;
-    const top = hero.current?.offsetHeight ?? 0;
     if (!root) return;
+    const top = restAt(root, hero.current);
     // A tab's list starts at the top of the list, not wherever the last
     // one was left; a jump from the tools also pins the tabs.
     if (jump || root.scrollTop > top) root.scrollTo({ top });
   }, []);
 
-  const share = useCallback(async () => {
-    const url = `${window.location.origin}${tokenHref(launch.mint)}`;
-    if (typeof navigator.share === "function") {
-      try {
-        await navigator.share({ title: `${d.ticker} on Sigma`, url });
-        return;
-      } catch {
-        // Dismissed, or refused: fall back to the link.
-      }
-    }
-    toast((await copyText(url)) ? "Link copied" : "Couldn't copy the link");
-  }, [d.ticker, launch.mint]);
+  const share = useCallback(() => shareLink(`${d.ticker} on Sigma`, tokenHref(launch.mint)), [d.ticker, launch.mint]);
 
   const copyAddress = useCallback(async () => {
     if (!(await copyText(mint))) return;
@@ -856,7 +805,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     ? { assetClass: "PERP", key: perpPreview.fill.coin, name: launch.name, ticker: perpPreview.fill.coin, imageUrl: launch.imageUrl ?? null, chain: null }
     : (thesisAsset ?? previewAsset);
   const holderCount = launch.holders > 0 ? ` (${countCompact(launch.holders)})` : "";
-  const tabs: { key: TabKey; label: string }[] = [
+  const tabs: { key: TokenTab; label: string }[] = [
     { key: "holders", label: `Holders${holderCount}` },
     { key: "thesis", label: "Thesis" },
     { key: "activity", label: "Activity" },
@@ -1047,6 +996,71 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     <span className={t.padLogoBlank}>{title.slice(0, 1).toUpperCase()}</span>
   );
   const padPlate = chain ? <ChainPlate chain={chain} size={18} className="rounded-[5px]" /> : null;
+  // Seeding a market is the buy screen again, in its seed mode: after a trade,
+  // and on any thesis in the list.
+  const seedPad: SeedPad = ({ onClose: closeSeed, confirm }) => (
+    <BuyKeypad
+      side="buy"
+      trade={trade}
+      title={title}
+      logo={padLogo}
+      plate={padPlate}
+      capUsd={cap}
+      priceUsd={priceNow ?? 0}
+      move={move}
+      onClose={closeSeed}
+      onDone={() => {}}
+      seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
+    />
+  );
+  const tokenTabs = useTokenTabs({
+    tab,
+    token,
+    priceNow,
+    capNow: cap,
+    priceAtOpen,
+    capAtOpen,
+    art: padLogo,
+    copied,
+    onCopy: () => void copyAddress(),
+    onShareToken: () => void share(),
+    practice,
+    quick,
+    cash: trade.availableUsd,
+    marketOrders: ORDERS_PREVIEW,
+    onHolder: (who) => {
+      setHolderShow(null);
+      setHolder({ who, at: Date.now(), cap });
+    },
+    onClose,
+    renderBuy: ({ market, confirm }, close) => (
+      <BuyKeypad
+        side="buy"
+        trade={trade}
+        title={title}
+        logo={padLogo}
+        plate={padPlate}
+        capUsd={cap}
+        priceUsd={priceNow ?? 0}
+        move={move}
+        onClose={close}
+        onDone={() => {}}
+        market={{ question: market.question, sides: market.sides, min: 1, max: MARKET_MAX_USD, amounts: [5, 25, 100, 500], confirm }}
+      />
+    ),
+    seedPad,
+    renderSeeded: (seeded, close) => (
+      <TradeDoneScreen
+        done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
+        title={title}
+        asset={null}
+        imageUrl={null}
+        marketMint={null}
+        seededAs={seeded}
+        onClose={close}
+      />
+    ),
+  });
   const sheets = (
     <>
       {sheet === "displays" ? (
@@ -1188,7 +1202,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           marketMint={!done.sample && doneAsset ? (doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key) : null}
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
-          seededPreview={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
+          seededAs={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
+          thesesFrom={thesesUrl(token)}
           // The target is set on this page's own chart screen, with a line
           // to slide laid over it.
           priceNow={priceNow}
@@ -1214,22 +1229,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded: recordedNow })
           }
           practice={practice}
-          // Seeding a market is the buy screen again, in its seed mode.
-          seedPad={({ onClose: closeSeed, confirm }) => (
-            <BuyKeypad
-              side="buy"
-              trade={trade}
-              title={title}
-              logo={padLogo}
-              plate={padPlate}
-              capUsd={cap}
-              priceUsd={priceNow ?? 0}
-              move={move}
-              onClose={closeSeed}
-              onDone={() => {}}
-              seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
-            />
-          )}
+          seedPad={seedPad}
           onClose={() => setDone(null)}
         />
       ) : null}
@@ -1450,40 +1450,35 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         <div className={s.bar2}>
           {pageRanges(ordersOn)}
           <div className={s.tabs} role="tablist">
-            {tabs.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                role="tab"
-                aria-selected={t.key === tab}
-                className={cn(s.tab, t.key === tab && s.tabOn)}
-                onClick={() => showTab(t.key, false)}
-              >
-                {t.label}
-              </button>
-            ))}
+            {tabs.map((t) => {
+              // The open tab, where there is something to set: a tap opens it.
+              const set = t.key === tab ? tokenTabs.filterOn(t.key) : undefined;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={t.key === tab}
+                  aria-haspopup={set !== undefined ? "dialog" : undefined}
+                  className={cn(s.tab, t.key === tab && s.tabOn)}
+                  onClick={() => (set !== undefined ? tokenTabs.openFilter(t.key) : showTab(t.key, false))}
+                >
+                  {t.label}
+                  {set !== undefined ? <FilterGlyph on={set} /> : null}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {tab === "holders" ? (
-          <HoldersTab
-            mint={mint}
-            priceUsd={priceNow ?? 0}
-            capUsd={cap}
-            capAtOpen={capAtOpen}
-            callouts={callouts.rows}
-            onShare={share}
-            onOpen={(who) => {
-              setHolderShow(null);
-              setHolder({ who, at: Date.now(), cap });
-            }}
-          />
-        ) : null}
-        {tab === "thesis" ? <ThesisTab callouts={callouts.rows} loading={callouts.loading} onShare={share} /> : null}
-        {tab === "activity" ? <ActivityTab mint={mint} /> : null}
-        {tab === "about" ? <AboutTab capUsd={cap} mint={mint} copied={copied} onCopy={copyAddress} /> : null}
+        <div className={s.tabHeld}>{tokenTabs.body}</div>
       </div>
 
+      {tab === "about" && pinned && !holder ? (
+        <button type="button" className={x.toTop} aria-label="Back to the top" onClick={() => scroller.current?.scrollTo({ top: 0, behavior: "smooth" })}>
+          <ArrowUp size={19} strokeWidth={2.4} />
+        </button>
+      ) : null}
       {holder && holderPos ? (
         <HolderDrawer
           // A fresh drawer for each holder.
@@ -1539,369 +1534,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       {/* The Buy bar stands over an open drawer's foot, as it does over the page. */}
       {quickOpen ? null : <div className={cn(s.buyBar, holder && s.buyBarOver)}>{buyBar}</div>}
       {sheets}
-    </div>
-  );
-}
-
-/** One person's thesis: the text, when, and the reference's row of actions.
- *  Only the heart and the share do anything; see the header. In the Holders
- *  list the row around it opens the holder's drawer, so each button here
- *  keeps its tap to itself. */
-type ThesisRow = Pick<Tv2CalloutRow, "key" | "note" | "time" | "hearts">;
-
-function ThesisBlock({ row, onShare }: { row: ThesisRow; onShare: () => void }) {
-  const text = row.note ?? "";
-  const long = text.length > 118;
-  const [open, setOpen] = useState(false);
-  const [hearts, setHearts] = useState(row.hearts ?? 0);
-  const [lit, setLit] = useState(false);
-  const busy = useRef(false);
-
-  const heart = async () => {
-    if (lit || busy.current) return;
-    busy.current = true;
-    setLit(true);
-    setHearts((n) => n + 1);
-    const verdict = calloutHeartVerdict(await postCalloutHeart(row.key));
-    if (verdict.undo) setHearts((n) => n - 1);
-    setLit(verdict.hearted);
-    if (verdict.message) toast(verdict.message);
-    busy.current = false;
-  };
-
-  return (
-    <div className={s.thesis}>
-      <p className={s.thesisText}>
-        {open || !long ? text : `${text.slice(0, 104).trimEnd()}…`}
-        {long && !open ? (
-          <button
-            type="button"
-            className={s.more}
-            onClick={(e) => {
-              e.stopPropagation();
-              setOpen(true);
-            }}
-          >
-            Read more
-          </button>
-        ) : null}
-      </p>
-      <p className={s.thesisTime}>{row.time}</p>
-      <div className={s.actions}>
-        <button
-          type="button"
-          className={cn(s.action, lit && s.actionLit)}
-          aria-label={`Heart this thesis, ${hearts} so far`}
-          aria-pressed={lit}
-          onClick={(e) => {
-            e.stopPropagation();
-            void heart();
-          }}
-        >
-          <Heart size={15} strokeWidth={2} fill={lit ? "currentColor" : "none"} />
-          {hearts}
-        </button>
-        {/* No count exists for these three. Marks, not buttons. */}
-        <span className={s.action} aria-hidden="true">
-          <Repeat2 size={16} strokeWidth={2} />—
-        </span>
-        <span className={s.action} aria-hidden="true">
-          <Reply size={15} strokeWidth={2} />—
-        </span>
-        <span className={s.action} aria-hidden="true">
-          <Eye size={15} strokeWidth={2} />—
-        </span>
-        <button
-          type="button"
-          className={cn(s.action, s.actionEnd)}
-          aria-label="Share"
-          onClick={(e) => {
-            e.stopPropagation();
-            onShare();
-          }}
-        >
-          <Share size={14} strokeWidth={2.2} />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function HoldersTab({
-  mint,
-  priceUsd,
-  capUsd,
-  capAtOpen,
-  callouts,
-  onShare,
-  onOpen,
-}: {
-  mint: string;
-  priceUsd: number;
-  capUsd: number | null;
-  /** The market cap the page opened with: a sample holder is made from it. */
-  capAtOpen: number | null;
-  callouts: Tv2CalloutRow[];
-  onShare: () => void;
-  /** A row was tapped: open that holder's drawer. */
-  onOpen: (who: HolderSubject) => void;
-}) {
-  const holders = useTv2Holders(mint);
-  // The market cap as this list was read: its entries are ratios to it.
-  const readCap = useAtRead(holders.rows, capUsd);
-  // Each holder's latest thesis, by handle (the list arrives newest first).
-  const thesisOf = useMemo(() => {
-    const map = new Map<string, Tv2CalloutRow>();
-    for (const c of callouts) {
-      const key = c.handle.replace(/^@/, "").toLowerCase();
-      if (c.note && !map.has(key)) map.set(key, c);
-    }
-    return map;
-  }, [callouts]);
-
-  return (
-    <>
-      {/* The reference's two controls. Neither has a source yet (see the
-          header), so they are marks here, not controls. */}
-      <div className={s.controls} aria-hidden="true">
-        <span className={s.follow}>
-          <span className={s.switch}>
-            <span className={s.knob} />
-          </span>
-          Following
-        </span>
-        <span className={s.seg}>
-          <span className={cn(s.segItem, s.segOn)}>
-            Open
-            <span className={s.segDot} />
-          </span>
-          <span className={s.segItem}>Closed</span>
-        </span>
-      </div>
-      <div className={s.list}>
-        {holders.rows.map((h, i) => {
-          // ── SAMPLE ROWS (the viewer's Demo switch, no real holders read) ──
-          // The demo library's holders are bare wallets sized for a made-up
-          // supply. He asked for a believable book in their place: "The user
-          // below will be a @ handle like @max or @brettguy and then the
-          // number held should be realistic." So a sample row is a person
-          // (the token's sample thesis writers first, then the library's
-          // personas), a few thousand dollars, the cap they came in at and
-          // their move (phoneTokenMath sampleHolding). Unlabelled, by his
-          // word the same night: "I don't want to see 'sample data' badges
-          // anywhere."
-          // ── REAL ROWS never take that path ──
-          // A real holder is their @handle (or their wallet), their tokens at
-          // today's price, and their average entry and move since, replayed
-          // from the launch's trade ledger by the holders route (holderEntry).
-          // A wallet with no recorded buy still held (tokens sent in, the
-          // creator's allocation) keeps its em dashes.
-          const sampleCall = holders.sample ? callouts[i] : undefined;
-          const sample = holders.sample
-            ? sampleHolding(mint, i, capAtOpen, sampleCall?.calledAtMcUsd ?? null, capUsd)
-            : null;
-          const handle = sample
-            ? (sampleCall?.handle ?? SAMPLE_HANDLES[(i - callouts.length + SAMPLE_HANDLES.length * 4) % SAMPLE_HANDLES.length])
-            : h.handle;
-          const name = handle ? atHandle(handle) : h.wallet;
-          const value = sample ? sample.valueUsd : priceUsd > 0 ? h.amount * priceUsd : null;
-          const ratio = sample ? null : ratioNow(h.entryRatio, readCap, capUsd);
-          const real = sample ? null : holderEntry(ratio, capUsd);
-          const entry = sample ? sample.entryCapUsd : (real?.entryCapUsd ?? null);
-          const since = sample ? sample.movePct : (real?.movePct ?? null);
-          // A sample holder's thesis is the token's own sample one when it
-          // has any, else a line from the sample book. Its id is a demo id,
-          // so a heart on it is never sent (lib/hearts/postCalloutHeart).
-          const loose = sample && !sampleCall ? sampleThesis(mint, i) : null;
-          const thesis: ThesisRow | undefined = sample
-            ? sampleCall?.note
-              ? sampleCall
-              : loose
-                ? { key: `demo-callout-sample-${mint}-${i}`, note: loose.text, time: `${loose.hoursAgo}h ago`, hearts: loose.hearts }
-                : undefined
-            : h.handle
-              ? thesisOf.get(h.handle.replace(/^@/, "").toLowerCase())
-              : undefined;
-          // A tap on the row (their name, their figures or their thesis)
-          // opens the drawer about them. Their picture still leads to their
-          // profile, and the thesis's own buttons still do what they did.
-          const open = () =>
-            onOpen({
-              key: h.key,
-              name,
-              handle: sample ? null : h.handle,
-              avatarUrl: sample ? (sampleCall?.avatarUrl ?? null) : h.avatarUrl,
-              owner: sample ? null : h.fullWallet,
-              sample: sample ? i : null,
-              tokens: sample ? (priceUsd > 0 ? sample.valueUsd / priceUsd : null) : h.amount,
-              valueUsd: value,
-              entryRatio: sample
-                ? sample.entryCapUsd != null && capUsd != null && capUsd > 0
-                  ? sample.entryCapUsd / capUsd
-                  : null
-                : ratio,
-            });
-          return (
-            <article
-              key={h.key}
-              className={cn(s.holder, s.holderTap)}
-              role="button"
-              tabIndex={0}
-              aria-haspopup="dialog"
-              onClick={open}
-              onKeyDown={(e) => {
-                if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
-                e.preventDefault();
-                open();
-              }}
-            >
-              <div className={s.holderHead}>
-                <span className={s.holderPic}>
-                  <Avatar
-                    src={sample ? (sampleCall?.avatarUrl ?? null) : h.avatarUrl}
-                    alt={name.replace(/^@/, "")}
-                    size={32}
-                    profileHandle={sample ? undefined : (h.handle ?? undefined)}
-                  />
-                </span>
-                <div className={s.holderNames}>
-                  <div className={s.holderName}>{name}</div>
-                  <div className={s.holderSub}>Avg. entry: {entry != null ? `${usdCompact(entry, 1)} MC` : "—"}</div>
-                </div>
-                <div className={s.holderRight}>
-                  <div className={s.holderValue}>{usdFull(value)}</div>
-                  <div className={cn(s.holderMove, tone(since))}>
-                    <Tri n={since} />
-                    {pctAbs(since)}
-                  </div>
-                </div>
-              </div>
-              {thesis ? <ThesisBlock row={thesis} onShare={onShare} /> : null}
-            </article>
-          );
-        })}
-        {!holders.loading && holders.rows.length === 0 ? <p className={s.empty}>No holders to show yet</p> : null}
-      </div>
-    </>
-  );
-}
-
-function ThesisTab({ callouts, loading, onShare }: { callouts: Tv2CalloutRow[]; loading: boolean; onShare: () => void }) {
-  return (
-    <div className={s.list}>
-      {callouts.map((c) => {
-        const since =
-          c.calledAtMcUsd != null && c.calledAtMcUsd > 0 && c.currentMcUsd != null
-            ? ((c.currentMcUsd - c.calledAtMcUsd) / c.calledAtMcUsd) * 100
-            : null;
-        const handle = c.handle.replace(/^@/, "");
-        return (
-          <article key={c.key} className={s.holder}>
-            <div className={s.holderHead}>
-              <span className={s.holderPic}>
-                <Avatar src={c.avatarUrl} alt={handle || c.name} size={32} profileHandle={handle || undefined} />
-              </span>
-              <div className={s.holderNames}>
-                <div className={s.holderName}>{handle ? atHandle(handle) : c.name}</div>
-                <div className={s.holderSub}>{c.price ? `Called at ${c.price} MC` : "Called at —"}</div>
-              </div>
-              <div className={s.holderRight}>
-                <div className={s.holderValue}>{c.currentPrice ? `${c.currentPrice} MC` : "—"}</div>
-                <div className={cn(s.holderMove, tone(since))}>
-                  <Tri n={since} />
-                  {pctAbs(since)}
-                </div>
-              </div>
-            </div>
-            {c.note ? <ThesisBlock row={c} onShare={onShare} /> : null}
-          </article>
-        );
-      })}
-      {!loading && callouts.length === 0 ? <p className={s.empty}>No thesis on this token yet</p> : null}
-    </div>
-  );
-}
-
-function ActivityTab({ mint }: { mint: string }) {
-  const trades = useTv2Trades(mint, "24h", 40);
-  return (
-    <div className={s.list}>
-      {trades.rows.map((t) => {
-        const name = t.handle ? atHandle(t.handle) : t.wallet;
-        const bought = t.side === "BUY";
-        return (
-          <div key={t.key} className={s.trade}>
-            <span className={s.holderPic}>
-              <Avatar src={t.avatarUrl} alt={name} size={32} profileHandle={t.handle ?? undefined} />
-            </span>
-            <div className={s.tradeNames}>
-              <div className={s.holderName}>{name}</div>
-              <div className={s.holderSub}>
-                {bought ? "Bought" : "Sold"} · {t.time}
-              </div>
-            </div>
-            <div className={cn(s.holderValue, bought ? s.up : s.down)}>{t.usd ?? "—"}</div>
-          </div>
-        );
-      })}
-      {!trades.loading && trades.rows.length === 0 ? <p className={s.empty}>No trades yet</p> : null}
-    </div>
-  );
-}
-
-function AboutTab({ mint, capUsd, copied, onCopy }: { mint: string; capUsd: number | null; copied: boolean; onCopy: () => void }) {
-  const d = useTv2Display();
-  const launch = useTv2Launch();
-  const words = d.about || launch.tagline;
-  const links: { label: string; href: string; text: string }[] = [];
-  if (d.xHandle) {
-    const handle = d.xHandle.replace(/^https?:\/\/(www\.)?(x|twitter)\.com\//i, "").replace(/^@/, "");
-    links.push({ label: "X", href: `https://x.com/${handle}`, text: `@${handle}` });
-  }
-  if (d.website) links.push({ label: "Website", href: d.website, text: d.website.replace(/^https?:\/\//, "").replace(/\/$/, "") });
-  if (d.telegram) links.push({ label: "Telegram", href: d.telegram, text: d.telegram.replace(/^https?:\/\//, "") });
-  return (
-    <div className={s.list}>
-      {words ? <p className={s.about}>{words}</p> : null}
-      <div className={s.fact}>
-        <span className={s.factLabel}>Contract</span>
-        <button type="button" className={s.factValue} aria-label={copied ? "Address copied" : "Copy contract address"} onClick={() => void onCopy()}>
-          {mint.length > 14 ? `${mint.slice(0, 6)}…${mint.slice(-6)}` : mint}
-          {copied ? <Check size={13} strokeWidth={2.6} /> : <Copy size={12} strokeWidth={2.4} />}
-        </button>
-      </div>
-      <div className={s.fact}>
-        <span className={s.factLabel}>Chain</span>
-        <span className={s.factValue}>{d.chain}</span>
-      </div>
-      <div className={s.fact}>
-        <span className={s.factLabel}>Market cap</span>
-        <span className={s.factValue}>{usdCompact(capUsd, 2)}</span>
-      </div>
-      <div className={s.fact}>
-        <span className={s.factLabel}>24h volume</span>
-        <span className={s.factValue}>{usdCompact(launch.volumeUsd24h > 0 ? launch.volumeUsd24h : null, 2)}</span>
-      </div>
-      {launch.holders > 0 ? (
-        <div className={s.fact}>
-          <span className={s.factLabel}>Holders</span>
-          <span className={s.factValue}>{launch.holders.toLocaleString("en-US")}</span>
-        </div>
-      ) : null}
-      {launch.launchedAt ? (
-        <div className={s.fact}>
-          <span className={s.factLabel}>Launched</span>
-          <span className={s.factValue}>{d.age}</span>
-        </div>
-      ) : null}
-      {links.map((l) => (
-        <div key={l.label} className={s.fact}>
-          <span className={s.factLabel}>{l.label}</span>
-          <a className={s.factValue} href={l.href} target="_blank" rel="noopener noreferrer">
-            {l.text}
-          </a>
-        </div>
-      ))}
+      {tokenTabs.sheets}
     </div>
   );
 }

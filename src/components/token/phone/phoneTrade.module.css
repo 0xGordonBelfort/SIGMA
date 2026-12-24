@@ -184,6 +184,116 @@
   color: #9899a3;
 }
 
+/* The question a market asks, where the token's name stands: the size it has
+   at the head of the market's own page. */
+.padAsk {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 23px;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+p.padAskLong {
+  font-size: 15px;
+  line-height: 17px;
+  -webkit-line-clamp: 3;
+}
+
+/* Yes and No, one of them picked. */
+.padSides {
+  display: grid;
+  flex: none;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 20px 16px 0;
+}
+
+.padSide {
+  height: 48px;
+  border: 1px solid #232723;
+  border-radius: 14px;
+  background: #111311;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #9899a3;
+}
+
+.padSideYes {
+  border-color: rgba(62, 166, 255, 0.55);
+  background: rgba(62, 166, 255, 0.2);
+  color: #58b3ff;
+}
+
+.padSideNo {
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(251, 113, 133, 0.17);
+  color: #fb7185;
+}
+
+/* The two sides take a row the token's screen does not have, so on a screen
+   too short for both the keys give up the height. */
+.padMarket .padKey {
+  height: clamp(42px, 7.3dvh, 58px);
+}
+
+/* The smallest phones (an iPhone SE in Safari shows 553px): the whole screen
+   fits, its slide too. */
+@media (max-height: 600px) {
+  .pad .padKey {
+    height: 45px;
+  }
+
+  .padMarket .padSides {
+    margin-top: 12px;
+  }
+
+  .padMarket .padSide {
+    height: 42px;
+  }
+
+  .padMarket .padAmountArea {
+    min-height: 104px;
+  }
+
+  .padMarket .padAmount {
+    font-size: 42px;
+    line-height: 48px;
+  }
+
+  .padMarket .padWin {
+    margin-top: 6px;
+  }
+
+  .padMarket .padKey {
+    height: 38px;
+  }
+}
+
+/* A side of a thesis market: what it pays, and the maths under it in grey. */
+.padWin {
+  margin-top: 14px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  color: #9899a3;
+  text-align: center;
+}
+
+.padWinMath {
+  margin-top: 5px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
 .padShares {
   display: grid;
   flex: none;
@@ -329,6 +439,16 @@
 .slideReady.slideSell .slideThumb {
   background: #fb7185;
   color: #450a12;
+}
+
+/* The Yes of a thesis market is blue everywhere, its slide too. */
+.slideYes .slideFill {
+  background: rgba(62, 166, 255, 0.18);
+}
+
+.slideReady.slideYes .slideThumb {
+  background: #3ea6ff;
+  color: #04203a;
 }
 
 .slideBack .slideThumb,
@@ -657,6 +777,47 @@
 .quickChipArmed:active {
   background: #4ade80;
   color: #052e16;
+}
+
+/* A thesis market's two lines, each in its side's colour, with the side's price
+   beside its name. */
+.quickRow + .quickRow {
+  margin-top: 8px;
+}
+
+.quickYes .quickSide,
+.quickNo .quickSide {
+  width: 82px;
+}
+
+.quickYes .quickSide,
+.quickYes .quickChip {
+  color: #58b3ff;
+}
+
+.quickNo .quickSide,
+.quickNo .quickChip {
+  color: #fb7185;
+}
+
+.quickYes .quickChip:disabled {
+  color: rgba(88, 179, 255, 0.3);
+}
+
+.quickNo .quickChip:disabled {
+  color: rgba(251, 113, 133, 0.3);
+}
+
+.quickYes .quickChipArmed,
+.quickYes .quickChipArmed:active {
+  background: #3ea6ff;
+  color: #04203a;
+}
+
+.quickNo .quickChipArmed,
+.quickNo .quickChipArmed:active {
+  background: #fb7185;
+  color: #2b0a10;
 }
 
 .quickCash {

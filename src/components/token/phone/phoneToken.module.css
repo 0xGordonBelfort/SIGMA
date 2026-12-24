@@ -548,6 +548,13 @@
   color: #fff;
 }
 
+/* What the open tab holds. At least as tall as the page under the pinned tabs
+   (111px of token row, 82px of ranges and tabs, the Buy bar's 150px), so a
+   short list or an empty one never makes the page jump back up. */
+.tabHeld {
+  min-height: calc(100% - 193px);
+}
+
 .tabs {
   display: flex;
   justify-content: space-between;
@@ -793,57 +800,6 @@
   min-width: 0;
   margin-right: 9px;
   margin-left: auto;
-}
-
-/* ── Activity and About ── */
-.trade {
-  display: flex;
-  align-items: center;
-  margin-bottom: 22px;
-}
-
-.tradeNames {
-  flex: 1;
-  min-width: 0;
-}
-
-.fact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-height: 44px;
-  border-bottom: 1px solid #1b1e1b;
-  font-size: 14px;
-}
-
-.factLabel {
-  color: #9899a3;
-}
-
-.factValue {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-weight: 600;
-  text-align: right;
-}
-
-.about {
-  margin: 0 0 18px;
-  font-size: 15px;
-  line-height: 21px;
-  color: #f4f4f5;
-  overflow-wrap: anywhere;
-}
-
-.empty {
-  margin: 40px 0;
-  font-size: 14px;
-  line-height: 20px;
-  color: #6b6c76;
-  text-align: center;
 }
 
 /* ── The Buy bar: it floats over the end of the list, which fades under it ── */
@@ -1558,4 +1514,19 @@
   padding-right: 16px;
   padding-bottom: 22px;
   padding-left: 16px;
+}
+
+/* On a phone narrower than 375 the row of windows, and the marks under a
+   thesis, close up so that neither runs off the screen. */
+@media (max-width: 374px) {
+  .rangesLed > :nth-child(2),
+  .rangesLed > :nth-child(3),
+  .rangesLed > :nth-child(4),
+  .rangesLed > :nth-child(5) {
+    margin-left: 21.5px;
+  }
+
+  .action:not(.actionEnd) {
+    min-width: 60px;
+  }
 }

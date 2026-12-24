@@ -780,9 +780,18 @@ section("§I  Quick wins");
     /quotedLaunchMint: launch\.mint/.test(tq) && !/quotedPostId/.test(tq),
     "src/components/launchpad/useTokenQuote.tsx"
   );
+  const phoneF = "src/components/token/phone/useTokenTheses.ts";
+  const phone = read(phoneF);
+  const phoneRepost = phone.slice(phone.indexOf("  const repost = useCallback("), phone.indexOf("  const stand = useCallback("));
+  check(
+    "I7 a thesis on the phone's token page is reposted only on res.ok, and a refusal rolls back AND says why",
+    /if \(res\?\.ok\) \{[\s\S]{0,160}?return;\s*\}\s*mark\(t\.id, before\);\s*toast\(\s*res\s*\? repostFailureMessage\(res\.status, [^;]*?\{ undo: !next \}\)\s*: "[^"]+"\s*\);/.test(phoneRepost) &&
+      (phoneRepost.match(/\bfetch\(/g) ?? []).length === 1,
+    `${phoneF}: repost`
+  );
   // The callers above are every caller: a new ⇄ or quote-of-a-post client
   // must be added here (with its refusal copy) on purpose.
-  const PINNED = new Set(["src/components/post/PostCard.tsx", clipF, "src/components/post/CreatePostModal.tsx"]);
+  const PINNED = new Set(["src/components/post/PostCard.tsx", clipF, "src/components/post/CreatePostModal.tsx", phoneF]);
   const callers = walk("src")
     .filter((f) => !f.startsWith("src/app/api/") && !f.startsWith("src/app/audit/"))
     .filter((f) => {

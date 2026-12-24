@@ -17,8 +17,8 @@
 // 2026-12-23: "buying and selling both work just fine".
 //
 // LAUNCHED WITH US, OR JUST TRADED WITH US (his D3, the decisions register).
-// A Sigma launch pays 1.30% on its curve and its pool (0.30% past the size
-// line on Solana); a token that did not launch here is the lower tier (0.70%
+// A token launched here pays 1.30% in all on its curve and its pool (0.30%
+// past the size line on Solana); one that did not is the lower tier (0.70%
 // on Solana, FEE-MAP.md), and a stock counts as not launched with us and
 // buys through the USD balance. The tier is the program's and the server's
 // to charge: this screen shows no fee of its own, as the desktop ticket

@@ -104,8 +104,9 @@
 // Side) in their place; he sent it back: "check and see how the perps thesis
 // looked. And get those correct".
 //   Skip          closes the screen. Nothing is posted.
-// ⚠️ A thesis and a market are two records with no link between them today
-// (lib/thesis/types.ts: "Attaching a market is a later pass"). Told to him.
+// A market seeded here after its thesis is posted names that thesis
+// (lib/thesis/market.ts), which turns the thesis's money sign green. The drawer
+// itself is SeedMarket.tsx's, the one the sign opens on any thesis.
 //
 // TWO DOORS TO THE TARGET (founder, 2026-12-23: "A user should be able to
 // add the auto sell and target feature without adding a thesis as well. So
@@ -168,7 +169,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { ArrowDown, ArrowUp, ChartSpline, ChevronLeft, ChevronsUpDown, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChartSpline, ChevronsUpDown, X } from "lucide-react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { PostCardData } from "@/components/post/PostCard";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
@@ -187,31 +188,24 @@ import {
 import { PRIMARY_CLASS } from "@/components/signin/tokens";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import { FitWidth, ThesisAssetBubble } from "@/components/thesis/ThesisBubble";
-import { thesisMarketsEndpoint } from "@/components/thesis/useThesisMarkets";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { inter } from "@/lib/fonts/inter";
 import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
+import type { TokenThesesAnswer, TokenThesis } from "@/lib/thesis/tokenTheses";
 import type { CreateThesisBody, ThesisFill, ThesisStance } from "@/lib/thesis/types";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import { NO_CONNECTION, lookUp } from "./lookUp";
+import { marketQuestion } from "./marketQuestion";
 import { usdCompact, usdFull } from "./phoneTokenMath";
-import { SlideBar } from "./SlideBar";
+import { CHIP, LABEL, PANE, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedPad } from "./SeedMarket";
 import { SlideToConfirm } from "./SlideToConfirm";
 import type { TargetAsk } from "./TargetChart";
 import type { TokenTarget } from "./useTokenTarget";
 import { targetCapText, targetUsdText } from "./targetPick";
-import {
-  CLOSES_DEFAULT_DAYS,
-  CLOSES_MAX_DAYS,
-  CLOSES_MIN_DAYS,
-  CLOSES_WEEKS,
-  closesWords,
-  priceTargetToCap,
-  saleProfit,
-  seedDiamonds,
-} from "./phoneTradeMath";
+import { priceTargetToCap, saleProfit, seedDiamonds } from "./phoneTradeMath";
 import type { TradeDone as Done } from "./usePhoneTrade";
 import t from "./phoneTrade.module.css";
 
@@ -259,10 +253,14 @@ export interface TradeDoneProps {
   perp?: PerpTrade | null;
   /** The seed screen (the page's buy screen in its seed mode): given how to
    *  close it and what a slide does, it draws itself over this one. */
-  seedPad?: (p: { onClose: () => void; confirm: (usd: number) => Promise<boolean> }) => ReactNode;
-  /** Development only (the page's `?tradeDone=seeded`): open as if this
-   *  market had just been seeded. */
-  seededPreview?: Seeded;
+  seedPad?: SeedPad;
+  /** Open as if this market had just been seeded: it was, on a thesis in the
+   *  page's list (TokenTabs). In development, the page's `?tradeDone=seeded`
+   *  too. */
+  seededAs?: Seeded;
+  /** The token's theses, as the page reads them: where a thesis whose answer
+   *  was lost is looked for. */
+  thesesFrom?: string | null;
   /** The token's price and market cap now: the chart a target is set on is
    *  drawn round them. No market cap: the target is read in dollars only. No
    *  price: there is no chart, and the target is typed. */
@@ -302,6 +300,8 @@ export interface Seeded {
   usd: number;
   side: "YES" | "NO";
   paper: boolean;
+  /** On a sample thesis: no market was opened at all. */
+  sample?: boolean;
 }
 
 /** A perps trade as the sheet draws it. The fill is the shape Create Thesis
@@ -354,7 +354,8 @@ export function TradeDone({
   marketMint,
   perp = null,
   seedPad,
-  seededPreview,
+  seededAs,
+  thesesFrom = null,
   priceNow = null,
   capNow = null,
   targetPad,
@@ -380,7 +381,7 @@ export function TradeDone({
   // The celebration first, with one button; the drawer on its press; and,
   // once a market is seeded, the celebration again for the seed.
   const [drawer, setDrawer] = useState(false);
-  const [seeded, setSeeded] = useState<Seeded | null>(seededPreview ?? null);
+  const [seeded, setSeeded] = useState<Seeded | null>(seededAs ?? null);
   // The celebration's animations, a little slower than the award's own; and
   // again when the seed's confetti starts.
   const celebrated = seeded !== null;
@@ -419,11 +420,13 @@ export function TradeDone({
     setAutoSell(price != null && auto);
     onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null, kind);
   };
-  const seedGems = seeded !== null && !seeded.paper ? seedDiamonds(seeded.usd) : 0;
+  const seedGems = seeded !== null && !seeded.paper && !seeded.sample ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
 
   const heading = seeded !== null
-    ? "Market seeded"
+    ? seeded.sample
+      ? "Sample market"
+      : "Market seeded"
     : done.sample
     ? bought
       ? "Sample buy"
@@ -432,7 +435,9 @@ export function TradeDone({
       ? `You're ${perp.fill.side === "LONG" ? "long" : "short"} ${title}`
       : `You ${bought ? "bought" : "sold"} ${title}`;
   const line = seeded !== null
-    ? seeded.paper
+    ? seeded.sample
+      ? "This is a sample thesis. No market was opened and nothing was charged."
+      : seeded.paper
       ? `You seeded ${seeded.side} with ${usdFull(seeded.usd)} in paper (play money).`
       : `You seeded ${seeded.side} with ${usdFull(seeded.usd)}.`
     : done.sample
@@ -628,6 +633,7 @@ export function TradeDone({
                 perp={perp}
                 imageUrl={imageUrl}
                 marketMint={marketMint}
+                thesesFrom={thesesFrom}
                 seedPad={seedPad}
                 priceNow={priceNow}
                 capNow={capNow}
@@ -690,7 +696,7 @@ export function TradeDone({
       </main>
 
       {/* Again for the seed: a market opened is its own win. */}
-      {!done.sample ? <Confetti key={seeded ? "seed" : "trade"} /> : null}
+      {!done.sample && !seeded?.sample ? <Confetti key={seeded ? "seed" : "trade"} /> : null}
 
       {/* The target chart, over everything here: opened from either door. */}
       {picking && targetPad && priceNow != null && priceNow > 0
@@ -718,20 +724,12 @@ export function TradeDone({
   );
 }
 
-/** The desktop modal's parts, with its sizes and type, on black glass: each
- *  field is a pane of the same glass (a faint white wash and a hairline)
- *  where the modal's are solid. */
-const PANE = "border border-white/[0.09] bg-white/[0.045]";
 /** The celebration's second button: the first one's size, at rest. */
 const SECOND_CLASS =
   "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] border border-white/[0.12] bg-white/[0.06] text-[17px] font-bold text-white transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";
 const FIELD = `box-border flex h-11 min-w-0 flex-1 items-center gap-[10px] rounded-[10px] px-3 ${PANE}`;
 const SQUARE = "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border p-0";
-const GO =
-  "box-border inline-flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-[10px] border-0 px-4 text-[15px] font-extrabold leading-5 tracking-[-0.025em]";
-const CHIP =
-  "box-border inline-flex h-11 items-center justify-center gap-1.5 rounded-[10px] px-3 text-[13px] font-extrabold uppercase leading-4 tracking-[0.025em]";
-const LABEL = "flex-none text-[13px] font-semibold leading-[18px] text-[#8b938b]";
+
 function ThesisSheet({
   asset,
   bought,
@@ -739,6 +737,7 @@ function ThesisSheet({
   perp,
   imageUrl,
   marketMint,
+  thesesFrom,
   seedPad,
   priceNow,
   capNow,
@@ -760,7 +759,8 @@ function ThesisSheet({
   perp: PerpTrade | null;
   imageUrl: string | null;
   marketMint: string | null;
-  seedPad?: (p: { onClose: () => void; confirm: (usd: number) => Promise<boolean> }) => ReactNode;
+  thesesFrom: string | null;
+  seedPad?: SeedPad;
   priceNow: number | null;
   capNow: number | null;
   entryPrice: number | null;
@@ -792,16 +792,11 @@ function ThesisSheet({
   // an asset with no chart to set it on has it typed here, in dollars.
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  // The thesis went out: a retry after a failed market opens only the market.
-  const posted = useRef(false);
+  // The thesis went out: a retry after a failed market opens only the market,
+  // and the market names it.
+  const posted = useRef<{ id: string | null } | null>(null);
   const postRef = useRef<HTMLDivElement | null>(null);
 
-  // The market's own fields (the token page's composer).
-  const [question, setQuestion] = useState("");
-  const [side, setSide] = useState<"YES" | "NO">("YES");
-  // The question is written from the thesis until the trader rewrites it.
-  const [rewritten, setRewritten] = useState(false);
-  const [days, setDays] = useState<number>(CLOSES_DEFAULT_DAYS);
   const [seedOpen, setSeedOpen] = useState(false);
 
   // A PLAIN SPOT SELL (founder, 2026-12-23: "Obviously if you just sold you
@@ -841,14 +836,25 @@ function ThesisSheet({
     entryUsd != null && entryUsd > 0
       ? `Avg. entry: ${fmtUsd(entryUsd)}${entryCap != null ? ` · ${usdCompact(entryCap, 1)} MC` : ""}`
       : null;
-  const questionOk = question.trim().length >= 15;
+  // The market's own fields. Its question is written from the thesis until the
+  // trader rewrites it.
+  const draft = useMarketDraft((days) =>
+    marketQuestion({
+      name: asset.ticker.trim() || asset.name.trim(),
+      stance,
+      days,
+      targetUsd: priceUsd,
+      targetCap: inCap ? targetCap : null,
+      priceNow,
+    })
+  );
 
   /** POST /api/theses. True when the thesis is on the feed. */
   async function postThesis(): Promise<boolean> {
     if (posted.current) return true;
     if (practice) {
       // A practice run sends nothing: the screens only.
-      posted.current = true;
+      posted.current = { id: null };
       toast("Posted");
       return true;
     }
@@ -861,16 +867,29 @@ function ThesisSheet({
       targetPriceUsd: priceUsd,
       fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
     };
-    let res: Response;
-    try {
-      res = await fetch("/api/theses", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(payload),
+    const sentAt = Date.now();
+    const res = await fetch("/api/theses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => null);
+    if (!res && thesesFrom) {
+      // The answer was lost: the thesis is looked for on the token's own list.
+      let found: TokenThesis | undefined;
+      const there = await lookUp<TokenThesesAnswer>(thesesFrom, (answer) => {
+        found = answer.theses.find((o) => o.mine && o.text === body && o.at > sentAt - 60_000);
+        return found !== undefined;
       });
-    } catch {
-      // No answer either way: saying "not posted" would be a guess.
-      toast("No reply from Sigma, so it is not known whether the thesis was posted.");
+      if (there) {
+        posted.current = { id: found?.id ?? null };
+        toast("Posted");
+        return true;
+      }
+      toast(there === null ? NO_CONNECTION : POST_FAILED);
+      return false;
+    }
+    if (!res) {
+      toast(NO_CONNECTION);
       return false;
     }
     const data = (await res.json().catch(() => null)) as
@@ -880,7 +899,7 @@ function ThesisSheet({
       toast(apiErrorMessage(data, ERROR_COPY, POST_FAILED));
       return false;
     }
-    posted.current = true;
+    posted.current = { id: data?.post?.id ?? null };
     const post = data?.post?.id ? toFeedPost(data.post) : null;
     const earned = typeof data?.diamonds === "number" && Number.isFinite(data.diamonds) ? data.diamonds : 0;
     const from = postRef.current?.getBoundingClientRect() ?? null;
@@ -900,36 +919,16 @@ function ThesisSheet({
     if (ok) onClose();
   }
 
-  /** A binary market around the thesis, in the app's own words for one:
-   *  with a target, whether the asset gets there by the close; without one,
-   *  whether it trades the thesis's way. */
-  function writtenQuestion(closesIn: number): string {
-    const name = asset.ticker.trim() || asset.name.trim();
-    const words = closesWords(closesIn);
-    if (priceUsd == null) return `Will ${name} trade ${stance === "SHORT" ? "lower" : "higher"} in ${words}?`;
-    // The side of today's price the target is on says "above" or "below";
-    // with no price today, the stance does.
-    const below = priceNow != null && priceNow > 0 ? priceUsd < priceNow : stance === "SHORT";
-    return inCap && targetCap != null
-      ? `Will ${name} trade ${below ? "below" : "above"} a ${targetCapText(targetCap)} market cap in ${words}?`
-      : `Will ${name} trade ${below ? "below" : "above"} ${targetUsdText(priceUsd)} in ${words}?`;
-  }
-
   function openMarket() {
     if (!marketMint) return;
-    if (!rewritten) setQuestion(writtenQuestion(days));
+    draft.open();
     setView("market");
-  }
-
-  function pickDays(next: number) {
-    setDays(next);
-    if (!rewritten) setQuestion(writtenQuestion(next));
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
    *  it is open. */
   async function seed(usd: number): Promise<boolean> {
-    if (busy || !questionOk || !marketMint) return false;
+    if (busy || !draft.ok || !marketMint) return false;
     setBusy(true);
     try {
       // A thesis already written goes out with its market.
@@ -937,35 +936,16 @@ function ThesisSheet({
       if (practice) {
         // A practice run sends nothing, and shows the seed as a real-money
         // one reads: the dollars and the diamonds they come to.
-        onSeeded({ usd, side, paper: false });
+        onSeeded({ usd, side: draft.side, paper: false });
         return true;
       }
-      let res: Response;
-      try {
-        res = await fetch(thesisMarketsEndpoint(marketMint), {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ question: question.trim(), side, stakeUsdc: usd, closesInHours: days * 24 }),
-        });
-      } catch {
-        toast("Couldn't reach Sigma. Try again.");
-        return false;
-      }
-      if (!res.ok) {
-        const err = (await res.json().catch(() => ({}))) as { error?: string };
-        toast(
-          res.status === 401
-            ? "Sign in to post a thesis market."
-            : res.status === 429
-              ? "Slow down. Try again in a moment."
-              : err.error === "VALIDATION"
-                ? "A question needs 15 to 200 characters."
-                : "Couldn't open the market. Try again."
-        );
+      const out = await seedThesisMarket({ mint: marketMint, thesis: posted.current?.id ?? null, draft, usd });
+      if (!out.ok) {
+        toast(out.message);
         return false;
       }
       // The route is the paper ledger's (see the header): the screen says so.
-      onSeeded({ usd, side, paper: true });
+      onSeeded({ usd, side: draft.side, paper: true });
       return true;
     } finally {
       setBusy(false);
@@ -975,94 +955,7 @@ function ThesisSheet({
   if (view === "market") {
     return (
       <>
-      <section className={t.glass} style={{ animation: "none" }} aria-label="Post a thesis market">
-        <div className={t.glassHandle} aria-hidden="true" />
-        <div className="flex h-12 items-center gap-2">
-          <button
-            type="button"
-            aria-label="Back to the thesis"
-            onClick={() => setView("thesis")}
-            className="-ml-1.5 inline-flex h-8 w-8 items-center justify-center rounded-[5px] text-[#c9d1c9]"
-          >
-            <ChevronLeft size={20} strokeWidth={2.4} aria-hidden />
-          </button>
-          <h2 className="m-0 text-[15px] font-extrabold leading-5 tracking-[-0.025em] text-white">Post a thesis market</h2>
-        </div>
-        <textarea
-          value={question}
-          onChange={(e) => {
-            setQuestion(e.target.value);
-            setRewritten(true);
-          }}
-          maxLength={200}
-          rows={2}
-          aria-label="The yes or no question"
-          className={cn(
-            "box-border block w-full resize-none rounded-[10px] px-3 py-2 text-[16px] font-medium leading-[22px] text-white outline-none",
-            PANE
-          )}
-        />
-        <div className="mt-3 flex items-center gap-3">
-          <span className={cn(LABEL, "w-[68px]")}>Your side</span>
-          <div className="grid flex-1 grid-cols-2 gap-3">
-            {(["YES", "NO"] as const).map((sd) => (
-              <button
-                key={sd}
-                type="button"
-                aria-pressed={side === sd}
-                onClick={() => setSide(sd)}
-                className={cn(
-                  CHIP,
-                  side === sd
-                    ? sd === "YES"
-                      ? "border-0 bg-[#4ade80] text-[#052e16]"
-                      : "border-0 bg-[#fb7185] text-[#4c0519]"
-                    : cn(PANE, "text-[#8b938b]")
-                )}
-              >
-                {sd}
-              </button>
-            ))}
-          </div>
-        </div>
-        {/* How long the market stays open: a bar, from 24 hours to 30 days
-            (founder, 2026-12-23: "you should have a sliding bar to pick
-            between 24 hours and 30 days"), drawn as the desktop perps
-            ticket's margin slider is, with the time frame in the box beside
-            it where that slider has its percent (his word: "Bring that look
-            to this mobile layout"). The marks stand at one, two and three
-            weeks. The question's words follow it. */}
-        <div className="mt-3 flex items-center gap-3">
-          <span className={cn(LABEL, "w-[68px]")}>Closes</span>
-          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_88px] gap-2">
-            <SlideBar
-              label="Closes in"
-              count={CLOSES_MAX_DAYS - CLOSES_MIN_DAYS + 1}
-              index={days - CLOSES_MIN_DAYS}
-              onChange={(i) => pickDays(i + CLOSES_MIN_DAYS)}
-              valueText={closesWords(days)}
-              ticks={CLOSES_WEEKS.map((week) => week - CLOSES_MIN_DAYS)}
-            />
-            <div className={cn(PANE, "box-border flex h-11 min-w-0 items-center justify-end gap-1 rounded-[10px] px-3")} aria-hidden="true">
-              <span className="text-[15px] font-bold leading-5 tabular-nums text-white">{closesWords(days).split(" ")[0]}</span>
-              <span className="text-[13px] font-bold leading-5 text-[#8b938b]">{closesWords(days).split(" ")[1]}</span>
-            </div>
-          </div>
-        </div>
-        <div className="flex items-center gap-3 pt-4">
-          <button
-            type="button"
-            aria-disabled={!questionOk || busy || undefined}
-            aria-haspopup="dialog"
-            onClick={() => {
-              if (questionOk && !busy) setSeedOpen(true);
-            }}
-            className={cn(GO, questionOk && !busy ? "bg-[#22c55e] text-black" : "bg-white/[0.08] text-[#8b938b]")}
-          >
-            Seed market
-          </button>
-        </div>
-      </section>
+      <SeedMarketPane draft={draft} busy={busy} backLabel="Back to the thesis" onBack={() => setView("thesis")} onSeed={() => setSeedOpen(true)} />
       {/* The seed screen stands outside the glass: the glass's blur would
           otherwise hold a full-screen sheet inside the drawer. */}
       {seedOpen && seedPad ? seedPad({ onClose: () => setSeedOpen(false), confirm: seed }) : null}
@@ -1124,7 +1017,7 @@ function ThesisSheet({
         </div>
 
         {/* The direction. From a perp trade it is the trade's own: LONG or
-            SHORT, the other greyed out, the leverage as read-only text beside
+            SHORT, the other greyed out, the leverage as read-only text before
             the side's word. A buy or a sell is Bullish or Bearish, never Long
             or Short, and may be turned round. */}
         <div role="radiogroup" aria-label="Stance" className="grid grid-cols-2 gap-3">
@@ -1155,10 +1048,11 @@ function ThesisSheet({
                 )}
               >
                 <Icon size={13} strokeWidth={2} aria-hidden />
+                {/* "x5 LONG", as the thesis's card says it (founder,
+                    2026-12-24: "the long or short needs the multiplier next
+                    to it like x10 LONG"). */}
+                {perp && on && perp.leverage != null ? <span className="tabular-nums normal-case">{`x${perp.leverage}`}</span> : null}
                 {perp ? (st === "LONG" ? "Long" : "Short") : st === "LONG" ? "Bullish" : "Bearish"}
-                {perp && on && perp.leverage != null ? (
-                  <span className="font-bold tabular-nums tracking-normal">{`${perp.leverage}\u00d7`}</span>
-                ) : null}
               </button>
             );
           })}

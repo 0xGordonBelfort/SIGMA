@@ -58,6 +58,7 @@ import { cn } from "@/lib/utils";
 import h from "./holderDrawer.module.css";
 import { fillCap, fillUsd, fillWhen, tokensCompact, type HolderFill, type HolderPosition } from "./holderPosition";
 import { pctAbs, usdCompact, usdFull } from "./phoneTokenMath";
+import { toggleSampleFollow, useSampleFollows } from "./sampleFollows";
 
 /** The holder a drawer is about, as their row had them. */
 export interface HolderSubject {
@@ -140,17 +141,16 @@ export function HolderDrawer({
     []
   );
 
-  // A sample holder is the Demo switch's furniture: Follow flips here and
-  // sends nothing (their name may be a real stranger's handle).
+  // A sample holder is the Demo switch's furniture: Follow is kept for the
+  // visit and sends nothing (their name may be a real stranger's handle). The
+  // Holders tab's Following switch lists them (sampleFollows).
   const demo = subject.sample !== null;
-  const follow = useHostFollow({
-    handle: demo ? subject.name.replace(/^@/, "") : subject.handle,
-    active: true,
-    demo,
-  });
+  const real = useHostFollow({ handle: demo ? null : subject.handle, active: !demo, demo: false });
+  const follows = useSampleFollows();
+  const follow = demo ? { following: follows(subject.name), busy: false, toggle: () => toggleSampleFollow(subject.name) } : real;
   useEffect(() => {
-    if (follow.error) toast(follow.error);
-  }, [follow.error]);
+    if (real.error) toast(real.error);
+  }, [real.error]);
 
   const close = useCallback(() => {
     if (leaving) return;

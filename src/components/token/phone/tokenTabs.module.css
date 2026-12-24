@@ -1,0 +1,767 @@
+/* The phone token page's tabs: the thesis list and a thesis market, Activity,
+   About, and what the Holders tab gained (its Closed list, its empty screen).
+   The positions are the founder's references of 2026-12-24 measured at 393 px;
+   the thesis card is his own board's, drawn by the shared pieces
+   (components/thesis/ThesisBubble). Colours are Sigma's. */
+
+/* ── shared ── */
+.glyph {
+  display: inline-block;
+  margin-left: 8px;
+  vertical-align: 1px;
+}
+
+.none {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 58px 24px 40px;
+}
+
+.noneMark {
+  color: #fff;
+  filter: grayscale(1) brightness(0.62);
+  opacity: 0.2;
+}
+
+.noneWords {
+  margin: 33px 0 0;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 22px;
+  color: #6b6c76;
+  text-align: center;
+}
+
+.again {
+  display: block;
+  width: 100%;
+  padding: 60px 24px;
+  font-size: 15px;
+  line-height: 21px;
+  color: #9899a3;
+  text-align: center;
+}
+
+.waiting {
+  padding: 26px 16px 0;
+}
+
+.waitRow {
+  display: flex;
+  align-items: center;
+  margin-bottom: 33px;
+}
+
+.waitPic {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  margin-right: 14px;
+  border-radius: 5px;
+  background: #171a17;
+}
+
+.waitLines {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.waitLine {
+  height: 11px;
+  border-radius: 4px;
+  background: #171a17;
+}
+
+/* ── Holders: the two controls, once they work ──
+   These four sit on top of a class of the page's own (phoneToken.module.css).
+   The element's name is in the selector so they win whichever of the two
+   files the browser happens to load last. */
+span.switchOn {
+  border-color: #2aa7de;
+  background: linear-gradient(90deg, #2aa7de, #4de6fb);
+}
+
+span.switchOn > span {
+  left: 20px;
+}
+
+button.segShut {
+  background: #1e211e;
+  color: #fff;
+}
+
+.closedList {
+  margin-top: 29px;
+  padding: 0 16px;
+}
+
+.closedRow {
+  margin-bottom: 28px;
+}
+
+div.closedMove {
+  color: #9899a3;
+}
+
+div.closedWhen {
+  color: #55565f;
+}
+
+/* ── Thesis ── */
+.post {
+  position: relative;
+  display: flex;
+  padding: 16px 12px 13px;
+  border-bottom: 1px solid #1b1e1b;
+}
+
+.posts {
+  padding-top: 10px;
+}
+
+.postPic {
+  flex: none;
+  width: 28px;
+  margin-right: 12px;
+}
+
+.postBody {
+  flex: 1;
+  min-width: 0;
+}
+
+.again2 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px -18px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+  color: #8b938b;
+}
+
+.postHead {
+  display: flex;
+  align-items: baseline;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.postName {
+  overflow: hidden;
+  font-weight: 700;
+  color: #fff;
+  text-overflow: ellipsis;
+}
+
+.postWhen {
+  flex: none;
+  margin-left: 5px;
+  font-size: 14px;
+  color: #8b938b;
+}
+
+.postText {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 21px;
+  color: #fff;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.postLink {
+  border-bottom: 1px dotted #474b52;
+  color: #fff;
+}
+
+.postCard {
+  margin-top: 11px;
+}
+
+.pair {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* A market's row is one button: the card and the sign beside it. */
+.under {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  text-align: left;
+}
+
+.sign {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 44px;
+  height: 44px;
+  border-radius: 8px;
+}
+
+.odds {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 18px;
+  letter-spacing: 0.03em;
+}
+
+.acts {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 20px;
+  margin-top: 13px;
+  font-size: 13px;
+  line-height: 20px;
+  color: #8b938b;
+}
+
+.act {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  width: 24%;
+  height: 20px;
+  color: inherit;
+}
+
+.act::after {
+  content: "";
+  position: absolute;
+  inset: -10px 6px -10px -8px;
+}
+
+.actLit {
+  color: #fb7185;
+}
+
+.actAgain {
+  color: #4ade80;
+}
+
+.gems {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  color: #86efac;
+}
+
+.dots {
+  position: relative;
+  margin-left: auto;
+  color: inherit;
+}
+
+.dots::after {
+  content: "";
+  position: absolute;
+  inset: -12px;
+}
+
+/* ── A thesis market, opened (MarketPage.tsx) ──
+   The page is laid out by the token page's own classes (phoneToken.module.css).
+   These are what a market has and a token does not: a question in the place of
+   a name, two figures in the place of a price, two sides to buy. */
+.ask {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 23px;
+  color: #fff;
+  text-wrap: pretty;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Beside the side in front: under a scrolled page, and over the expanded
+   chart. The last two are three lines in the picture's own height. */
+h1.askSmall {
+  font-size: 15px;
+  line-height: 20px;
+}
+
+h1.askLong {
+  font-size: 15px;
+  line-height: 17px;
+  -webkit-line-clamp: 3;
+}
+
+h1.askTiny {
+  font-size: 13px;
+  line-height: 16px;
+  -webkit-line-clamp: 3;
+}
+
+@media (max-width: 374px) {
+  h1.askSmall {
+    font-size: 13px;
+    line-height: 16px;
+    -webkit-line-clamp: 3;
+  }
+}
+
+.pinnedSide {
+  margin-left: 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.pair2 {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+}
+
+.figure {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+/* The side behind: its figure steps back, its name keeps its colour. */
+.figureBack > span:first-child {
+  color: #6b6c76;
+}
+
+.figureSide {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.nameRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.nameRow > span:first-child {
+  min-width: 0;
+}
+
+.chipYes {
+  background: rgba(62, 166, 255, 0.16);
+  color: #58b3ff;
+}
+
+.chipNo {
+  background: rgba(251, 113, 133, 0.15);
+  color: #fb7185;
+}
+
+/* The two sides stand where Buy stands while the bolt glows, at its height,
+   its round and its letter. */
+.side {
+  flex: 1;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.side:active {
+  transform: scale(0.985);
+}
+
+.sideYes {
+  background: rgba(62, 166, 255, 0.17);
+  box-shadow: inset 0 0 0 1px rgba(62, 166, 255, 0.4);
+  color: #58b3ff;
+}
+
+.sideNo {
+  background: rgba(251, 113, 133, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.36);
+  color: #fb7185;
+}
+
+/* Waiting for its second tap: filled, as an armed amount is. */
+.sideYes.sideArmed {
+  background: #3ea6ff;
+  color: #04203a;
+}
+
+.sideNo.sideArmed {
+  background: #fb7185;
+  color: #2b0a10;
+}
+
+/* In the bar's place once a market takes no more trades. */
+.shut {
+  flex: 1;
+  height: 48px;
+  margin: 0;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  color: #8b938b;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 46px;
+  text-align: center;
+}
+
+p.aboutAsk {
+  color: #fff;
+}
+
+/* ── Activity ── */
+.tape {
+  padding-top: 16px;
+}
+
+.tick {
+  display: flex;
+  align-items: flex-start;
+  padding: 15.5px 12px 16px;
+  border-bottom: 1px solid #141714;
+}
+
+.tickPic {
+  flex: none;
+  width: 32px;
+  margin-right: 12px;
+}
+
+.tickTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: -1px;
+  font-size: 16px;
+  line-height: 20px;
+}
+
+.tickName {
+  overflow: hidden;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tickSide {
+  flex: none;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.tickBuy {
+  background: rgba(74, 222, 128, 0.15);
+  color: #4ade80;
+}
+
+.tickSell {
+  background: rgba(251, 113, 133, 0.15);
+  color: #fb7185;
+}
+
+.tickWhen {
+  flex: none;
+  font-size: 14px;
+  color: #55565f;
+}
+
+.tickLine {
+  margin-top: 4px;
+  font-size: 16px;
+  line-height: 21px;
+  color: #9899a3;
+}
+
+.tickLine b {
+  font-weight: 500;
+  color: #fff;
+}
+
+/* ── About ── */
+.about {
+  padding: 20px 16px 0;
+}
+
+.aboutHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 22px;
+}
+
+.aboutTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+}
+
+.aboutX {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #4de6fb;
+}
+
+.aboutWords {
+  margin: 9px 0 0;
+  font-size: 15px;
+  line-height: 21px;
+  color: #9899a3;
+  overflow-wrap: anywhere;
+  /* Its paragraphs stay paragraphs. */
+  white-space: pre-line;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 15px;
+}
+
+.link {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 13px;
+  border-radius: 9px;
+  background: #151815;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.part {
+  margin-top: 50px;
+}
+
+.windows {
+  display: inline-flex;
+  gap: 9px;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.window {
+  min-width: 28px;
+  height: 21px;
+  padding: 0 6px;
+  border-radius: 6px;
+  line-height: 21px;
+  color: #55565f;
+  text-align: center;
+}
+
+.windowOn {
+  background: #1e211e;
+  color: #fff;
+}
+
+.versus {
+  margin-top: 24px;
+}
+
+.part > .versus:nth-of-type(2) {
+  margin-top: 15px;
+}
+
+.versusLine {
+  display: flex;
+  justify-content: space-between;
+  font-size: 16px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.versusLine b {
+  font-weight: 500;
+  color: #fff;
+}
+
+.versusBar {
+  display: flex;
+  gap: 4px;
+  height: 6px;
+  margin-top: 11px;
+}
+
+.versusBar > span {
+  border-radius: 1.5px;
+}
+
+.versusBuy {
+  background: #4ade80;
+}
+
+.versusSell {
+  background: #fb7185;
+}
+
+.versusYes {
+  background: #3ea6ff;
+}
+
+.versusNo {
+  background: #fb7185;
+}
+
+.lines {
+  margin: 14px 0 0;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 34.7px;
+  font-size: 16px;
+  line-height: 20px;
+  text-align: left;
+}
+
+.lineName {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: #9899a3;
+}
+
+.lineDots {
+  flex: 1;
+  height: 1.4px;
+  margin: 3px 11px 0;
+  background: radial-gradient(circle at 1px 50%, #2a2e2a 0.7px, transparent 0.9px) 0 50% / 5px 1.4px repeat-x;
+}
+
+.lineValue {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-weight: 500;
+  color: #fff;
+}
+
+.team {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 62px;
+  margin-top: 16px;
+  padding: 10px 14px 10px 17px;
+  border: 1px solid #1f231f;
+  border-radius: 14px;
+  background: #0d0f0d;
+  color: #6b6c76;
+  text-align: left;
+}
+
+.teamWords {
+  flex: 1;
+  min-width: 0;
+  margin: 0 10px 0 17px;
+}
+
+.teamAsk {
+  display: block;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #fff;
+}
+
+.teamSay {
+  display: block;
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 16px;
+  color: #9899a3;
+}
+
+/* The way back up, over the Buy bar once a list has been read down. */
+.toTop {
+  position: absolute;
+  right: 16px;
+  bottom: calc(96px + env(safe-area-inset-bottom));
+  z-index: 5;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 12px;
+  background: #1b1e1b;
+  color: #fff;
+}
+
+/* ── Seeding a market on a thesis in the list ──
+   The after-trade screen's own glass drawer (phoneTrade.module.css .glass),
+   over the dimmed list. The seed screen (150) opens over it. */
+.seedScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 144;
+  background: rgba(0, 0, 0, 0.62);
+  animation: seedDim 0.2s ease-out;
+}
+
+.seedSheet {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 145;
+  max-width: 440px;
+  margin: 0 auto;
+  animation: seedUp 0.24s ease-out;
+}
+
+@keyframes seedDim {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes seedUp {
+  from {
+    opacity: 0;
+    transform: translateY(26px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .seedScrim,
+  .seedSheet {
+    animation: none;
+  }
+}
