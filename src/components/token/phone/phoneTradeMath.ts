@@ -6,6 +6,7 @@
 // and this file only says what one trade of a given size comes to under the
 // same two constants.
 import { SELL_DIAMONDS_PER_USD, TRADE_DIAMONDS_PER_USD } from "@/lib/points";
+import { THESIS_SEED_MIN_USD } from "@/lib/thesis/market";
 
 export type TradeSide = "buy" | "sell";
 
@@ -108,8 +109,9 @@ export function tradeDiamonds(side: TradeSide, usd: number, asset: DiamondClass 
 
 /** The least a thesis market is seeded with. Founder, 2026-12-23: "it is 100
  *  dollars minimum to seed a market" (and the decisions register,
- *  2026-12-11: "$100 author seed: approved"). */
-export const SEED_MIN_USD = 100;
+ *  2026-12-11: "$100 author seed: approved"). The route holds to the same
+ *  floor. */
+export const SEED_MIN_USD = THESIS_SEED_MIN_USD;
 /** The most one seed may be: the market route's own ceiling for a position. */
 export const SEED_MAX_USD = 10_000;
 /** The seed screen's quick amounts, from the floor up. */

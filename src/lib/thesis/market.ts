@@ -13,6 +13,13 @@
 //
 // Pure and client-safe.
 
+/** The least a market is seeded with, in dollars. Founder, 2026-12-24:
+ *  "Anything below 100$ when it comes to seeding a market should be greyed
+ *  out. 100$ is the minimum." One floor: the screens that seed one and the
+ *  route that opens it all read it here. Buying a side of a market that is
+ *  already open is another thing, with a lower floor of its own. */
+export const THESIS_SEED_MIN_USD = 100;
+
 const NOTE = "thesis:";
 
 /** What the market's `description` holds: the thesis row it was seeded on. */

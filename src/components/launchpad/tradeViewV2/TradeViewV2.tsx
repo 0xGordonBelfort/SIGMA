@@ -151,6 +151,7 @@ import { useWalletMe } from "@/components/wallet/WalletIdentityHeader";
 import type { LivePredictionCardData } from "@/components/prediction-markets/LivePredictionCard";
 import { ThesisMarketList } from "@/components/thesis/ThesisMarketsBoard";
 import { thesisMarketsEndpoint, useThesisMarkets } from "@/components/thesis/useThesisMarkets";
+import { THESIS_SEED_MIN_USD } from "@/lib/thesis/market";
 import { PENDING_MARKET_EVENT, takePendingMarket } from "@/lib/thesis/postTradePrompt";
 
 /* ── tiny local class combiner (kept local so the file has zero app imports) ── */
@@ -4665,7 +4666,7 @@ function ThesisMarketsCard() {
   const [composerOpen, setComposerOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [side, setSide] = useState<"YES" | "NO">("YES");
-  const [stake, setStake] = useState(25);
+  const [stake, setStake] = useState(THESIS_SEED_MIN_USD);
   const [posting, setPosting] = useState(false);
   const endpoint = thesisMarketsEndpoint(TOKEN.mint);
   const say = (msg: string) => setNote(msg);
@@ -4699,7 +4700,7 @@ function ThesisMarketsCard() {
       });
       const j = (await res.json().catch(() => ({}))) as { error?: string; markets?: LivePredictionCardData[] };
       if (!res.ok) {
-        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? "A question needs 15–200 characters and a stake of $1–$10,000." : j.error === "TOKEN_NOT_FOUND" ? "Sigma doesn't know this token yet." : "Couldn't open the market. Try again.");
+        say(res.status === 401 ? "Sign in to post a thesis market." : res.status === 429 ? "Slow down — try again in a moment." : j.error === "VALIDATION" ? `A question needs 15–200 characters and a stake of $${THESIS_SEED_MIN_USD}–$10,000.` : j.error === "TOKEN_NOT_FOUND" ? "Sigma doesn't know this token yet." : "Couldn't open the market. Try again.");
         return;
       }
       if (j.markets) setMarkets(j.markets);
@@ -4771,14 +4772,22 @@ function ThesisMarketsCard() {
             ))}
             <span className="ml-2 text-[11.5px] font-bold uppercase tracking-wide text-[#8b938b]">Opening stake</span>
             <div className="flex items-center gap-1">
+              {/* Under $100 a market can't be seeded: grey, and off (founder
+                  2026-12-24: "Anything below 100$ when it comes to seeding a
+                  market should be greyed out"). */}
               {[10, 25, 100, 500].map((v) => (
                 <button
                   key={v}
                   type="button"
+                  disabled={v < THESIS_SEED_MIN_USD}
                   onClick={() => setStake(v)}
                   className={cx(
                     "h-8 rounded-lg px-2.5 text-[12px] font-extrabold tabular-nums transition",
-                    stake === v ? "bg-green-500/[0.24] text-green-200" : "bg-green-500/[0.10] text-green-300 hover:bg-green-500/[0.18]"
+                    v < THESIS_SEED_MIN_USD
+                      ? "cursor-not-allowed bg-[#151815] text-[#4a4d4a]"
+                      : stake === v
+                        ? "bg-green-500/[0.24] text-green-200"
+                        : "bg-green-500/[0.10] text-green-300 hover:bg-green-500/[0.18]"
                   )}
                 >
                   ${v}

@@ -41,7 +41,6 @@ import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import {
   BET_LIMIT_PER_HOUR,
   MAX_STAKE_USDC,
-  MIN_STAKE_USDC,
   placePaperBet,
   recentPaperBetCount,
   serializableTransaction,
@@ -51,7 +50,7 @@ import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
-import { thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
+import { THESIS_SEED_MIN_USD, thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
 import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
@@ -111,7 +110,8 @@ export async function GET(
 const CreateSchema = z.object({
   question: z.string().trim().min(QUESTION_MIN).max(QUESTION_MAX),
   side: z.enum(["YES", "NO"]),
-  stakeUsdc: z.number().min(MIN_STAKE_USDC).max(MAX_STAKE_USDC),
+  /** The seed: $100 at the least, whatever screen or script sends it. */
+  stakeUsdc: z.number().min(THESIS_SEED_MIN_USD).max(MAX_STAKE_USDC),
   /** How long the market stays open: 1 hour to 30 days, default 3 days. */
   closesInHours: z.number().min(1).max(720).default(72),
   /** The thesis it is seeded on (its own id, or its post's): what turns that
