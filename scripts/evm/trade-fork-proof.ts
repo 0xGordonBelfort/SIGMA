@@ -85,6 +85,8 @@ import {
   tokensForWei,
   EvmTradeError,
   type Address,
+  type ExecuteContext,
+  type Hex,
   type SendTx,
 } from "../../src/lib/evm/evmTradeCore";
 import { POOL_TRADE_ABI } from "../../src/lib/evm/tradeAbi";
@@ -357,6 +359,8 @@ async function main(): Promise<number> {
     const skewSell = await executeSell({ client, curve: CURVE, token, account, send }, skewBal / 4n, SLIPPAGE_PCT);
     check("sell with a slow device clock lands", skewSell.receipt.status === "success", `sell=${skewSell.hash}`);
 
+    await lostAnswerCases(client, wallet, { venue: "curve", token, account }, forkNow);
+
     await phaseTwo(client, wallet, forkNow);
   } catch (e) {
     const err = decodeTradeError(e);
@@ -369,6 +373,127 @@ async function main(): Promise<number> {
   console.log(`\n${checks.length - failed.length}/${checks.length} checks passed`);
   console.log(failed.length === 0 ? "TRADE FORK PROOF: PASS" : "TRADE FORK PROOF: FAIL");
   return failed.length === 0 ? 0 : 1;
+}
+
+/* ── a send whose answer gets lost ──
+ * It is looked up on chain (evmTradeCore landTrade / findTrade), so it ends as
+ * its receipt or as a plain "nothing was traded", never as a maybe. `lose`
+ * loses an answer the way a dropped connection does: with viem's own error, from
+ * a port nobody listens on. */
+async function lostAnswerCases(
+  client: PublicClient,
+  wallet: ReturnType<typeof createWalletClient>,
+  on: { venue: "curve" | "pool"; token: Address; account: Address },
+  forkNow: () => Promise<number>
+): Promise<void> {
+  const { token, account } = on;
+  console.log(`\n── a send whose answer gets lost, on the ${on.venue} ──`);
+  const nobody = createPublicClient({ transport: http("http://127.0.0.1:9", { retryCount: 0, timeout: 2_000 }) });
+  const lose = () => nobody.request({ method: "eth_sendRawTransaction" as never, params: ["0x02"] as never }) as Promise<never>;
+  const out = (tx: Parameters<SendTx>[0], gas = 900_000n) =>
+    wallet.sendTransaction({ account, chain: null, to: tx.to, data: tx.data, value: tx.value, gas });
+  const pastTheDeadline = async () => {
+    await client.request({ method: "evm_increaseTime" as never, params: [130] as never });
+    await client.request({ method: "evm_mine" as never, params: [] as never });
+  };
+  const trade = async (send: ExecuteContext["send"], reader = client) => {
+    const held = await readTokenBalance(client, token, account);
+    const started = Date.now();
+    try {
+      const r = await executeBuy({ client: reader, curve: CURVE, token, account, send, nowSec: await forkNow() }, wei, SLIPPAGE_PCT);
+      return { r, code: "", said: "", got: (await readTokenBalance(client, token, account)) - held, ms: Date.now() - started };
+    } catch (e) {
+      const err = decodeTradeError(e);
+      return { r: null, code: err.code, said: err.message, got: (await readTokenBalance(client, token, account)) - held, ms: Date.now() - started };
+    }
+  };
+  const wei = parseEther("0.0007");
+  const seen = (t: Awaited<ReturnType<typeof trade>>) => `${t.r?.hash ?? `${t.code}: ${t.said}`} got=${t.got} in ${t.ms} ms`;
+  const bought = (t: Awaited<ReturnType<typeof trade>>) => t.r !== null && t.r.venueKind === on.venue && t.got > 0n && t.got >= t.r.minTokensOut;
+  const notBought = (t: Awaited<ReturnType<typeof trade>>, code: string) => t.r === null && t.code === code && /Nothing was traded|nothing was traded/.test(t.said) && t.got === 0n;
+
+  let hash: Hex | null = null;
+  let t = await trade(async (tx) => {
+    hash = await out(tx);
+    return lose();
+  });
+  check(`${on.venue}: sent, the answer lost → found on chain, bought once`, bought(t) && t.r?.hash === hash, seen(t));
+
+  const deaf = new Proxy(client, {
+    get: (c, k) => (k === "waitForTransactionReceipt" ? () => Promise.reject(new Error("no receipt")) : Reflect.get(c, k)),
+  }) as PublicClient;
+  t = await trade(async (tx) => (hash = await out(tx)), deaf);
+  check(`${on.venue}: sent, no receipt could be read → found by its hash`, bought(t) && t.r?.hash === hash, seen(t));
+
+  t = await trade(async () => {
+    await pastTheDeadline();
+    return lose();
+  });
+  check(`${on.venue}: never sent, the answer lost → not bought, once its deadline has passed`, notBought(t, "NOT_LANDED"), seen(t));
+
+  // The same wallet buys the same amount from another window meanwhile. That
+  // one carries its own deadline, so it is not this one.
+  let other: Hex | null = null;
+  let otherGot = 0n;
+  t = await trade(async () => {
+    const held = await readTokenBalance(client, token, account);
+    const twin = await executeBuy(
+      { client, curve: CURVE, token, account, send: (tx) => out(tx), nowSec: (await forkNow()) + 7 },
+      wei,
+      SLIPPAGE_PCT
+    );
+    other = twin.hash;
+    otherGot = (await readTokenBalance(client, token, account)) - held;
+    await pastTheDeadline();
+    return lose();
+  });
+  check(
+    `${on.venue}: another buy by the same wallet is not taken for this one`,
+    t.r === null && t.code === "NOT_LANDED" && other !== null && otherGot > 0n && t.got === otherGot,
+    `${seen(t)} other=${other} otherGot=${otherGot}`
+  );
+
+  t = await trade((tx) => out(tx, 60_000n));
+  check(`${on.venue}: mined and reverted → says so`, notBought(t, "TX_REVERTED"), seen(t));
+  t = await trade(async (tx) => {
+    await out(tx, 60_000n);
+    await pastTheDeadline();
+    return lose();
+  });
+  check(`${on.venue}: mined and reverted, the answer lost → not bought`, notBought(t, "NOT_LANDED"), seen(t));
+
+  // Retry on the wallet's screen: two went out, and the hash that came back is
+  // the one that failed.
+  t = await trade(async (tx) => {
+    hash = await out(tx);
+    return { hash: await out(tx, 60_000n), another: true };
+  });
+  check(`${on.venue}: two sends out, the reported one reverted → the one that landed`, bought(t) && t.r?.hash === hash, seen(t));
+
+  // A sell loses both of its answers: the approval's and its own.
+  const amount = (await readTokenBalance(client, token, account)) / 50n;
+  const before = await readTokenBalance(client, token, account);
+  const sold = await executeSell(
+    {
+      client,
+      curve: CURVE,
+      token,
+      account,
+      send: async (tx) => {
+        hash = await out(tx);
+        return lose();
+      },
+      nowSec: await forkNow(),
+    },
+    amount,
+    SLIPPAGE_PCT
+  ).catch((e) => decodeTradeError(e));
+  const after = await readTokenBalance(client, token, account);
+  check(
+    `${on.venue}: a sell with both answers lost → found on chain, sold once`,
+    !(sold instanceof EvmTradeError) && sold.hash === hash && before - after === amount,
+    sold instanceof EvmTradeError ? `${sold.code}: ${sold.message}` : `sell=${sold.hash} sold=${before - after} of ${amount}`
+  );
 }
 
 /* ═══════════════════════════ PHASE 2: the pool ═══════════════════════════ */
@@ -666,6 +791,7 @@ async function phaseTwo(
   const csell = await executeSell({ client, curve: CURVE, token, account: creator, send: sendCreator }, creatorBal / 100n, SLIPPAGE_PCT);
   check("creator sells 1% of the sellout on the pool (chain-clock deadline)", csell.receipt.status === "success" && csell.venueKind === "pool", csell.hash);
 
+  await lostAnswerCases(client, wallet, { venue: "pool", token, account: trader }, forkNow);
   await poolGasChecks(client, wallet, { token, pool, creator, trader, sendTrader });
   await firstWriteGasChecks(client, wallet, sendFrom, { creator, trader, authority });
   await goldPoolCase(client, wallet, sendFrom, { creator, trader, authority });

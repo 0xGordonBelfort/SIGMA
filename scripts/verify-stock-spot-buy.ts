@@ -354,9 +354,9 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
   const notSentAt = buyFn.indexOf('"NOT_SENT"');
   const neverSigned = bodyAt(buyFn.slice(signedAt), "if (!txId) {");
   check(/signAndSubmit\(\s*\{[\s\S]*?\},\s*signing\s*\)/.test(buyFn) && signedAt >= 0 && signedAt < notSentAt &&
-      /"UNCONFIRMED"/.test(buyFn.slice(signedAt, notSentAt)) &&
+      /await watch\(intentId,[^;]*signing\.signature\)[\s\S]*"UNCONFIRMED"/.test(buyFn.slice(signedAt, notSentAt)) &&
       neverSigned.indexOf("readStatus(intentId)") >= 0 && neverSigned.indexOf("readStatus(intentId)") < neverSigned.indexOf('"NOT_SENT"'),
-    "after a null signature: signed bytes ⇒ 'couldn't confirm' (never 'not sent'); unsigned ⇒ ask the order first");
+    "after a null signature: signed bytes ⇒ followed on chain by their own id (never 'not sent'); unsigned ⇒ ask the order first");
   const sas = code("src/lib/execution/useSignAndSubmit.ts");
   check((sas.match(/if\s*\(report\)\s*report\.signed\s*=\s*true;/g) ?? []).length === 2,
     "useSignAndSubmit marks a signature at both signing points (sponsored and user-pays)");

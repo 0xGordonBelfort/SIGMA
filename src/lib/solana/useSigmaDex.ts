@@ -27,12 +27,12 @@ import {
   NotConfiguredError,
   TxError,
   buildPaperHandsPrepay,
-  fetchFailedTxLogs,
+  landedSignature,
   readMintInfoOrLegacy,
   requireKnownHook,
   type SigmaTxResult,
 } from "./useSigma";
-import { logsFromSendError, parseProgramErrorFromLogs } from "./txErrorLogs";
+import { landSigned } from "./landSigned";
 // A pool whose token carries Sigma's paper-hands hook forwards the hook's
 // accounts on every pool-token transfer (DEX `transfer_pool_token`), so the
 // client appends them per direction — and an OUTFLOW from the trader (a
@@ -162,45 +162,10 @@ async function sendDexTx(
   } catch (e) {
     throw new TxError({ message: `Wallet refused to sign: ${(e as Error).message}`, code: "SIGN_REJECTED" });
   }
-  let signature: string;
-  try {
-    signature = await connection.sendRawTransaction(signed.serialize());
-  } catch (e) {
-    // Message unchanged (regexed elsewhere); the logs and the raising program
-    // ride alongside so describeTxError can name a hook refusal rather than
-    // print `custom program error: 0x1774`.
-    const logs = logsFromSendError(e);
-    throw new TxError({
-      message: `Send failed: ${(e as Error).message}`,
-      code: "SEND_FAILED",
-      logs,
-      programError: parseProgramErrorFromLogs(logs),
-    });
-  }
-  try {
-    const conf = await connection.confirmTransaction(
-      {
-        signature,
-        blockhash: blockhash.blockhash,
-        lastValidBlockHeight: blockhash.lastValidBlockHeight,
-      },
-      "confirmed"
-    );
-    if (conf.value.err) {
-      const logs = await fetchFailedTxLogs(connection, signature);
-      throw new TxError({
-        message: `Tx errored on-chain: ${JSON.stringify(conf.value.err)}`,
-        code: "TX_ERROR",
-        signature,
-        logs: logs ?? undefined,
-        programError: parseProgramErrorFromLogs(logs),
-      });
-    }
-  } catch (e) {
-    if (e instanceof TxError) throw e;
-    throw new TxError({ message: `Confirm failed: ${(e as Error).message}`, code: "CONFIRM_FAILED", signature });
-  }
-  return signature;
+  const landing = await landSigned(connection, signed.serialize(), {
+    lastValidBlockHeight: blockhash.lastValidBlockHeight,
+  });
+  return landedSignature(connection, landing);
 }
 
 /* ── Hook ────────────────────────────────────────────────────── */

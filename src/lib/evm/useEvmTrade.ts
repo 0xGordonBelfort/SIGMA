@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPublicClient, http, type PublicClient } from "viem";
 
 import { usePrivySdkStatus, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { evmSponsorshipEnabled } from "@/lib/gas/policy";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
@@ -14,6 +15,7 @@ import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
 import { launchBuyTrade } from "@/lib/thesis/postTradeAssets";
 import {
   EvmTradeError,
+  decodeSendError,
   decodeTradeError,
   estimateTradeGas,
   executeBuy,
@@ -27,6 +29,7 @@ import {
   tokensForWeiOnVenue,
   venueRefusal,
   type EvmVenue,
+  type SentTx,
   type TxRequest,
 } from "@/lib/evm/evmTradeCore";
 
@@ -304,7 +307,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
   // follows the target: the token (approve), the curve, or else the pool.
   const send = useCallback(
     (from: `0x${string}`) =>
-      async (tx: TxRequest): Promise<`0x${string}`> => {
+      async (tx: TxRequest): Promise<SentTx> => {
         const to = tx.to.toLowerCase();
         const kind =
           tokenAddress && to === tokenAddress.toLowerCase()
@@ -313,17 +316,25 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
               ? "curve"
               : "pool";
         const gas = await estimateTradeGas(publicClient(), from, tx, kind);
-        return sendEvmEoaTransaction({
-          evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
-          address: from,
-          to: tx.to,
-          data: tx.data,
-          value: tx.value,
-          gas,
-          // Ask for sponsorship ONLY when configured: Privy rejects sponsor:true
-          // when smart wallets are off rather than falling back to user-pays.
-          sponsor: evmSponsorshipEnabled(),
-        });
+        // Ask for sponsorship ONLY when configured: Privy rejects sponsor:true
+        // when smart wallets are off rather than falling back to user-pays.
+        const sponsor = evmSponsorshipEnabled();
+        const report: EvmSendReport = {};
+        try {
+          const hash = await sendEvmEoaTransaction({
+            evmChainId: EVM_LAUNCHPAD_CHAIN_ID,
+            address: from,
+            to: tx.to,
+            data: tx.data,
+            value: tx.value,
+            gas,
+            sponsor,
+            report,
+          });
+          return { hash, another: report.another };
+        } catch (e) {
+          throw decodeSendError(e, { failed: report.failed, sponsored: sponsor });
+        }
       },
     [sendEvmEoaTransaction, tokenAddress, curve]
   );

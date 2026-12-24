@@ -100,6 +100,12 @@ export type StockBuyOutcome =
       /** True when the refusal came before anything was locked or sent, so
        *  "Nothing was charged" is true. False once the order went out. */
       prelock: boolean;
+      /** FALSE IS A PROMISE that this order bought nothing: never signed, or
+       *  settled as failed, cancelled or refunded. True: it may have, so
+       *  nothing may be bought again on the strength of this. */
+      mayHaveSent: boolean;
+      /** The order's own transaction, when it is known and mayHaveSent. */
+      txId?: string;
     };
 
 /** What a background watch reports once a "pending" order resolves. */
@@ -116,6 +122,11 @@ const POLL_TIMEOUT_MS = 8_000;
 
 /** Stocks with a real order between its quote and its answer (by address). */
 const IN_FLIGHT = new Set<string>();
+
+/** Orders that ended unsent, by address. Each makes the next one for that stock
+ *  an order of its own, even inside the same 10 s. */
+const UNSENT = new Map<string, number>();
+const countUnsent = (address: string) => UNSENT.set(address, (UNSENT.get(address) ?? 0) + 1);
 
 type QuoteBody = {
   targetChain: StockToken["chain"];
@@ -171,9 +182,11 @@ type IntentStatus = {
   tx?: { source?: string | null };
 };
 
-async function readStatus(intentId: string): Promise<IntentStatus | null> {
+/** `signature`: the transaction this client signed for the order, so its fate
+ *  can be read from the chain even when the server never got to record it. */
+async function readStatus(intentId: string, signature?: string): Promise<IntentStatus | null> {
   try {
-    const r = await fetch(`/api/intents/${intentId}`, {
+    const r = await fetch(`/api/intents/${intentId}${signature ? `?signature=${signature}` : ""}`, {
       credentials: "same-origin",
       cache: "no-store",
       signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
@@ -184,6 +197,11 @@ async function readStatus(intentId: string): Promise<IntentStatus | null> {
     return null;
   }
 }
+
+/** Final phases that are certain to have bought nothing (/api/intents/[id]).
+ *  "stuck" left the user holding something else and "under_review" is not
+ *  settled: neither is here, nor is any phase this file has not heard of. */
+const BOUGHT_NOTHING = new Set(["failed", "cancelled", "refunded"]);
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -208,11 +226,11 @@ function announceFill() {
  * Watch an intent until it is terminal or `untilMs` passes. Resolves with the
  * final status, or null if the window closed first.
  */
-async function watch(intentId: string, untilMs: number): Promise<IntentStatus | null> {
+async function watch(intentId: string, untilMs: number, signature?: string): Promise<IntentStatus | null> {
   let wait = 1_500;
   while (Date.now() < untilMs) {
     await sleep(wait);
-    const s = await readStatus(intentId);
+    const s = await readStatus(intentId, signature);
     if (s?.phase === "filled" || s?.terminal) return s;
     if (typeof s?.pollAfterMs === "number" && s.pollAfterMs > 0) {
       wait = Math.min(Math.max(s.pollAfterMs, 1_000), 4_000);
@@ -229,10 +247,11 @@ async function watch(intentId: string, untilMs: number): Promise<IntentStatus | 
 function watchLate(
   intentId: string,
   stock: StockToken,
-  onLate?: (outcome: StockLateOutcome) => void
+  onLate?: (outcome: StockLateOutcome) => void,
+  signature?: string
 ) {
   const symbol = stock.symbol;
-  void watch(intentId, Date.now() + BACKGROUND_WINDOW_MS).then((late) => {
+  void watch(intentId, Date.now() + BACKGROUND_WINDOW_MS, signature).then((late) => {
     if (!late) return; // still unresolved after 5 minutes — say nothing new
     announceFill();
     if (late.phase === "filled") promptAfterTrade(stockBuyTrade(stock, intentId));
@@ -336,6 +355,9 @@ export function useStockBuy() {
         /** The all-in total (notional + Sigma's fee, micro-USD) the user was
          *  shown and confirmed. A real quote above it is never signed. */
         expectTotalMicroUsd?: bigint;
+        /** Answer once the order is bought or not, however long the chain
+         *  takes (a minute or two at most), not "pending" after 45 s. */
+        untilFinal?: boolean;
       }
     ): Promise<StockBuyOutcome> => {
       if (IN_FLIGHT.has(stock.address)) {
@@ -344,14 +366,18 @@ export function useStockBuy() {
           code: "IN_FLIGHT",
           detail: stockInFlightRefusal(stock.symbol),
           prelock: true,
+          mayHaveSent: false,
         };
       }
       IN_FLIGHT.add(stock.address);
       try {
         // One key per tap. A second tap inside the same 10s bucket for the same
-        // size is the SAME order (the server replays it), never a second lock.
+        // size is the SAME order (the server replays it), never a second lock —
+        // unless the first was never sent (the prompt was closed, say): then
+        // there is nothing to repeat, and this is a new order.
         const bucket = Math.floor(Date.now() / 10_000);
-        const key = `stock:${stock.chain}:${stock.address}:u${Math.floor(amountUsd * 1_000_000)}:${bucket}`;
+        const unsent = UNSENT.get(stock.address) ?? 0;
+        const key = `stock:${stock.chain}:${stock.address}:u${Math.floor(amountUsd * 1_000_000)}:${bucket}${unsent ? `:n${unsent}` : ""}`;
 
         type Quoted = BuildResponse & {
           error?: string;
@@ -369,7 +395,7 @@ export function useStockBuy() {
           });
           const j = (await res.json().catch(() => null)) as Quoted | null;
           if (!res.ok || !j?.intentId || !j?.payload) {
-            return { ok: false, ...refusal(stock, res.status, j), prelock: true };
+            return { ok: false, ...refusal(stock, res.status, j), prelock: true, mayHaveSent: false };
           }
           quoted = j;
         } catch {
@@ -378,6 +404,7 @@ export function useStockBuy() {
             code: "NETWORK",
             detail: `Couldn't reach Sigma to place the ${stock.symbol} order. Nothing was charged.`,
             prelock: true,
+            mayHaveSent: false,
           };
         }
         const intentId = quoted.intentId;
@@ -387,7 +414,7 @@ export function useStockBuy() {
         // moments ago (the idempotency key). That order is not the one this
         // tap confirmed, and it may already be landing: never sign it again.
         if (quoted.replayed) {
-          return { ok: false, code: "REPLAYED", detail: stockReplayRefusal(stock.symbol), prelock: false };
+          return { ok: false, code: "REPLAYED", detail: stockReplayRefusal(stock.symbol), prelock: false, mayHaveSent: true };
         }
 
         // ── NEVER SIGN AN ORDER THAT IS NOT THE ONE CONFIRMED ──
@@ -409,18 +436,20 @@ export function useStockBuy() {
             credentials: "same-origin",
           }).catch(() => null);
           ledgerMoved();
+          countUnsent(stock.address);
           return {
             ok: false,
             code: bridged ? "BRIDGE_TOTAL_UNKNOWN" : "TOTAL_CHANGED",
             detail: stockNotSignedSentence(stock.symbol, bridged ? "bridge" : "moved"),
             prelock: false,
+            mayHaveSent: false,
           };
         }
 
         // ── THE MONEY IS NOW LOCKED ──
-        // Every path below ends in a broadcast, a cancel request, or an
-        // honest "couldn't confirm" with the order still being watched.
-        const signing: { signed?: boolean } = {};
+        // Every path below ends in the order's own ending, read from the chain,
+        // or in a cancel request for one that was never signed.
+        const signing: { signed?: boolean; signature?: string } = {};
         let txId = await signAndSubmit(
           {
             intentId,
@@ -432,19 +461,51 @@ export function useStockBuy() {
           signing
         ).catch(() => null);
 
+        /** What a settled order is answered with; null while it is open. */
+        const ended = (final: IntentStatus | null): StockBuyOutcome | null => {
+          const settledTx = txId || final?.tx?.source || signing.signature || "";
+          if (final?.phase === "filled") {
+            announceFill();
+            // A filled order offers the post-trade prompt
+            // (src/lib/thesis/postTradePrompt.ts); a stuck, refunded or failed
+            // one, or one still unconfirmed, offers nothing here.
+            promptAfterTrade(stockBuyTrade(stock, intentId));
+            return { ok: true, state: "filled", txId: settledTx };
+          }
+          if (!final?.terminal) return null;
+          // Stuck / refunded / failed: the books moved, and a "stuck" order
+          // left the user holding something else — both readers must re-read.
+          announceFill();
+          const mayHaveSent = !BOUGHT_NOTHING.has(final.phase ?? "");
+          return {
+            ok: false,
+            code: String(final.phase ?? "FAILED").toUpperCase(),
+            detail:
+              typeof final.detail === "string" && final.detail
+                ? final.detail
+                : `The ${stock.symbol} order didn't go through.`,
+            prelock: false,
+            mayHaveSent,
+            ...(mayHaveSent && settledTx ? { txId: settledTx } : {}),
+          };
+        };
+
         if (!txId && signing.signed) {
           // ── SIGNED, THEN NO ANSWER ──
-          // A signature existed, so the order may be on chain (a broadcast
-          // whose answer was lost, or a sponsored send whose record failed).
-          // Never "nothing was sent": say only that it couldn't be confirmed,
-          // keep watching, and report the outcome when it comes.
-          watchLate(intentId, stock, opts?.onLate);
+          // The server could not be reached, or could not say. The order is on
+          // chain or it is not, all the same, and its transaction's id is in
+          // the bytes that were signed: follow it by that until it is one or
+          // the other. Never "nothing was sent" on the strength of silence.
+          const told = ended(await watch(intentId, Date.now() + BACKGROUND_WINDOW_MS, signing.signature));
+          if (told) return told;
+          watchLate(intentId, stock, opts?.onLate, signing.signature);
           ledgerMoved();
           return {
             ok: false,
             code: "UNCONFIRMED",
             detail: stockUnconfirmedSentence(stock.symbol),
             prelock: false,
+            mayHaveSent: true,
           };
         }
 
@@ -490,6 +551,7 @@ export function useStockBuy() {
             ) {
               txId = "";
             } else {
+              countUnsent(stock.address);
               return {
                 ok: false,
                 code: "NOT_SENT",
@@ -497,35 +559,17 @@ export function useStockBuy() {
                   ? `That ${stock.symbol} order wasn't sent, so nothing was charged. The money held for it is released.`
                   : `That ${stock.symbol} order wasn't sent, so nothing was charged. The money held for it is released automatically once the order can no longer go through — usually within a minute.`,
                 prelock: true,
+                mayHaveSent: false,
               };
             }
           }
         }
 
         // ── WAIT FOR THE CHAIN, NOT THE BROADCAST ──
-        const final = await watch(intentId, Date.now() + CONFIRM_WINDOW_MS);
-        if (final?.phase === "filled") {
-          announceFill();
-          // A filled order offers the post-trade prompt
-          // (src/lib/thesis/postTradePrompt.ts); a stuck, refunded or failed
-          // one, or one still unconfirmed, offers nothing here.
-          promptAfterTrade(stockBuyTrade(stock, intentId));
-          return { ok: true, state: "filled", txId };
-        }
-        if (final?.terminal) {
-          // Stuck / refunded / failed: the books moved, and a "stuck" order
-          // left the user holding something else — both readers must re-read.
-          announceFill();
-          return {
-            ok: false,
-            code: String(final.phase ?? "FAILED").toUpperCase(),
-            detail:
-              typeof final.detail === "string" && final.detail
-                ? final.detail
-                : `The ${stock.symbol} order didn't go through.`,
-            prelock: false,
-          };
-        }
+        const told = ended(
+          await watch(intentId, Date.now() + (opts?.untilFinal ? BACKGROUND_WINDOW_MS : CONFIRM_WINDOW_MS))
+        );
+        if (told) return told;
 
         // Broadcast, not confirmed inside the trigger's window. Release the
         // trigger, keep watching in the background, and tell the portfolio only

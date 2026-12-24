@@ -53,6 +53,8 @@
 import { useCallback, useState } from "react";
 import { VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
+import { NotBroadcast, postSigned, recordSolanaSignature } from "@/lib/execution/postSignedOrder";
+import { signatureOf } from "@/lib/solana/landSigned";
 import { CHAINS } from "@/lib/wallets/chains";
 import { solanaSponsorshipEnabled } from "@/lib/gas/policy";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
@@ -177,8 +179,10 @@ export function useSignAndSubmit() {
       // an answer was lost" (it may be on chain). Only this hook knows which.
       // A caller that must never tell a user "nothing was sent" about an
       // order that may be landing passes an object; `signed` is set the
-      // moment a signature exists. Omitted, nothing changes for any caller.
-      report?: { signed?: boolean }
+      // moment a signature exists, or may, and `signature` is the order's own
+      // transaction id once it is known, which is enough to ask the chain what
+      // became of it. Omitted, nothing changes for any caller.
+      report?: { signed?: boolean; signature?: string }
     ): Promise<string | null> => {
       try {
         if (new Date(build.expiresAt).getTime() < Date.now()) {
@@ -203,6 +207,7 @@ export function useSignAndSubmit() {
           // The transaction names its own signer; the bridge refuses if that
           // wallet is not one Privy has linked for this user.
           const signerAddress = requiredSignerOf(raw);
+          let sponsoredMayBeOut = false;
 
           // ── PATH A: SPONSORED. Privy pays the fee AND sends. ──
           // This is the feeless path and the one we want: the user needs no
@@ -251,7 +256,15 @@ export function useSignAndSubmit() {
               });
               sponsoredTxId = bs58.encode(signature);
               if (report) report.signed = true;
+              if (report) report.signature = sponsoredTxId;
             } catch (e) {
+              // Privy signs and sends in one step, so a failure here can be a
+              // send whose answer was lost. Only closing the prompt says that
+              // nothing was signed; after anything else the order may be out,
+              // whatever becomes of the second prompt below.
+              const said = e instanceof Error ? e.message : String(e);
+              sponsoredMayBeOut = !/exited the modal before submitting|rejected the request/i.test(said);
+              if (report && sponsoredMayBeOut) report.signed = true;
               // A disabled or unfunded sponsor is indistinguishable from any
               // other failure here, so DO NOT treat this as fatal — fall
               // through to the user-pays path, which still works. Logged
@@ -301,13 +314,21 @@ export function useSignAndSubmit() {
             transaction: raw,
             address: signerAddress,
           });
+          const signature = signatureOf(signedTransaction);
           if (report) report.signed = true;
-          const signedHex = bytesToHex(signedTransaction);
+          if (report) report.signature = signature;
 
           setState({ phase: "submitting" });
-          const txId = await postSigned(build.intentId, signedHex);
-          setState({ phase: "submitted", txId });
-          return txId;
+          try {
+            const txId = await postSigned(build.intentId, bytesToHex(signedTransaction), signature);
+            setState({ phase: "submitted", txId });
+            return txId;
+          } catch (e) {
+            // Turned away before it was broadcast, so what was signed here is
+            // nowhere. Said back to the caller, who can then say so at once.
+            if (report && e instanceof NotBroadcast) report.signed = sponsoredMayBeOut;
+            throw e;
+          }
         }
 
         // ── ANY NON-SOLANA KIND IS REFUSED, LOUDLY ──
@@ -338,37 +359,6 @@ export function useSignAndSubmit() {
   );
 
   return { state, signAndSubmit: run };
-}
-
-/** Hand the SIGNED Solana transaction to the server for broadcast only. */
-async function postSigned(intentId: string, signedHex: string): Promise<string> {
-  const res = await fetch(`/api/intents/${intentId}/submit`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify({ signedTx: signedHex }),
-  });
-  const body = (await res.json().catch(() => null)) as
-    | { txId?: string; error?: string }
-    | null;
-  if (!res.ok || !body?.txId) {
-    throw new Error(body?.error ?? `submit failed (${res.status})`);
-  }
-  return body.txId;
-}
-
-/** Sponsored Solana: Privy already broadcast; record the signature. */
-async function recordSolanaSignature(intentId: string, txId: string): Promise<void> {
-  const res = await fetch(`/api/intents/${intentId}/submit`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    credentials: "same-origin",
-    body: JSON.stringify({ solanaSignature: txId }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(body?.error ?? `submit failed (${res.status})`);
-  }
 }
 
 /**

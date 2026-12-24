@@ -63,6 +63,7 @@ import {
 // ever drops it.
 import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
+import { createEvmSendWatch } from "@/lib/privy/evmSendWatch";
 // npm i viem — not previously a dependency of this repo.
 // hyperEvm and hyperliquid are BOTH exported by viem at id 999; importing
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
@@ -143,7 +144,10 @@ type PrivySdk = {
   useConnectWallet?: () => { connectWallet: () => Promise<void> };
   useImportWallet?: () => { importWallet: () => Promise<void> };
   /** EVM send from the embedded EOA. Loose on purpose — see the note above. */
-  useSendTransaction?: () => {
+  useSendTransaction?: (events?: {
+    onSuccess?: (sent: { hash: string }) => void;
+    onError?: () => void;
+  }) => {
     sendTransaction: (
       req: {
         to?: string;
@@ -165,6 +169,9 @@ type PrivySdk = {
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
+
+/** What happens on Privy's Approve screen during an EVM send. One per page. */
+const evmSendWatch = createEvmSendWatch();
 
 const RealPrivyProvider =
   typeof sdk.PrivyProvider === "function" ? sdk.PrivyProvider : null;
@@ -572,7 +579,7 @@ function SnapshotPublisher({
         throw new Error("EVM_SEND_UNAVAILABLE — SDK has no useSendTransaction");
       },
     }));
-  const { sendTransaction: sendEvmTx } = useSendTx();
+  const { sendTransaction: sendEvmTx } = useSendTx(evmSendWatch.events);
   // Typed-data signing, held for the perps approval bridge ONLY (see
   // stableSignHyperliquidTestnetApproval). Stubbed like the send above.
   const useSignTyped =
@@ -664,6 +671,7 @@ function SnapshotPublisher({
       value,
       sponsor,
       gas,
+      report,
     }: EvmEoaSendArgs): Promise<`0x${string}`> => {
       // Privy BROADCASTS here and returns only a hash — it never hands back
       // signed bytes. So the pre-broadcast message binding used on the
@@ -671,19 +679,21 @@ function SnapshotPublisher({
       // after the fact against the landed transaction. The withdrawal watcher
       // re-fetches this hash and refuses to settle anything whose to/data/value
       // are not what the server built.
-      const { hash } = await signRef.current.sendEvmTx(
-        {
-          // ABSENT, not undefined-valued, for a contract creation: Privy's
-          // send treats a missing `to` as CREATE (the EVM NFT deploy,
-          // useEvmNftCollection.ts). Every pre-existing caller passes one.
-          ...(to ? { to } : {}),
-          data,
-          value: `0x${value.toString(16)}`,
-          chainId: evmChainId,
-          // Only when the caller set one: omitted, Privy estimates as before.
-          ...(gas !== undefined ? { gasLimit: `0x${gas.toString(16)}` } : {}),
-        },
-        { address, sponsor }
+      const { hash } = await evmSendWatch.follow(report, () =>
+        signRef.current.sendEvmTx(
+          {
+            // ABSENT, not undefined-valued, for a contract creation: Privy's
+            // send treats a missing `to` as CREATE (the EVM NFT deploy,
+            // useEvmNftCollection.ts). Every pre-existing caller passes one.
+            ...(to ? { to } : {}),
+            data,
+            value: `0x${value.toString(16)}`,
+            chainId: evmChainId,
+            // Only when the caller set one: omitted, Privy estimates as before.
+            ...(gas !== undefined ? { gasLimit: `0x${gas.toString(16)}` } : {}),
+          },
+          { address, sponsor }
+        )
       );
       return hash;
     },

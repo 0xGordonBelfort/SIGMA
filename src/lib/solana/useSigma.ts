@@ -203,6 +203,7 @@ import {
 } from "@/lib/marketing/client/disclosure";
 import { requestPaperHandsAck } from "@/lib/marketing/client/paperHandsAckGate";
 import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
+import { landSigned, type Landing } from "./landSigned";
 import {
   DEFAULT_TRADE_FEE_BPS,
   applySlippage,
@@ -243,9 +244,12 @@ function rawToBase64(raw: Uint8Array): string {
 
 /** Fire-and-forget fan-out of a signed tx to the sniper builders/relays. The
  *  fastest route to land wins; failures are ignored (the RPC submit below is
- *  the backstop). No-ops for builders without a configured relay URL. */
-function fanOutToRelays(raw: Uint8Array, plan: SniperExecutionPlan): void {
-  if (typeof fetch === "undefined") return;
+ *  the backstop). No-ops for builders without a configured relay URL.
+ *  True when a relay was handed the transaction: it can land it from then on,
+ *  whatever the RPC answers. */
+function fanOutToRelays(raw: Uint8Array, plan: SniperExecutionPlan): boolean {
+  if (typeof fetch === "undefined") return false;
+  let handedOver = false;
   const b64 = rawToBase64(raw);
   for (const builder of plan.builders) {
     if (builder === "rpc") continue;
@@ -272,41 +276,38 @@ function fanOutToRelays(raw: Uint8Array, plan: SniperExecutionPlan): void {
           method: "sendTransaction",
           params: [b64, { encoding: "base64", skipPreflight: true }],
         };
+    handedOver = true;
     void fetch(url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     }).catch(() => {});
   }
+  return handedOver;
 }
 
-/** Submit a signed raw tx per the execution plan. Standard trades do a single
- *  RPC send; sniper trades fan out to relays + rebroadcast the RPC send up to
- *  `maxRetries` times so a transient drop doesn't lose the race. */
-async function submitRawTransaction(
+/** Submit a signed raw tx per the execution plan, and see it land. Standard
+ *  trades do a single RPC send; sniper trades fan out to relays + rebroadcast
+ *  the RPC send up to `maxRetries` times so a transient drop doesn't lose the
+ *  race. */
+function submitRawTransaction(
   connection: Connection,
   raw: Uint8Array,
-  plan: SniperExecutionPlan
-): Promise<string> {
+  plan: SniperExecutionPlan,
+  lastValidBlockHeight: number
+): Promise<Landing> {
   // Gate on the PLAN'S BUILDERS, not on plan.sniper. MEV protection produces
   // a non-sniper plan whose builders are ["jito", "rpc"]; gating on `sniper`
   // meant that tx attached the Jito tip and then went out over the PUBLIC RPC
   // only — the user paying 0.001 SOL for exactly zero protection. Any plan
   // naming a non-rpc builder now fans out.
-  if (plan.builders.some((b) => b !== "rpc")) fanOutToRelays(raw, plan);
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= plan.maxRetries; attempt++) {
-    try {
-      return await connection.sendRawTransaction(raw, {
-        skipPreflight: plan.skipPreflight,
-        preflightCommitment: "confirmed",
-        maxRetries: 0,
-      });
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr instanceof Error ? lastErr : new Error("send failed");
+  const relayed = plan.builders.some((b) => b !== "rpc") && fanOutToRelays(raw, plan);
+  return landSigned(connection, raw, {
+    lastValidBlockHeight,
+    attempts: plan.maxRetries + 1,
+    send: { skipPreflight: plan.skipPreflight, preflightCommitment: "confirmed", maxRetries: 0 },
+    relayed,
+  });
 }
 
 /* ── Public types ────────────────────────────────────────────── */
@@ -362,6 +363,38 @@ export class TxError extends Error {
     this.logs = opts.logs;
     this.programError = opts.programError;
   }
+}
+
+/** A landing as its signature, or the TxError that says why there is none.
+ *  Both senders end here. The messages stay as they were (other code regexes
+ *  on them); the logs and the raising program ride alongside so
+ *  describeTxError can name a hook refusal rather than print
+ *  `custom program error: 0x1774`. */
+export async function landedSignature(connection: Connection, landing: Landing): Promise<string> {
+  if (!landing.landed) {
+    if (!landing.error) {
+      throw new TxError({ message: "The network didn't take it in time. Nothing moved; try again.", code: "NOT_LANDED" });
+    }
+    const logs = logsFromSendError(landing.error);
+    throw new TxError({
+      message: `Send failed: ${landing.error.message}`,
+      code: "SEND_FAILED",
+      logs,
+      programError: parseProgramErrorFromLogs(logs),
+    });
+  }
+  if (!landing.err) return landing.signature;
+  // A skip-preflight send was never simulated, so the error here is the bare
+  // `{"InstructionError":[i,{"Custom":n}]}`: fetch the landed transaction's
+  // logs to name the program (best effort).
+  const logs = await fetchFailedTxLogs(connection, landing.signature);
+  throw new TxError({
+    message: `Tx errored on-chain: ${JSON.stringify(landing.err)}`,
+    code: "TX_ERROR",
+    signature: landing.signature,
+    logs: logs ?? undefined,
+    programError: parseProgramErrorFromLogs(logs),
+  });
 }
 
 /** The failed transaction's logs, fetched back for a transaction that landed
@@ -1438,57 +1471,10 @@ export function useSigma(): UseSigmaApi {
 
       // Send. A standard trade is a single RPC submit. A Sniper trade
       // fans the signed tx out across builders/relays (Jito + bloXroute style)
-      // and rebroadcasts so whichever route lands first wins.
-      let signature: string;
-      try {
-        signature = await submitRawTransaction(connection, raw, plan);
-      } catch (e) {
-        // The message stays as it was (other code regexes on it); the logs
-        // and the raising program ride alongside for describeTxError.
-        const logs = logsFromSendError(e);
-        throw new TxError({
-          message: `Send failed: ${(e as Error).message}`,
-          code: "SEND_FAILED",
-          logs,
-          programError: parseProgramErrorFromLogs(logs),
-        });
-      }
-
-      // Confirm — we use the new strategy form so we don't get the
-      // deprecation warning. Bounded by `lastValidBlockHeight` so the
-      // confirm aborts cleanly if the network dropped our tx.
-      try {
-        const conf = await connection.confirmTransaction(
-          {
-            signature,
-            blockhash: blockhash.blockhash,
-            lastValidBlockHeight: blockhash.lastValidBlockHeight,
-          },
-          "confirmed"
-        );
-        if (conf.value.err) {
-          // A skip-preflight send was never simulated, so the error here is
-          // the bare `{"InstructionError":[i,{"Custom":n}]}` — fetch the
-          // landed transaction's logs to name the program (best effort).
-          const logs = await fetchFailedTxLogs(connection, signature);
-          throw new TxError({
-            message: `Tx errored on-chain: ${JSON.stringify(conf.value.err)}`,
-            code: "TX_ERROR",
-            signature,
-            logs: logs ?? undefined,
-            programError: parseProgramErrorFromLogs(logs),
-          });
-        }
-      } catch (e) {
-        if (e instanceof TxError) throw e;
-        throw new TxError({
-          message: `Confirm failed: ${(e as Error).message}`,
-          code: "CONFIRM_FAILED",
-          signature,
-        });
-      }
-
-      return signature;
+      // and rebroadcasts so whichever route lands first wins. It comes back
+      // once the transaction is on chain, or can no longer get there: bounded
+      // by `lastValidBlockHeight`, never by a timer.
+      return landedSignature(connection, await submitRawTransaction(connection, raw, plan, blockhash.lastValidBlockHeight));
     },
     [connection]
   );

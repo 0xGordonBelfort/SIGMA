@@ -4,7 +4,9 @@ import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { CHAINS, chainForCaip2 } from "@/lib/wallets/chains";
 import { Connection } from "@solana/web3.js";
+import bs58 from "bs58";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { askChain } from "@/lib/solana/landSigned";
 
 // GET /api/intents/[id] — what happened to my order?
 //
@@ -89,8 +91,17 @@ function say(phase: Phase, chainLabel: string): string {
   }
 }
 
+/** A Solana transaction id, or null for anything that cannot be one. */
+function asSignature(v: string | null): string | null {
+  try {
+    return v && bs58.decode(v).length === 64 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const user = await getCurrentUser();
@@ -107,7 +118,7 @@ export async function GET(
       sellCaip2: true,
       buyCaip2: true, buyToken: true, buyDecimals: true, buyFilledRaw: true,
       notionalMicroUsd: true, feeMicroUsd: true,
-      sourceTxId: true, destTxId: true,
+      sourceTxId: true, destTxId: true, lastValidBlockHeight: true,
       strandedCaip2: true, strandedToken: true, strandedRaw: true,
     },
   });
@@ -131,25 +142,35 @@ export async function GET(
   // nothing here writes — and tell the person what is true: done, or did not
   // go through. "On its way to Solana" would be false for a swap that never
   // left it.
+  //
+  // DID NOT GO THROUGH INCLUDES NEVER LANDED. The network can drop a
+  // transaction. Once the chain is past the last block it could be in, it
+  // cannot arrive any more, and that is an answer too (askChain).
+  //
+  // While the row is still waiting for a transaction, the one its owner signed
+  // is asked about: they know its id from the signed bytes, and name it here
+  // when the answer to /submit was lost on the way. Reading by it settles
+  // nothing and moves nothing; the row's own states stay the watcher's.
   const sameChainSolana =
     intent.sellCaip2 === intent.buyCaip2 && buyChain === "solana";
-  let onChain: "confirmed" | "failed" | null = null;
-  if (
-    sameChainSolana &&
-    intent.sourceTxId &&
-    (phase === "sent" || phase === "bridging")
-  ) {
+  const sourceTx =
+    phase === "sent" || phase === "bridging"
+      ? intent.sourceTxId
+      : phase === "awaiting_signature"
+        ? asSignature(new URL(req.url).searchParams.get("signature"))
+        : null;
+  let onChain: "confirmed" | "failed" | "never_landed" | null = null;
+  if (sameChainSolana && sourceTx) {
     try {
       const conn = new Connection(mainnetRpcUrl(), "confirmed");
-      const st = (await conn.getSignatureStatuses([intent.sourceTxId])).value[0];
-      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) {
-        onChain = st.err ? "failed" : "confirmed";
-      }
+      const lastBlock = intent.lastValidBlockHeight;
+      const told = await askChain(conn, sourceTx, lastBlock === null ? Infinity : Number(lastBlock));
+      if (told) onChain = !told.landed ? "never_landed" : told.err ? "failed" : "confirmed";
     } catch {
       // Could not ask. Not an answer — the phase stays what the row says.
     }
     if (onChain === "confirmed") phase = "filled";
-    if (onChain === "failed") phase = "failed";
+    if (onChain === "failed" || onChain === "never_landed") phase = "failed";
   }
   const terminal = TERMINAL.has(phase);
 
