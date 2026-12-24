@@ -426,8 +426,26 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const hero = useRef<HTMLElement | null>(null);
   const priceRow = useRef<HTMLDivElement | null>(null);
 
-  const cap = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
-  const priceNow = launch.priceUsd > 0 ? launch.priceUsd : null;
+  // WHAT THE PAGE WAS OPENED WITH: the board row's price and market cap (a
+  // marked stock's are its venue's), as they stood when it opened.
+  const capAtOpen = launch.marketCapUsd > 0 ? launch.marketCapUsd : null;
+  const priceAtOpen = launch.priceUsd > 0 ? launch.priceUsd : null;
+  // A token that did not launch on Sigma reads its candles from the board's
+  // market feed, under the board's own name for its chain.
+  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
+  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen);
+  // TODAY'S VALUE IS THE LINE'S END. The chart's series is hung from the
+  // figures above once, and every later read moves its end as the source's
+  // own latest close moves (usePhoneTokenChart, LIVE): the price and the
+  // market cap on this page follow it, so on LIVE they move with the line
+  // (founder, 2026-12-23: "It should be moving up and down in real time").
+  // A SAMPLE series (the demo switch's stand-in) moves a demo token's
+  // figures only. It never moves a real token's or a stock's: a made-up
+  // line does not get to set a real price.
+  const lineEnd =
+    chart.points && chart.points.length > 0 && (!chart.sample || liveTrade.kind === "demo") ? chart.points[chart.points.length - 1].c : null;
+  const cap = lineEnd != null && capAtOpen != null ? lineEnd : capAtOpen;
+  const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
   // Where the account's own position was entered, as the chart counts (market
   // cap): the "Avg. entry" line of Toggle displays.
   const heldEntry = recordedEntryPrice(recorded, priceNow);
@@ -448,10 +466,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     [heldEntry, practice, pretend]
   );
   const sellEntry = soldEntry ?? (devPreview("tradeDone") === "sell" && priceNow != null ? priceNow * PRACTICE_SALE_ENTRY : null);
-  // A token that did not launch on Sigma reads its candles from the board's
-  // market feed, under the board's own name for its chain.
-  const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
-  const chart = usePhoneTokenChart(mint, range, cap, marketChain);
   const callouts = useTv2Callouts(mint);
   const spec = RANGES.find((r) => r.key === range) ?? RANGES[1];
 
@@ -703,6 +717,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     history: chart.history,
     candles: prefs.candles,
     spanMs: shownSpec.ms,
+    // LIVE, once its own candles are the ones on screen: the window ends now
+    // and the line stops short of the right edge (TokenChart `live`).
+    live: range === "live" && chart.range === "live",
     emptyText: "No price history yet",
     show: prefs.show,
     indicators: prefs.indicators,
@@ -1215,7 +1232,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         <section className={s.hero} ref={hero} aria-label="Price">
           <div className={s.priceRow} ref={priceRow}>
             <div>
-              <div className={s.price}>{usdPrice(launch.priceUsd)}</div>
+              <div className={s.price}>{usdPrice(priceNow)}</div>
               <div className={cn(s.move, tone(move))}>
                 <Tri n={move} />
                 {pctAbs(move)}

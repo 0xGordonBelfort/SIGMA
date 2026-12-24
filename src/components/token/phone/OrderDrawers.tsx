@@ -353,7 +353,11 @@ export function LimitOrderDrawer({
   const [usd, setUsd] = useState<number>(BUY_AMOUNTS[2] ?? BUY_AMOUNTS[0]);
   const [share, setShare] = useState<number>(SELL_SHARES[0]);
   const place = places[kind];
-  const level = levelAt(kind, priceNow, LEVEL_STEPS[kind][place]);
+  // The level is a distance from the price as the drawer opened: a price that
+  // ticks while it is open (the page's is live on LIVE) does not move the
+  // figure under the thumb. The small print above still reads the live one.
+  const [open] = useState(() => ({ price: priceNow, cap: capNow }));
+  const level = levelAt(kind, open.price, LEVEL_STEPS[kind][place]);
   const inCap = capNow != null && capNow > 0 && unit === "mc";
   const words = (o: TokenOrder) => orderWords(o, inCap ? `${levelText(o.priceUsd, "mc", priceNow, capNow)} MC` : undefined);
 
@@ -381,8 +385,8 @@ export function LimitOrderDrawer({
         name={side === "buy" ? "Buy at" : "Sell at"}
         place={place}
         onPlace={(next) => setPlaces((was) => ({ ...was, [kind]: next }))}
-        priceNow={priceNow}
-        capNow={capNow}
+        priceNow={open.price}
+        capNow={open.cap}
         unit={unit}
         onUnit={onUnit}
       />

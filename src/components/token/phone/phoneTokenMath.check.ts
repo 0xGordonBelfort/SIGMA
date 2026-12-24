@@ -4,18 +4,23 @@
 // Pure: fetches nothing, stores nothing. The expected strings are the ones on
 // the founder's reference screenshots.
 import {
+  LIVE_LEAD,
   RANGES,
   SAMPLE_HANDLES,
   chartScale,
   countCompact,
+  liveTick,
+  liveWindow,
   movePct,
   pctAbs,
   respread,
   sampleHolding,
   sampleThesis,
+  scaleBy,
   scalePoints,
   studyReadout,
   timeLabel,
+  tradeDiscs,
   unitOf,
   usdAxis,
   usdCompact,
@@ -159,6 +164,78 @@ check("sample handles are plain handles, each once", SAMPLE_HANDLES.every((h) =>
     }),
     holderEntry(null, 1_000_000)
   );
+}
+
+// ── The chart's buy and sell discs ──
+{
+  const times = [0, 60, 120, 180];
+  const j = (v: unknown) => JSON.stringify(v);
+  const three = tradeDiscs([{ t: 5, side: "buy" }, { t: 62, side: "sell" }, { t: 170, side: "buy" }], times);
+  check("each trade lands on the candle nearest its moment", j(three) === j([{ at: 0, side: "buy" }, { at: 1, side: "sell" }, { at: 3, side: "buy" }]), three);
+  const lastBuy = tradeDiscs([{ t: 58, side: "buy" }, { t: 61, side: "sell" }, { t: 64, side: "buy" }], times);
+  const lastSell = tradeDiscs([{ t: 58, side: "buy" }, { t: 64, side: "buy" }, { t: 66, side: "sell" }], times);
+  check("one disc a candle: its latest trade's", j(lastBuy) === j([{ at: 1, side: "buy" }]) && j(lastSell) === j([{ at: 1, side: "sell" }]), [lastBuy, lastSell]);
+  const shuffled = tradeDiscs([{ t: 64, side: "buy" }, { t: 58, side: "sell" }], times);
+  check("the latest by its moment, whatever order the tape came in", j(shuffled) === j([{ at: 1, side: "buy" }]), shuffled);
+  const half = [tradeDiscs([{ t: 30, side: "sell" }], times)[0].at, tradeDiscs([{ t: 31, side: "sell" }], times)[0].at];
+  check("halfway between two candles: the earlier", half[0] === 0 && half[1] === 1, half);
+  const ends = [tradeDiscs([{ t: -500, side: "buy" }], times)[0].at, tradeDiscs([{ t: 9000, side: "buy" }], times)[0].at];
+  check("before the first candle and after the last", ends[0] === 0 && ends[1] === 3, ends);
+  const day = tradeDiscs(
+    Array.from({ length: 50 }, (_, i) => ({ t: 171 + i * 0.1, side: i % 2 === 0 ? ("buy" as const) : ("sell" as const) })),
+    times
+  );
+  check("a year's chart: a day's tape is one disc on the last candle", j(day) === j([{ at: 3, side: "sell" }]), day);
+  const mixed = tradeDiscs([{ t: 175, side: "buy" }, { t: 3, side: "sell" }, { t: 118, side: "buy" }, { t: 59, side: "sell" }], times);
+  check("the discs come back in time order", j(mixed.map((d) => d.at)) === j([0, 1, 2, 3]), mixed);
+  const none = [tradeDiscs([{ t: 5, side: "buy" }], []).length, tradeDiscs([], times).length];
+  check("no candles, or no trades: no discs", none[0] === 0 && none[1] === 0, none);
+  const timeless = tradeDiscs([{ t: Number.NaN, side: "buy" }], times);
+  check("a trade with no moment is not drawn", timeless.length === 0, timeless);
+  const lone = tradeDiscs([{ t: 1, side: "sell" }, { t: 999, side: "buy" }], [50]);
+  check("one candle takes every trade", j(lone) === j([{ at: 0, side: "buy" }]), lone);
+}
+
+// ── LIVE ──
+{
+  const raw = [
+    { t: 1000, o: 1, h: 2, l: 1, c: 2, v: 5 },
+    { t: 2000, o: 2, h: 4, l: 2, c: 4, v: 0 },
+  ];
+  const pinned = scalePoints(raw, 100);
+  const held = scaleBy(raw, 25);
+  check("a held factor scales as the first read did", JSON.stringify(pinned) === JSON.stringify(held), held);
+  // The next read of the same token: its close has moved, and so does the line's end.
+  const later = scaleBy([...raw, { t: 3000, o: 4, h: 4.4, l: 4, c: 4.4, v: 1 }], 25);
+  check("a later close moves the line's end, and is not pinned back", Math.abs(later[later.length - 1].c - 110) < 1e-9 && later[1].c === 100, later[later.length - 1]);
+  check("the gap is small and is a gap", LIVE_LEAD > 0.03 && LIVE_LEAD < 0.2, LIVE_LEAD);
+  const young = liveWindow(1_000_000, 1_500_000, 1_560_000, 900_000);
+  check("LIVE's window ends now and reaches back its length", young.t1 === 1_560_000 && young.t0 === 1_560_000 - 900_000, young);
+  const ahead = liveWindow(1_000_000, 1_570_000, 1_560_000, 900_000);
+  check("a candle stamped ahead of the clock ends the window", ahead.t1 === 1_570_000 && ahead.t0 === 1_570_000 - 900_000, ahead);
+  const sparse = liveWindow(100_000, 5_000_000, 5_060_000, 900_000);
+  check("a source's longer window is drawn whole", sparse.t0 === 100_000 && sparse.t1 === 5_060_000, sparse);
+  // The sample's tick: small, either way, and never far from the page's figure.
+  let v = 100;
+  let lo = v;
+  let hi = v;
+  let seed = 7;
+  let ups = 0;
+  let downs = 0;
+  for (let i = 0; i < 5000; i += 1) {
+    seed = (seed * 16807) % 2147483647;
+    const next = liveTick(v, 100, seed / 2147483647);
+    if (next > v) ups += 1;
+    else if (next < v) downs += 1;
+    v = next;
+    lo = Math.min(lo, v);
+    hi = Math.max(hi, v);
+  }
+  check("the sample's line moves both ways", ups > 1500 && downs > 1500, { ups, downs });
+  check("the sample's line stays about the page's figure", lo > 96 && hi < 104, { lo, hi });
+  check("a tick is a small step", Math.abs(liveTick(100, 100, 0.999) - 100) < 0.25 && Math.abs(liveTick(100, 100, 0) - 100) < 0.25, [liveTick(100, 100, 0.999), liveTick(100, 100, 0)]);
+  check("a line away from the figure is pulled back toward it", liveTick(110, 100, 0.5) < 110 && liveTick(90, 100, 0.5) > 90, [liveTick(110, 100, 0.5), liveTick(90, 100, 0.5)]);
+  check("no figure, no tick", liveTick(5, 0, 0.5) === 5 && liveTick(5, Number.NaN, 0.5) === 5, liveTick(5, 0, 0.5));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

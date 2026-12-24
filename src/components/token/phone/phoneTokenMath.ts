@@ -142,6 +142,38 @@ export function pctAbs(n: number | null | undefined): string {
   return `${Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
 }
 
+/** THE CHART'S BUY AND SELL DISCS. Each trade lands on the candle nearest its
+ *  moment (halfway between two, the earlier), and a candle carries ONE disc:
+ *  its latest trade's. Trades that land on one candle would be drawn one
+ *  exactly on another, and only the last would be seen, so only the last is
+ *  drawn: a year's chart, where a whole day's tape lands on the last candle,
+ *  draws one disc there and not fifty. `times` are the candles' moments,
+ *  ascending. The discs come back in time order, so a later one is drawn over
+ *  an earlier neighbour. */
+export function tradeDiscs(
+  trades: readonly { t: number; side: "buy" | "sell" }[],
+  times: readonly number[]
+): { at: number; side: "buy" | "sell" }[] {
+  if (times.length === 0) return [];
+  const latest = new Map<number, { t: number; side: "buy" | "sell" }>();
+  for (const trade of trades) {
+    if (!Number.isFinite(trade.t)) continue;
+    // The first candle not before the trade, or the one before it if that is
+    // as near or nearer.
+    let lo = 0;
+    let hi = times.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] < trade.t) lo = mid + 1;
+      else hi = mid;
+    }
+    const at = lo > 0 && Math.abs(times[lo - 1] - trade.t) <= Math.abs(times[lo] - trade.t) ? lo - 1 : lo;
+    const was = latest.get(at);
+    if (!was || trade.t >= was.t) latest.set(at, trade);
+  }
+  return [...latest.entries()].sort((p, q) => p[0] - q[0]).map(([at, trade]) => ({ at, side: trade.side }));
+}
+
 /** How far apart the price scale's labels stand, at the least. Both
  *  references agree on it: three labels fifty thousand apart on the token
  *  page's 230px plot, six twenty-five thousand apart on the expanded view's
@@ -227,7 +259,17 @@ export function scalePoints(
   if (raw.length === 0) return [];
   const lastRaw = raw[raw.length - 1].c;
   if (!(lastRaw > 0) || lastValue == null || !(lastValue > 0)) return null;
-  const k = lastValue / lastRaw;
+  return scaleBy(raw, lastValue / lastRaw);
+}
+
+/** A source's candles brought to the page's dollars by a factor worked out
+ *  once (usePhoneTokenChart holds it): every later read of the same token is
+ *  scaled alike, so a new close moves the line's end and is not pinned back
+ *  to the figure the page was opened with. */
+export function scaleBy(
+  raw: readonly { t: string | number; o: number; h: number; l: number; c: number; v?: number }[],
+  k: number
+): ChartPoint[] {
   return raw.map((p) => ({
     t: typeof p.t === "number" ? p.t : new Date(p.t).getTime(),
     o: p.o * k,
@@ -236,6 +278,41 @@ export function scalePoints(
     c: p.c * k,
     v: typeof p.v === "number" && Number.isFinite(p.v) && p.v > 0 ? p.v : 0,
   }));
+}
+
+// ── LIVE ────────────────────────────────────────────────────────────────────
+// Founder, 2026-12-23: "Can you make sure the LIVE timeframe works properly?
+// It should be moving up and down in real time and it never quite reaches all
+// the way to the right side of the chart. A small gap shows the user the
+// chart is filling in as data comes through."
+
+/** The share of the plot's width LIVE keeps empty to the right of the line's
+ *  end: the gap the chart fills into. */
+export const LIVE_LEAD = 0.08;
+
+/** LIVE's window at one moment. It ends NOW, however old the newest candle
+ *  is (a clock that ran slow against a candle stamped in its future ends at
+ *  that candle). It reaches back the window's length, or to the oldest
+ *  candle where the source's own window is longer: an outside token's LIVE
+ *  is its last thirty one-minute candles, and a quiet pool's thirty can go
+ *  back over an hour; every one of them is drawn, as it was before the
+ *  window had a clock. A token younger than the window starts part-way
+ *  across, and fills in. */
+export function liveWindow(firstT: number, lastT: number, now: number, spanMs: number): { t0: number; t1: number } {
+  const t1 = Math.max(now, lastT);
+  return { t0: Math.min(firstT, t1 - spanMs), t1 };
+}
+
+/** THE SAMPLE'S NEXT TICK, for a sample chart on LIVE (the viewer's demo
+ *  switch only: a real token's line moves by its own feed and by nothing
+ *  else). A small step either way with a pull back toward `base`, so the line
+ *  wanders about the figure the token's page shows and never away from it.
+ *  `rand` is a number in [0, 1). */
+export function liveTick(prev: number, base: number, rand: number): number {
+  if (!(base > 0)) return prev;
+  const from = prev > 0 ? prev : base;
+  const next = from + (base - from) * 0.06 + base * (rand - 0.5) * 0.004;
+  return next > 0 ? next : base;
 }
 
 /** Sample candles have their own clock (the fixture library spaces them over
