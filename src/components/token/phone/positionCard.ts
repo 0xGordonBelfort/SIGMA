@@ -122,8 +122,10 @@ export interface PositionCardInput {
   gainUsd: number | null;
   gainPct: number | null;
   investedUsd: number | null;
-  entryCapUsd: number | null;
-  currentCapUsd: number | null;
+  /** The average entry and where it stands now, as the card writes them:
+   *  market caps ("$582K"), or for a stock the price of a share. */
+  entryWords: string;
+  currentWords: string;
   refCode: string | null;
 }
 
@@ -151,8 +153,10 @@ export interface PositionCardModel {
   gainUsd: number | null;
   gainPct: number | null;
   investedUsd: number | null;
-  entryCapUsd: number | null;
-  currentCapUsd: number | null;
+  /** The average entry and where it stands now, as the card writes them:
+   *  market caps ("$582K"), or for a stock the price of a share. */
+  entryWords: string;
+  currentWords: string;
   /** The sharer's own referral code, when they have one. */
   refCode: string | null;
   /** Sigma's mark. */
@@ -541,8 +545,8 @@ function panel(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   // invested goes too.
   const cells: { name: string; figure: string }[] = [];
   if (look.usd) cells.push({ name: "Invested", figure: usdCompact(m.investedUsd, 1) });
-  cells.push({ name: "Avg. entry", figure: usdCompact(m.entryCapUsd, 1) });
-  cells.push({ name: "Current", figure: usdCompact(m.currentCapUsd, 1) });
+  cells.push({ name: "Avg. entry", figure: m.entryWords });
+  cells.push({ name: "Current", figure: m.currentWords });
   ctx.fillStyle = EDGE;
   hair(ctx, X + 1, 296.4, W - 2, 1);
   const cellW = W / cells.length;

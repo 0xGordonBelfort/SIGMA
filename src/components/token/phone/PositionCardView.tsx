@@ -166,8 +166,8 @@ export function PositionCardView({
   const gainPct = look.frame ? look.frame.gainPct : input.gainPct;
   const cells: { name: string; figure: string }[] = [];
   if (look.usd) cells.push({ name: "Invested", figure: usdCompact(input.investedUsd, 1) });
-  cells.push({ name: "Avg. entry", figure: usdCompact(input.entryCapUsd, 1) });
-  cells.push({ name: "Current", figure: usdCompact(input.currentCapUsd, 1) });
+  cells.push({ name: "Avg. entry", figure: input.entryWords });
+  cells.push({ name: "Current", figure: input.currentWords });
   const cellW = W / cells.length;
 
   // The gain and its percent, placed as positionCard.ts places them.

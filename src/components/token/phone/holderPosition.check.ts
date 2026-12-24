@@ -52,6 +52,9 @@ const near = (a: number | null, b: number, eps = 1e-6) => a !== null && Math.abs
   check("under water", near(down.gainUsd, -100) && near(down.gainPct, -50));
   const nocap = holderPosition(100, 0.5, null);
   check("no market cap: no entry cap, the rest stands", nocap.entryCapUsd === null && near(nocap.gainUsd, 50));
+  const share = holderPosition(1757.88, 120 / 140.63, 16_200_000, 140.63);
+  check("a stock's entry, by the share", near(share.entryUsd, 120, 1e-9), String(share.entryUsd));
+  check("no price given: no entry price", nocap.entryUsd === null && holderPosition(5, null, 1, 2).entryUsd === null);
 }
 
 // ── A fill's dollars and market cap ──

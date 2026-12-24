@@ -10,7 +10,8 @@
 //
 // `failed` is a read that got no answer. The tab says so and offers another
 // try; it never reads as "nobody" or "nothing". A failed re-read leaves what
-// is on screen.
+// is on screen. An answer that says it is `partial` (the vendor refused a
+// piece of it) is shown, and asked for again every few seconds until whole.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -26,6 +27,7 @@ export interface Read<T> {
 
 const KEEP_MS = 5 * 60_000;
 const FRESH_MS = 8_000;
+const PARTIAL_MS = 10_000;
 const MAX_KEPT = 40;
 const kept = new Map<string, { at: number; data: unknown; status: number }>();
 
@@ -34,6 +36,8 @@ function keep(url: string, data: unknown, status: number) {
   kept.set(url, { at: Date.now(), data, status });
   if (kept.size > MAX_KEPT) kept.delete(kept.keys().next().value as string);
 }
+
+const isPartial = (body: unknown) => typeof body === "object" && body !== null && (body as { partial?: unknown }).partial === true;
 
 interface State<T> {
   url: string | null;
@@ -80,12 +84,14 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
     let live = true;
     let timer = 0;
     const abort = new AbortController();
+    let owed = isPartial(hit?.data);
     const again = () => {
-      if (!live || every <= 0) return;
+      const wait = owed ? PARTIAL_MS : every;
+      if (!live || wait <= 0) return;
       timer = window.setTimeout(() => {
         if (document.hidden) again();
         else void read();
-      }, every);
+      }, wait);
     };
     const read = async () => {
       try {
@@ -96,6 +102,7 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
         if (res.status === 401) {
           setState({ url, data: null, loading: false, failed: false, status: 401 });
         } else {
+          owed = isPartial(body);
           keep(url, body, res.status);
           setState({ url, data: body, loading: false, failed: false, status: res.status });
         }

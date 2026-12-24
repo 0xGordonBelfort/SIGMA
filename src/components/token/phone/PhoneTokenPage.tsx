@@ -652,7 +652,8 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         ? holderPosition(
             holder.who.tokens != null && priceNow != null ? holder.who.tokens * priceNow : holder.who.valueUsd,
             ratioNow(holder.who.entryRatio, holder.cap, cap),
-            cap
+            cap,
+            priceNow
           )
         : null,
     [holder, priceNow, cap]
@@ -1489,6 +1490,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           fills={holderFills}
           priceUsd={priceNow}
           capUsd={cap}
+          perShare={token.kind === "stock"}
           tokenRow={(close) => (
             <div className={hd.token}>
               <button type="button" className={hd.tokenName} aria-label={`Back to ${title}`} onClick={close}>
@@ -1517,6 +1519,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           position={holderPos}
           capUsd={cap}
           priceUsd={priceNow}
+          perShare={token.kind === "stock"}
           fills={holderFills ?? []}
           points={chartProps.points ?? []}
           // A real holder's position has a page of its own to link to. A

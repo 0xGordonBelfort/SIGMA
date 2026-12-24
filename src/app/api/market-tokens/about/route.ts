@@ -7,6 +7,8 @@
 //
 //   { about: TokenAbout }   what the feed did not say is null
 //
+// `partial` says the feed refused one of the three (it counts calls by the
+// minute): what is missing is owed, not unknown, and the tab asks again.
 // `reason` says why there is nothing (as the chart route's does); a feed that
 // answered none of the three is 503. Signed-in members only: a cold read
 // spends vendor quota.
@@ -61,9 +63,10 @@ export async function GET(req: Request) {
         ? empty("no-history")
         : NextResponse.json({ error: "UPSTREAM", status: info.status }, { status: 503 });
     }
+    const partial = answers.some((a) => a.json === null && a.status !== 404);
     return NextResponse.json(
-      { about: parseAbout(info.json, facts.json, trading.json, pool.token, pool.per) },
-      { headers: PRIVATE }
+      { about: parseAbout(info.json, facts.json, trading.json, pool.token, pool.per), ...(partial ? { partial } : {}) },
+      { headers: partial ? { "cache-control": "no-store" } : PRIVATE }
     );
   } catch {
     return NextResponse.json({ error: "SERVER_ERROR" }, { status: 500 });

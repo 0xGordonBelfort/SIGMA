@@ -50,6 +50,8 @@ export interface HolderPosition {
   gainPct: number | null;
   /** The market cap the average entry comes to. */
   entryCapUsd: number | null;
+  /** The price it comes to: how a stock's entry is written, by the share. */
+  entryUsd: number | null;
 }
 
 const real = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n);
@@ -57,10 +59,15 @@ const real = (n: number | null | undefined): n is number => typeof n === "number
 /** A holder's position, from what the holders list already knows of them:
  *  the dollars held and the average entry's ratio. With no ratio (a wallet
  *  with no recorded buy still held) only the value is known. */
-export function holderPosition(valueUsd: number | null, entryRatio: number | null, capUsd: number | null): HolderPosition {
+export function holderPosition(
+  valueUsd: number | null,
+  entryRatio: number | null,
+  capUsd: number | null,
+  priceUsd: number | null = null
+): HolderPosition {
   const value = real(valueUsd) && valueUsd >= 0 ? valueUsd : null;
   if (!real(entryRatio) || entryRatio <= 0) {
-    return { valueUsd: value, investedUsd: null, gainUsd: null, gainPct: null, entryCapUsd: null };
+    return { valueUsd: value, investedUsd: null, gainUsd: null, gainPct: null, entryCapUsd: null, entryUsd: null };
   }
   const invested = value !== null ? value * entryRatio : null;
   return {
@@ -69,6 +76,7 @@ export function holderPosition(valueUsd: number | null, entryRatio: number | nul
     gainUsd: value !== null && invested !== null ? value - invested : null,
     gainPct: (1 / entryRatio - 1) * 100,
     entryCapUsd: real(capUsd) && capUsd > 0 ? capUsd * entryRatio : null,
+    entryUsd: real(priceUsd) && priceUsd > 0 ? priceUsd * entryRatio : null,
   };
 }
 

@@ -313,7 +313,7 @@ export function AboutTab({
   const d = useTv2Display();
   const own = token.kind === "launch";
   const made = token.kind === "demo";
-  const facts = useRead<{ about: TokenAbout | null }>(own ? null : factsUrl(token));
+  const facts = useRead<{ about: TokenAbout | null; partial?: boolean }>(own ? null : factsUrl(token));
   const tally = useRead<Tally>(own ? tallyUrl(token, span) : null);
   const top = useRead<{ top10Pct: number | null }>(hasLedger(token) ? holdersUrl(token) : null);
   const members = useRead<MembersAnswer>(membersUrl(token, "everyone"));
@@ -383,7 +383,7 @@ export function AboutTab({
         website={webLink(d.website) ?? webLink(about?.website)}
         xUrl={webLink(d.xHandle, "https://x.com/") ?? webLink(about?.xHandle, "https://x.com/")}
         telegram={webLink(d.telegram, "https://t.me/") ?? webLink(about?.telegram, "https://t.me/")}
-        tape={made ? (sampleTape?.tape ?? null) : own ? (tally.loading || tally.data?.stats ? { [span]: tally.data?.stats ?? null } : null) : (about?.tape ?? null)}
+        tape={made ? (sampleTape?.tape ?? null) : own ? (tally.loading || tally.data?.stats ? { [span]: tally.data?.stats ?? null } : null) : (about?.tape ?? (facts.data?.partial ? {} : null))}
         window={span}
         onWindow={onSpan}
         holders={holders}
