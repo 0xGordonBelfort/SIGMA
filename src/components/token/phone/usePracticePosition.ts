@@ -50,8 +50,9 @@ export interface PracticePosition {
   heldUsd: number;
   /** The run's average entry, as a price. Null with nothing held. */
   entryUsd: number | null;
-  /** Count a practice trade of `usd` dollars at today's price. */
-  fill: (side: TradeSide, usd: number) => void;
+  /** Count a practice trade of `usd` dollars, at today's price or at the
+   *  price a limit order filled at. */
+  fill: (side: TradeSide, usd: number, atUsd?: number) => void;
 }
 
 export function usePracticePosition(id: string, priceUsd: number | null, on: boolean): PracticePosition {
@@ -61,15 +62,16 @@ export function usePracticePosition(id: string, priceUsd: number | null, on: boo
   }, [id, on]);
 
   const fill = useCallback(
-    (side: TradeSide, usd: number) => {
+    (side: TradeSide, usd: number, atUsd?: number) => {
       if (!on || !id || !(usd > 0) || priceUsd == null || !(priceUsd > 0)) return;
+      const at = atUsd != null && atUsd > 0 ? atUsd : priceUsd;
       const book = readBook();
       const was = sound(book[id]);
       let next: Held;
       if (side === "buy") {
-        next = { tokens: was.tokens + usd / priceUsd, cost: was.cost + usd };
+        next = { tokens: was.tokens + usd / at, cost: was.cost + usd };
       } else {
-        const sold = Math.min(was.tokens, usd / priceUsd);
+        const sold = Math.min(was.tokens, usd / at);
         const left = was.tokens - sold;
         // Under half a cent left is sold out: the position is closed.
         next = left * priceUsd < 0.005 || !(was.tokens > 0) ? NONE : { tokens: left, cost: was.cost * (left / was.tokens) };

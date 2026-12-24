@@ -23,6 +23,19 @@
 // that determines if you see the text and metrics on the chart ... It can be
 // on by default and then able to be turned off."
 //
+// THE LIMIT ORDER DRAWER, AS HE SETTLED IT (2026-12-24, over a picture of it
+// with its own take profit and stop, "the reference photo I liked best"):
+// "just one limit order per chart. The reason for this is display room ...
+// Take away the quick buy usd amount completely from this graphic. Add in the
+// quick buy lightning bolt featur[e] [to] the right of the slide button at the
+// bottom. If the quick buy is toggled on and it's glowing. Then it's just a
+// green set limit order button that fires the amount the[y] have preset in the
+// quick buy drawer. If the lightning bolt is dark and not activated it becomes
+// a set limit order button that take[s] them to the screen where they choose
+// the[i]r usd amount and then they slide to confirm limit order at the
+// bottom." So the drawer has everything about the order but its size, and the
+// page takes it from there (`onSet`).
+//
 // NOTHING HERE IS A NEW CONTROL. Each drawer is the chart's own sheet (the
 // card Toggle displays, Indicators and Drawings open in: ChartSheets), and in
 // it:
@@ -47,32 +60,36 @@
 //                comes to are the small grey print over the bar, changing as
 //                the bar slides (orderMath has what a gain is counted from
 //                and which gains a bar offers).
-//   an amount    four chips, the buy screen's shares: dollars to spend for a
-//                buy (Quick Buy's own amounts), a share of the position for a
-//                sell.
+//   a limit      "TP / SL", the same switch as "Show on chart", brings in the
+//   buy's own    two bars of the TP / SL drawer, their gains counted from the
+//   exits        price the order would buy at.
 //   on the       "Show on chart" and the app's own switch, at the right over
 //   chart        the slide: the target chart's "Auto sell" row (FilterSwitch,
 //                the trade settings' switch). Each drawer's switch is for its
 //                own orders' lines on the chart, and it acts as it is thrown:
 //                it is no part of what the slide places.
-//   the slide    the buy screen's slide bar (SlideToConfirm), green for a buy
-//                and rose for a sell, in place of a button to tap ("make it a
+//   setting it   a limit order: the page's own Buy button and bolt, side by
+//                side. The bolt is Quick Buy, the app's one switch. A take
+//                profit and a stop: the buy screen's slide bar
+//                (SlideToConfirm), in place of a button to tap ("make it a
 //                slide to execute market order button").
-//   the orders   already kept for this token, each with a way to cancel it.
+//   the order    a limit order already set stands here in place of the form:
+//   once set     what it will do, how far off it is and its cancel, or, once
+//                a buy has filled, what it has made and a slide to sell it
+//                ("let's bring back the slide to sell bar for that one").
 // A level is never typed: a bar cannot be mistyped by three zeros, and its
 // places all stand on the side of today's price that order waits on.
 //
-// WHAT THE SLIDE DOES. It keeps the order with useTokenOrders and the chart
-// draws it as a level. That is the whole of it today: orderMath.ts says, in
-// capitals, that nothing fills an order yet and why, and the page offers the
-// two buttons in development builds only for that reason. This file is where
-// a real order is placed from once the order system exists: `onPlace`,
-// `onCancel` and `onSave` are the only things it calls.
+// WHAT SETTING ONE DOES. The page keeps the order with useTokenOrders and the
+// chart draws it as a level. That is the whole of it today: orderMath.ts says,
+// in capitals, that nothing fills an order yet and why, and the page offers
+// the two buttons on sample tokens only for that reason. This file is
+// where a real order is set from once the order system exists: `onSet`,
+// `onCancel`, `onSell` and `onSave` are the only things it calls.
 
 import { useState } from "react";
-import { ChevronsUpDown, X } from "lucide-react";
+import { ChevronsUpDown, X, Zap } from "lucide-react";
 import { FilterSwitch } from "@/components/filters/primitives/FilterSwitch";
-import { QUICK_BUY_PRESETS } from "@/lib/quickbuy";
 import { cn } from "@/lib/utils";
 import { ChartSheet } from "./ChartSheets";
 import {
@@ -97,15 +114,15 @@ import {
 } from "./orderMath";
 import s from "./phoneToken.module.css";
 import { pctAbs, usdCompact, usdCompact3, usdFull, usdPrice } from "./phoneTokenMath";
+import t from "./phoneTrade.module.css";
 import { SlideBar } from "./SlideBar";
 import { SlideToConfirm } from "./SlideToConfirm";
 
 const UP = "#4ade80";
 const DOWN = "#fb7185";
-/** The shares of a position a limit sell can be for. */
-const SELL_SHARES = [25, 50, 75, 100] as const;
-/** The dollars a limit buy can be for: Quick Buy's own first four. */
-const BUY_AMOUNTS = QUICK_BUY_PRESETS.slice(0, 4);
+/** The gains a limit buy's own take profit and stop open on, once they are
+ *  switched on. */
+const EXIT_START: Record<ExitKind, number> = { "take-profit": 50, "stop-loss": -20 };
 /** Where a limit's bar carries its small marks (percent from today's price),
  *  and a gain's bar (percent on the position). */
 const MARKED_STEPS = [10, 25, 50, 100];
@@ -313,7 +330,74 @@ function GainLevel({
   );
 }
 
-/** The clock's drawer: a limit buy, or a limit sell of what is held. */
+/** The limit order, once it is set. Waiting: what it will do, how far today's
+ *  price is from it, and its cancel. Filled: what it has made, and the slide
+ *  that sells it before its take profit or its stop does. */
+function LimitTrade({
+  order,
+  words,
+  priceNow,
+  onCancel,
+  onSell,
+}: {
+  order: TokenOrder;
+  words: string;
+  priceNow: number;
+  onCancel: (id: string) => void;
+  onSell: (order: TokenOrder) => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const filled = order.filledAt != null;
+  const gain = gainOf(order.priceUsd, priceNow);
+  const away = gainOf(priceNow, order.priceUsd);
+  const far = Math.abs(away) >= 10 ? Math.round(Math.abs(away)) : Math.round(Math.abs(away) * 10) / 10;
+  return (
+    <div className={s.limitTrade}>
+      <div className={s.limitTradeRow}>
+        <span className={s.limitTradeWords}>{words}</span>
+        {filled ? (
+          <span className={s.limitTradeGain} style={{ color: gain >= 0 ? UP : DOWN }}>
+            {gain >= 0 ? "\u25b2" : "\u25bc"} {pctAbs(gain)}
+          </span>
+        ) : (
+          <>
+            <span className={s.limitTradeAway}>{`${far}% ${away > 0 ? "over" : "under"}`}</span>
+            <button type="button" className={s.limitTradeX} aria-label={`Cancel: ${words}`} onClick={() => onCancel(order.id)}>
+              <X size={16} strokeWidth={2.4} />
+            </button>
+          </>
+        )}
+      </div>
+      {order.tpPct != null || order.slPct != null ? (
+        <div className={s.limitTradeExits}>
+          {order.tpPct != null ? <span>TP {gainText(order.tpPct)}</span> : null}
+          {order.slPct != null ? <span>SL {gainText(order.slPct)}</span> : null}
+        </div>
+      ) : null}
+      {filled ? (
+        <div className={s.limitTradeSlide}>
+          <SlideToConfirm
+            label={busy ? "Selling\u2026" : "Slide to sell"}
+            side="sell"
+            ready={!busy}
+            busy={busy}
+            onConfirm={() => {
+              setBusy(true);
+              void onSell(order).finally(() => setBusy(false));
+            }}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** A limit order as its drawer hands it over: all of it but its size, which
+ *  is the bolt's preset or the buy screen's figure (PhoneTokenPage). */
+export type LimitPlan = Pick<TokenOrder, "priceUsd" | "tpPct" | "slPct"> & { kind: LimitKind };
+
+/** The clock's drawer: one limit order, a buy or a sell of what is held, or
+ *  the one already set. */
 export function LimitOrderDrawer({
   priceNow,
   capNow,
@@ -325,8 +409,11 @@ export function LimitOrderDrawer({
   onDrawn,
   canSell,
   orders,
-  onPlace,
+  quickOn,
+  onQuick,
+  onSet,
   onCancel,
+  onSell,
   onClose,
 }: Held &
   Drawn & {
@@ -337,10 +424,17 @@ export function LimitOrderDrawer({
   onUnit: (unit: LevelUnit) => void;
   /** Something of the token is held, and it can be sold: Sell is offered. */
   canSell: boolean;
-  /** The limit orders already kept for this token. */
+  /** The limit order already set for this token, if any. (A list only
+   *  because a browser can still hold more than one from before there was
+   *  one per chart: each of those can be cancelled here.) */
   orders: readonly TokenOrder[];
-  onPlace: (order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">) => void;
+  /** Quick Buy is on: the bolt glows, and "Set limit order" fires. */
+  quickOn: boolean;
+  onQuick: (on: boolean) => void;
+  onSet: (plan: LimitPlan) => void;
   onCancel: (id: string) => void;
+  /** Sell what a filled limit buy bought. */
+  onSell: (order: TokenOrder) => Promise<void>;
   onClose: () => void;
 }) {
   const [side, setSide] = useState<"buy" | "sell">("buy");
@@ -350,16 +444,33 @@ export function LimitOrderDrawer({
     "limit-buy": LEVEL_STEPS["limit-buy"].indexOf(LEVEL_START["limit-buy"]),
     "limit-sell": LEVEL_STEPS["limit-sell"].indexOf(LEVEL_START["limit-sell"]),
   });
-  const [usd, setUsd] = useState<number>(BUY_AMOUNTS[2] ?? BUY_AMOUNTS[0]);
-  const [share, setShare] = useState<number>(SELL_SHARES[0]);
   const place = places[kind];
   // The level is a distance from the price as the drawer opened: a price that
   // ticks while it is open (the page's is live on LIVE) does not move the
   // figure under the thumb. The small print above still reads the live one.
   const [open] = useState(() => ({ price: priceNow, cap: capNow }));
   const level = levelAt(kind, open.price, LEVEL_STEPS[kind][place]);
+  // A limit buy's own exits: off until switched on. Their gains are counted
+  // from the level itself, so the places are the same wherever it stands.
+  const [exits, setExits] = useState(false);
+  const tpPlaces = gainPlaces("take-profit", level, level);
+  const slPlaces = gainPlaces("stop-loss", level, level);
+  const [tp, setTp] = useState(() => tpPlaces.indexOf(EXIT_START["take-profit"]) + 1);
+  const [sl, setSl] = useState(() => slPlaces.indexOf(EXIT_START["stop-loss"]) + 1);
+  const withExits = side === "buy" && exits;
   const inCap = capNow != null && capNow > 0 && unit === "mc";
   const words = (o: TokenOrder) => orderWords(o, inCap ? `${levelText(o.priceUsd, "mc", priceNow, capNow)} MC` : undefined);
+
+  if (orders.length > 0)
+    return (
+      <ChartSheet title="Limit order" onClose={onClose} wide>
+        <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} />
+        {orders.map((o) => (
+          <LimitTrade key={o.id} order={o} words={words(o)} priceNow={priceNow} onCancel={onCancel} onSell={onSell} />
+        ))}
+        <ShowOnChart id="limit-on-chart" drawn={drawn} onDrawn={onDrawn} />
+      </ChartSheet>
+    );
 
   return (
     <ChartSheet title="Limit order" onClose={onClose} wide>
@@ -391,67 +502,43 @@ export function LimitOrderDrawer({
         onUnit={onUnit}
       />
 
-      <div>
-        <div className={s.orderLabel}>Amount</div>
-        <div className={s.orderChips} role="radiogroup" aria-label="Amount">
-          {side === "buy"
-            ? BUY_AMOUNTS.map((amount) => (
-                <button
-                  key={amount}
-                  type="button"
-                  role="radio"
-                  aria-checked={usd === amount}
-                  className={cn(s.orderChip, usd === amount && s.orderChipOn)}
-                  onClick={() => setUsd(amount)}
-                >
-                  ${amount}
-                </button>
-              ))
-            : SELL_SHARES.map((pct) => (
-                <button
-                  key={pct}
-                  type="button"
-                  role="radio"
-                  aria-checked={share === pct}
-                  className={cn(s.orderChip, share === pct && s.orderChipOn)}
-                  onClick={() => setShare(pct)}
-                >
-                  {pct}%
-                </button>
-              ))}
-        </div>
+      <div className={s.orderSwitches}>
+        {side === "buy" ? (
+          <div className={s.orderShow}>
+            <label htmlFor="limit-exits" className={s.orderShowName}>
+              TP / SL
+            </label>
+            <FilterSwitch id="limit-exits" checked={exits} onChange={setExits} ariaLabel="Take profit and stop loss" box="h-9 w-11" />
+          </div>
+        ) : null}
+        <ShowOnChart id="limit-on-chart" drawn={drawn} onDrawn={onDrawn} />
       </div>
-
-      <ShowOnChart id="limit-on-chart" drawn={drawn} onDrawn={onDrawn} />
+      {withExits ? (
+        <>
+          <GainLevel kind="take-profit" name="Take profit" places={tpPlaces} place={tp} onPlace={setTp} kept={null} baseUsd={level} priceNow={open.price} capNow={open.cap} />
+          <GainLevel kind="stop-loss" name="Stop loss" places={slPlaces} place={sl} onPlace={setSl} kept={null} baseUsd={level} priceNow={open.price} capNow={open.cap} />
+        </>
+      ) : null}
 
       <div className={s.orderFoot}>
-        <div className={s.orderSlideTo}>
-          <SlideToConfirm
-            label="Slide to place order"
-            side={side}
-            ready
-            busy={false}
-            onConfirm={() => {
-              onPlace(side === "buy" ? { kind, priceUsd: level, usd, pct: null } : { kind, priceUsd: level, usd: null, pct: share });
-              onClose();
-            }}
-          />
-        </div>
+        <button
+          type="button"
+          className={cn(s.buy, side === "sell" && s.orderSetSell)}
+          onClick={() =>
+            onSet({
+              kind,
+              priceUsd: level,
+              ...(withExits ? { tpPct: tp > 0 ? tpPlaces[tp - 1] : null, slPct: sl > 0 ? slPlaces[sl - 1] : null } : {}),
+            })
+          }
+        >
+          Set limit order
+        </button>
+        {/* The page's own bolt, beside its own Buy button: one switch. */}
+        <button type="button" className={cn(s.bolt, quickOn && t.boltOn)} aria-label="Quick Buy" aria-pressed={quickOn} onClick={() => onQuick(!quickOn)}>
+          <Zap size={20} strokeWidth={0} fill="currentColor" />
+        </button>
       </div>
-
-      {orders.length > 0 ? (
-        <ul className={s.orderList}>
-          {orders.map((o) => (
-            <li key={o.id} className={s.orderItem}>
-              <span className={s.orderItemDot} style={{ background: ORDER_TONE[o.kind] === "up" ? UP : DOWN }} aria-hidden="true" />
-              <span className={s.orderItemWords}>{words(o)}</span>
-              <button type="button" className={s.orderItemX} aria-label={`Cancel: ${words(o)}`} onClick={() => onCancel(o.id)}>
-                <X size={16} strokeWidth={2.4} />
-              </button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
     </ChartSheet>
   );
 }

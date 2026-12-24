@@ -1378,35 +1378,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.orderLabel {
-  margin-bottom: 7px;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-  color: #8b938b;
-}
-
-.orderChips {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
-}
-
-.orderChip {
-  height: 37px;
-  border: 1px solid transparent;
-  border-radius: 9px;
-  background: #151815;
-  color: #fff;
-  font-size: 15px;
-  font-weight: 700;
-}
-
-.orderChipOn {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: #232723;
-}
-
 /* "Show on chart": its name and the app's switch, at the right over the
    slide (the target chart's "Auto sell" row, with the drawer's own label). */
 .orderShow {
@@ -1450,32 +1421,28 @@
   color: #fff;
 }
 
-.orderList {
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
+/* The limit order once it is set (OrderDrawers.LimitTrade), in the fields' own
+   frame: what it will do and its cancel, or what it has made and its slide. */
+.limitTrade {
+  padding: 6px 10px 6px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
 }
 
-.orderItem {
+.limitTradeRow {
   display: flex;
   align-items: center;
-  gap: 10px;
-  min-height: 40px;
-  border-top: 1px solid #1b1e1b;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  color: #fff;
   font-size: 14px;
   font-weight: 600;
   line-height: 18px;
-  color: #fff;
 }
 
-.orderItemDot {
-  flex: none;
-  width: 8px;
-  height: 8px;
-  border-radius: 4px;
-}
-
-.orderItemWords {
+.limitTradeWords {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -1483,14 +1450,60 @@
   white-space: nowrap;
 }
 
-.orderItemX {
+.limitTradeAway {
+  flex: none;
+  color: #8b938b;
+  font-size: 13px;
+}
+
+.limitTradeGain {
+  flex: none;
+  margin-right: 4px;
+  font-weight: 700;
+}
+
+.limitTradeX {
   display: grid;
   flex: none;
   place-items: center;
   width: 32px;
   height: 32px;
-  margin-right: -8px;
+  margin-right: -4px;
   color: #6b6c76;
+}
+
+.limitTradeExits {
+  display: flex;
+  gap: 12px;
+  margin: -4px 0 6px;
+  color: #8b938b;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.limitTradeSlide {
+  margin: 4px 0 4px -4px;
+}
+
+/* "TP / SL" at the left and "Show on chart" at the right, on one row. */
+.orderSwitches {
+  display: flex;
+  align-items: center;
+}
+
+.orderSwitches > .orderShow:last-child {
+  margin-left: auto;
+}
+
+/* A limit sell's button: the Buy button in the slide's own rose. */
+.orderSetSell {
+  background: #fb7185;
+  color: #450a12;
+}
+
+.orderSetSell:active {
+  background: #fc8a9a;
 }
 
 /* The order drawers' card is a little wider inside than the other sheets',

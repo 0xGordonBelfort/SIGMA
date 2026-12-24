@@ -20,6 +20,17 @@
 // just be the text TP/SL and move it to sit left of the LIVE chart timeframe
 // option. The drawers that correlate to those buttons look perfect tho!"
 //
+// ── ONE LIMIT ORDER PER CHART ──
+// Founder, 2026-12-24, after trying several side by side: "Going back to just
+// one limit order per chart. The reason for this is display room. Maybe we
+// will allow more on the desktop version. But on Mo[b]ile for now it's just
+// one." A buy or a sell; it holds its place until it is cancelled or, once a
+// buy has filled, until what it bought is sold. It is set once and then left
+// ("set it and forget it"): "our system executes the trade if the range hits".
+// A limit BUY can carry its own take profit and stop: "They should be able to
+// set a take profit and stop loss in their limit order just in case it fills,
+// thier trade would play out exactly how they planned it".
+//
 // ── ⚠️ WHAT IS BEHIND AN ORDER TODAY: NOTHING THAT CAN FILL IT ──
 // Read before wiring anything to these. On 2026-12-23 the app has, for every
 // spot asset (a Solana launch, a Robinhood launch, a registry stock, an
@@ -37,7 +48,7 @@
 // on Hyperliquid's test network, and perps has no phone page.
 // So an order made on these screens is KEPT IN THE BROWSER (useTokenOrders)
 // and DRAWN ON THE CHART, and nothing fills it. For that reason the two
-// buttons are offered in development builds only (PhoneTokenPage), by the
+// buttons are offered on sample tokens only (PhoneTokenPage), by the
 // founder's own rule for a control that cannot act yet (2026-10-19, pinned by
 // verify-honest-actions: "wired to the real server path ... or hidden until
 // it can be"). A stop loss that looks armed and is not is the worst case of
@@ -63,7 +74,18 @@ export interface TokenOrder {
   pct: number | null;
   /** When it was placed, in milliseconds. */
   at: number;
+  /** The take profit and the stop a limit buy carries, as gains in percent on
+   *  the price it buys at. They wait with it and start once it has filled.
+   *  Left out where it carries none. */
+  tpPct?: number | null;
+  slPct?: number | null;
+  /** When a limit buy filled, in milliseconds: from then on it is a trade
+   *  that is held. Left out while it waits. */
+  filledAt?: number | null;
 }
+
+/** A limit order, a buy or a sell: the clock's drawer has these. */
+export const isLimit = (order: Pick<TokenOrder, "kind">): boolean => order.kind === "limit-buy" || order.kind === "limit-sell";
 
 export const ORDER_NAME: Record<OrderKind, string> = {
   "limit-buy": "Limit buy",
@@ -102,13 +124,26 @@ export function levelProblem(kind: OrderKind, priceUsd: number | null, nowUsd: n
 }
 
 /** "Buy $100.00 at $1,400", "Sell 25% at $1,650", "Sell all at $2,000". With
- *  `level`, the level is written as the caller reads it ("$791M MC"). */
-export function orderWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">, level?: string): string {
+ *  `level`, the level is written as the caller reads it ("$791M MC"). A buy
+ *  that has filled is "Bought $100.00 at $1,400". */
+export function orderWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct" | "filledAt">, level?: string): string {
   const at = `at ${level ?? targetUsdText(order.priceUsd)}`;
-  if (order.kind === "limit-buy") return `Buy ${money(order.usd)} ${at}`;
+  if (order.kind === "limit-buy") return `${order.filledAt != null ? "Bought" : "Buy"} ${money(order.usd)} ${at}`;
   if (order.pct != null && order.pct < 100) return `Sell ${Math.round(order.pct)}% ${at}`;
   if (order.usd != null && order.kind === "limit-sell") return `Sell ${money(order.usd)} ${at}`;
   return `Sell all ${at}`;
+}
+
+/** What a limit order says once it has filled: "Bought $100.00 of GOAT at
+ *  $0.666", "Sold 25% of your GOAT at $0.814". On a sample token it is called
+ *  what the after-trade screen calls it: "Sample buy: $100.00 of GOAT ...". */
+export function fillWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">, ticker: string, level?: string, sample = false): string {
+  const at = `at ${level ?? targetUsdText(order.priceUsd)}`;
+  if (order.kind === "limit-buy") return `${sample ? "Sample buy:" : "Bought"} ${money(order.usd)} of ${ticker} ${at}`;
+  const sold = sample ? "Sample sell:" : "Sold";
+  if (order.pct != null && order.pct < 100) return `${sold} ${Math.round(order.pct)}% of your ${ticker} ${at}`;
+  if (order.usd != null && order.kind === "limit-sell") return `${sold} ${money(order.usd)} of ${ticker} ${at}`;
+  return `${sold} all your ${ticker} ${at}`;
 }
 
 function money(usd: number | null): string {
@@ -190,6 +225,15 @@ export function levelAt(kind: LimitKind, nowUsd: number, pct: number): number {
 /** "5% under", "50% over", "7.5% under". */
 export function stepWords(kind: LimitKind, pct: number): string {
   return `${Number.isInteger(pct) ? pct : pct.toFixed(1)}% ${ORDER_ABOVE[kind] ? "over" : "under"}`;
+}
+
+/** The size of a limit order given in dollars, typed on the buy screen or
+ *  taken from the bolt's own preset (lib/quickbuy.ts: one amount for both
+ *  ways, spent by a buy and brought in by a sell). A sell of as much as is
+ *  held, or more, is a sell of all of it. */
+export function limitSize(kind: LimitKind, usd: number, heldUsd: number | null): { usd: number | null; pct: number | null } {
+  if (kind === "limit-sell" && heldUsd != null && usd >= heldUsd) return { usd: null, pct: 100 };
+  return { usd, pct: null };
 }
 
 // ── A TAKE PROFIT AND A STOP ARE SET BY THE GAIN ────────────────────────────
@@ -300,7 +344,19 @@ export const ORDER_LINES_ON: OrderLines = { limit: true, exit: true };
  *  its switch off. */
 export function ordersOnChart(orders: readonly TokenOrder[], lines: OrderLines): readonly TokenOrder[] {
   if (lines.limit && lines.exit) return orders;
-  return orders.filter((o) => (o.kind === "limit-buy" || o.kind === "limit-sell" ? lines.limit : lines.exit));
+  return orders.filter((o) => (isLimit(o) ? lines.limit : lines.exit));
+}
+
+/** The orders as the chart draws them. A limit buy stands with the take
+ *  profit and the stop it carries, so the whole plan is on the chart; once it
+ *  has filled its own level is behind it and only those two still wait. */
+export function drawnOrders(orders: readonly TokenOrder[]): TokenOrder[] {
+  return orders.flatMap((o) => {
+    const exit = (kind: ExitKind, pct: number | null | undefined): TokenOrder[] =>
+      o.kind === "limit-buy" && pct != null ? [{ id: `${o.id}:${kind}`, kind, priceUsd: gainLevel(o.priceUsd, pct), usd: null, pct: null, at: o.at }] : [];
+    const exits = [...exit("take-profit", o.tpPct), ...exit("stop-loss", o.slPct)];
+    return o.filledAt != null ? exits : [o, ...exits];
+  });
 }
 
 // ── THE ORDERS, WRITTEN ALONG THE TOP OF THE CHART ─────────────────────────
@@ -329,8 +385,8 @@ const SHORT_NAME: Record<OrderKind, string> = {
 };
 
 /** "Take profit $1.11 \u25b2", "Limit buy $0.666 \u25bc", highest first. With more
- *  than there is room for, the take profit and the stop are kept and the limit
- *  order nearest today's price, and `more` counts the rest. */
+ *  than there is room for, the nearest to today's price of each kind is kept
+ *  (a take profit, a stop, a limit order), and `more` counts the rest. */
 export function orderNotes(
   orders: readonly TokenOrder[],
   priceUsd: number | null,
@@ -340,11 +396,9 @@ export function orderNotes(
   if (priceUsd == null || !(priceUsd > 0)) return { notes: [], more: 0 };
   let shown = [...orders];
   if (shown.length > NOTES_MOST) {
-    const exits = shown.filter((o) => o.kind === "take-profit" || o.kind === "stop-loss");
-    const limits = shown
-      .filter((o) => o.kind === "limit-buy" || o.kind === "limit-sell")
-      .sort((a, b) => Math.abs(a.priceUsd - priceUsd) - Math.abs(b.priceUsd - priceUsd));
-    shown = [...exits, ...limits].slice(0, NOTES_MOST);
+    const near = [...shown].sort((a, b) => Math.abs(a.priceUsd - priceUsd) - Math.abs(b.priceUsd - priceUsd));
+    const first = near.filter((o, i) => near.findIndex((other) => placeOf(other.kind) === placeOf(o.kind)) === i);
+    shown = [...first, ...near.filter((o) => !first.includes(o))].slice(0, NOTES_MOST);
   }
   shown.sort((a, b) => b.priceUsd - a.priceUsd);
   const line = (names: Record<OrderKind, string>) =>
@@ -357,12 +411,16 @@ export function orderNotes(
   return { notes: letters > NOTES_LETTERS ? line(SHORT_NAME) : full, more: orders.length - shown.length };
 }
 
-/** A new order laid into the list. A take profit and a stop loss are one of
- *  a kind for a token (the new one takes the old one's place); limit orders
- *  stand side by side, newest first. */
+/** The place an order takes on a token: there is one take profit, one stop
+ *  loss, and one limit order, a buy or a sell. */
+function placeOf(kind: OrderKind): "take-profit" | "stop-loss" | "limit" {
+  return kind === "take-profit" || kind === "stop-loss" ? kind : "limit";
+}
+
+/** A new order laid into the list. It takes the place of the one of its kind
+ *  before it: "just one limit order per chart". */
 export function withOrder(orders: readonly TokenOrder[], order: TokenOrder): TokenOrder[] {
-  const single = order.kind === "take-profit" || order.kind === "stop-loss";
-  return [order, ...orders.filter((o) => (single ? o.kind !== order.kind : o.id !== order.id))];
+  return [order, ...orders.filter((o) => placeOf(o.kind) !== placeOf(order.kind))];
 }
 
 /** A stored order, checked: anything else in the browser's storage is left out. */
@@ -375,5 +433,11 @@ export function soundOrder(v: unknown): TokenOrder | null {
   const usd = typeof o.usd === "number" && Number.isFinite(o.usd) && o.usd > 0 ? o.usd : null;
   const pct = typeof o.pct === "number" && Number.isFinite(o.pct) && o.pct > 0 && o.pct <= 100 ? o.pct : null;
   if (o.kind === "limit-buy" && usd === null) return null;
-  return { id: o.id, kind: o.kind, priceUsd: o.priceUsd, usd, pct, at: typeof o.at === "number" && Number.isFinite(o.at) ? o.at : 0 };
+  const order: TokenOrder = { id: o.id, kind: o.kind, priceUsd: o.priceUsd, usd, pct, at: typeof o.at === "number" && Number.isFinite(o.at) ? o.at : 0 };
+  if (o.kind !== "limit-buy") return order;
+  // Only a limit buy carries exits, and only one is held once it has filled.
+  if (typeof o.tpPct === "number" && Number.isFinite(o.tpPct) && o.tpPct > 0) order.tpPct = o.tpPct;
+  if (typeof o.slPct === "number" && o.slPct > -100 && o.slPct < 0) order.slPct = o.slPct;
+  if (typeof o.filledAt === "number" && Number.isFinite(o.filledAt)) order.filledAt = o.filledAt;
+  return order;
 }

@@ -95,11 +95,15 @@
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
-//   the clock       (development builds only, see ORDERS_PREVIEW) beside the
+//   the clock       (on sample tokens only, see ORDERS_PREVIEW) beside the
 //                   back arrow, drawn as the top bar's own icons are: the
-//                   Limit order drawer, a buy under today's price or a sell
-//                   over it, read as a price or a market cap and set by a
-//                   bar, with an amount, placed by the buy screen's slide
+//                   Limit order drawer, one order per chart, a buy under
+//                   today's price or a sell over it, read as a price or a
+//                   market cap and set by a bar, a buy with its own take
+//                   profit and stop. Its bolt is the page's: on, "Set limit
+//                   order" takes the preset amount at once; off, it opens
+//                   the buy screen for the amount, and the slide sets it.
+//                   A fill slides a bubble across the top (OrderFilled).
 //   TP/SL           (the same) the words, at the head of the range row, left
 //                   of LIVE: the TP / SL drawer, a take profit and a stop
 //                   loss, each set by the gain wanted on the position, with
@@ -176,9 +180,22 @@ import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
 import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
-import { LimitOrderDrawer, TakeProfitStopDrawer } from "./OrderDrawers";
+import { LimitOrderDrawer, TakeProfitStopDrawer, type LimitPlan } from "./OrderDrawers";
+import { OrderFilled } from "./OrderFilled";
 import { OrderNotes } from "./OrderNotes";
-import { orderLevels, orderNotes, ordersOnChart } from "./orderMath";
+import {
+  ORDER_NAME,
+  drawnOrders,
+  fillWords,
+  isLimit,
+  levelText,
+  limitSize,
+  orderLevels,
+  orderNotes,
+  orderWords,
+  ordersOnChart,
+  type TokenOrder,
+} from "./orderMath";
 import s from "./phoneToken.module.css";
 import { PositionShare } from "./PositionShare";
 import {
@@ -275,16 +292,26 @@ function practiceOn(): boolean {
 
 type TabKey = "holders" | "thesis" | "activity" | "about";
 
-/** THE PAGE'S TWO ORDER BUTTONS ARE FOR DEVELOPMENT BUILDS ONLY, for now.
- *  The clock beside the back arrow (Limit order) and the range row's "TP/SL"
- *  keep what is set in the browser and draw it on the chart, and NOTHING
- *  FILLS IT: the app has no order to place for a spot asset yet (orderMath.ts
- *  has the whole of it). A control that cannot act is hidden until it can, by
- *  the founder's own rule (2026-10-19, verify-honest-actions), and a stop
- *  loss that only looks armed is the worst case of that. So a production
- *  build draws the top bar and the range row as they were. When the order
- *  system is real, this is the one switch. */
+/** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
+ *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
+ *  in the browser and draw it on the chart, and NOTHING FILLS IT: the app has
+ *  no order to place for a spot asset yet (orderMath.ts has the whole of it).
+ *  A control that cannot act is hidden until it can, by the founder's own rule
+ *  (2026-10-19, verify-honest-actions), and a stop loss that only looks armed
+ *  is the worst case of that. So a production build shows them on SAMPLE
+ *  tokens alone (the Demo switch's), where every trade is already a sample
+ *  that sends nothing and says so (usePhoneTrade): the founder signed the
+ *  screens off on 2026-12-24 and asked to see them on beta. A development
+ *  build shows them everywhere. When the order system is real, this is the
+ *  one switch. */
 const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
+
+/** On a practice run (development only) and on a sample token, a limit order
+ *  fills by itself this long after it is set, at its own price, so that what
+ *  follows a fill can be seen (the bubble across the top, the trade it
+ *  becomes). Nothing is sent, and the price does not have to come to it: a
+ *  real order waits for that. */
+const PRACTICE_FILL_MS = 8_000;
 
 /** A holder's chart carries none of the reader's own levels. */
 const NO_LEVELS: readonly { value: number; label: string; text?: string }[] = [];
@@ -409,6 +436,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const [sharing, setSharing] = useState(false);
   // The chart's order drawer that is open: Limit order, or TP / SL.
   const [orderSheet, setOrderSheet] = useState<"limit" | "tpsl" | null>(null);
+  // The limit order whose amount is being chosen on the buy screen, over the
+  // drawer it was drawn up in; and the one that has just filled.
+  const [sizing, setSizing] = useState<LimitPlan | null>(null);
+  const [filled, setFilled] = useState<TokenOrder | null>(null);
+  const filledGone = useCallback(() => setFilled(null), []);
   const rangeBeforeHolder = useRef<RangeKey | null>(null);
   const backFromChart = useRef(false);
   // The buy flow: the keypad screen (and which way it trades), the Quick
@@ -520,7 +552,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // The orders set from the chart's own buttons (the clock and the target):
   // limit orders, and a take profit and a stop loss. Kept in the browser and
   // drawn as levels beside the targets (orderMath.ts says what is behind them).
-  const orders = useTokenOrders(mint);
+  // On a sample token they are samples, as its Buy is: kept for the visit, and
+  // filled by nobody (PRACTICE_FILL_MS).
+  const pretends = practice || demoToken;
+  const ordersOn = ORDERS_PREVIEW || demoToken;
+  const orders = useTokenOrders(mint, pretends);
   // The unit the Limit order drawer reads a level in, which its small arrows
   // set, and the unit of the line along the top of the chart, which a tap on
   // that line sets. Two choices: neither changes the other.
@@ -534,9 +570,11 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // has one): the drawers show it, and a take profit's and a stop's gains
   // are counted from it.
   const ownEntry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
-  const limitOrders = orders.orders.filter((o) => o.kind === "limit-buy" || o.kind === "limit-sell");
+  const limitOrders = orders.orders.filter(isLimit);
   const takeProfit = orders.orders.find((o) => o.kind === "take-profit") ?? null;
   const stopLoss = orders.orders.find((o) => o.kind === "stop-loss") ?? null;
+  // What the chart draws of them, by each drawer's own switch.
+  const drawnNow = drawnOrders(ordersOnChart(orders.orders, orderLines));
   const keptLevels =
     priceNow != null && cap != null
       ? [
@@ -548,17 +586,68 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           })),
           // An order's level is drawn as a line while it is in the chart's
           // view. Its words are written along the top of it (OrderNotes).
-          ...orderLevels(ordersOnChart(orders.orders, orderLines), priceNow, cap).map((level) => ({ ...level, quiet: true })),
+          ...orderLevels(drawnNow, priceNow, cap).map((level) => ({ ...level, quiet: true })),
         ]
       : [];
   const notesLine = (
     <OrderNotes
-      {...orderNotes(ordersOnChart(orders.orders, orderLines), priceNow, cap, lineUnit)}
+      {...orderNotes(drawnNow, priceNow, cap, lineUnit)}
       unit={lineUnit}
       onUnit={setLineUnit}
       canCap={cap != null}
     />
   );
+  // A limit order's level, in the unit its drawer reads: "$0.666", "$666M MC".
+  const limitLevel = (priceUsd: number) =>
+    orderUnit === "mc" && cap != null ? `${levelText(priceUsd, "mc", priceNow, cap)} MC` : levelText(priceUsd, "usd", priceNow, cap);
+  // "Set limit order". The bolt on: it is set at once, for the preset amount,
+  // and the page says what was set, since no amount was on screen. The bolt
+  // off: the buy screen asks for the amount.
+  const setLimit = (plan: LimitPlan) => {
+    if (!quick.on) {
+      setSizing(plan);
+      return;
+    }
+    const order = { ...plan, ...limitSize(plan.kind, quick.amountUsd, trade.heldUsd) };
+    orders.place(order);
+    setOrderSheet(null);
+    const words = orderWords(order, limitLevel(order.priceUsd));
+    toast(`Limit order set: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
+  };
+  // A practice run fills its limit order, and so does a sample token
+  // (PRACTICE_FILL_MS); a practice run also forgets a filled one once it holds
+  // nothing.
+  const practiceWaits = pretends ? limitOrders.find((o) => o.filledAt == null) : undefined;
+  const practiceHeld = pretends ? limitOrders.find((o) => o.filledAt != null) : undefined;
+  // A sample token has no position of its own: what its filled order bought is
+  // the one the drawers show.
+  const sampleHeld =
+    !practice && practiceHeld?.usd != null && priceNow != null
+      ? { usd: practiceHeld.usd * (priceNow / practiceHeld.priceUsd), entryUsd: practiceHeld.priceUsd }
+      : null;
+  const fillPractice = useRef<() => void>(() => {});
+  useEffect(() => {
+    fillPractice.current = () => {
+      if (!practiceWaits || priceNow == null) return;
+      const buys = practiceWaits.kind === "limit-buy";
+      const share = ((pretend.heldUsd * (practiceWaits.pct ?? 0)) / 100) * (practiceWaits.priceUsd / priceNow);
+      pretend.fill(buys ? "buy" : "sell", practiceWaits.usd ?? share, practiceWaits.priceUsd);
+      orders.practiceFill(practiceWaits.id);
+      setFilled(practiceWaits);
+    };
+  });
+  const waitsId = practiceWaits?.id ?? null;
+  const waitsSince = practiceWaits?.at ?? 0;
+  useEffect(() => {
+    if (waitsId === null) return;
+    const timer = window.setTimeout(() => fillPractice.current(), Math.max(1_200, waitsSince + PRACTICE_FILL_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waitsId, waitsSince]);
+  const forget = orders.cancel;
+  const soldOutId = practice && practiceHeld && pretend.heldUsd <= 0 ? practiceHeld.id : null;
+  useEffect(() => {
+    if (soldOutId !== null) forget(soldOutId);
+  }, [soldOutId, forget]);
   // Buy and sell marks are a Sigma launch's own tape. An outside token has
   // no trades here to mark.
   const tradeMarks = useTradeMarks(mint, marketChain == null && (prefs.show.buys || prefs.show.sells));
@@ -876,7 +965,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   // "instead of using the icon I want it to just be the text TP/SL and move
   // it to sit left of the LIVE chart timeframe option"). It is written as the
   // windows are and turns white while a take profit or a stop is kept. It is
-  // on the page's own row only, in development builds (ORDERS_PREVIEW): a
+  // on the page's own row only, where orders are shown (ORDERS_PREVIEW): a
   // holder's drawer is about THEIR trades, so its row has none.
   const openOrderSheet = (which: "limit" | "tpsl") => {
     if (priceNow == null) toast("No price for this token yet");
@@ -976,23 +1065,60 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           capNow={cap}
           unit={orderUnit}
           onUnit={setOrderUnit}
-          heldUsd={trade.heldUsd}
-          entryUsd={ownEntry}
+          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
+          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
           drawn={orderLines.limit}
           onDrawn={(on) => setOrderLine("limit", on)}
           canSell={trade.canSell}
           orders={limitOrders}
-          onPlace={orders.place}
+          quickOn={quick.on}
+          onQuick={(on) => writeQuickBuy({ ...quick, on })}
+          onSet={setLimit}
           onCancel={orders.cancel}
-          onClose={() => setOrderSheet(null)}
+          onSell={async (order) => {
+            // Only a practice run and a sample token have a filled order to
+            // sell today, and neither sale sends anything. A real one's is the
+            // order system's to make.
+            if (!pretends || priceNow == null) return;
+            const worth = (order.usd ?? 0) * (priceNow / order.priceUsd);
+            const sold = await trade.sell({ usd: Math.min(worth, trade.heldUsd ?? worth) });
+            if (sold.status !== "done") return;
+            orders.cancel(order.id);
+            setOrderSheet(null);
+            land(sold.done);
+          }}
+          // The buy screen stands over the drawer: one step back at a time.
+          onClose={() => (sizing ? setSizing(null) : setOrderSheet(null))}
+        />
+      ) : null}
+      {sizing && !done ? (
+        <BuyKeypad
+          side={sizing.kind === "limit-buy" ? "buy" : "sell"}
+          trade={trade}
+          title={title}
+          logo={padLogo}
+          plate={padPlate}
+          capUsd={cap}
+          priceUsd={priceNow ?? 0}
+          move={move}
+          onClose={() => setSizing(null)}
+          onDone={() => {}}
+          limit={{
+            words: `${ORDER_NAME[sizing.kind]} at ${limitLevel(sizing.priceUsd)}`,
+            confirm: (size) => {
+              orders.place({ ...sizing, ...("pct" in size ? { usd: null, pct: size.pct } : limitSize(sizing.kind, size.usd, trade.heldUsd)) });
+              setSizing(null);
+              setOrderSheet(null);
+            },
+          }}
         />
       ) : null}
       {orderSheet === "tpsl" && priceNow != null ? (
         <TakeProfitStopDrawer
           priceNow={priceNow}
           capNow={cap}
-          heldUsd={trade.heldUsd}
-          entryUsd={ownEntry}
+          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
+          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
           drawn={orderLines.exit}
           onDrawn={(on) => setOrderLine("exit", on)}
           takeProfit={takeProfit?.priceUsd ?? null}
@@ -1083,6 +1209,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           onClose={() => setDone(null)}
         />
       ) : null}
+      {filled ? <OrderFilled key={filled.id} words={fillWords(filled, title, limitLevel(filled.priceUsd), !practice)} onGone={filledGone} /> : null}
     </>
   );
   const buyBar = (
@@ -1213,12 +1340,12 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
                   one. An ALARM clock, by his word once the plain one stood
                   there ("should look more like an alarm clock"); it also
                   keeps it apart from the tools' own clock face (Activity).
-                  Development builds only (ORDERS_PREVIEW). */}
-              {ORDERS_PREVIEW ? (
+                  On sample tokens only, for now (ORDERS_PREVIEW). */}
+              {ordersOn ? (
                 <button
                   type="button"
                   className={cn(s.headTool, limitOrders.length > 0 && s.headToolOn)}
-                  aria-label={limitOrders.length > 0 ? `Limit order, ${limitOrders.length} kept` : "Limit order"}
+                  aria-label={limitOrders.length > 0 ? "Limit order, set" : "Limit order"}
                   aria-haspopup="dialog"
                   onClick={() => openOrderSheet("limit")}
                 >
@@ -1297,7 +1424,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
         </section>
 
         <div className={s.bar2}>
-          {pageRanges(ORDERS_PREVIEW)}
+          {pageRanges(ordersOn)}
           <div className={s.tabs} role="tablist">
             {tabs.map((t) => (
               <button

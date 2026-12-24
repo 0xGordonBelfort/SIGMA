@@ -10,15 +10,19 @@ import {
   ORDER_LINES_ON,
   ORDER_NAME,
   ORDER_TONE,
+  drawnOrders,
+  fillWords,
   gainBase,
   gainLevel,
   gainOf,
   gainPlaces,
   gainText,
+  isLimit,
   levelAt,
   levelMetrics,
   levelProblem,
   levelText,
+  limitSize,
   nearestPlace,
   orderLevels,
   orderNotes,
@@ -68,6 +72,13 @@ check("a sell by share", orderWords({ kind: "limit-sell", priceUsd: 1650, usd: n
 check("a sell by dollars", orderWords({ kind: "limit-sell", priceUsd: 1650, usd: 250, pct: null }) === "Sell $250.00 at $1,650");
 check("a sell of all of it", orderWords({ kind: "limit-sell", priceUsd: 2000, usd: null, pct: 100 }) === "Sell all at $2,000");
 check("a take profit sells all", orderWords({ kind: "take-profit", priceUsd: 2000, usd: null, pct: null }) === "Sell all at $2,000");
+check("a buy that has filled", orderWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null, filledAt: 9 }) === "Bought $100.00 at $0.666");
+check("a fill: a buy", fillWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null }, "GOAT") === "Bought $100.00 of GOAT at $0.666", fillWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null }, "GOAT"));
+check("a fill: a buy, its level as the reader reads it", fillWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null }, "GOAT", "$666M MC") === "Bought $100.00 of GOAT at $666M MC");
+check("a fill: a share sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 25 }, "GOAT") === "Sold 25% of your GOAT at $0.814");
+check("a fill: dollars sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: 50, pct: null }, "GOAT") === "Sold $50.00 of GOAT at $0.814");
+check("a fill: all of it sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 100 }, "GOAT") === "Sold all your GOAT at $0.814");
+check("a fill on a sample token says it is one", fillWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null }, "GOAT", undefined, true) === "Sample buy: $100.00 of GOAT at $0.666" && fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 25 }, "GOAT", undefined, true) === "Sample sell: 25% of your GOAT at $0.814");
 check("a stop sells all", orderWords({ kind: "stop-loss", priceUsd: 900.5, usd: null, pct: null }) === "Sell all at $900.50", orderWords({ kind: "stop-loss", priceUsd: 900.5, usd: null, pct: null }));
 
 // ── The chart's levels ──
@@ -89,8 +100,11 @@ check("a stop sells all", orderWords({ kind: "stop-loss", priceUsd: 900.5, usd: 
   const tp1: TokenOrder = { id: "3", kind: "take-profit", priceUsd: 150, usd: null, pct: null, at: 3 };
   const tp2: TokenOrder = { id: "4", kind: "take-profit", priceUsd: 170, usd: null, pct: null, at: 4 };
   const sl: TokenOrder = { id: "5", kind: "stop-loss", priceUsd: 70, usd: null, pct: null, at: 5 };
-  const a = withOrder([buy1], buy2);
-  check("limit orders stand side by side, newest first", a.length === 2 && a[0].id === "2" && a[1].id === "1");
+  const sell: TokenOrder = { id: "6", kind: "limit-sell", priceUsd: 120, usd: null, pct: 25, at: 6 };
+  const a = withOrder([buy1, tp1], buy2);
+  check("one limit order per chart: the new one takes the old one's place", a.length === 2 && a[0].id === "2" && a[1].id === "3", JSON.stringify(a));
+  check("a buy or a sell, they share the one place", withOrder([buy1, sl], sell).map((o) => o.id).join() === "6,5" && withOrder([sell], buy1).map((o) => o.id).join() === "1");
+  check("the two limit kinds, and no others", isLimit(buy1) && isLimit(sell) && !isLimit(tp1) && !isLimit(sl));
   const b = withOrder([tp1, buy1], tp2);
   check("a new take profit takes the old one's place", b.length === 2 && b[0].id === "4" && b.some((o) => o.id === "1") && !b.some((o) => o.id === "3"));
   const c = withOrder([tp2, buy1], sl);
@@ -105,6 +119,15 @@ check("an unknown kind is left out", soundOrder({ id: "x", kind: "trailing", pri
 check("a level of nothing is left out", soundOrder({ id: "x", kind: "stop-loss", priceUsd: 0 }) === null && soundOrder({ id: "x", kind: "stop-loss", priceUsd: Number.NaN }) === null);
 check("no id is left out", soundOrder({ kind: "stop-loss", priceUsd: 5 }) === null);
 check("a share over the whole is dropped", soundOrder({ id: "x", kind: "limit-sell", priceUsd: 5, pct: 140 })?.pct === null);
+{
+  const back = (v: object) => soundOrder({ id: "x", kind: "limit-buy", priceUsd: 5, usd: 10, pct: null, at: 7, ...v });
+  const whole = back({ tpPct: 50, slPct: -20, filledAt: 11 });
+  check("a buy reads back with its exits and its fill", whole?.tpPct === 50 && whole.slPct === -20 && whole.filledAt === 11, JSON.stringify(whole));
+  check("a take profit that is no profit is dropped", back({ tpPct: 0 })?.tpPct === undefined && back({ tpPct: -5 })?.tpPct === undefined && back({ tpPct: Number.NaN })?.tpPct === undefined);
+  check("a stop that is no loss, or loses more than all of it, is dropped", back({ slPct: 5 })?.slPct === undefined && back({ slPct: -100 })?.slPct === undefined && back({ slPct: 0 })?.slPct === undefined);
+  const other = soundOrder({ id: "x", kind: "limit-sell", priceUsd: 5, usd: null, pct: 25, at: 7, tpPct: 50, slPct: -20, filledAt: 11 });
+  check("only a buy carries exits or is held once filled", other !== null && !("tpPct" in other) && !("slPct" in other) && !("filledAt" in other), JSON.stringify(other));
+}
 check("junk is left out", soundOrder(null) === null && soundOrder("order") === null && soundOrder(42) === null);
 
 // ── A level read as a price or as a market cap ──
@@ -135,6 +158,12 @@ check("an order's words with its level as market cap", orderWords({ kind: "limit
   check("a limit sell 10% over 100 is 110", Math.abs(levelAt("limit-sell", 100, 10) - 110) < 1e-9);
   check("step words", stepWords("limit-buy", 5) === "5% under" && stepWords("limit-sell", 50) === "50% over" && stepWords("limit-buy", 7.5) === "7.5% under");
 }
+
+// ── The size of a limit order given in dollars ──
+check("a buy spends the dollars given", JSON.stringify(limitSize("limit-buy", 50, null)) === JSON.stringify({ usd: 50, pct: null }) && limitSize("limit-buy", 50, 10).usd === 50);
+check("a sell brings in the dollars given", JSON.stringify(limitSize("limit-sell", 50, 518)) === JSON.stringify({ usd: 50, pct: null }));
+check("a sell of as much as is held, or more, is all of it", JSON.stringify(limitSize("limit-sell", 518, 518)) === JSON.stringify({ usd: null, pct: 100 }) && limitSize("limit-sell", 9999, 518).pct === 100);
+check("a holding that is not known does not size the sell", limitSize("limit-sell", 50, null).usd === 50);
 
 // ── A take profit and a stop are set by the gain ──
 {
@@ -214,6 +243,21 @@ check("an order's words with its level as market cap", orderWords({ kind: "limit
   check("a switch hides lines and keeps the orders", all.length === 4 && orderLevels(ordersOnChart(all, { limit: false, exit: true }), 100, 1e6).length === 2);
 }
 
+// ── A limit buy is drawn with the exits it carries ──
+{
+  const buy: TokenOrder = { id: "b", kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null, at: 1, tpPct: 50, slPct: -20 };
+  const line = (list: readonly TokenOrder[]) => drawnOrders(list).map((o) => `${o.kind} ${o.priceUsd.toFixed(4)}`).join(" | ");
+  check("waiting: its level, its take profit and its stop", line([buy]) === "limit-buy 0.6660 | take-profit 0.9990 | stop-loss 0.5328", line([buy]));
+  check("filled: only what still waits", line([{ ...buy, filledAt: 5 }]) === "take-profit 0.9990 | stop-loss 0.5328");
+  check("filled, with no exits: nothing waits", line([{ ...buy, tpPct: undefined, slPct: undefined, filledAt: 5 }]) === "");
+  check("one exit alone", line([{ ...buy, slPct: null }]) === "limit-buy 0.6660 | take-profit 0.9990");
+  const plain: TokenOrder[] = [{ id: "s", kind: "limit-sell", priceUsd: 0.8, usd: null, pct: 25, at: 1 }, { id: "t", kind: "take-profit", priceUsd: 1, usd: null, pct: null, at: 2 }];
+  check("every other order is drawn as it is", JSON.stringify(drawnOrders(plain)) === JSON.stringify(plain));
+  check("each line has a name of its own", new Set(drawnOrders([buy, ...plain]).map((o) => o.id)).size === 5);
+  const { notes, more } = orderNotes(drawnOrders([buy]), 0.74, 740e6, "mc");
+  check("the whole plan is written on the chart's one line", more === 0 && notes.map((n) => n.text).join(" | ") === "Take profit $999M \u25b2 | Limit buy $666M \u25bc | Stop loss $532.8M \u25bc", notes.map((n) => n.text).join(" | "));
+}
+
 // ── The orders, written along the top of the chart ──
 {
   const o = (id: string, kind: TokenOrder["kind"], priceUsd: number): TokenOrder => ({ id, kind, priceUsd, usd: null, pct: null, at: 1 });
@@ -227,6 +271,8 @@ check("an order's words with its level as market cap", orderWords({ kind: "limit
   check("no market cap: dollars either way", text(three, "mc", null) === text(three, "usd"), text(three, "mc", null));
   const many = [...three, o("b1", "limit-buy", 0.73), o("b2", "limit-buy", 0.4), o("l1", "limit-sell", 0.76)];
   check("too many: the exits, the nearest limit, and a count of the rest", orderNotes(many, 0.74, 740e6, "usd").notes.length === NOTES_MOST && text(many, "usd") === "Take profit $1.11 \u25b2 | Limit buy $0.73 \u25bc | Stop loss $0.592 \u25bc | +3", text(many, "usd"));
+  const twoPlans = [...three, o("t2", "take-profit", 0.9), o("s2", "stop-loss", 0.7)];
+  check("two take profits and two stops: the nearest of each, and the limit order is never crowded out", text(twoPlans, "usd") === "Take profit $0.90 \u25b2 | Stop loss $0.70 \u25bc | Limit buy $0.666 \u25bc | +2" || text(twoPlans, "usd") === "Take profit $0.9 \u25b2 | Stop loss $0.7 \u25bc | Limit buy $0.666 \u25bc | +2", text(twoPlans, "usd"));
   const btc = [o("t", "take-profit", 154321.55), o("b", "limit-buy", 98000.25), o("s", "stop-loss", 90000.5)];
   check("figures too long for one line: the names are written short", text(btc, "usd", 2e12, 104000) === "TP $154,321.55 \u25b2 | Buy $98,000.25 \u25bc | SL $90,000.50 \u25bc", text(btc, "usd", 2e12, 104000));
   check("nothing saved, or no price: no line", orderNotes([], 0.74, 740e6, "usd").notes.length === 0 && orderNotes(three, null, 740e6, "usd").notes.length === 0 && orderNotes(three, 0, 740e6, "usd").notes.length === 0);

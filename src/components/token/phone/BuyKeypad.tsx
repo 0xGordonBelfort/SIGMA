@@ -26,6 +26,14 @@
 // floor up, the bar reads "Slide to seed", and the slide hands the amount to
 // the caller instead of placing a trade.
 //
+// SIZING A LIMIT ORDER uses it too (founder, 2026-12-24, of the drawer's "Set
+// limit order" with the bolt off: it "take[s] them to the screen where they
+// choose the[i]r usd amount and then they slide to confirm limit order at the
+// bottom ... Be sure to use our version"). With `limit` given, the order's
+// level stands under the amount, the bar reads "Slide to confirm limit
+// order", and the slide hands the size to the caller. Nothing is traded then:
+// the order waits for its price.
+//
 // ── DRAWN, WITH NOTHING BEHIND IT YET ──
 //   • "Add TP/SL": no order type here takes a target or a stop.
 //   • the chevron at the right of the available line.
@@ -75,9 +83,16 @@ export interface BuyKeypadProps {
     amounts: readonly number[];
     confirm: (usd: number) => Promise<boolean>;
   };
+  /** The size of a limit order in place of a trade: the order in a few words
+   *  ("Limit buy at $0.666"), and what a slide does with the size, dollars or
+   *  (a sell sized by a chip) a share of the position. */
+  limit?: {
+    words: string;
+    confirm: (size: { usd: number } | { pct: number }) => void;
+  };
 }
 
-export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, move, onClose, onDone, seed }: BuyKeypadProps) {
+export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, move, onClose, onDone, seed, limit }: BuyKeypadProps) {
   const [text, setText] = useState(seed ? String(seed.min) : "");
   // The share picked, while it still governs the amount (a key clears it).
   const [share, setShare] = useState<number | null>(null);
@@ -87,8 +102,9 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
 
   const usd = amountOf(text);
   const balance = side === "buy" ? trade.availableUsd : trade.heldUsd;
-  // A seed is not a trade on this token: the trade's own gates do not apply.
-  const gate = seed ? null : trade.gate(side);
+  // Neither a seed nor a limit order's size is a trade made now on this token:
+  // the trade's own gates do not apply.
+  const gate = seed || limit ? null : trade.gate(side);
 
   // A priced total lapses, and belongs to the exact amount it was priced at.
   useEffect(() => {
@@ -131,6 +147,10 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
 
   const confirm = useCallback(async () => {
     if (busy || usd <= 0) return;
+    if (limit) {
+      limit.confirm(side === "sell" && share !== null ? { pct: share } : { usd });
+      return;
+    }
     setBusy(true);
     if (seed) {
       const seeded = await seed.confirm(usd);
@@ -154,7 +174,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       setArmed(null);
       toast(out.message);
     }
-  }, [busy, usd, side, trade, armedTotal, share, onDone, onClose, seed]);
+  }, [busy, usd, side, trade, armedTotal, share, onDone, onClose, seed, limit]);
 
   // A pull down on the grabber or the token row closes the screen.
   const pull = useRef<number | null>(null);
@@ -175,6 +195,10 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
         : usd < seed.min
           ? `${dollars(seed.min)} minimum`
           : "Slide to seed"
+    : limit
+    ? usd <= 0
+      ? "Enter an amount"
+      : "Slide to confirm limit order"
     : gate
     ? gate.label
     : busy
@@ -196,7 +220,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       className={s.pad}
       role="dialog"
       aria-modal="true"
-      aria-label={seed ? "Seed market" : side === "buy" ? `Buy ${title}` : `Sell ${title}`}
+      aria-label={seed ? "Seed market" : limit ? `${limit.words}, amount` : side === "buy" ? `Buy ${title}` : `Sell ${title}`}
     >
       <button type="button" className={s.padGrab} aria-label="Close" onClick={onClose} onPointerDown={pullDown} onPointerUp={pullUp} />
       <div className={s.padHead} onPointerDown={pullDown} onPointerUp={pullUp}>
@@ -221,8 +245,8 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
         <div className={cn(s.padAmount, usd > 0 || text !== "" ? s.padAmountOn : null, figure.length > 9 && s.padAmountLong)} aria-live="polite">
           {figure}
         </div>
-        <div className={s.padTpsl} aria-hidden="true">
-          {seed ? "Seed market" : "Add TP/SL"}
+        <div className={cn(s.padTpsl, limit && s.padLimit)} aria-hidden="true">
+          {seed ? "Seed market" : limit ? limit.words : "Add TP/SL"}
         </div>
       </div>
 

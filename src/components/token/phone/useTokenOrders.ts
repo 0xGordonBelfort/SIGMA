@@ -8,24 +8,29 @@
 // token's target levels are kept (useTokenTarget.ts), for the same reason:
 // the app has no table for an order and nothing that could act on one. They
 // are the reader's own marks on the chart until that is built, and the page
-// offers the buttons that make them in development builds only. When a real
+// offers the buttons that make them on sample tokens only. When a real
 // order exists it lives on the account, on the server; this hook is then the
 // one place to feed from it, and what is kept here is not migrated: it was
 // never an order anywhere but on this screen.
+
+// A PRACTICE RUN (development only) and A SAMPLE TOKEN (the Demo switch's)
+// keep their orders apart, for the browser tab's session: each visit starts
+// with none, and what is set there is never mistaken for a real token's.
 
 import { useCallback, useEffect, useState } from "react";
 import { ORDER_LINES_ON, soundOrder, withOrder, type LevelUnit, type OrderKind, type OrderLines, type TokenOrder } from "./orderMath";
 
 const KEY = "sigma:token:orders:";
+const PRACTICE_KEY = "sigma:practice:orders:";
 const SYNC = "sigma:token-orders-change";
 const NONE: readonly TokenOrder[] = [];
 /** More than a reader would set by hand; only bounds what storage can hold. */
 const MOST = 24;
 
-function read(id: string): readonly TokenOrder[] {
+function read(id: string, practice: boolean): readonly TokenOrder[] {
   if (!id) return NONE;
   try {
-    const raw = window.localStorage.getItem(KEY + id);
+    const raw = practice ? window.sessionStorage.getItem(PRACTICE_KEY + id) : window.localStorage.getItem(KEY + id);
     if (!raw) return NONE;
     const list = JSON.parse(raw) as unknown;
     if (!Array.isArray(list)) return NONE;
@@ -37,10 +42,12 @@ function read(id: string): readonly TokenOrder[] {
   }
 }
 
-function write(id: string, orders: readonly TokenOrder[]) {
+function write(id: string, practice: boolean, orders: readonly TokenOrder[]) {
   try {
-    if (orders.length === 0) window.localStorage.removeItem(KEY + id);
-    else window.localStorage.setItem(KEY + id, JSON.stringify(orders.slice(0, MOST)));
+    const store = practice ? window.sessionStorage : window.localStorage;
+    const key = (practice ? PRACTICE_KEY : KEY) + id;
+    if (orders.length === 0) store.removeItem(key);
+    else store.setItem(key, JSON.stringify(orders.slice(0, MOST)));
   } catch {
     // Storage blocked: the orders live for this view only.
   }
@@ -48,19 +55,25 @@ function write(id: string, orders: readonly TokenOrder[]) {
 
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
+/** An order as a drawer hands it over: everything but its id and its time. */
+export type OrderDraft = Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct" | "tpPct" | "slPct">;
+
 /** The orders kept for one token (by the page's own name for it). */
-export function useTokenOrders(id: string): {
+export function useTokenOrders(id: string, practice = false): {
   orders: readonly TokenOrder[];
-  /** Keep an order. A take profit or a stop takes the place of the one before it. */
-  place: (order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">) => void;
+  /** Keep an order. It takes the place of the one of its kind before it. */
+  place: (order: OrderDraft) => void;
   cancel: (orderId: string) => void;
   /** Forget the take profit, or the stop. */
   clear: (kind: OrderKind) => void;
+  /** A practice run's limit order, or a sample token's, has filled. A buy is
+   *  then a trade that is held; a sell is over, and is forgotten. */
+  practiceFill: (orderId: string) => void;
 } {
   const [orders, setOrders] = useState<readonly TokenOrder[]>(NONE);
 
   useEffect(() => {
-    const sync = () => setOrders(read(id));
+    const sync = () => setOrders(read(id, practice));
     sync();
     window.addEventListener(SYNC, sync);
     window.addEventListener("storage", sync);
@@ -68,38 +81,45 @@ export function useTokenOrders(id: string): {
       window.removeEventListener(SYNC, sync);
       window.removeEventListener("storage", sync);
     };
-  }, [id]);
+  }, [id, practice]);
 
   const put = useCallback(
     (next: readonly TokenOrder[]) => {
-      write(id, next);
+      write(id, practice, next);
       setOrders(next.length ? next : NONE);
       window.dispatchEvent(new Event(SYNC));
     },
-    [id]
+    [id, practice]
   );
   const place = useCallback(
-    (order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">) => {
+    (order: OrderDraft) => {
       if (!id) return;
       const sound = soundOrder({ ...order, id: newId(), at: Date.now() });
-      if (sound) put(withOrder(read(id), sound));
+      if (sound) put(withOrder(read(id, practice), sound));
     },
-    [id, put]
+    [id, practice, put]
   );
   const cancel = useCallback(
     (orderId: string) => {
-      if (id) put(read(id).filter((o) => o.id !== orderId));
+      if (id) put(read(id, practice).filter((o) => o.id !== orderId));
     },
-    [id, put]
+    [id, practice, put]
   );
   const clear = useCallback(
     (kind: OrderKind) => {
-      if (id) put(read(id).filter((o) => o.kind !== kind));
+      if (id) put(read(id, practice).filter((o) => o.kind !== kind));
     },
-    [id, put]
+    [id, practice, put]
+  );
+  const practiceFill = useCallback(
+    (orderId: string) => {
+      if (!id || !practice) return;
+      put(read(id, practice).flatMap((o) => (o.id !== orderId ? [o] : o.kind === "limit-buy" ? [{ ...o, filledAt: Date.now() }] : [])));
+    },
+    [id, practice, put]
   );
 
-  return { orders, place, cancel, clear };
+  return { orders, place, cancel, clear, practiceFill };
 }
 
 
