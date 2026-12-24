@@ -893,7 +893,14 @@ export async function waitForTrade(
   try {
     receipt = await client.waitForTransactionReceipt({ hash, timeout: opts.timeoutMs ?? 90_000 });
   } catch (e) {
-    throw decodeTradeError(e);
+    const known = decodeTradeError(e);
+    // The trade is already sent. A receipt that cannot be read, for whatever
+    // reason, is a trade nobody has seen fail: the catch-all's "Nothing was
+    // traded; try again" would invite a second one.
+    if (known.code === "TRADE_FAILED") {
+      throw new EvmTradeError("TIMEOUT", "The network didn't confirm in time. Check your wallet activity before trying again.");
+    }
+    throw known;
   }
   if (receipt.status !== "success") {
     throw new EvmTradeError(

@@ -85,7 +85,7 @@ import {
 } from "@/lib/stocks/stockBuyCopy";
 import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
 import { toast } from "@/lib/ui/toast";
-import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
+import { MAX_ORDER_USD, MAY_HAVE_SENT, mayHaveSent, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
 
 export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
 
@@ -109,8 +109,10 @@ export type TradeOutcome =
   | { status: "priced"; totalMicro: bigint }
   /** Sent, and not filled yet (a stock order still working). */
   | { status: "pending"; message: string }
-  /** Nothing was sent. */
-  | { status: "refused"; message: string }
+  /** Nothing was sent. Unless it says `mayHaveSent`: the trade may have gone
+   *  out and its answer been lost (phoneTradeMath.mayHaveSent), and nothing
+   *  may be sent again on the strength of this. */
+  | { status: "refused"; message: string; mayHaveSent?: boolean }
   /** The slide did something else first: sign-in, funding, a wallet connect. */
   | { status: "handled" };
 
@@ -215,6 +217,10 @@ async function checkCurveWhitelist(mint: string, wallet: string): Promise<{ allo
 }
 
 const refused = (message: string): TradeOutcome => ({ status: "refused", message });
+/** A trade that ended in an error: in the words given, or, where it may have
+ *  gone out all the same, saying so. */
+const endedIn = (error: unknown, message: string): TradeOutcome =>
+  mayHaveSent(error) ? { status: "refused", message: MAY_HAVE_SENT, mayHaveSent: true } : refused(message);
 
 /** The DEX screener's own words for an order no venue can take yet. */
 const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't live yet. Nothing was charged.";
@@ -492,10 +498,11 @@ export function usePhoneTrade(
               : { status: "pending", message: stockPendingSentence(symbol, usd) };
           }
           // "Nothing was charged" is said only where it is true: before the lock.
+          if (mayHaveSent(r)) return { status: "refused", message: r.detail, mayHaveSent: true };
           return refused(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
         } catch {
           // Whether the order went out is unknown: say only that.
-          return refused(stockUnconfirmedSentence(symbol));
+          return { status: "refused", message: stockUnconfirmedSentence(symbol), mayHaveSent: true };
         } finally {
           void refreshLedger();
         }
@@ -520,7 +527,8 @@ export function usePhoneTrade(
           return done("buy", usd, hash);
         } catch (e) {
           // useEvmTrade words every failure as a sentence.
-          return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+          if (mayHaveSent(e)) evm.refresh();
+          return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
         }
       }
 
@@ -551,11 +559,9 @@ export function usePhoneTrade(
         return done("buy", usd, result.signature);
       } catch (e) {
         if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError) {
-          if (outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
-          return refused(e.message || "Trade failed.");
-        }
-        return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
+        if (mayHaveSent(e) && alive.current) setPositionVersion((v) => v + 1);
+        return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
       }
     },
     [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, solUsd, referrer, outside, solanaMint, isPresale]
@@ -602,7 +608,8 @@ export function usePhoneTrade(
           evm.refresh();
           return done("sell", usd, hash);
         } catch (e) {
-          return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+          if (mayHaveSent(e)) evm.refresh();
+          return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
         }
       }
 
@@ -624,11 +631,9 @@ export function usePhoneTrade(
         return done("sell", usd, result.signature);
       } catch (e) {
         if (e instanceof NoWalletError) return refused("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError) {
-          if (outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
-          return refused(e.message || "Trade failed.");
-        }
-        return refused(e instanceof Error && e.message ? e.message : "Trade failed.");
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return refused(OUTSIDE_NOT_LIVE);
+        if (mayHaveSent(e) && alive.current) setPositionVersion((v) => v + 1);
+        return endedIn(e, e instanceof Error && e.message ? e.message : "Trade failed.");
       }
     },
     [stock, kind, gate, heldUsd, isEvm, evm, launch.ticker, ethUsd, done, trade, position, solUsd, referrer, outside, solanaMint]

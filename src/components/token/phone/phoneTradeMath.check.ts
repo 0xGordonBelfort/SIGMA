@@ -21,6 +21,7 @@ import {
   closesWords,
   dollars,
   entryAfterTrade,
+  mayHaveSent,
   priceTargetToCap,
   recordedEntryPrice,
   type RecordedEntry,
@@ -137,6 +138,21 @@ check("no price today: only what the records can say alone", entryAfterTrade({ s
 // ── The slide ───────────────────────────────────────────────────────────────
 check("the thumb's progress stays between the ends", slideProgress(-10, 300) === 0 && slideProgress(150, 300) === 0.5 && slideProgress(400, 300) === 1 && slideProgress(10, 0) === 0, [slideProgress(150, 300), slideProgress(400, 300)]);
 check("a slide confirms near the end, not half way", SLIDE_COMMIT > 0.8 && SLIDE_COMMIT < 1, SLIDE_COMMIT);
+
+// ── A trade that may have gone through ──
+{
+  const err = (code: string, message = "", more: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...more });
+  const sent = [err("CONFIRM_FAILED", "Confirm failed: block height exceeded"), err("TIMEOUT", "The network didn't confirm in time."), { ok: false, code: "UNCONFIRMED", detail: "x" }];
+  check("sent, and its confirmation lost: it may have gone through", sent.every((e) => mayHaveSent(e)), sent.map((e) => mayHaveSent(e)));
+  const lost = ["Send failed: Failed to fetch", "Send failed: Load failed", "Send failed: fetch failed", "Send failed: Network request failed", "Send failed: The operation timed out", "Send failed: 502 Bad Gateway", "Send failed: "];
+  check("a send that got no answer may have gone through", lost.every((m) => mayHaveSent(err("SEND_FAILED", m))), lost.filter((m) => !mayHaveSent(err("SEND_FAILED", m))));
+  const no = ["Send failed: failed to send transaction: Transaction simulation failed: Error processing Instruction 2", "Send failed: Blockhash not found", "Send failed: Transaction signature verification failure", "Send failed: 429 Too Many Requests", "Send failed: 403 Forbidden", "Send failed: Transaction too large: 1281 > 1232"];
+  check("a send the node refused did not", no.every((m) => !mayHaveSent(err("SEND_FAILED", m))), no.filter((m) => mayHaveSent(err("SEND_FAILED", m))));
+  check("nor one that came back with the program's logs", !mayHaveSent(err("SEND_FAILED", "Send failed: x", { logs: ["Program log: no"] })) && !mayHaveSent(err("SEND_FAILED", "Send failed: x", { programError: { code: 6001 } })), "logs");
+  const before = ["SIGN_REJECTED", "TX_ERROR", "TX_REVERTED", "USER_REJECTED", "INSUFFICIENT_FUNDS", "MARKET_NOT_FOUND", "TRADE_FAILED", "RPC_FAILED"];
+  check("one that never left, or landed and failed, did not", before.every((k) => !mayHaveSent(err(k, "anything timed out"))), before.filter((k) => mayHaveSent(err(k, "anything timed out"))));
+  check("an error with no code says nothing of a send", !mayHaveSent(new Error("Failed to fetch")) && !mayHaveSent(null) && !mayHaveSent("TIMEOUT") && !mayHaveSent(undefined), mayHaveSent(new Error("x")));
+}
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

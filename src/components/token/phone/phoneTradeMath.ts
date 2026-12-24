@@ -236,3 +236,37 @@ export function slideProgress(dx: number, track: number): number {
 
 /** A slide confirms once the thumb is let go this far along. */
 export const SLIDE_COMMIT = 0.86;
+
+// ── A TRADE THAT MAY HAVE GONE THROUGH ──────────────────────────────────────
+// An engine that throws has not always failed. A trade can be sent, and the
+// answer to it lost: the network never confirmed in time, the phone went
+// through a tunnel. Told "that failed, try again", the reader trades twice; an
+// order filled by a slide would be offered for a second one. So an error is
+// asked which side of the send it is on, and anything that may have gone out
+// is said to have, never that nothing happened.
+
+/** What is said of one, in place of the engine's own words for the step that
+ *  failed. */
+export const MAY_HAVE_SENT = "Your trade may have gone through. Check your position before trying again.";
+
+/** A node that ANSWERED a send with a no: the trade did not go out. */
+const NODE_REFUSED = /simulation failed|blockhash not found|signature verification|too large|too many requests|\b(400|401|403|413|429)\b|insufficient/i;
+
+/** Could the trade that ended in this error have gone out all the same?
+ *  Told from the code the engines put on it:
+ *    CONFIRM_FAILED  Solana: sent, and its confirmation could not be read
+ *    TIMEOUT         Robinhood: sent, and its receipt could not be read
+ *    UNCONFIRMED     a stock: signed, and the rail's answer was lost
+ *    SEND_FAILED     Solana, the send itself: nothing went out where the node
+ *                    refused it (it gave the program's logs, or its reason);
+ *                    where no answer came back, nobody knows
+ *  Every other code is a trade that never left, or one that landed and
+ *  failed: either way nothing was traded. */
+export function mayHaveSent(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const e = error as { code?: unknown; message?: unknown; logs?: unknown; programError?: unknown };
+  if (e.code === "CONFIRM_FAILED" || e.code === "TIMEOUT" || e.code === "UNCONFIRMED") return true;
+  if (e.code !== "SEND_FAILED") return false;
+  if ((Array.isArray(e.logs) && e.logs.length > 0) || e.programError) return false;
+  return !NODE_REFUSED.test(typeof e.message === "string" ? e.message : "");
+}
