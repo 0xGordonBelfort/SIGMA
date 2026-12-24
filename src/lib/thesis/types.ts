@@ -42,20 +42,24 @@ export interface ShapedThesis {
    *  price when the thesis was posted. Null when no price could be read. */
   entryUsd: number | null;
   targetUsd: number | null;
-  /** Always null in this pass: nothing closes a thesis yet. */
+  /** Where the author got out, once they have: a perp's from its closing
+   *  fills. Null while they are in, and for a spot thesis in the feed (the
+   *  token page's own reader has a spot author's sales: byToken.ts). */
   exitUsd: number | null;
   /** A perp's leverage, read from the author's position when the thesis was
    *  posted from a fill. Null otherwise. */
   leverage: number | null;
   /** What the author holds in this asset now and its unrealised profit, the
-   *  venue's own figures. Null when nothing is held or nothing could be read:
-   *  the row draws "—", never a derived or zero figure. */
+   *  venue's own figures; with an exit, what they closed and what it made.
+   *  Null when nothing is held or nothing could be read: the row draws "—",
+   *  never a derived or zero figure. */
   positionUsd: number | null;
   profitUsd: number | null;
   /** Diamonds the thesis has earned (its CalloutReward rows). Zero until a
    *  multiple pays. */
   diamonds: number;
-  /** "none" draws the blue market icon. Attaching a market is a later pass. */
+  /** "live" once somebody has seeded a market on it, and the money sign is
+   *  green; "none" draws it blue. */
   market: "none" | "live";
 }
 

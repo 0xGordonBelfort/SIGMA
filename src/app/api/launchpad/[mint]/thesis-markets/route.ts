@@ -8,7 +8,9 @@
 //   POST → create one: the poster writes the question, picks a side and a
 //          stake, and the market opens with that stake as its first
 //          position — the same paper-bet step POST /api/prediction-markets/
-//          bet runs, inside the create's own serializable transaction. Any
+//          bet runs, inside the create's own serializable transaction. A
+//          market seeded on one thesis names it (`thesis`), one open market a
+//          thesis: that is what turns the thesis's money sign green. Any
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
@@ -49,6 +51,7 @@ import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
+import { thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
 import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
@@ -111,7 +114,20 @@ const CreateSchema = z.object({
   stakeUsdc: z.number().min(MIN_STAKE_USDC).max(MAX_STAKE_USDC),
   /** How long the market stays open: 1 hour to 30 days, default 3 days. */
   closesInHours: z.number().min(1).max(720).default(72),
+  /** The thesis it is seeded on (its own id, or its post's): what turns that
+   *  thesis's money sign green. Absent for a market about the token alone. */
+  thesis: z
+    .string()
+    .regex(/^[a-z0-9]{8,40}$/i)
+    .optional(),
 });
+
+/** Thrown inside the create when the thesis already has an open market. */
+class ThesisHasMarket extends Error {
+  constructor(readonly marketId: string) {
+    super("THESIS_HAS_MARKET");
+  }
+}
 
 export async function POST(
   req: Request,
@@ -140,6 +156,18 @@ export async function POST(
   if (!(await knownToken(mint))) {
     return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
   }
+  // A market on a thesis: the thesis must be there, and be about this token.
+  let note: string | null = null;
+  if (body.thesis) {
+    const thesis = await prisma.callout.findFirst({
+      where: { OR: [{ id: body.thesis }, { postId: body.thesis }] },
+      select: { id: true, subjectId: true },
+    });
+    if (!thesis || thesisMarketMint(thesis.subjectId) !== mint) {
+      return NextResponse.json({ error: "THESIS_NOT_FOUND" }, { status: 404 });
+    }
+    note = thesisMarketNote(thesis.id);
+  }
   // The opening position is a paper bet: it counts against the bet route's
   // hourly allowance like any other.
   if ((await recentPaperBetCount(user.id)) >= BET_LIMIT_PER_HOUR) {
@@ -160,11 +188,21 @@ export async function POST(
 
   const create = () =>
     serializableTransaction(async (tx) => {
+      // One open market a thesis. Asked inside the transaction, so of two
+      // people seeding at once only one opens it.
+      const already = note
+        ? await tx.predictionMarket.findFirst({
+            where: { tokenMint: mint, status: "OPEN", closesAt: { gt: new Date(now) }, description: note },
+            select: { id: true },
+          })
+        : null;
+      if (already) throw new ThesisHasMarket(already.id);
       const market = await tx.predictionMarket.create({
         data: {
           slug: slugFor(body.question),
           question: body.question,
-          description: null,
+          // Which thesis it is about, by id (lib/thesis/market.ts).
+          description: note,
           category: "CRYPTO",
           status: "OPEN",
           engine: "AMM",
@@ -198,6 +236,9 @@ export async function POST(
     try {
       result = await create();
     } catch (err) {
+      if (err instanceof ThesisHasMarket) {
+        return NextResponse.json({ error: err.message, marketId: err.marketId }, { status: 409 });
+      }
       const slugTaken =
         err instanceof Prisma.PrismaClientKnownRequestError && err.code === "P2002";
       if (!slugTaken || attempt >= SLUG_ATTEMPTS) throw err;

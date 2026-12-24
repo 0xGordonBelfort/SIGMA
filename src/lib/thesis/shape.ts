@@ -9,7 +9,12 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { livePerpPositions } from "./perpsFill";
+import { liveThesisMarkets } from "./liveMarkets";
+import { perpExit } from "./math";
+import { livePerpPositions, recentPerpFills } from "./perpsFill";
+import type { LiveThesisMarket } from "./market";
+import type { VenueFill } from "./math";
+import type { LivePosition } from "./perpsFill";
 import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "./types";
 
 const CLASSES = new Set<ThesisAssetClass>(["MEME", "STOCK", "PERP", "NFT"]);
@@ -28,6 +33,8 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
     const rows = await prisma.callout.findMany({
       where: { postId: { in: [...postIds] }, assetClass: { not: null } },
       select: {
+        id: true,
+        createdAt: true,
         postId: true,
         userId: true,
         subjectId: true,
@@ -47,20 +54,39 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
 
     // "Position is what they hold": a perp thesis shows its author's live
     // position in that coin on the side the thesis takes, else "—".
+    // An author with no such position any more may have closed it: where they
+    // did is on their own fills, read beside the positions so the feed waits
+    // for one answer and not for two.
     const perpAuthors = rows.filter((r) => r.assetClass === "PERP").map((r) => r.userId);
-    const positions = perpAuthors.length > 0 ? await livePerpPositions(perpAuthors).catch(() => new Map()) : new Map();
+    const [positions, fills, markets]: [Map<string, Map<string, LivePosition>>, Map<string, VenueFill[]>, Map<string, LiveThesisMarket>] =
+      await Promise.all([
+        livePerpPositions(perpAuthors).catch(() => new Map()),
+        recentPerpFills(perpAuthors).catch(() => new Map()),
+        // Which of them somebody has seeded a market on: the green money sign.
+        liveThesisMarkets(rows).catch(() => new Map()),
+      ]);
 
     for (const r of rows) {
       if (!r.postId || !CLASSES.has(r.assetClass as ThesisAssetClass)) continue;
       const stance: ThesisStance = r.stance === "SHORT" ? "SHORT" : "LONG";
       let positionUsd: number | null = null;
       let profitUsd: number | null = null;
+      let exitUsd: number | null = null;
       if (r.assetClass === "PERP") {
-        const coin = r.subjectId.startsWith("perp:") ? r.subjectId.slice(5) : null;
-        const held = coin ? positions.get(r.userId)?.get(coin) : undefined;
+        const coin = r.subjectId.startsWith("perp:") ? r.subjectId.slice(5) : "";
+        const held = positions.get(r.userId)?.get(coin);
         if (held && held.long === (stance === "LONG")) {
           positionUsd = held.positionUsd;
           profitUsd = held.profitUsd;
+        } else if (positions.has(r.userId)) {
+          // Only with their positions in hand: a read that failed says nothing
+          // about what they hold, so it can never be told as an exit.
+          const end = perpExit(fills.get(r.userId) ?? [], { coin, stance, since: r.createdAt.getTime() });
+          if (end) {
+            positionUsd = end.sizeUsd;
+            profitUsd = end.profitUsd;
+            exitUsd = end.exitUsd;
+          }
         }
       }
       out.set(r.postId, {
@@ -72,12 +98,12 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         stance,
         entryUsd: num(r.entryPriceUsd),
         targetUsd: num(r.targetPriceUsd),
-        exitUsd: null,
+        exitUsd,
         leverage: r.leverage,
         positionUsd,
         profitUsd,
         diamonds: r.rewards.reduce((s, x) => s + x.amount, 0),
-        market: "none",
+        market: markets.has(r.id) ? "live" : "none",
       });
     }
   } catch (e) {
