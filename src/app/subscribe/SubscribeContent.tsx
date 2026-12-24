@@ -148,8 +148,9 @@ export function SubscribeContent({
               <FeatureRow tone="blue" text="Unlimited live audio & video spaces" />
               <FeatureRow tone="blue" text="Send and earn from Super Chats" />
               <FeatureRow tone="blue" text="Access to all Sigma SaaS products" />
-              {/* Rates from the rule sheet, not retyped; "lifetime" removed —
-                  accrual is conditional on holding Matrix or a Delta seat. */}
+              {/* Rates from the rule sheet, not retyped, and no "lifetime".
+                  The clause after the rates is the rule sheet's too: since
+                  2026-12-23 the referrer needs nothing of their own. */}
               <FeatureRow
                 tone="blue"
                 text={`${REFERRAL_SUB_PCT_MATRIX}% recurring revenue on Sigma Membership + ${REFERRAL_SUB_PCT_FOUNDER}% on Organization subscriptions, ${REFERRAL_DURATION_LABEL}`}
@@ -267,9 +268,11 @@ export function SubscribeContent({
           {/* Derived from the canonical rates in src/lib/referralProgram.ts —
               the old "$7 / $20 per month" wording was the superseded flat-fee
               model and did not match what the payout writers actually pay.
-              "in perpetuity" is gone for the same reason: the program is gated
-              and a lapse stops NEW accrual, so the duration clause comes from
-              REFERRAL_DURATION_LABEL and the gate from REFERRAL_UNLOCK_LABEL. */}
+              "in perpetuity" is gone: how long the program runs is not
+              promised. The two clauses after the rates come from the rule
+              sheet (REFERRAL_DURATION_LABEL, REFERRAL_UNLOCK_LABEL), which
+              since 2026-12-23 say that every account may earn and needs no
+              subscription of its own. */}
           <p className="text-[11px] text-amber-100/70 leading-relaxed">
             Referrers earn{" "}
             <span className="font-bold text-white">

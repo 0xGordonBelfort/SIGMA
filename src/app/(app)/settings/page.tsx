@@ -457,10 +457,11 @@ export default async function SettingsPage() {
             real referral code, share URL, and lifetime earnings. */}
         <SettingsModalCard
           title="Affiliate Program"
-          /* NOT "forever" — the program is gated (Matrix or a Delta seat) and
-             a lapse stops NEW accrual. The duration clause is the single
-             exported REFERRAL_DURATION_LABEL so this can't drift from the
-             other three surfaces that make the same promise. */
+          /* NOT "forever": how long the program runs is not promised. The
+             clause after the rate is the single exported
+             REFERRAL_DURATION_LABEL, so this can't drift from the other three
+             surfaces that say the same; since 2026-12-23 it says the referrer
+             needs no subscription of their own. */
           subtitle={`Earn ${REFERRAL_SUB_PCT_MATRIX}% of every payment from accounts you refer, ${REFERRAL_DURATION_LABEL}.`}
           icon={<Share2 size={16} />}
         >

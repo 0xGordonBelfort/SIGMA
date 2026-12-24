@@ -63,17 +63,17 @@
 //   what is printed   the sharer's @handle. Sign-up takes a handle as a code
 //                     (lib/referral.ts resolveReferrer, used by the sign-up
 //                     bootstrap), and a handle can be read off a picture.
-//   what the link     the programme's own code where the account has been
-//   carries           handed one (GET /api/wallet/referrals-summary, which
-//                     still gives one only to an account that may earn on
-//                     it); for every other account, the handle. Both reach
-//                     sign-up the same way and credit the same person.
-// WHAT THIS DOES NOT CHANGE: who is PAID. A sign-up through any account's
-// code is recorded against that account (the bootstrap attaches the referrer
-// with no test of what they hold), and the programme's payouts are still
-// made only to an account that holds Matrix or a Delta seat
-// (lib/referral.ts getReferralProgramAccess). The Referrals panel elsewhere
-// in the app is untouched and still shows its locked state to the rest.
+//   what the link     the account's own referral code (GET
+//   carries           /api/wallet/referrals-summary), which never changes;
+//                     until that answer is in, or where it is not, the
+//                     handle. Both reach sign-up the same way and credit the
+//                     same person.
+// AND EVERY ACCOUNT IS PAID. He then settled the programme itself, the same
+// day: "Referrals will go to anyone signed up, we had other thoughts on this
+// but referrals will be for everyone moving forward." So the rule that once
+// kept the programme to holders of Matrix or a Delta seat is gone everywhere
+// (lib/referralProgram.ts has it): the summary route hands every account its
+// code, and a sign-up through it is recorded and earns.
 // An account with no handle yet (sign-up not finished) has no line and no
 // "Ref code" switch.
 // The small print's words are the founder's (positionCard.REFERRAL_LINE has

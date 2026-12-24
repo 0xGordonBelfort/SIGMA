@@ -19,12 +19,13 @@
 // lamports become Number SOL before JSON (BigInt is not serializable).
 // Tight selects only — no emails or ids leak for referred users.
 //
-// GATED SURFACE: `code` / `referralUrl` are only returned while the viewer
-// holds the $18 Matrix subscription or a $9 Delta badge seat — the same
-// entitlement the badges use. Locked viewers get code: null +
-// programAccess: false so the panel can render a locked state instead of a
-// link that would never pay. Everything already EARNED still comes back
-// (perk-only lapse).
+// WHO GETS A CODE: every account. Since 2026-12-23 every account may refer and earn (src/lib/referralProgram.ts has the founder's words), so
+// `code` / `referralUrl` are returned to every caller and `programAccess` is
+// true. The route still asks the one rule (hasReferralProgramAccess) and
+// keeps the locked shape (code: null + programAccess: false) it returned
+// while the program required the $18 Matrix subscription or a $9 Delta seat,
+// so the panel never shows a link that would not pay if a rule returns.
+// Everything already EARNED always comes back.
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";

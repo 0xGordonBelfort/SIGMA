@@ -1,11 +1,13 @@
 // List the current user's affiliate stats and pending payouts.
 //
-// GATED SURFACE: the referral program requires the $18 Matrix subscription
-// or a $9 Delta badge seat (src/lib/referralProgram.ts). When the viewer
-// holds neither, `referralCode` comes back NULL and `programAccess` is false
-// — a locked user must never be handed a code the server would refuse to pay
-// on. Their EARNINGS still come back in full: perk-only lapse means accrued
-// pending/paid payouts survive and stay claimable.
+// WHO GETS A CODE: every account. Since 2026-12-23 every account may refer and earn (src/lib/referralProgram.ts has the founder's words), so
+// `programAccess` is true and `referralCode` is the viewer's own for every
+// caller. The route still asks the one rule (hasReferralProgramAccess) and
+// still has the locked shape (`referralCode` NULL, `programAccess` false,
+// `lockedReason`, `unlockLabel`) that it returned while the program required
+// the $18 Matrix subscription or a $9 Delta seat: a locked user must never
+// be handed a code the server would refuse to pay on, and if a rule returns
+// that is where it shows. EARNINGS always come back in full.
 import { NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";

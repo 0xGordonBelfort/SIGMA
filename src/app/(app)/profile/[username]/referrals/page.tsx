@@ -96,13 +96,14 @@ export default async function ProfileReferralsPage({
 
   const referralRows = user && user.referrals.length > 0 ? user.referrals : demoReferrals;
 
-  // Referral access is gated on holding $18 Matrix OR a $9 Delta seat, and
-  // lapse stops NEW accrual. Without this check the empty state promised
-  // 39%/20% to an owner who would earn nothing on the next renewal — the
-  // same false promise already removed from /referrals, /settings and
-  // /subscribe. Resolved from the SAME badge source the gate itself uses,
-  // so the copy cannot drift from the payout writers. Owner-only, so this
-  // adds no query for visitors.
+  // Whether the owner may earn, asked of the SAME rule the payout writers
+  // ask, so the copy cannot drift from them. Since 2026-12-23 that rule is
+  // "every account" (src/lib/referralProgram.ts has the founder's words), so
+  // an owner always gets the earning sentence. Until then it was gated on
+  // holding $18 Matrix or a $9 Delta seat, and this check kept the empty
+  // state from promising 39%/20% to an owner who would earn nothing; the
+  // other sentence below is that state's, and no account reaches it now.
+  // Owner-only, so this adds no query for visitors.
   const ownerHasReferralAccess =
     isOwner && user
       ? badgesGrantReferralAccess(

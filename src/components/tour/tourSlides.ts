@@ -76,7 +76,10 @@ export const SLIDES: readonly TourSlide[] = [
   {
     key: "referrals",
     title: "Invite friends and earn",
-    body: "With MAXX AI or a Delta badge you get a referral link. Earn a share of your friends\u2019 swap fees and subscriptions, plus diamonds when they post.",
+    // Every account has one (founder, 2026-12-23: "Referrals will go to anyone
+    // signed up"). This used to open "With MAXX AI or a Delta badge you get a
+    // referral link", from when the programme was a paid perk.
+    body: "Every account has a referral link. Earn a share of your friends\u2019 swap fees and subscriptions, plus diamonds when they post.",
   },
   {
     key: "diamonds",
