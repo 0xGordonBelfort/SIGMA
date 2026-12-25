@@ -162,9 +162,12 @@
   gap: 20px;
   max-height: calc(100dvh - 16px);
   padding: 12px 24px calc(34px + env(safe-area-inset-bottom, 0px));
-  border-top: 1px solid #2c2c31;
+  border-top: 1px solid var(--drawer-edge);
   border-radius: 28px 28px 0 0;
-  background: #111113;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: var(--drawer-light);
   color: #fff;
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -685,7 +685,11 @@ p.padAskLong {
   left: 0;
   z-index: 6;
   padding: 22px 16px calc(12px + env(safe-area-inset-bottom));
-  background: var(--token-ground, #000000);
+  border-radius: 28px 28px 0 0;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: inset 0 1px 0 var(--drawer-line), var(--drawer-light);
   font-variant-numeric: tabular-nums;
   animation: quickUp 0.22s ease-out;
 }
@@ -695,18 +699,6 @@ p.padAskLong {
     opacity: 0;
     transform: translateY(20px);
   }
-}
-
-/* The page fades out into the drawer, as the reference's list does. */
-.quick::before {
-  position: absolute;
-  right: 0;
-  bottom: 100%;
-  left: 0;
-  height: 34px;
-  background: linear-gradient(to bottom, rgba(0, 0, 0, 0), var(--token-ground, #000000));
-  content: "";
-  pointer-events: none;
 }
 
 .quickHead {
@@ -758,18 +750,18 @@ p.padAskLong {
 .quickChip {
   height: 36px;
   border-radius: 10px;
-  background: #151815;
+  background: rgba(255, 255, 255, 0.075);
   font-size: 17px;
   font-weight: 700;
   color: #4ade80;
 }
 
 .quickChip:active {
-  background: #1e211e;
+  background: rgba(255, 255, 255, 0.12);
 }
 
 .quickChip:disabled {
-  background: #0b0d0b;
+  background: rgba(255, 255, 255, 0.035);
   color: rgba(74, 222, 128, 0.3);
 }
 
@@ -832,16 +824,16 @@ p.padAskLong {
   width: 100%;
   height: 48px;
   margin-top: 15.2px;
-  border: 1px solid #232723;
+  border: 1px solid var(--drawer-line);
   border-radius: 14px;
-  background: #151815;
+  background: var(--drawer-field);
   font-size: 17px;
   font-weight: 600;
   color: #fff;
 }
 
 .quickClose:active {
-  background: #1e211e;
+  background: rgba(255, 255, 255, 0.09);
 }
 
 /* The Quick Buy settings (the app's own trade settings panel), in a sheet. */
@@ -856,8 +848,35 @@ p.padAskLong {
   height: min(86dvh, 720px);
   overflow: hidden;
   border-radius: 22px 22px 0 0;
-  background: #151815;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: inset 0 1px 0 var(--drawer-line), var(--drawer-light);
   animation: quickUp 0.22s ease-out;
+}
+
+/* The panel is the app's own, painted in the desktop's charcoal: its ground,
+   its cards, the lines between them, its boxes and its foot. Here each is the
+   drawer's glass, and every size is still the panel's. */
+.settings > div,
+.settings > div > div:last-child {
+  border-color: var(--drawer-line);
+  background: none;
+}
+
+.settings section {
+  border-color: var(--drawer-line);
+  background: var(--drawer-field);
+  box-shadow: none;
+}
+
+.settings section[class*="divide-y"] > * {
+  border-color: var(--drawer-line) !important;
+}
+
+.settings section [class*="bg-[#0e100e]"] {
+  border-color: var(--drawer-line);
+  background: rgba(0, 0, 0, 0.34);
 }
 
 .settingsScrim {
@@ -873,31 +892,26 @@ p.padAskLong {
    app." and "Simple, black gradient glass blur and dark". So: the desktop's
    Create Thesis, part for part (TradeDone.tsx copies its classes), standing
    in a plain sheet of black glass: a black gradient that blurs what is
-   behind it, one hairline at its top edge, nothing else. */
+   behind it, one hairline at its top edge, nothing else. Every phone drawer
+   is that glass since 2026-12-24 (globals.css, the --drawer set). */
 
 .glass {
   position: relative;
   padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  border-top: 1px solid var(--drawer-edge);
   border-radius: 28px 28px 0 0;
-  /* A soft sheen where light would catch the top edge, over a black that
-     thins toward the top so what is behind shows through, blurred. */
-  background:
-    radial-gradient(130% 64px at 50% 0%, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0) 72%),
-    linear-gradient(180deg, rgba(30, 30, 34, 0.42) 0%, rgba(12, 12, 14, 0.7) 30%, rgba(0, 0, 0, 0.9) 100%);
-  -webkit-backdrop-filter: blur(30px) saturate(150%);
-  backdrop-filter: blur(30px) saturate(150%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    0 -22px 48px -20px rgba(0, 0, 0, 0.85);
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: var(--drawer-light);
 }
 
 /* The token's bubble is the app's own (thesis/ThesisBubble.tsx): here it
    stands as a pane of the same glass. The three steps down are FitWidth's
    two wrappers and the bubble's own box. */
 .glassBubble > div > div > div {
-  border-color: rgba(255, 255, 255, 0.09) !important;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025)) !important;
+  border-color: var(--drawer-line) !important;
+  background: var(--drawer-pane) !important;
 }
 
 /* The celebration's buttons, once the glass is on its way up over them. */
@@ -939,9 +953,9 @@ p.padAskLong {
   min-width: 0;
   height: 44px;
   overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  border: 1px solid var(--drawer-line);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.045);
+  background: var(--drawer-field);
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;

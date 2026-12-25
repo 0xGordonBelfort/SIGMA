@@ -1028,9 +1028,13 @@
   max-height: 88dvh;
   overflow-y: auto;
   padding: 18px 23.5px 48px;
-  border: 1px solid #1b1e1b;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
   border-radius: 38px;
-  background: #0d0f0d;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: var(--drawer-light);
   scrollbar-width: none;
   animation: sheetUp 0.22s ease-out;
 }
@@ -1044,7 +1048,7 @@
   height: 4px;
   margin: 0 auto;
   border-radius: 2px;
-  background: #2a2d2a;
+  background: #3f3f46;
 }
 
 .cardTitle {
@@ -1069,7 +1073,7 @@
   height: 53.5px;
   padding: 0 16px 0 17px;
   border-radius: 16px;
-  background: #151815;
+  background: rgba(255, 255, 255, 0.06);
   color: #fff;
   text-align: left;
 }
@@ -1212,9 +1216,9 @@
 
 .orderChoiceItem {
   height: 40px;
-  border: 1px solid #262a26;
+  border: 1px solid var(--drawer-line);
   border-radius: 10px;
-  background: #151815;
+  background: var(--drawer-field);
   color: #9899a3;
   font-size: 15px;
   font-weight: 700;

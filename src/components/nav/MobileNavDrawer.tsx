@@ -423,7 +423,7 @@ export function MobileNavDrawer({
       <aside
         ref={asideRef}
         className={cn(
-          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 bg-ink-900 border-r border-ink-700 flex flex-col transition-transform duration-200 overflow-hidden",
+          "fixed top-0 left-0 w-[78%] max-w-[300px] h-screen pb-24 border-r border-[color:var(--drawer-line)] [background:var(--drawer-ground)] [-webkit-backdrop-filter:var(--drawer-blur)] [backdrop-filter:var(--drawer-blur)] flex flex-col transition-transform duration-200 overflow-hidden",
           open ? "translate-x-0" : "-translate-x-full"
         )}
         role="dialog"
@@ -438,7 +438,7 @@ export function MobileNavDrawer({
             phone, bump this to `pt-12` rather than re-introducing
             env(safe-area-inset-top). */}
         <div
-          className="shrink-0 px-4 pt-4 pb-3 border-b border-ink-700/60 flex items-start justify-between gap-3"
+          className="shrink-0 px-4 pt-4 pb-3 border-b border-[color:var(--drawer-line)] flex items-start justify-between gap-3"
         >
           <Link
             href={`/profile/${username}`}
@@ -528,7 +528,7 @@ export function MobileNavDrawer({
                     className={cn(
                       "flex items-center gap-4 px-4 py-3 rounded-full text-base transition-all duration-150 ease-out active:scale-[0.98]",
                       active
-                        ? "font-bold text-white bg-ink-800/60"
+                        ? "font-bold text-white bg-white/[0.07]"
                         : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
                     )}
                   >
@@ -680,7 +680,7 @@ export function MobileNavDrawer({
             Footer's own bottom padding is just `pb-3` for breathing
             room between the points pill and the aside's gutter. */}
         <div
-          className="shrink-0 px-3 pt-2 pb-3 border-t border-ink-700/60"
+          className="shrink-0 px-3 pt-2 pb-3 border-t border-[color:var(--drawer-line)]"
         >
           {/* Search bar + linked accounts + points pill + the Σ wallet
               row — all owned by AccountSwitcherFooter so desktop and
@@ -760,7 +760,7 @@ function MobileSettingsExpandable({
         className={cn(
           "flex items-center gap-1 rounded-full text-base pr-1 transition-all duration-150 ease-out",
           active
-            ? "font-bold text-white bg-ink-800/60"
+            ? "font-bold text-white bg-white/[0.07]"
             : "text-ink-200 hover:bg-white/[0.08] hover:text-white"
         )}
       >
@@ -849,7 +849,7 @@ function MobileSettingsSubItem({
       className={cn(
         "flex items-center gap-3 px-3 py-2.5 rounded-full text-[14px] transition-all duration-150 ease-out active:scale-[0.98]",
         active
-          ? "font-bold text-white bg-ink-800/60"
+          ? "font-bold text-white bg-white/[0.07]"
           : "text-ink-300 hover:bg-white/[0.08] hover:text-white"
       )}
     >

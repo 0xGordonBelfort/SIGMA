@@ -9,6 +9,8 @@ import {
   AGE_PRESETS,
   DEFAULT_SORT,
   LAUNCHPADS,
+  LAUNCHPAD_LOGO,
+  NOT_A_LAUNCHPAD,
   ageLabel,
   fromBoardToken,
   homeList,
@@ -167,6 +169,7 @@ check("no bound reads as All", rangeLabel({ min: "", max: "" }) === "All", range
 check("every age preset reads back as itself", AGE_PRESETS.every((p) => ageLabel(p.range) === p.label), AGE_PRESETS.map((p) => ageLabel(p.range)));
 check("an age set elsewhere reads as its range", ageLabel({ min: "5", max: "2", minUnit: "m", maxUnit: "h" }) === "5m – 2h", ageLabel({ min: "5", max: "2", minUnit: "m", maxUnit: "h" }));
 check("Launchpad: All, one by name, several by count", launchpadLabel("all") === "All" && launchpadLabel(["pump"]) === "Pump" && launchpadLabel(["pump", "moonshot"]) === "2 selected", [launchpadLabel("all"), launchpadLabel(["pump"]), launchpadLabel(["pump", "moonshot"])]);
+check("every launchpad company on offer has its logo", LAUNCHPADS.every((l) => NOT_A_LAUNCHPAD.includes(l.key) !== (LAUNCHPAD_LOGO[l.key] !== undefined)), LAUNCHPADS.filter((l) => LAUNCHPAD_LOGO[l.key] === undefined).map((l) => l.key));
 check("the launchpads on offer are the ones a market row can be told to be", LAUNCHPADS.map((l) => l.key).join() === "sigma,pump,moonshot,fourmeme,meteoradbc,otherDex,unknownVenue", LAUNCHPADS.map((l) => l.key));
 {
   const edited = baselineConfig();
