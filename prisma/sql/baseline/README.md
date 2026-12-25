@@ -4,10 +4,13 @@ Each `schema-baseline-*.sql` file is the SQL Prisma generates for
 `prisma/schema.prisma` from an empty database, taken at the commit that added
 it. They exist so that a change to the schema can be seen as a text diff.
 
-The newest is `schema-baseline-2026-12-21-ai-provider-keys.sql`. It follows
-`schema-baseline-2026-12-19-perps-fill-ledger.sql` by the `AiProviderKey`
-model, which `prisma/sql/2026-12-21-ai-provider-keys.sql` creates (not yet
-applied). Compare against the newest; the older ones are kept as they were.
+The newest is `schema-baseline-2026-12-23-spot-orders.sql`. It follows
+`schema-baseline-2026-12-21-ai-provider-keys.sql` by spot orders: the
+`SpotOrder` and `SpotOrderEvent` models with their three enums, which
+`prisma/sql/2026-12-23-spot-orders.sql` creates, and the `SPOT_ORDER` value on
+`NotificationType`, which `prisma/sql/2026-12-23-spot-orders-notification-type.sql`
+adds (neither applied yet). Compare against the newest; the older ones are kept
+as they were.
 
 It is never applied. This database takes hand-applied, additive SQL (the dated
 files in `prisma/sql/`) and has no migration table. The file opens a transaction
@@ -31,7 +34,7 @@ access denied.
 ```sh
 npx prisma migrate diff --from-empty --to-schema-datamodel prisma/schema.prisma --script \
   | diff <(sed '1,/^-- >>> generated output starts below this line$/d' \
-      prisma/sql/baseline/schema-baseline-2026-12-21-ai-provider-keys.sql) -
+      prisma/sql/baseline/schema-baseline-2026-12-23-spot-orders.sql) -
 ```
 
 No output means no change. Each line that differs should be accounted for by a

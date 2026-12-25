@@ -1,0 +1,41 @@
+-- Spot orders: the bell's new row type — 2026-12-23.
+-- Goes with prisma/sql/2026-12-23-spot-orders.sql (read its header first) and
+-- runs AFTER it, by itself.
+--
+-- ⚠️ NOT YET APPLIED. Needs the founder's explicit yes before it runs against
+-- any database. NEVER via `prisma db push`.
+--
+-- ONE statement: a new value on an existing enum. Additive only (founder rule,
+-- 2026-10-16): no existing value is renamed, removed or reordered, and no row
+-- is touched. It is in its own file because a new enum value cannot be used in
+-- the transaction that adds it, and the tables' file is one transaction.
+-- IF NOT EXISTS makes a second run a no-op.
+--
+-- What it is for: news of one of the owner's own spot orders. When an order is
+-- ready to fill, when its trade turns up after its slide was over, and when it
+-- has ended by itself, its owner gets a SPOT_ORDER row in the bell
+-- (recipient == actor, the PRICE_ALERT convention), written in the same
+-- transaction as the order's own change.
+-- The "Notification" table gains NO column: the row is tied to its order by
+-- "SpotOrderEvent"."notificationId".
+--
+-- Without it the feature stays dark: the routes ask for the tables AND for
+-- this value, and answer "not available yet" until both are there
+-- (src/lib/orders/server/ready.ts).
+--
+-- ⚠️ BEFORE SWITCHING ORDERS ON, AND BEFORE ROLLING BACK. Adding the value
+-- changes nothing by itself. But once an order has written a bell row of this
+-- type, any deployment of an OLDER build that reads the same database does not
+-- know the type, and its database client is expected to refuse the whole read
+-- of that owner's bell. So: every deployment that shares this database runs a
+-- build with this type first, then the switches go on; and after that a
+-- roll-back goes no further back than the build that added it.
+--
+-- Apply (only on the founder's yes):
+--   npx prisma db execute --file prisma/sql/2026-12-23-spot-orders-notification-type.sql --schema prisma/schema.prisma
+--
+-- Read back afterwards (read-only; SPOT_ORDER is the last row):
+--   SELECT enumlabel FROM pg_enum
+--    WHERE enumtypid = '"NotificationType"'::regtype ORDER BY enumsortorder;
+
+ALTER TYPE "NotificationType" ADD VALUE IF NOT EXISTS 'SPOT_ORDER';

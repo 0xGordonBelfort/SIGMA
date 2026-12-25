@@ -59,6 +59,11 @@ const PREF_COLUMN: Record<NotificationType, keyof PrefShape | null> = {
   // A follow request on a private account (F131) is actionable (approve /
   // deny), so it is always delivered rather than muted by notifNewFollower.
   FOLLOW_REQUEST: null,
+  // A spot order's level was reached (src/lib/orders). The owner placed the
+  // order, and cancelling it is how they stop hearing about it: no global
+  // opt-out, the PRICE_ALERT rule. Written by the orders store directly, in
+  // the transaction that makes the order ready.
+  SPOT_ORDER: null,
 };
 
 type PrefShape = {
