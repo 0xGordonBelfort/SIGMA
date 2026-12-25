@@ -21,8 +21,9 @@
 //
 // Pure and shared: the browser runs it on a canvas for a picture it is
 // allowed to read, and /api/market-tokens/art-shape runs it for the board's
-// vendor pictures, which no browser may read (the vendor's image hosts send
-// no cross-origin permission; measured 2026-12-23).
+// vendor pictures and the perps venue's own icons, which no browser may read
+// (neither host sends a cross-origin permission; measured 2026-12-23 and
+// 2026-12-24).
 
 /** Bump when artCover's answers change, so cached answers are asked again. */
 export const ART_SHAPE_VERSION = 2;
@@ -49,6 +50,27 @@ export function cmsImageId(url: string): string | null {
 
 export function isCmsImageId(id: string): boolean {
   return /^[A-Za-z0-9_-]{6,96}$/.test(id);
+}
+
+/** The perps venue's icon of a market is at
+ *  https://app.hyperliquid.xyz/coins/<name>.svg (features/perps/marketNames
+ *  venueIconUrl); this is the <name>. */
+export function venueIconName(url: string): string | null {
+  const m = /^https:\/\/app\.hyperliquid\.xyz\/coins\/([^/?#]+)\.svg$/.exec(url);
+  return m && isVenueIconName(m[1]) ? m[1] : null;
+}
+
+export function isVenueIconName(name: string): boolean {
+  return /^(?:[a-z0-9]{1,16}:)?[A-Za-z0-9]{1,32}$/.test(name);
+}
+
+/** What /api/market-tokens/art-shape is asked about a picture. Null: it does
+ *  not answer for that one. */
+export function artShapeQuery(url: string): string | null {
+  const id = cmsImageId(url);
+  if (id) return `id=${id}`;
+  const name = venueIconName(url);
+  return name ? `perp=${encodeURIComponent(name)}` : null;
 }
 
 export interface ArtCover {

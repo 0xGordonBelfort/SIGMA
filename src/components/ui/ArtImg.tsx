@@ -17,8 +17,9 @@
 // THE TILE CLIPS: put it in an element with `overflow: hidden` and the radius.
 //
 // How it knows (lib/marketTokens/artShape.ts is the reader):
-//   • the board's vendor pictures cannot be read by a page, so their shape is
-//     asked of /api/market-tokens/art-shape (one small cached answer each);
+//   • the board's vendor pictures and the perps venue's icons cannot be read
+//     by a page, so their shape is asked of /api/market-tokens/art-shape (one
+//     small cached answer each);
 //   • a picture from this site or from our own bucket is read here, on a
 //     canvas (both allow it);
 //   • a picture from any other host is not asked about at all: a host that
@@ -28,7 +29,7 @@
 // nothing until it is scrolled to.
 
 import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
-import { ART_SAMPLE, ART_SHAPE_VERSION, artCover, cmsImageId, type ArtCover } from "@/lib/marketTokens/artShape";
+import { ART_SAMPLE, ART_SHAPE_VERSION, artCover, artShapeQuery, type ArtCover } from "@/lib/marketTokens/artShape";
 
 const known = new Map<string, ArtCover | null>();
 const asking = new Map<string, Promise<ArtCover | null>>();
@@ -41,8 +42,8 @@ function coverOf(raw: unknown): ArtCover | null {
   return { scale, fill: typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill : null };
 }
 
-function askServer(id: string): Promise<ArtCover | null> {
-  return fetch(`/api/market-tokens/art-shape?id=${id}&v=${ART_SHAPE_VERSION}`)
+function askServer(query: string): Promise<ArtCover | null> {
+  return fetch(`/api/market-tokens/art-shape?${query}&v=${ART_SHAPE_VERSION}`)
     .then((res) => (res.ok ? (res.json() as Promise<{ cover?: unknown }>) : null))
     .then((body) => coverOf(body?.cover))
     .catch(() => null);
@@ -88,8 +89,8 @@ function ask(url: string): Promise<ArtCover | null> {
   if (answer !== undefined) return Promise.resolve(answer);
   let p = asking.get(url);
   if (p) return p;
-  const id = cmsImageId(url);
-  p = (id ? askServer(id) : readable(url) ? readHere(url) : Promise.resolve(null)).then((cover) => {
+  const query = artShapeQuery(url);
+  p = (query ? askServer(query) : readable(url) ? readHere(url) : Promise.resolve(null)).then((cover) => {
     known.set(url, cover);
     asking.delete(url);
     return cover;

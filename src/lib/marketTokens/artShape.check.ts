@@ -2,7 +2,8 @@
 // Run:
 //   npx tsx src/lib/marketTokens/artShape.check.ts
 // Pure: fetches nothing, stores nothing. The pictures are drawn here.
-import { ART_SAMPLE, artCover, cmsImageId, isCmsImageId } from "./artShape";
+import { venueIconUrl } from "@/features/perps/marketNames";
+import { ART_SAMPLE, artCover, artShapeQuery, cmsImageId, isCmsImageId, isVenueIconName, venueIconName } from "./artShape";
 
 /** The enlargement alone, as the first cases read it. */
 const coverScale = (rgba: ArrayLike<number>, side: number) => artCover(rgba, side)?.scale ?? null;
@@ -135,6 +136,36 @@ check(
   "an id is letters, digits, dashes and underscores only",
   isCmsImageId("O4kbXNT1mfLYZTF8") && !isCmsImageId("a/b") && !isCmsImageId("abc?x=1") && !isCmsImageId("") && !isCmsImageId("ab") && !isCmsImageId("a".repeat(97)),
   null
+);
+
+
+// ── The perps venue's icons ────────────────────────────────────────────
+check(
+  "a market's name is read from the address its icon is given",
+  ["SOL", "kPEPE", "xyz:NVDA"].map((coin) => venueIconName(venueIconUrl(coin) ?? "")).join() === "SOL,PEPE,xyz:NVDA",
+  ["SOL", "kPEPE", "xyz:NVDA"].map((coin) => venueIconUrl(coin))
+);
+check(
+  "no other address gives a name",
+  venueIconName("https://evil.example/coins/SOL.svg") === null &&
+    venueIconName("http://app.hyperliquid.xyz/coins/SOL.svg") === null &&
+    venueIconName("https://app.hyperliquid.xyz.evil.example/coins/SOL.svg") === null &&
+    venueIconName("https://app.hyperliquid.xyz/coins/../info.svg") === null &&
+    venueIconName("https://app.hyperliquid.xyz/coins/SOL.svg?x=1") === null &&
+    venueIconName("https://app.hyperliquid.xyz/other/SOL.svg") === null,
+  null
+);
+check(
+  "a name is a market's: letters and digits, with a venue before a colon",
+  isVenueIconName("SOL") && isVenueIconName("xyz:NVDA") && !isVenueIconName("") && !isVenueIconName("a/b") && !isVenueIconName("..") && !isVenueIconName("SOL.svg") && !isVenueIconName("a:b:c"),
+  null
+);
+check(
+  "the server is asked about a vendor's picture and a market's icon, and no other",
+  artShapeQuery("https://cdn.dexscreener.com/cms/images/O4kbXNT1mfLYZTF8?width=800") === "id=O4kbXNT1mfLYZTF8" &&
+    artShapeQuery("https://app.hyperliquid.xyz/coins/xyz:NVDA.svg") === "perp=xyz%3ANVDA" &&
+    artShapeQuery("https://example.com/a.png") === null,
+  artShapeQuery("https://app.hyperliquid.xyz/coins/xyz:NVDA.svg")
 );
 
 console.log(`\n${passed} passed, ${failed} failed`);
