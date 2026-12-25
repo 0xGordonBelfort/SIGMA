@@ -35,14 +35,21 @@
 // everything else the page is waiting for: over a slow line, a list's worth of
 // them would hold up its prices. An answer that is SLOW seconds away is not
 // waited for.
+//
+// A picture that does not come is asked for again (useArtBack), and so is the
+// question how it fills its tile (ask): a phone's signal drops, and one lost
+// request used to cost a tile its logo for as long as the page was open.
 
-import { useEffect, useRef, useSyncExternalStore, type CSSProperties, type ImgHTMLAttributes } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ImgHTMLAttributes } from "react";
 import { ART_SAMPLE, ART_SHAPE_VERSION, artCover, artShapeQuery, type ArtCover } from "@/lib/marketTokens/artShape";
 
 const known = new Map<string, ArtCover | null>();
 const asking = new Map<string, Promise<ArtCover | null>>();
 const drawing = new Set<() => void>();
 const SLOW = 4;
+/** When a request that was lost is sent again. A picture that exists nowhere
+ *  answers so out of the browser's own cache. */
+const AGAIN_MS = [2_000, 6_000, 20_000];
 
 function learn(url: string, cover: ArtCover | null) {
   known.set(url, cover);
@@ -70,15 +77,16 @@ function coverOf(raw: unknown): ArtCover | null {
   };
 }
 
-function askServer(query: string, onScreen: boolean): Promise<ArtCover | null> {
-  return fetch(`/api/market-tokens/art-shape?${query}&v=${ART_SHAPE_VERSION}`, { priority: onScreen ? "auto" : "low" })
-    .then((res) => (res.ok ? (res.json() as Promise<{ cover?: unknown }>) : null))
-    .then((body) => coverOf(body?.cover))
-    .catch(() => null);
+/** Rejects when no answer came. */
+async function askServer(query: string, onScreen: boolean): Promise<ArtCover | null> {
+  const res = await fetch(`/api/market-tokens/art-shape?${query}&v=${ART_SHAPE_VERSION}`, { priority: onScreen ? "auto" : "low" });
+  if (res.status >= 500) throw new Error(`art-shape ${res.status}`);
+  return res.ok ? coverOf(((await res.json()) as { cover?: unknown } | null)?.cover) : null;
 }
 
+/** Rejects when the picture did not come. */
 function readHere(url: string): Promise<ArtCover | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const img = new Image();
     // This site's own picture is the one the tile is loading already. Another
     // host's has to be asked for in the way that lets a page read it.
@@ -103,7 +111,7 @@ function readHere(url: string): Promise<ArtCover | null> {
         resolve(null);
       }
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => reject(new Error("no picture"));
     img.src = url;
   });
 }
@@ -118,14 +126,26 @@ function readable(url: string): boolean {
   }
 }
 
+async function answerFor(url: string, onScreen: boolean): Promise<ArtCover | null> {
+  const query = artShapeQuery(url);
+  if (!query && !readable(url)) return null;
+  for (let turn = 0; ; turn += 1) {
+    try {
+      return await (query ? askServer(query, onScreen) : readHere(url));
+    } catch {
+      if (turn === AGAIN_MS.length) return null;
+      await new Promise((go) => window.setTimeout(go, AGAIN_MS[turn]));
+    }
+  }
+}
+
 function ask(url: string, onScreen = true): Promise<ArtCover | null> {
   let p = asking.get(url);
   if (p) return p;
   const answer = known.get(url);
   if (answer !== undefined) return Promise.resolve(answer);
-  const query = artShapeQuery(url);
   const slow = window.setTimeout(() => learn(url, null), SLOW * 1000);
-  p = (query ? askServer(query, onScreen) : readable(url) ? readHere(url) : Promise.resolve(null)).then((cover) => {
+  p = answerFor(url, onScreen).then((cover) => {
     window.clearTimeout(slow);
     asking.delete(url);
     learn(url, cover);
@@ -137,9 +157,50 @@ function ask(url: string, onScreen = true): Promise<ArtCover | null> {
 
 /** How a picture is made to fill its tile (the same answer ArtImg draws by),
  *  for a surface that draws token art itself: the Position card's canvas
- *  (token/phone/positionCard.ts). Null: draw it as it is. */
+ *  (token/phone/positionCard.ts). Null: draw it as it is, which is also what
+ *  it hears when the answer takes longer than a tile waits for it. */
 export function artCoverOf(url: string): Promise<ArtCover | null> {
-  return ask(url);
+  return Promise.race([ask(url), new Promise<null>((go) => window.setTimeout(() => go(null), SLOW * 1000))]);
+}
+
+/** Whether a tile shows `src`, or what it has in its place (a letter) while the
+ *  picture is lost: it is asked for again a few times, and whenever the phone
+ *  is back on line. `onError` goes to the tile's ArtImg. */
+export function useArtBack(src: string | null): { shown: boolean; onError: () => void } {
+  const [lost, setLost] = useState<string | null>(null);
+  useEffect(() => {
+    if (lost === null || lost !== src) return;
+    let turn = 0;
+    let timer = 0;
+    let img: HTMLImageElement | null = null;
+    const stop = () => {
+      window.clearTimeout(timer);
+      if (img) img.onload = img.onerror = null;
+    };
+    const wait = () => {
+      if (turn < AGAIN_MS.length) timer = window.setTimeout(again, AGAIN_MS[turn]);
+      turn += 1;
+    };
+    const again = () => {
+      stop();
+      img = new Image();
+      img.onerror = wait;
+      img.onload = () => {
+        // How it fills its tile was given up on too: that is asked afresh.
+        if (!asking.has(lost) && known.get(lost) === null) known.delete(lost);
+        setLost(null);
+      };
+      img.src = lost;
+    };
+    wait();
+    window.addEventListener("online", again);
+    return () => {
+      window.removeEventListener("online", again);
+      stop();
+    };
+  }, [lost, src]);
+  const onError = useCallback(() => setLost(src), [src]);
+  return { shown: src !== null && lost !== src, onError };
 }
 
 const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
@@ -186,6 +247,7 @@ export function ArtImg({
   ownGround?: boolean;
 }) {
   const ref = useRef<HTMLImageElement>(null);
+  const back = useArtBack(src);
   // Undefined: not answered yet.
   const cover = useSyncExternalStore(listen, () => known.get(src), () => undefined);
   useEffect(() => {
@@ -198,10 +260,11 @@ export function ArtImg({
     }
     img.addEventListener("load", go, { once: true });
     return () => img.removeEventListener("load", go);
-  }, [src]);
+  }, [src, back.shown]);
+  if (!back.shown) return null;
   const look = cover === undefined ? { opacity: 0 } : cover ? drawn(src, cover, ownGround) : null;
   return (
     // eslint-disable-next-line @next/next/no-img-element -- token art comes from any host
-    <img ref={ref} src={src} alt={alt} {...rest} style={look ? { ...style, ...look } : style} />
+    <img ref={ref} src={src} alt={alt} onError={back.onError} {...rest} style={look ? { ...style, ...look } : style} />
   );
 }

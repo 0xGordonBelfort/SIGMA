@@ -5,20 +5,15 @@
 // Drawn and approved with the eight Perps screens (founder, 2026-12-24: "Looks
 // good but make sure all token graphics are square with rounded corners.").
 
-import { useState } from "react";
-import { ArtImg } from "@/components/ui/ArtImg";
+import { ArtImg, useArtBack } from "@/components/ui/ArtImg";
 import { perpLogoUrl, tickerOf } from "../marketNames";
-
-/** The addresses that turned out to have no picture: the next tile of the
- *  same market starts with its letter. */
-const none = new Set<string>();
 
 /** A market's picture, filling the tile it is put in (the tile clips), or the
  *  first letter of its ticker. */
 export function PerpLogo({ coin, logo, lazy, blank }: { coin: string; logo?: string | null; lazy?: boolean; blank: string }) {
   const src = perpLogoUrl(coin, logo);
-  const [lost, setLost] = useState<string | null>(null);
-  if (!src || lost === src || none.has(src)) {
+  const art = useArtBack(src);
+  if (!src || !art.shown) {
     return (
       <span aria-hidden className={blank}>
         {tickerOf(coin).slice(0, 1).toUpperCase()}
@@ -31,10 +26,7 @@ export function PerpLogo({ coin, logo, lazy, blank }: { coin: string; logo?: str
       aria-hidden
       loading={lazy ? "lazy" : undefined}
       className="block h-full w-full object-cover"
-      onError={() => {
-        none.add(src);
-        setLost(src);
-      }}
+      onError={art.onError}
     />
   );
 }
