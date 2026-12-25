@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
 import {
   age,
+  agoShort,
   agoWords,
   capAtTrade,
   closedFigures,
@@ -67,6 +68,21 @@ ok("a token's birthday in words", () => {
   assert.equal(agoWords(NOW - 200 * DAY, NOW), "6 months ago");
   assert.equal(agoWords(NOW - 800 * DAY, NOW), "2 years ago");
   assert.equal(agoWords(NOW - 5_000, NOW), "just now");
+});
+
+ok("how long ago, on a badge", () => {
+  assert.equal(agoShort(NOW - 7 * HOUR, NOW), "7hrs ago");
+  assert.equal(agoShort(NOW - HOUR, NOW), "1hr ago");
+  assert.equal(agoShort(NOW - 12 * MIN, NOW), "12min ago");
+  assert.equal(agoShort(NOW - 5_000, NOW), "just now");
+  assert.equal(agoShort(NOW + 5_000, NOW), "just now");
+  assert.equal(agoShort(NOW - DAY, NOW), "1 day ago");
+  assert.equal(agoShort(NOW - 29 * DAY, NOW), "29 days ago");
+  assert.equal(agoShort(NOW - 30 * DAY, NOW), "1mo ago");
+  assert.equal(agoShort(NOW - 142 * DAY, NOW), "4mo ago");
+  assert.equal(agoShort(NOW - 364 * DAY, NOW), "11mo ago");
+  assert.equal(agoShort(NOW - 365 * DAY, NOW), "1yr ago");
+  assert.equal(agoShort(NOW - 800 * DAY, NOW), "2yrs ago");
 });
 
 ok("counts and signed dollars", () => {

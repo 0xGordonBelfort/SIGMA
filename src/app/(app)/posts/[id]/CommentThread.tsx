@@ -9,6 +9,8 @@ import { Loader2 } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { Button } from "@/components/ui/Button";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { REPLY_MAX, REPLY_UNSENT, replyFailureCopy, replyRestrictionNote, rowToCard, type ThreadRow } from "@/components/post/replies";
+import type { ReplyRestriction } from "@/lib/replyAudience";
 
 interface CommentThreadProps {
   postId: string;
@@ -31,82 +33,9 @@ interface CommentThreadProps {
   /** Set when the post's "who can reply" setting excludes this viewer (the
    *  same rule the comments route enforces). The composer is replaced by a
    *  note instead of letting the send fail with a machine code. */
-  replyRestriction?: "FOLLOWERS" | "MENTIONED" | null;
+  replyRestriction?: ReplyRestriction | null;
   /** The post author's handle, for the restriction note. */
   authorUsername?: string;
-}
-
-/** The comments route's refusal codes → readable copy (the clip sheet's
- *  sendFailureCopy, in this surface's words). Never the raw code. */
-function replyFailureCopy(status: number, code: unknown): string {
-  if (status === 401) return "Not posted — sign in to reply.";
-  if (status === 429 || code === "RATE_LIMITED")
-    return "Not posted — you're replying too fast. Try again in a moment.";
-  if (code === "BLOCKED") return "Not posted — you can't reply to this post.";
-  if (code === "REPLIES_RESTRICTED_TO_FOLLOWS")
-    return "Not posted — only people the author follows can reply.";
-  if (code === "REPLIES_RESTRICTED_TO_MENTIONED")
-    return "Not posted — only people the author mentioned can reply.";
-  if (status === 404 || code === "PARENT_NOT_FOUND")
-    return "Not posted — this post is no longer available.";
-  if (code === "INVALID_BODY")
-    return "Not posted — replies are 1 to 500 characters.";
-  return "Not posted — something went wrong. Try again.";
-}
-
-/** A row from GET /api/posts/[id]/comments → the card shape. The route
- *  serves each reply with its media, counts and the viewer's own reaction. */
-interface ThreadRow {
-  id: string;
-  body: string | null;
-  type: PostCardData["type"];
-  createdAt: string;
-  parentPostId?: string | null;
-  gated?: boolean;
-  author: {
-    id: string;
-    username: string;
-    displayName: string | null;
-    avatarUrl: string | null;
-  };
-  media?: PostCardData["media"];
-  likes?: { emoji: string }[];
-  _count?: { likes: number; replies: number; reposts: number; bookmarks: number };
-  replyAudience?: PostCardData["replyAudience"];
-  contentDisclosure?: PostCardData["contentDisclosure"];
-  promotionalLabel?: boolean;
-  editedAt?: string | null;
-}
-function rowToCard(r: ThreadRow): PostCardData {
-  const mine = r.likes?.[0];
-  return {
-    id: r.id,
-    body: r.body,
-    type: r.type,
-    createdAt: new Date(r.createdAt).toISOString(),
-    author: { ...r.author, badges: [] },
-    media: r.media ?? [],
-    counts: {
-      likes: r._count?.likes ?? 0,
-      comments: r._count?.replies ?? 0,
-      bookmarks: r._count?.bookmarks ?? 0,
-      reposts: r._count?.reposts ?? 0,
-    },
-    viewer: {
-      liked: !!mine,
-      bookmarked: false,
-      reposted: false,
-      reactionEmoji: mine?.emoji ?? null,
-    },
-    parentPostId: r.parentPostId ?? null,
-    replyAudience: r.replyAudience,
-    contentDisclosure: r.contentDisclosure,
-    promotionalLabel: r.promotionalLabel,
-    editedAt: r.editedAt ?? null,
-    gated: !!r.gated,
-    stream: null,
-    quotedPost: null,
-  };
 }
 
 export function CommentThread({
@@ -207,7 +136,7 @@ export function CommentThread({
     } catch (err) {
       setError(
         err instanceof TypeError
-          ? "Not posted — couldn't reach the server. Check your connection."
+          ? REPLY_UNSENT
           : (err as Error).message
       );
     } finally {
@@ -229,9 +158,7 @@ export function CommentThread({
           setting excludes this viewer. */}
       {currentUser && replyRestriction && (
         <div className="px-4 py-3 border-b border-ink-600 text-sm text-ink-400">
-          {replyRestriction === "FOLLOWERS"
-            ? `Only people ${authorUsername ? `@${authorUsername}` : "the author"} follows can reply.`
-            : `Only people ${authorUsername ? `@${authorUsername}` : "the author"} mentioned can reply.`}
+          {replyRestrictionNote(replyRestriction, authorUsername)}
         </div>
       )}
       {currentUser && !replyRestriction && (
@@ -250,12 +177,12 @@ export function CommentThread({
               onChange={(e) => setBody(e.target.value)}
               placeholder="Post your reply"
               rows={2}
-              maxLength={500}
+              maxLength={REPLY_MAX}
               className="w-full bg-transparent text-white text-base placeholder:text-ink-400 focus:outline-none resize-none"
             />
             <div className="flex items-center justify-between mt-1">
               <span className="text-xs text-ink-400">
-                {body.length}/500
+                {body.length}/{REPLY_MAX}
               </span>
               <Button
                 size="sm"

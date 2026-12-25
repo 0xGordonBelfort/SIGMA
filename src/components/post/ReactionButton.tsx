@@ -38,6 +38,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Heart } from "lucide-react";
+import { countShort } from "@/components/token/phone/tabMath";
+import x from "@/components/token/phone/tokenTabs.module.css";
 import { cn } from "@/lib/utils";
 
 // Single source of truth for every long-press reaction picker in
@@ -141,7 +143,10 @@ export function ReactionButton({
   count,
   onSetReaction,
   onClear,
+  phone = false,
 }: {
+  /** Drawn as the phone's row of actions has it (post/phone/PhonePost). */
+  phone?: boolean;
   liked: boolean;
   /** Which emoji the viewer reacted with (or null when not reacted). */
   reactionEmoji: string | null;
@@ -279,27 +284,46 @@ export function ReactionButton({
   }
 
   return (
-    <div ref={rootRef} className="relative inline-flex">
-      <button
-        ref={btnRef}
-        type="button"
-        onClick={handleClick}
-        {...longPress}
-        aria-label={liked ? "Remove reaction" : "Like"}
-        className={cn(
-          "flex items-center gap-1.5 text-sm transition group select-none",
-          liked ? "text-red-500" : "text-ink-400 hover:text-red-400"
-        )}
-      >
-        <span className="h-8 w-8 rounded-full inline-flex items-center justify-center transition group-hover:bg-ink-800/60">
+    <div ref={rootRef} className="relative inline-flex" style={phone ? { width: "24%" } : undefined}>
+      {phone ? (
+        <button
+          ref={btnRef}
+          type="button"
+          onClick={handleClick}
+          {...longPress}
+          aria-label={liked ? "Remove reaction" : "Like"}
+          className={cn(x.act, liked && x.actLit, "select-none")}
+          style={{ width: "100%", WebkitTouchCallout: "none" }}
+        >
           {liked && reactionEmoji && reactionEmoji !== "❤️" ? (
             <span className="text-[16px] leading-none">{reactionEmoji}</span>
           ) : (
-            <Heart size={16} fill={liked ? "currentColor" : "none"} />
+            <Heart size={16} strokeWidth={2} fill={liked ? "currentColor" : "none"} aria-hidden="true" />
           )}
-        </span>
-        {count > 0 && <span className="text-xs">{formatCount(count)}</span>}
-      </button>
+          {count > 0 && <span className="tabular-nums">{countShort(count)}</span>}
+        </button>
+      ) : (
+        <button
+          ref={btnRef}
+          type="button"
+          onClick={handleClick}
+          {...longPress}
+          aria-label={liked ? "Remove reaction" : "Like"}
+          className={cn(
+            "flex items-center gap-1.5 text-sm transition group select-none",
+            liked ? "text-red-500" : "text-ink-400 hover:text-red-400"
+          )}
+        >
+          <span className="h-8 w-8 rounded-full inline-flex items-center justify-center transition group-hover:bg-ink-800/60">
+            {liked && reactionEmoji && reactionEmoji !== "❤️" ? (
+              <span className="text-[16px] leading-none">{reactionEmoji}</span>
+            ) : (
+              <Heart size={16} fill={liked ? "currentColor" : "none"} />
+            )}
+          </span>
+          {count > 0 && <span className="text-xs">{formatCount(count)}</span>}
+        </button>
+      )}
 
       {pickerOpen &&
         typeof document !== "undefined" &&

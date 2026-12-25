@@ -38,7 +38,6 @@ import x from "@/components/token/phone/tokenTabs.module.css";
 import { useRead } from "@/components/token/phone/useRead";
 import { Avatar } from "@/components/ui/Avatar";
 import { usePerpUniverse } from "@/features/perps/hooks";
-import { usePerpPage } from "@/features/perps/phone/usePerpPage";
 import { lastBoard } from "@/lib/terminal/useTerminalColumns";
 import type { MarketList } from "@/lib/thesis/market";
 import { thesisFigures, type TokenThesesAnswer, type TokenThesis } from "@/lib/thesis/tokenTheses";
@@ -212,8 +211,7 @@ export function ThesisBoard({ listId = "thesis-list", linked = false }: { listId
     return on ? tokens.get(tokenId(on)) : undefined;
   };
 
-  const { openTokenSemi, portal: tokenPage } = useOpenTokenSemi();
-  const { openPerp, portal: perpPage } = usePerpPage(perps);
+  const { openTokenSemi, openPerp, portal } = useOpenTokenSemi(perps);
   const open = useCallback(
     (t: TokenThesis) => {
       if (t.assetClass === "PERP") {
@@ -230,7 +228,7 @@ export function ThesisBoard({ listId = "thesis-list", linked = false }: { listId
     [board, demo, openPerp, openTokenSemi]
   );
   // Back from a market: it may have been bought in, or starred.
-  const away = tokenPage !== null || perpPage !== null;
+  const away = portal !== null;
   const wasAway = useRef(false);
   const { reload } = read;
   useEffect(() => {
@@ -287,8 +285,7 @@ export function ThesisBoard({ listId = "thesis-list", linked = false }: { listId
           <PanelEmpty title="No thesis markets yet" action={compose ? { label: "Post Thesis", onClick: compose.openThesis } : undefined} />
         )}
       </div>
-      {tokenPage}
-      {perpPage}
+      {portal}
     </>
   );
 }

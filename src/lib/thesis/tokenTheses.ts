@@ -80,6 +80,25 @@ export interface TokenThesesAnswer {
   theses: TokenThesis[];
 }
 
+/** What stands under a post in the phone's timeline: the thesis, or the token
+ *  it shares, and what that trades at. */
+export interface PostThesis {
+  thesis: TokenThesis;
+  priceUsd: number | null;
+  capUsd: number | null;
+  /** A token its poster has said nothing about: it takes no side. */
+  shared?: true;
+  /** Its market is open and still being read. */
+  waiting?: true;
+  /** An NFT collection's page. It has no chart to open. */
+  href?: string;
+}
+
+/** GET /api/theses/by-post, by post id. */
+export interface PostThesesAnswer {
+  posts: Record<string, PostThesis>;
+}
+
 export interface ThesisFigures {
   /** The bubble's first figure and its name. */
   label: "Position" | "Exit";

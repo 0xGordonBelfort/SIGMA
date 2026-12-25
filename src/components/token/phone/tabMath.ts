@@ -35,6 +35,19 @@ export function agoWords(at: number, now: number): string {
   return say(Math.floor(s / (365.25 * 86_400)), "year");
 }
 
+/** "7hrs ago", "3 days ago", "4mo ago": on a badge (the founder's own "Example
+ *  7hrs ago"). */
+export function agoShort(at: number, now: number): string {
+  const s = Math.max(0, Math.floor((now - at) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3_600) return `${Math.floor(s / 60)}min ago`;
+  const some = (n: number, unit: string) => `${n}${unit}${n === 1 ? "" : "s"} ago`;
+  if (s < 86_400) return some(Math.floor(s / 3_600), "hr");
+  if (s < 30 * 86_400) return some(Math.floor(s / 86_400), " day");
+  if (s < 365 * 86_400) return `${Math.max(1, Math.floor(s / (30.44 * 86_400)))}mo ago`;
+  return some(Math.floor(s / (365 * 86_400)), "yr");
+}
+
 /** "48", "1.2K": the count beside a heart, a reply, a repost. */
 export function countShort(n: number): string {
   if (n < 1_000) return String(Math.max(0, Math.round(n)));

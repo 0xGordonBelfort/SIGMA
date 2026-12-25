@@ -218,6 +218,13 @@ div.closedWhen {
   gap: 5px;
 }
 
+/* The bubble where it opens the token's chart. */
+.toChart {
+  display: block;
+  width: 100%;
+  text-align: left;
+}
+
 /* A market's row is one button: the card and the sign beside it. */
 .under {
   display: flex;

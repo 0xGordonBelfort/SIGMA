@@ -63,6 +63,7 @@ import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdPrice } from "@/co
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "@/components/token/phone/phoneTradeMath";
 import { practiceOn } from "@/components/token/phone/practice";
+import type { LinkTo } from "@/components/token/phone/linkable";
 import type { SeedPad } from "@/components/token/phone/SeedMarket";
 import { shareLink } from "@/components/token/phone/shareLink";
 import { FilterGlyph } from "@/components/token/phone/TabParts";
@@ -116,13 +117,20 @@ const NO_TRADES: readonly TradeMark[] = [];
 
 export interface PhonePerpPageProps {
   market: UniverseMarket;
-  /** A thesis market tapped in a list: it alone is drawn. */
+  /** What it opens with, already up: the drawer it was linked in, on another
+   *  page, or a thesis market tapped in a list, which alone is drawn. */
   open?: PageOpen;
+  /** Opens a token's page, or another perp's, in this one's place. */
+  onLink?: (to: LinkTo, open: PageOpen) => void;
+  /** Back: to the page this one took the place of, where there is one. */
   onClose: () => void;
+  /** Leaves for somewhere else in the app, whatever is under this page. */
+  onLeave?: () => void;
 }
 
-export function PhonePerpPage({ market, open, onClose }: PhonePerpPageProps) {
-  const [host, setHost] = useState<HTMLElement | null>(null);
+export function PhonePerpPage({ market, ...rest }: PhonePerpPageProps) {
+  // A page that takes another's place is there at once, as a token's is.
+  const [host, setHost] = useState<HTMLElement | null>(() => (rest.open ? document.body : null));
   useEffect(() => setHost(document.body), []);
   const { coin } = market;
   const title = tickerOf(coin);
@@ -169,7 +177,7 @@ export function PhonePerpPage({ market, open, onClose }: PhonePerpPageProps) {
   if (!host) return null;
   return createPortal(
     <Tv2TokenProvider value={token}>
-      <Page market={market} title={title} name={name} picture={picture} open={open} onClose={onClose} />
+      <Page market={market} title={title} name={name} picture={picture} {...rest} />
     </Tv2TokenProvider>,
     host
   );
@@ -178,7 +186,16 @@ export function PhonePerpPage({ market, open, onClose }: PhonePerpPageProps) {
 type Stat = "cap" | "volume" | "interest";
 const STAT_LABEL: Record<Stat, string> = { cap: "Market cap", volume: "24h volume", interest: "Open interest" };
 
-function Page({ market, title, name, picture, open, onClose }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
+function Page({
+  market,
+  title,
+  name,
+  picture,
+  open,
+  onLink,
+  onClose,
+  onLeave = onClose,
+}: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
   const { coin } = market;
   const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
   const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
@@ -459,6 +476,7 @@ function Page({ market, title, name, picture, open, onClose }: PhonePerpPageProp
     token: tabToken,
     asset,
     open,
+    onLink,
     priceNow,
     // Everything about a perp is read by its price.
     capNow: null,
@@ -474,7 +492,7 @@ function Page({ market, title, name, picture, open, onClose }: PhonePerpPageProp
     marketOrders: process.env.NODE_ENV === "development",
     onHolder: nothing,
     onTheses: () => showTab("thesis", true),
-    onClose,
+    onClose: onLeave,
     renderBuy: ({ market: on, confirm }, close) => (
       <BuyKeypad
         {...buyScreen}
@@ -715,10 +733,10 @@ function Page({ market, title, name, picture, open, onClose }: PhonePerpPageProp
     { key: "activity", label: "Activity" },
     { key: "about", label: "About" },
   ];
-  if (open?.kind === "page") return tokenTabs.sheets;
+  if (open?.kind === "page" || open?.kind === "seed") return tokenTabs.sheets;
 
   return (
-    <div className={s.root} role="dialog" aria-modal="true" aria-label={`${title} market`}>
+    <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${title} market`}>
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
           <div className={s.bar}>

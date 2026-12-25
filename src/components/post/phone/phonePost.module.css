@@ -1,0 +1,429 @@
+/* A post on the phone: what the timeline's row has beyond the Thesis tab's
+   (token/phone/tokenTabs.module.css, whose measurements it keeps), and the
+   post's own page with its comments and the reply bar. */
+
+/* ── The row ── */
+.row {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A long handle gives way before the time does. */
+.handle {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 5px;
+  overflow: hidden;
+  font-size: 14px;
+  color: #8b938b;
+  text-overflow: ellipsis;
+}
+
+.handle:empty {
+  margin: 0;
+}
+
+.when {
+  flex: none;
+  font-size: 14px;
+  color: #8b938b;
+  white-space: pre;
+}
+
+.badges {
+  flex: none;
+  align-self: center;
+  margin-left: 4px;
+}
+
+/* ── A room that is over, on its picture ──
+   One scale for all of it, as the home banner has (the app-wide rule): --u is a
+   pixel of the card on a 390 screen, and never over one. */
+.room {
+  position: absolute;
+  inset: 0;
+  container-type: inline-size;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.84) 0%, rgba(0, 0, 0, 0.52) 22%, rgba(0, 0, 0, 0.24) 46%, rgba(0, 0, 0, 0.86) 100%);
+}
+
+.roomPlain {
+  background: linear-gradient(135deg, #232723, #0b0d0b);
+}
+
+.roomIn {
+  --u: min(1px, calc(100cqw / 324));
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: 100%;
+  padding: calc(var(--u) * 15) calc(var(--u) * 16) calc(var(--u) * 16);
+}
+
+.roomTop {
+  display: flex;
+  align-items: flex-start;
+  gap: calc(var(--u) * 12);
+}
+
+.roomTitle {
+  display: -webkit-box;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: calc(var(--u) * 20);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: #fff;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.5);
+}
+
+.roomFoot {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: calc(var(--u) * 10);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+
+.roomHost {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 10);
+  min-width: 0;
+}
+
+.roomPic {
+  flex: none;
+  width: calc(var(--u) * 44);
+  height: calc(var(--u) * 44);
+}
+
+/* The picture sets its own size on itself. */
+.roomPic > * {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.roomNames {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--u) * 3);
+  min-width: 0;
+}
+
+.roomLine {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  min-width: 0;
+}
+
+.roomName {
+  overflow: hidden;
+  font-size: calc(var(--u) * 14);
+  font-weight: 600;
+  line-height: 1.25;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roomHandle {
+  overflow: hidden;
+  font-size: calc(var(--u) * 12);
+  line-height: 1.25;
+  color: #c9d1c9;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.roomRole {
+  flex: none;
+  padding: calc(var(--u) * 2) calc(var(--u) * 6);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: calc(var(--u) * 4);
+  background: rgba(255, 255, 255, 0.1);
+  font-size: calc(var(--u) * 9);
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: 0.05em;
+  color: #fff;
+  text-transform: uppercase;
+}
+
+.roomEnd {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: calc(var(--u) * 6);
+}
+
+.roomCount {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 5);
+  font-size: calc(var(--u) * 12);
+  font-weight: 700;
+  line-height: 1.25;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.roomCount svg {
+  width: calc(var(--u) * 13);
+  height: calc(var(--u) * 13);
+}
+
+.roomBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--u) * 6);
+  box-sizing: border-box;
+  height: calc(var(--u) * 24);
+  padding: 0 calc(var(--u) * 9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: calc(var(--u) * 5);
+  background: rgba(20, 22, 20, 0.78);
+  font-size: calc(var(--u) * 10);
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #fff;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.roomDot {
+  width: calc(var(--u) * 6);
+  height: calc(var(--u) * 6);
+  border-radius: 50%;
+  background: #8b938b;
+}
+
+.roomAgo {
+  font-size: calc(var(--u) * 11);
+  font-weight: 600;
+  letter-spacing: 0;
+  color: #c9d1c9;
+  text-transform: none;
+}
+
+/* ── The page ──
+   The token page's own ground and way of coming in, under it: a token tapped in
+   a post opens over the post, and so does a live room (LiveRoomController). */
+.page {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #fff;
+  animation: postIn 0.2s ease-out;
+}
+
+/* On its own address the page was there first. */
+.pageStill {
+  animation: none;
+}
+
+@keyframes postIn {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page {
+    animation: none;
+  }
+}
+
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 8px 16px;
+}
+
+.back {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+  color: #fff;
+}
+
+.back::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 22px;
+}
+
+.under {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.scroll {
+  position: absolute;
+  inset: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Room for the reply bar, which floats over the end of the list. */
+.comments {
+  box-sizing: border-box;
+  padding-bottom: 118px;
+}
+
+/* Opened at its comments, the page can always be scrolled down to them. */
+.commentsFirst {
+  min-height: 100%;
+}
+
+.heading {
+  margin: 0;
+  padding: 16px 12px 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 19px;
+}
+
+.more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  padding: 18px 12px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #8b938b;
+}
+
+/* ── The reply bar ──
+   The token page's Buy bar (phoneToken.module.css .buyBar): its black gradient,
+   its height, its corners, and a square button in the bolt's place. */
+.bar {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  padding: 34px 16px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent 0, #000 44px);
+  pointer-events: none;
+}
+
+.bar > * {
+  pointer-events: auto;
+}
+
+/* Over the keyboard there is no edge of the screen to stand off from. */
+.barUp {
+  padding-bottom: 12px;
+}
+
+.barRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.field {
+  box-sizing: border-box;
+  display: block;
+  flex: 1;
+  min-width: 0;
+  height: 48px;
+  max-height: 136px;
+  margin: 0;
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  line-height: 22px;
+  color: #fff;
+  outline: none;
+  overflow-y: auto;
+  resize: none;
+}
+
+.field::placeholder {
+  color: #8b938b;
+}
+
+.field:focus::placeholder {
+  color: transparent;
+}
+
+.send {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  color: #6b6c76;
+}
+
+.sendOn {
+  border-color: #4ade80;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.sendOn:active {
+  transform: scale(0.96);
+}
+
+.said {
+  margin: 0 0 10px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+.note {
+  margin: 0;
+  padding: 13px 0;
+  font-size: 14px;
+  line-height: 22px;
+  color: #8b938b;
+  text-align: center;
+}

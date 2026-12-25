@@ -31,6 +31,7 @@ import { pct } from "@/components/feed/creators/TokenRow";
 import { PanelEmpty } from "@/components/feed/creators/panels/PanelShared";
 import { HomeRow, rowLabelId, useHomeRow } from "@/components/feed/home/HomeRow";
 import { usdCompact, usdPrice } from "@/components/token/phone/phoneTokenMath";
+import { usePhonePages } from "@/components/token/phone/usePhonePages";
 import s from "@/components/feed/home/home.module.css";
 import { cn } from "@/lib/utils";
 import { usePerpUniverse } from "../hooks";
@@ -40,7 +41,6 @@ import { compareMarkets, inFilter, tickerOf, watchlistRows } from "../marketName
 import { usePerpsWatchlist } from "../perpsWatchlist";
 import { MaxLeverageChip, PerpLogo } from "./PerpParts";
 import { perpCap } from "./perpCap";
-import { usePerpPage } from "./usePerpPage";
 
 const LISTS = [
   ["trending", "Trending"],
@@ -87,7 +87,7 @@ export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (m
 /** `linked`: on the page shared links lead to, which open on a market's page. */
 export function PerpsBoard({ listId = "perps-list", linked = false }: { listId?: string; linked?: boolean }) {
   const { markets, state } = usePerpUniverse();
-  const { openPerp, portal } = usePerpPage(markets);
+  const { openPerp, portal } = usePhonePages(markets);
   useEffect(() => {
     const coin = linked ? takeLinkedPerp() : null;
     if (coin) openPerp(coin);

@@ -4,8 +4,7 @@
 // the dimmed page, the search in its corner (LinkToken), and the chart its
 // target is set on. Two places draw it:
 //   PhoneCreateThesis   over whatever page the "+" was tapped on, until a token
-//                       is linked, and for a perp or an NFT collection, which
-//                       have no page of their own on the phone
+//                       is linked, and with a perp or an NFT collection in it
 //   TokenTabs           over the page of the token that was linked: its chart,
 //                       its price and its market cap are what a target is set by
 

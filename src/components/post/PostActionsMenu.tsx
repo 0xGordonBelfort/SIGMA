@@ -15,6 +15,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useRouter } from "next/navigation";
+import x from "@/components/token/phone/tokenTabs.module.css";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import {
   MoreHorizontal,
@@ -207,6 +208,8 @@ type ReplyAudience = "PUBLIC" | "FOLLOWERS" | "MENTIONED";
 type ContentDisclosure = "NONE" | "SENSITIVE" | "AI_GENERATED" | "GRAPHIC";
 
 interface PostActionsMenuProps {
+  /** The dots as the phone's row of actions has them (post/phone/PhonePost). */
+  phone?: boolean;
   postId: string;
   authorId: string;
   body: string | null;
@@ -467,7 +470,7 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
   }
 
   return (
-    <div className="relative" ref={ref}>
+    <div className="relative" ref={ref} style={props.phone ? { display: "flex", marginLeft: "auto" } : undefined}>
       <button
         type="button"
         onClick={(e) => {
@@ -476,9 +479,13 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
           setOpen((v) => !v);
         }}
         aria-label="Post actions"
-        className="h-8 w-8 rounded-full text-ink-400 hover:bg-ink-700 hover:text-white inline-flex items-center justify-center transition"
+        className={
+          props.phone
+            ? x.dots
+            : "h-8 w-8 rounded-full text-ink-400 hover:bg-ink-700 hover:text-white inline-flex items-center justify-center transition"
+        }
       >
-        <MoreHorizontal size={18} />
+        <MoreHorizontal size={props.phone ? 17 : 18} strokeWidth={props.phone ? 2.2 : undefined} />
       </button>
 
       {open && !submenu && !editing && (

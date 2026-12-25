@@ -1,6 +1,4 @@
 import { notFound } from "next/navigation";
-import Link from "next/link";
-import { ArrowLeft } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import {
@@ -11,9 +9,8 @@ import {
   visibleAuthorWhere,
 } from "@/lib/posts";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { MENTION_RE } from "@/lib/notifications";
-import { PostCard } from "@/components/post/PostCard";
-import { CommentThread } from "./CommentThread";
+import { replyRestrictionFor } from "@/lib/replyAudience";
+import { PostView } from "./PostView";
 
 export const dynamic = "force-dynamic";
 
@@ -126,81 +123,27 @@ export default async function PostDetailPage({
     demo
   );
 
-  // Who may reply — the same rule POST /api/posts/[id]/comments enforces
-  // (the author always may; FOLLOWERS = people the author follows; MENTIONED
-  // = handles @-named in the post, parsed with the fan-out's own MENTION_RE).
-  // Resolved here so the composer is not offered to a viewer the route would
-  // refuse with a machine code.
-  let replyRestriction: "FOLLOWERS" | "MENTIONED" | null = null;
-  if (me && me.id !== postRow.authorId) {
-    if (postRow.replyAudience === "FOLLOWERS") {
-      const followedByAuthor = await prisma.follow
-        .findUnique({
-          where: {
-            followerId_followingId: {
-              followerId: postRow.authorId,
-              followingId: me.id,
-            },
-          },
-          select: { followerId: true },
-        })
-        .catch(() => null);
-      if (!followedByAuthor) replyRestriction = "FOLLOWERS";
-    } else if (postRow.replyAudience === "MENTIONED") {
-      const mentioned = new Set(
-        [...(postRow.body ?? "").matchAll(MENTION_RE)].map((m) =>
-          m[1].toLowerCase()
-        )
-      );
-      if (!mentioned.has(me.username.toLowerCase())) {
-        replyRestriction = "MENTIONED";
-      }
-    }
-  }
+  // Who may reply: resolved here so the composer is not offered to a viewer
+  // the route would refuse with a machine code.
+  const replyRestriction = await replyRestrictionFor(postRow, me);
 
   return (
-    <div className="-mx-4">
-      {/* Sticky header — back arrow + page label.
-          top-14 below lg: the document is the scroller there, so `top-0`
-          pinned this to viewport y=0 where the opaque z-30 h-14 MobileTopBar
-          already sits — the Back arrow became unreachable once scrolled
-          (z-index cannot fix it; the bar is a later sibling at a higher z). */}
-      <header className="sticky top-14 lg:top-0 z-10 bg-black/90 backdrop-blur border-b border-ink-600 px-3 h-14 flex items-center gap-3">
-        <Link
-          href="/feed"
-          className="h-9 w-9 rounded-full hover:bg-ink-700 inline-flex items-center justify-center"
-          aria-label="Back"
-        >
-          <ArrowLeft size={18} />
-        </Link>
-        <h1 className="font-bold text-base">Post</h1>
-      </header>
-
-      {/* Main post */}
-      <PostCard post={shapedTop} viewerUserId={me?.id} />
-
-      {/* Comments section */}
-      <CommentThread
-        postId={id}
-        currentUser={
-          me
-            ? {
-                id: me.id,
-                username: me.username,
-                displayName: me.displayName,
-                avatarUrl: me.avatarUrl,
-              }
-            : null
-        }
-        initialComments={shapedComments}
-        // The STORED reply total: the thread is block-filtered, so an empty
-        // list beside a non-zero total means none can be shown, not none.
-        totalReplies={shapedTop.counts.comments}
-        // A full first page means the thread may continue past it.
-        initialHasMore={commentRows.length === SSR_REPLIES}
-        replyRestriction={replyRestriction}
-        authorUsername={shapedTop.author.username}
-      />
-    </div>
+    <PostView
+      post={shapedTop}
+      currentUser={
+        me
+          ? {
+              id: me.id,
+              username: me.username,
+              displayName: me.displayName,
+              avatarUrl: me.avatarUrl,
+            }
+          : null
+      }
+      replies={shapedComments}
+      // A full first page means the thread may continue past it.
+      hasMore={commentRows.length === SSR_REPLIES}
+      replyRestriction={replyRestriction}
+    />
   );
 }

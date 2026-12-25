@@ -33,6 +33,10 @@ export interface ThesisAsset {
 
 /** A thesis as the feed draws it under its post (designs 8 and 9). */
 export interface ShapedThesis {
+  /** The thesis row, and the key a market on it is filed under (market.ts): the
+   *  phone's card opens the token's chart, or seeds a market, with them. */
+  id: string;
+  marketMint: string | null;
   assetClass: ThesisAssetClass;
   name: string;
   ticker: string;

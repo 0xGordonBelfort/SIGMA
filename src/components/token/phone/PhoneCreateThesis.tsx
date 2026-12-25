@@ -7,8 +7,8 @@
 //
 // It comes up over whatever page the "+" was tapped on. Once a token is linked
 // in it, that token's page takes the page's place with the drawer up on it, and
-// Back goes to where the "+" was tapped. A perp or an NFT collection has no page
-// on the phone: the drawer stays where it is, a perp at the venue's own price.
+// Back goes to where the "+" was tapped. With a perp or an NFT collection the
+// drawer stays where it is, a perp at the venue's own price.
 
 import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
@@ -26,6 +26,7 @@ import type { FoundToken } from "./linkable";
 import { PERPS_URL, type PerpsAnswer } from "./LinkToken";
 import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "./phoneTradeMath";
 import { practiceOn } from "./practice";
+import { ScrollLock } from "./ScrollLock";
 import type { SeedPad } from "./SeedMarket";
 import { subjectThesesUrl } from "./tabToken";
 import type { ThesisStart } from "./ThesisDrawer";
@@ -179,18 +180,4 @@ function Alone({ asset, start, still, onToken, onAsset, onClose }: LinkingProps 
     </div>,
     document.body
   );
-}
-
-/** The page under all this does not scroll with it. LAST in the tree, whatever
- *  is above it: a token's page has such a lock of its own, and when both go at
- *  once React undoes them in the order they stand. */
-function ScrollLock() {
-  useEffect(() => {
-    const before = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = before;
-    };
-  }, []);
-  return null;
 }

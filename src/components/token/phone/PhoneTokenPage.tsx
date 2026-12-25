@@ -171,8 +171,6 @@ import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
 import { holdPostTradePrompt, type PromptAsset, type PromptFill } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
-import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { BuyKeypad } from "./BuyKeypad";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
 import { copyText } from "./copyText";
@@ -229,7 +227,7 @@ import { FilterGlyph } from "./TabParts";
 import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
-import type { FoundToken } from "./linkable";
+import type { LinkTo } from "./linkable";
 import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
 import type { TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
@@ -309,8 +307,8 @@ export interface PhoneTokenPageProps {
   /** What it opens with, already up: the drawer its token was linked in, on
    *  another token's page, or a market tapped in a list. */
   open?: PageOpen;
-  /** Opens another token's page in this one's place. */
-  onLink?: (launch: FakeSigmaLaunch, opts: OpenTokenSemiOpts) => void;
+  /** Opens another token's page, or a perp's, in this one's place. */
+  onLink?: (to: LinkTo, open: PageOpen) => void;
   /** Back: to the page this one took the place of, where there is one. */
   onClose: () => void;
   /** Leaves for somewhere else in the app, whatever is under this page. */
@@ -1040,19 +1038,12 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
     />
   );
-  const link = useMemo(
-    () => onLink && ((found: FoundToken, next: PageOpen) => {
-      const { launch: to, opts } = found.open();
-      onLink(to, { ...opts, open: next });
-    }),
-    [onLink]
-  );
   const tokenTabs = useTokenTabs({
     tab,
     token,
     asset: tokenAsset,
     open,
-    onLink: link,
+    onLink,
     priceNow,
     capNow: cap,
     priceAtOpen,
@@ -1373,7 +1364,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     );
   }
 
-  if (open?.kind === "page") return tokenTabs.sheets;
+  if (open?.kind === "page" || open?.kind === "seed") return tokenTabs.sheets;
 
   return (
     <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>

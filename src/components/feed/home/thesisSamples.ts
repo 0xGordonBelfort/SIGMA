@@ -7,18 +7,17 @@
 
 import type { BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { listedSample } from "@/components/token/phone/tabSamples";
+import { listedSample, type SampleToken } from "@/components/token/phone/tabSamples";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { perpLogoUrl, tickerOf } from "@/features/perps/marketNames";
 import { chainSign } from "@/lib/marketTokens/chainSign";
 import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 
-let made: readonly TokenThesis[] | null = null;
-
-export function sampleMarkets(board: readonly BoardToken[], perps: readonly UniverseMarket[]): readonly TokenThesis[] {
-  if (made) return made;
-  const now = Date.now();
+/** The tokens and the perps samples are made on: what traded most in a day, with
+ *  a price, a picture and a chain to its name. The timeline's are on them too
+ *  (feed/timelineSamples). */
+export function sampleTokens(board: readonly BoardToken[], perps: readonly UniverseMarket[]): { spot: SampleToken[]; pairs: SampleToken[] } {
   const priced = board
     .filter((r) => (r.priceUsd ?? 0) > 0 && (r.marketCapUsd ?? 0) > 0 && r.imageUrl)
     .sort((a, b) => (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0));
@@ -50,6 +49,15 @@ export function sampleMarkets(board: readonly BoardToken[], perps: readonly Univ
       capUsd: m.markPx,
       perpMax: m.maxLeverage,
     }));
+  return { spot, pairs };
+}
+
+let made: readonly TokenThesis[] | null = null;
+
+export function sampleMarkets(board: readonly BoardToken[], perps: readonly UniverseMarket[]): readonly TokenThesis[] {
+  if (made) return made;
+  const now = Date.now();
+  const { spot, pairs } = sampleTokens(board, perps);
   // Trending's order, which is not the volume's: the three kinds in turn.
   const turn = (i: number, of: number) => (i + 0.5) / of;
   made = [...spot.map((t, i) => [turn(i, spot.length), t] as const), ...pairs.map((t, i) => [turn(i, pairs.length), t] as const)]

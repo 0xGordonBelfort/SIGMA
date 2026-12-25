@@ -7,10 +7,9 @@
 //   an address      that token, on whichever chain: also one the board folds
 //                   behind a bigger token with the same ticker
 //
-// A THESIS CAN ALSO BE ABOUT A PERP OR AN NFT COLLECTION, as on the desktop.
-// Those have no page of their own on the phone, so they are found by name, for
-// a thesis alone, and stand under the tokens that match as well: a token comes
-// with its chart.
+// A PERP CAN BE LINKED TOO, and for a thesis an NFT collection, as on the
+// desktop (a collection takes no market). They are found by name, and stand
+// under the tokens that match as well.
 
 import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
 import { toLaunch } from "@/components/feed/creators/boardLaunch";
@@ -44,6 +43,9 @@ export interface FoundAsset extends Shown {
 }
 
 export type Found = FoundToken | FoundAsset;
+
+/** What opens a page of its own: a token, or a perp by its coin. */
+export type LinkTo = FoundToken | { coin: string };
 
 /** A row of the market feed, or a registry stock's. */
 export const foundRow = (row: BoardToken): FoundToken => ({
@@ -80,9 +82,15 @@ export const evmStocks = (marks: EquityMarks): FoundToken[] =>
 export const foundLaunch = (row: BoardToken, launch: FakeSigmaLaunch): FoundToken => ({ row, open: () => ({ launch, opts: {} }) });
 
 /** The token a thesis's market is on, as its own list opens it. One that is on
- *  no list opens from what the thesis itself keeps, and its page reads the
- *  rest. Null for a perp, which has a page of its own. */
-export function foundThesis(t: ThesisToken, launches: readonly FoundToken[], every: readonly BoardToken[]): FoundToken | null {
+ *  no list opens from what the thesis itself keeps, at what it trades at `now`
+ *  where that is known, and its page reads the rest. Null for a perp, which has
+ *  a page of its own. */
+export function foundThesis(
+  t: ThesisToken,
+  launches: readonly FoundToken[],
+  every: readonly BoardToken[],
+  now: { priceUsd: number | null; capUsd: number | null } = { priceUsd: null, capUsd: null }
+): FoundToken | null {
   const on = marketToken(t);
   if (on === null) return null;
   const { chain, address } = on;
@@ -100,8 +108,8 @@ export function foundThesis(t: ThesisToken, launches: readonly FoundToken[], eve
     name: t.name,
     imageUrl: t.imageUrl,
     dexUrl: null,
-    priceUsd: null,
-    marketCapUsd: null,
+    priceUsd: now.priceUsd,
+    marketCapUsd: now.capUsd,
     volume24hUsd: null,
     liquidityUsd: null,
     change24hPct: null,

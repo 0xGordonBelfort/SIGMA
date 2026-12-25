@@ -60,9 +60,16 @@ export interface ThesisActions {
   onSeed: (t: TokenThesis) => void;
 }
 
+/** What can be tapped on the card itself. */
+export interface CardActions extends Pick<ThesisActions, "onMarket" | "onSeed"> {
+  /** The token's bubble, where the card stands away from the token's chart: in
+   *  the timeline. On the token's own page there is nothing for it to open. */
+  onToken?: (t: TokenThesis) => void;
+}
+
 /** A thesis's words. A link in them is drawn as one: a post on X by whose it
  *  is, anything else by its site. */
-function Words({ text }: { text: string }) {
+export function Words({ text }: { text: string }) {
   return (
     <p className={x.postText}>
       {textParts(text).map((part, i) =>
@@ -78,7 +85,32 @@ function Words({ text }: { text: string }) {
   );
 }
 
-function Card({ t, priceUsd, capUsd, on }: { t: TokenThesis; priceUsd: number | null; capUsd: number | null; on: ThesisActions }) {
+/** The founder's card. The phone's timeline draws the same one under every
+ *  thesis and every token somebody posts (post/phone/PhonePost.tsx). */
+export function ThesisCard({
+  t,
+  priceUsd,
+  capUsd,
+  on,
+  always = false,
+  shared = false,
+  canSeed = true,
+}: {
+  t: TokenThesis;
+  priceUsd: number | null;
+  capUsd: number | null;
+  on: CardActions;
+  /** The Entry and Target row whatever it has to say. The timeline's cards all
+   *  have it ("With entry and. Target. That's how thesis and timeline bubbles
+   *  look now", 2026-12-25). */
+  always?: boolean;
+  /** A token somebody posted with no thesis of theirs on it: it takes no side,
+   *  and there is nothing to seed a market on. */
+  shared?: boolean;
+  /** False while the market that is open on it is still being read: no blue sign
+   *  stands there until then. */
+  canSeed?: boolean;
+}) {
   const f = thesisFigures(t, priceUsd, capUsd);
   const odds = t.market ? marketOdds(t.market) : null;
   const perp = t.assetClass === "PERP";
@@ -88,7 +120,7 @@ function Card({ t, priceUsd, capUsd, on }: { t: TokenThesis; priceUsd: number | 
       entryUsd={f.entry}
       targetUsd={f.target}
       assetClass={t.assetClass}
-      stance={odds && !perp ? null : t.stance}
+      stance={shared || (odds && !perp) ? null : t.stance}
       leverage={t.leverage}
       say={(n) => metricText(n, f.unit)}
       targetLabel={f.targetLabel}
@@ -96,22 +128,33 @@ function Card({ t, priceUsd, capUsd, on }: { t: TokenThesis; priceUsd: number | 
       narrow
     />
   );
+  const { onToken } = on;
+  const bubble = (
+    <ThesisAssetBubble
+      name={t.name}
+      ticker={t.assetClass === "MEME" ? `$${t.ticker.replace(/^\$/, "")}` : t.ticker}
+      imageUrl={t.imageUrl}
+      chain={t.chain}
+      assetClass={t.assetClass}
+      positionUsd={f.firstUsd}
+      profitUsd={f.profitUsd}
+      positionLabel={f.label}
+      volumeUsd={t.market?.volumeUsd ?? null}
+      narrow
+    />
+  );
   return (
     <div className={x.postCard}>
       <FitWidth base={PHONE_CARD_BASE}>
         <div className={x.pair}>
-          <ThesisAssetBubble
-            name={t.name}
-            ticker={t.assetClass === "MEME" ? `$${t.ticker.replace(/^\$/, "")}` : t.ticker}
-            imageUrl={t.imageUrl}
-            chain={t.chain}
-            positionUsd={f.firstUsd}
-            profitUsd={f.profitUsd}
-            positionLabel={f.label}
-            volumeUsd={t.market?.volumeUsd ?? null}
-            narrow
-          />
-          {f.row ? (
+          {onToken ? (
+            <button type="button" className={x.toChart} aria-label={`Open ${t.ticker || t.name}`} onClick={() => onToken(t)}>
+              {bubble}
+            </button>
+          ) : (
+            bubble
+          )}
+          {f.row || always ? (
             t.market ? (
               <button
                 type="button"
@@ -128,7 +171,7 @@ function Card({ t, priceUsd, capUsd, on }: { t: TokenThesis; priceUsd: number | 
             ) : (
               <div className={x.under}>
                 {metrics}
-                {t.marketMint ? (
+                {t.marketMint && !shared && canSeed ? (
                   <button type="button" className={x.sign} style={sign} aria-haspopup="dialog" aria-label="Seed a market on this thesis" onClick={() => on.onSeed(t)}>
                     <HollowDollarIcon size={30} />
                   </button>
@@ -179,7 +222,7 @@ function Post({ t, now, priceUsd, capUsd, on }: { t: TokenThesis; now: number; p
           </span>
         </p>
         {t.text ? <Words text={t.text} /> : null}
-        <Card t={t} priceUsd={priceUsd} capUsd={capUsd} on={on} />
+        <ThesisCard t={t} priceUsd={priceUsd} capUsd={capUsd} on={on} />
         <div className={x.acts}>
           <button
             type="button"
