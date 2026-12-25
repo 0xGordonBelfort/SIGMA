@@ -62,7 +62,7 @@ const finite = (n: number | null | undefined): number | null =>
  *  filter adapter's note, lib/filters/predicate fromTerminalEntry). A 0 here
  *  is "no price yet", not a measurement, so an unpriced launch gets null
  *  figures and the row prints its em dash. */
-function boardTokenFor(e: TerminalEntry): BoardToken {
+export function boardTokenFor(e: TerminalEntry): BoardToken {
   const l = e.launch;
   const cap = finite(l.marketCapUsd);
   const priced = cap !== null && cap > 0;

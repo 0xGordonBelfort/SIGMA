@@ -20,6 +20,8 @@
 //   the grey one, beside Open / Closed
 //                                the same drawer, for a market on the token
 //                                itself; its thesis is then first in the list
+//   the search in that drawer    another token's page, with the drawer up on it
+//                                (LinkToken; useOpenTokenSemi opens it)
 //   a thesis's "..."             its post, a market on it, a link to it
 //   Concentration                how much of the token its holders have
 //   Apply for a verified team    the app's own badges window
@@ -44,7 +46,8 @@ import type { HolderSubject } from "./HolderDrawer";
 import type { HolderBook } from "./HoldersParts";
 import { HoldersTab } from "./HoldersTab";
 import { MarketPage } from "./MarketPage";
-import { SeedMarketSheet, seedOnAsset, type SeedOn, type SeedPad } from "./SeedMarket";
+import type { Found } from "./linkable";
+import { SeedMarketSheet, seedOnAsset, type LinkedToken, type MarketStart, type SeedOn, type SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
 import type { ThesisOrder, TradeFilter } from "./tabMath";
 import { ownThesis, sampleSeed, type SampleToken } from "./tabSamples";
@@ -57,6 +60,10 @@ import { useMarketBook } from "./useMarketBook";
 import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
 
 export type TokenTab = "holders" | "thesis" | "activity" | "about";
+
+/** A drawer the page opens with, already up: the one its token was linked in,
+ *  as it stood there. */
+export type PageOpen = { kind: "market" } & MarketStart;
 
 /** A market being bought on the app's buy screen, and what its slide does with
  *  the side picked there and the dollars. */
@@ -93,6 +100,8 @@ export function useTokenTabs({
   tab,
   token,
   asset,
+  open,
+  onLink,
   priceNow,
   capNow,
   priceAtOpen,
@@ -117,6 +126,10 @@ export function useTokenTabs({
   token: TabToken;
   /** What a thesis on the token is about, by the key it is posted under. */
   asset: PromptAsset;
+  /** The drawer the page opened with. */
+  open?: PageOpen;
+  /** Opens another token's page in this one's place, with a drawer up. */
+  onLink?: (found: Found, open: PageOpen) => void;
   priceNow: number | null;
   capNow: number | null;
   priceAtOpen: number | null;
@@ -169,7 +182,7 @@ export function useTokenTabs({
   const [small, setSmall] = useState<Small | null>(null);
   const [tapped, setTapped] = useState<TokenThesis | null>(null);
   const [buying, setBuying] = useState(false);
-  const [seeding, setSeeding] = useState<SeedOn | null>(null);
+  const [seeding, setSeeding] = useState<SeedOn | null>(() => (open ? seedOnAsset(asset, { side: open.side, days: open.days }) : null));
   const [seeded, setSeeded] = useState<Seeded | null>(null);
 
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
@@ -292,6 +305,17 @@ export function useTokenTabs({
 
   const closeSmall = () => setSmall(null);
   const about = small?.kind === "thesis" ? small.thesis : null;
+  const linked = useMemo<LinkedToken | undefined>(
+    () =>
+      onLink && {
+        chain: token.chain,
+        address: token.address,
+        ticker: face.ticker,
+        imageUrl: face.imageUrl,
+        onLink: (found, start) => onLink(found, { kind: "market", ...start }),
+      },
+    [onLink, token.chain, token.address, face]
+  );
   const pretends = practice || token.kind === "demo" || (seeding !== null && seeding.id !== null && isSample({ id: seeding.id }));
 
   return {
@@ -334,6 +358,7 @@ export function useTokenTabs({
             capUsd={capNow}
             pretends={pretends}
             thesesFrom={thesesUrl(token)}
+            linked={linked}
             seedPad={seedPad}
             targetPad={targetPad}
             onSeeded={({ usd, side, question, days, targetUsd, stance }) => {

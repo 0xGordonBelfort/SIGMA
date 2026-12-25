@@ -35,19 +35,21 @@
 // off. Go and see / reference how we do it on the desktop. I need it to be
 // simple and look like the rest of the flow for the mobile app." and
 // "Simple, black gradient glass blur and dark".
-//   the text      the trader's own words. No default, no placeholder.
+//   the text      the trader's own words. No default: until there are some,
+//                 an example stands there greyed out (founder, 2026-12-24:
+//                 "Maybe you could put some greyed out text of an example in
+//                 the text area so they get that is where you type").
 //   the bubble    the token's bubble (thesis/ThesisBubble.tsx), as the modal
 //                 draws it and as the timeline will.
 //   Long / Short  neither is picked until the trader picks one (the modal's
 //                 own rule).
 //   Avg. entry    greyed, above the bubble's top left: the entry price and
 //                 the market cap it stands for. A perp's too.
-//   Target        optional (a perp's "Exit", a sale's "Re-entry"). It is NOT
-//                 typed: a tap on it opens the token's chart and the target
-//                 is slid to on it (TargetChart.tsx has the founder's words:
-//                 a typed 3 for three billion "is a problem"). It is read in
-//                 dollars or as a market cap: the small arrows beside the
-//                 unit switch it (founder, 2026-12-23: "I should be able to
+//   Target        optional (a perp's "Exit", a sale's "Re-entry"). It is typed
+//                 in its box, or slid to on the token's chart, which the
+//                 button beside the box opens (TargetField has the founder's
+//                 words). It is read in dollars or as a market cap: the small
+//                 arrows beside the unit switch it (2026-12-23: "I should be able to
 //                 choose market cap or USD with a tiny little arrow toggle
 //                 type thing"; the arrows are the token page's own, beside
 //                 its market cap). A thesis keeps one price, so a market cap
@@ -58,8 +60,8 @@
 //                 one, a stock's comes from the same sweep, and CoinGecko's
 //                 markets feed, which the board already reads, carries a perp
 //                 coin's). The caller hands in today's price and market cap.
-//                 Only an asset with no price today has its target typed, in
-//                 dollars: there is no chart to set it on.
+//                 An asset with no price today is typed in dollars alone, and
+//                 has no button: there is no chart to open.
 //   Post Thesis   POST /api/theses, the route the modal posts to: the thesis
 //                 lands on the home feed with its bubble, the feed is handed
 //                 the post, and the diamonds the server recorded for it burst
@@ -382,8 +384,10 @@ export function TradeDone({
   // "Auto sell" as the chart's switch left it (a spot buy's target only:
   // there is something held to sell). Nothing acts on it yet.
   const [autoSell, setAutoSell] = useState(kept ? kept.autoSell : false);
-  // The unit the target is read in: dollars, or the token's market cap.
-  const [unit, setUnit] = useState<TargetUnit>("usd");
+  // The unit the target is typed and read in. A token's is its market cap
+  // (founder, 2026-12-24: "the user can just type the market cap"), as on its
+  // card; a stock's or a perp's is its price.
+  const [unit, setUnit] = useState<TargetUnit>(asset?.assetClass === "MEME" ? "mc" : "usd");
   // The chart is open: which way the thesis points on it, and what it calls
   // the level.
   const [picking, setPicking] = useState<{ up: boolean; label: string } | null>(null);
@@ -395,7 +399,7 @@ export function TradeDone({
   const targetText = target == null ? "" : inCap && targetCap != null ? targetCapText(targetCap) : targetUsdText(target);
   const keep = (price: number | null, auto: boolean) => {
     setTarget(price);
-    setAutoSell(price != null && auto);
+    setAutoSell(auto);
     onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null, kind);
   };
   const seedGems = seeded !== null && !seeded.paper && !seeded.sample ? seedDiamonds(seeded.usd) : 0;
@@ -620,6 +624,7 @@ export function TradeDone({
                 unit={unit}
                 onUnit={setUnit}
                 chartable={chartable}
+                onTarget={(price) => keep(price, autoSell)}
                 onPickTarget={(up, label) => setPicking({ up, label })}
                 entryPrice={entryUsd}
                 practice={practice}
@@ -707,6 +712,13 @@ const SECOND_CLASS =
   "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] border border-white/[0.12] bg-white/[0.06] text-[17px] font-bold text-white transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";
 const SQUARE = "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border p-0";
 
+/** What stands greyed out where the thesis is typed. An opinion, never a fact
+ *  about the token, and no word of a position: a sale's thesis has none. */
+const exampleThesis = (name: string, stance: ThesisStance) =>
+  stance === "LONG"
+    ? `Example: ${name} is still early. I see a lot more room to run.`
+    : `Example: ${name} ran too far too fast. I see it coming back down.`;
+
 function ThesisSheet({
   asset,
   bought,
@@ -724,6 +736,7 @@ function ThesisSheet({
   unit,
   onUnit,
   chartable,
+  onTarget,
   onPickTarget,
   practice,
   onSeeded,
@@ -748,8 +761,10 @@ function ThesisSheet({
   autoSold: boolean;
   unit: TargetUnit;
   onUnit: (unit: TargetUnit) => void;
-  /** There is a chart to set the target on. Otherwise it is typed here. */
+  /** There is a chart to set the target on. */
   chartable: boolean;
+  /** The target as it is typed: the price it comes to, or none. */
+  onTarget: (priceUsd: number | null) => void;
   /** Open that chart. `up` says the thesis points up; `label` is what the
    *  level is called where it was opened from. */
   onPickTarget: (up: boolean, label: string) => void;
@@ -766,10 +781,8 @@ function ThesisSheet({
   // fill's and is not a choice here; a buy is Bullish and a sell Bearish,
   // and the trader may still turn that round.
   const [stance, setStance] = useState<ThesisStance>(perp ? perp.fill.side : bought ? "LONG" : "SHORT");
-  // The target is the screen's, set on the token's chart (TargetChart). Only
-  // an asset with no chart to set it on has it typed here, in dollars.
-  const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
+  const targetBox = useRef<HTMLInputElement>(null);
   // The thesis that went out, and its words: a retry after a failed market
   // opens only the market, and the market names it.
   const posted = useRef<(Pick<SentThesis, "id" | "post"> & { words: string }) | null>(null);
@@ -777,8 +790,8 @@ function ThesisSheet({
 
   const [seedOpen, setSeedOpen] = useState(false);
   // The market was opened on a thesis with no target, so it is asked for
-  // there. Holds the unit the thesis read in, put back if none is set.
-  const [asks, setAsks] = useState<TargetUnit | null>(null);
+  // there.
+  const [asks, setAsks] = useState(false);
   // The target a thesis went out with, when its market did not open: the next
   // try is decided on that one, whatever has been set here since.
   const [said, setSaid] = useState<number | null>(null);
@@ -795,9 +808,9 @@ function ThesisSheet({
   const targetLabel = perp ? "Exit" : sold ? "Re-entry" : "Target";
 
   const body = text.trim();
-  const aim = readTarget({ set: target, typed, chartable, unit, priceNow, capNow });
-  const goal = said === null ? aim : readTarget({ set: said, typed: "", chartable: true, unit, priceNow, capNow });
-  const thesisReady = body.length > 0 && body.length <= MAX_TEXT && !aim.bad;
+  const aim = readTarget({ set: target, unit, priceNow, capNow });
+  const goal = said === null ? aim : readTarget({ set: said, unit, priceNow, capNow });
+  const thesisReady = body.length > 0 && body.length <= MAX_TEXT;
 
   // The position's average entry, and the market cap that price stands for
   // (today's cap, in the entry's ratio to today's price). A spot position's
@@ -876,16 +889,9 @@ function ThesisSheet({
 
   function openMarket() {
     if (!marketMint) return;
-    const none = goal.priceUsd === null;
-    setAsks(none ? unit : null);
-    if (none && asset.assetClass === "MEME") onUnit("mc");
+    setAsks(goal.priceUsd === null);
     draft.open();
     setView("market");
-  }
-
-  function leaveMarket() {
-    if (asks !== null && goal.priceUsd === null) onUnit(asks);
-    setView("thesis");
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
@@ -927,28 +933,28 @@ function ThesisSheet({
         busy={busy}
         backLabel="Back to the thesis"
         target={
-          asks !== null && said === null
+          asks && said === null
             ? {
                 // The thesis's own target, set from here: a market calls it
                 // "Target" whatever the trade does.
                 field: (
                   <TargetField
                     label="Target"
-                    named={false}
                     read={aim}
-                    chartable={chartable}
-                    typed={typed}
-                    onTyped={setTyped}
-                    onPick={() => onPickTarget(stance === "LONG", "Target")}
+                    priceNow={priceNow}
+                    capNow={capNow}
+                    box={targetBox}
+                    onTarget={onTarget}
+                    onChart={chartable ? () => onPickTarget(stance === "LONG", "Target") : undefined}
                     onUnit={onUnit}
                   />
                 ),
                 wants: targetWanted(aim),
-                onPick: chartable ? () => onPickTarget(stance === "LONG", "Target") : undefined,
+                focus: () => targetBox.current?.focus(),
               }
             : undefined
         }
-        onBack={leaveMarket}
+        onBack={() => setView("thesis")}
         onSeed={() => setSeedOpen(true)}
       />
       {/* The seed screen stands outside the glass: the glass's blur would
@@ -972,11 +978,12 @@ function ThesisSheet({
         <div className="flex flex-col gap-1">
           <textarea
             aria-label="Thesis"
+            placeholder={exampleThesis(asset.ticker.trim() || asset.name.trim(), stance)}
             rows={3}
             maxLength={MAX_TEXT}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            className="box-border block min-h-[76px] w-full resize-none break-words border-0 bg-transparent p-0 text-[17px] font-medium leading-[25.5px] text-white outline-none"
+            className="box-border block min-h-[76px] w-full resize-none break-words border-0 bg-transparent p-0 text-[17px] font-medium leading-[25.5px] text-white outline-none placeholder:text-[#8b938b]"
           />
           <div className="flex items-center justify-between gap-3">
             {/* The entry, greyed, above the bubble's top left (founder,
@@ -1053,22 +1060,17 @@ function ThesisSheet({
           })}
         </div>
 
-        {/* The target (a perp's Exit, a sale's Re-entry). It is not typed: a
-            tap opens the token's chart and the target is slid to on it
-            (founder, 2026-12-23: "click on the target bubble and a modal with
-            a chart pops up and you slide your thumb ... because if someone
-            misspells the market cap and puts 3$ instead of 3 billion that is
-            a problem"). The small arrows still switch the unit it is read
-            in. */}
+        {/* The target (a perp's Exit, a sale's Re-entry): typed, or slid to on
+            the token's chart. */}
         <div className="flex items-center gap-3">
           <TargetField
             label={targetLabel}
             read={aim}
-            chartable={chartable}
+            priceNow={priceNow}
+            capNow={capNow}
             autoSold={autoSold}
-            typed={typed}
-            onTyped={setTyped}
-            onPick={() => onPickTarget(stance === "LONG", targetLabel)}
+            onTarget={onTarget}
+            onChart={chartable ? () => onPickTarget(stance === "LONG", targetLabel) : undefined}
             onUnit={onUnit}
           />
         </div>
@@ -1078,11 +1080,13 @@ function ThesisSheet({
           the buy screen's own (founder, 2026-12-23: "make the post thesis
           button a normal slide to post button just like the slide to buy"):
           it waits, grey, until there is a thesis to post, as the buy bar
-          waits for an amount. */}
+          waits for an amount, and says "Post Thesis" while it does (founder,
+          2026-12-24: "It shouldn't say write your thesis it should say Post
+          Thesis"). */}
       <div className="flex items-center gap-3 pt-4">
         <div ref={postRef} className="min-w-0 flex-1">
           <SlideToConfirm
-            label={busy ? "Posting…" : body.length === 0 ? "Write your thesis" : aim.bad ? "Check the target" : "Slide to post"}
+            label={busy ? "Posting…" : body.length === 0 ? "Post Thesis" : "Slide to post"}
             side="buy"
             ready={thesisReady}
             busy={busy}

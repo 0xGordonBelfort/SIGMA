@@ -37,6 +37,7 @@ import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
 import type { PhoneTokenPageProps } from "@/components/token/phone/PhoneTokenPage";
+import type { PageOpen } from "@/components/token/phone/TokenTabs";
 
 type SemiViewProps = {
   token: Tv2TokenData;
@@ -61,6 +62,9 @@ export interface OpenTokenSemiOpts {
   favoriteKey?: string;
   /** Authoritative aggregation, rather than the semi's mint-shape guess. */
   aggregated?: boolean;
+  /** The phone's page alone: the drawer it opens with, already up. A token
+   *  linked in one page's drawer comes with that drawer over its own page. */
+  open?: PageOpen;
 }
 
 export function useOpenTokenSemi(): {
@@ -99,17 +103,21 @@ export function useOpenTokenSemi(): {
   // A pre-sale keeps the ticket: its buy is a different flow (commit, not
   // swap) that the page's Buy bar does not carry yet.
   const phone = usePhoneLayout();
-  const [phoneTicket, setPhoneTicket] = useState<{
-    token: Tv2TokenData;
-    opts?: OpenTokenSemiOpts;
-  } | null>(null);
+  // The page on screen is the last of these. There is a second only while a
+  // token has been linked in the first one's drawer (`opts.open`): back is then
+  // the first again.
+  const [phonePages, setPhonePages] = useState<readonly { id: number; token: Tv2TokenData; opts?: OpenTokenSemiOpts }[]>([]);
   const [PhonePage, setPhonePage] = useState<ComponentType<PhoneTokenPageProps> | null>(null);
 
   const dismiss = useCallback(() => {
     setModalTicket(null);
-    setPhoneTicket(null);
+    setPhonePages([]);
     close();
   }, [close]);
+  const leavePhonePage = useCallback(() => {
+    if (phonePages.length > 1) setPhonePages(phonePages.slice(0, -1));
+    else dismiss();
+  }, [phonePages, dismiss]);
 
   const openTokenSemi = useCallback(
     (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => {
@@ -123,13 +131,15 @@ export function useOpenTokenSemi(): {
           ]);
           if (seq !== openSeq.current) return; // a newer tap superseded us
           setPhonePage(() => pageMod.PhoneTokenPage);
-          setPhoneTicket({
+          const page = {
+            id: seq,
             token: convMod.entryToTv2Token({
               ...termMod.terminalEntryFromLaunch(launch, demo),
               ...(opts?.aggregated != null ? { isSigma: !opts.aggregated } : {}),
             }),
             opts,
-          });
+          };
+          setPhonePages((was) => (opts?.open ? [...was.filter((p) => !p.opts?.open), page] : [page]));
         })();
         return;
       }
@@ -187,12 +197,18 @@ export function useOpenTokenSemi(): {
   // reads `chain:address`. An aggregated subject is titled "Token", the DEX
   // screener's external-pair modal's wording (LaunchpadPageLayout); a Sigma
   // launch keeps "Creator token".
+  const phonePage = phonePages.at(-1);
   const portal =
-    phoneTicket && PhonePage ? (
+    phonePage && PhonePage ? (
       <PhonePage
-        token={phoneTicket.token}
-        favoriteKey={phoneTicket.opts?.favoriteKey}
-        onClose={dismiss}
+        // A fresh page for each token.
+        key={phonePage.id}
+        token={phonePage.token}
+        favoriteKey={phonePage.opts?.favoriteKey}
+        open={phonePage.opts?.open}
+        onLink={openTokenSemi}
+        onClose={leavePhonePage}
+        onLeave={dismiss}
       />
     ) : modalOpen && modalTicket && SemiView ? (
       <TakeoverModalShell

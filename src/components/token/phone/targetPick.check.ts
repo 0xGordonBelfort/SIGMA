@@ -5,6 +5,7 @@
 import {
   readTarget,
   targetWanted,
+  typedTarget,
   EDGE_PX,
   MAX_MULTIPLE,
   chartLevelName,
@@ -156,21 +157,42 @@ check(
 
 // ── A target as a drawer holds it ───────────────────────────────────────────
 // A meme at $0.0928 with a $92.8M market cap.
-const held = (over: Partial<Parameters<typeof readTarget>[0]>) =>
-  readTarget({ set: null, typed: "", chartable: true, unit: "mc", priceNow: 0.0928, capNow: 92_800_000, ...over });
+const MEME = { priceNow: 0.0928, capNow: 92_800_000 };
+const held = (over: Partial<Parameters<typeof readTarget>[0]>) => readTarget({ set: null, unit: "mc", ...MEME, ...over });
 const empty = held({});
-check("with none set there is nothing to read, and the button asks for one", empty.priceUsd === null && empty.text === "" && !empty.bad && targetWanted(empty) === "Set a target", empty);
+check("with none set there is nothing to read, and one is asked for", empty.priceUsd === null && empty.text === "" && targetWanted(empty) === "Set a target", empty);
 const inMc = held({ set: 0.15 });
-check("one set on the chart reads as a market cap", inMc.inCap && inMc.text === "$150M" && near(inMc.capUsd ?? 0, 150_000_000) && targetWanted(inMc) === null, inMc);
+check("one set reads as a market cap", inMc.inCap && inMc.text === "$150M" && near(inMc.capUsd ?? 0, 150_000_000) && targetWanted(inMc) === null, inMc);
 const inUsd = held({ set: 0.15, unit: "usd" });
 check("...or in dollars, with its market cap still known", !inUsd.inCap && inUsd.canCap && inUsd.text === "$0.15" && near(inUsd.capUsd ?? 0, 150_000_000), inUsd);
 const share = held({ set: 250, priceNow: 190, capNow: null });
 check("an asset read in dollars alone has no market cap to switch to", !share.canCap && !share.inCap && share.text === "$250" && share.capUsd === null, share);
-const typed = held({ chartable: false, typed: "1,250.5", priceNow: null, capNow: null });
-check("with no chart it is what was typed, in dollars", typed.priceUsd === 1250.5 && typed.text === "$1,250.50" && targetWanted(typed) === null, typed);
-const wrong = [held({ chartable: false, typed: "1.2.3" }), held({ chartable: false, typed: "0" }), held({ chartable: false, typed: "999999999999" })];
-check("what is not a price is never a target", wrong.every((r) => r.priceUsd === null && r.bad && targetWanted(r) === "Check the target"), wrong);
-check("what was typed is left out once there is a chart", held({ typed: "5", set: 0.15 }).priceUsd === 0.15 && held({ typed: "junk" }).bad === false, null);
+const unpriced = held({ set: 250, priceNow: null });
+check("...and neither has one with no price today", !unpriced.canCap && unpriced.text === "$250", unpriced);
+
+// ── A target as it is typed ─────────────────────────────────────────────────
+// What the box says a key at a time: the letter beside the digits, and the
+// target once it is read back.
+const typed = (words: string, over: Partial<Parameters<typeof typedTarget>[1]> = {}) => {
+  const o = { inCap: true, ...MEME, ...over };
+  const { priceUsd, letter } = typedTarget(words, o);
+  return `${letter}|${readTarget({ set: priceUsd, unit: o.inCap ? "mc" : "usd", priceNow: o.priceNow, capNow: o.capNow }).text}`;
+};
+const says = (name: string, got: string, want: string) => check(`${name}: ${got}`, got === want, want);
+says("a market cap is counted in today's letter", typed("850"), "M|$850M");
+says("...a point in it too", typed("92.5"), "M|$92.5M");
+says("...and past a thousand of it", typed("1200"), "M|$1.2B");
+says("...and under one of it", typed("0.9"), "M|$900K");
+says("a token in the billions: 3 is three billion", typed("3", { priceNow: 3.1, capNow: 3_100_000_000 }), "B|$3B");
+says("one in the thousands", typed("45", { priceNow: 0.00003, capNow: 30_000 }), "K|$45K");
+says("a letter typed with the digits counts in its place", typed("1.5b"), "|$1.5B");
+says("written out it is the dollars themselves", typed("850000000"), "|$850M");
+says("...pasted with its commas and its sign as well", typed("$1,250,000"), "|$1.25M");
+says("in dollars it is a price, with no letter", typed("0.15", { inCap: false }), "|$0.15");
+says("...a stock's too", typed("1250.5", { inCap: false, priceNow: 1000, capNow: null }), "|$1,250.50");
+says("nothing yet is no target", [typed(""), typed("0"), typed("."), typed("0.", { inCap: false })].join(" "), "| M| | |");
+says("what is not a figure is none either", [typed("1.2.3"), typed("5k5"), typed("abc")].join(" "), "| | |");
+says("nor is more than the ledger can hold", typed("999999999999", { inCap: false }), "|");
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

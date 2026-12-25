@@ -79,7 +79,12 @@ export type BoardToken = {
 };
 
 export type TokensSnapshot = {
+  /** The board: one row per ticker, its biggest market. */
   rows: BoardToken[];
+  /** Every row the feed has, the other chains' tokens of a ticker with them:
+   *  what a pasted contract address is looked for in (the phone's search for a
+   *  token to link). No board draws it. */
+  every: BoardToken[];
   loading: boolean;
   /** The last fetch failed. Rows may still be populated from before. */
   failed: boolean;
@@ -111,6 +116,7 @@ const CHAIN_LABEL: Record<string, string> = {
 
 let snapshot: TokensSnapshot = {
   rows: [],
+  every: [],
   loading: true,
   failed: false,
   loaded: false,
@@ -273,6 +279,7 @@ async function load() {
       // the demo switch on; the store itself stays real-only.
       emit({
         rows: [],
+        every: [],
         usingFallback: true,
         stale: true,
         failed: false,
@@ -285,6 +292,7 @@ async function load() {
 
     emit({
       rows: deduped,
+      every: rows,
       usingFallback: false,
       stale: !!data.stale,
       syncedAt: data.syncedAt ?? null,
@@ -299,6 +307,7 @@ async function load() {
     if (snapshot.rows.length === 0) {
       emit({
         rows: [],
+        every: [],
         usingFallback: true,
         stale: true,
         failed: true,

@@ -456,7 +456,7 @@ export function MemesPanel({
  *  (useCenterDockOpen reads it to stamp a fixture launch age). An equity's
  *  sample marking is its fixture key, which the banner below reads — and
  *  dockTokenFor() strips the sample figures before anything leaves the board. */
-function stockBoardToken(r: EquityFixtureRow): BoardToken {
+export function stockBoardToken(r: EquityFixtureRow): BoardToken {
   return {
     key: equityFavoriteKey(r.mint),
     chain: "solana",
@@ -487,7 +487,7 @@ function stockBoardToken(r: EquityFixtureRow): BoardToken {
  *  with a null price and a null move, exactly as a demo-off row already
  *  does. Asked of the row's OWN key (isEquityFixtureKey), the same
  *  derived marking the banner reads, never a flag carried beside it. */
-function dockTokenFor(r: EquityFixtureRow): BoardToken {
+export function dockTokenFor(r: EquityFixtureRow): BoardToken {
   const token = stockBoardToken(r);
   return isEquityFixtureKey(r.key)
     ? { ...token, priceUsd: null, change24hPct: null }

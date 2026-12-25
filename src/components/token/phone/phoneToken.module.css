@@ -23,6 +23,11 @@
   animation: tokenIn 0.2s ease-out;
 }
 
+/* It takes another token's place: nothing moves but the token. */
+.rootStill {
+  animation: none;
+}
+
 @keyframes tokenIn {
   from {
     opacity: 0;

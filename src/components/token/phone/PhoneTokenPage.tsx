@@ -170,6 +170,8 @@ import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
 import { holdPostTradePrompt, type PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { BuyKeypad } from "./BuyKeypad";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
 import { copyText } from "./copyText";
@@ -225,7 +227,8 @@ import { FilterGlyph } from "./TabParts";
 import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
-import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "./TokenTabs";
+import type { Found } from "./linkable";
+import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
 import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
@@ -322,22 +325,32 @@ export interface PhoneTokenPageProps {
   /** The watchlist's key for it, when that is not the mint (an outside pair
    *  and a stock are kept as `chain:address`). */
   favoriteKey?: string;
+  /** The drawer it opens with, already up: its token was linked in that
+   *  drawer, on another token's page. */
+  open?: PageOpen;
+  /** Opens another token's page in this one's place. */
+  onLink?: (launch: FakeSigmaLaunch, opts: OpenTokenSemiOpts) => void;
+  /** Back: to the page this one took the place of, where there is one. */
   onClose: () => void;
+  /** Leaves for somewhere else in the app, whatever is under this page. */
+  onLeave?: () => void;
 }
 
-export function PhoneTokenPage({ token, favoriteKey, onClose }: PhoneTokenPageProps) {
-  const [host, setHost] = useState<HTMLElement | null>(null);
+export function PhoneTokenPage({ token, ...rest }: PhoneTokenPageProps) {
+  // A page that takes another's place is there at once, with no frame of what
+  // is under both.
+  const [host, setHost] = useState<HTMLElement | null>(() => (rest.open ? document.body : null));
   useEffect(() => setHost(document.body), []);
   if (!host) return null;
   return createPortal(
     <Tv2TokenProvider value={token}>
-      <Page favoriteKey={favoriteKey} onClose={onClose} />
+      <Page {...rest} />
     </Tv2TokenProvider>,
     host
   );
 }
 
-function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => void }) {
+function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<PhoneTokenPageProps, "token">) {
   const boardLaunch = useTv2Launch();
   const boardMint = boardLaunch.mint.includes(":") ? boardLaunch.mint.slice(boardLaunch.mint.indexOf(":") + 1) : boardLaunch.mint;
   const stock = useMemo(() => stockTokenFor(boardLaunch.chain, boardMint), [boardLaunch.chain, boardMint]);
@@ -1038,10 +1051,19 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
     />
   );
+  const link = useMemo(
+    () => onLink && ((found: Found, next: PageOpen) => {
+      const { launch: to, opts } = found.open();
+      onLink(to, { ...opts, open: next });
+    }),
+    [onLink]
+  );
   const tokenTabs = useTokenTabs({
     tab,
     token,
     asset: tokenAsset,
+    open,
+    onLink: link,
     priceNow,
     capNow: cap,
     priceAtOpen,
@@ -1059,7 +1081,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setHolder({ who, at: Date.now(), cap });
     },
     onTheses: () => showTab("thesis", true),
-    onClose,
+    onClose: onLeave,
     renderBuy: ({ market, confirm }, close) => (
       <BuyKeypad
         side="buy"
@@ -1363,7 +1385,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   }
 
   return (
-    <div className={s.root} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>
+    <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
           <div className={s.bar}>

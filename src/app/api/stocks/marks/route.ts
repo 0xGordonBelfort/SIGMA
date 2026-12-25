@@ -1,6 +1,6 @@
 // GET /api/stocks/marks
 //
-//   { ok, marks: { [mint]: { priceUsd, change24hPct, marketCapUsd } } }
+//   { ok, marks: { [address]: { priceUsd, change24hPct, marketCapUsd } } }
 //
 // What a share of every registry stock is trading at right now: the Stocks
 // board's price feed. Founder, 2026-12-23: "put real prices on the stocks list".
@@ -18,27 +18,40 @@
 // answered for none of them, which is a feed that is down and not 65 stocks
 // without a market: the board then falls back to what it drew before.
 //
-// The registry's own mints only, and no request parameters: nothing here can
+// The registry's stocks on Base and Robinhood Chain are marked with them, by
+// the address the registry writes: the phone's search for a token to link
+// lists those too. `ok` is still the board's question, of its own rows alone.
+//
+// The registry's own tokens only, and no request parameters: nothing here can
 // be pointed at another token.
 
 import { NextResponse } from "next/server";
 import { equityFixtureRows } from "@/lib/stocks/equityFixture";
-import { stockMarkKey, stockMarks, type StockMark } from "@/lib/stocks/stockPrices";
+import { EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
+import { stockMarkKey, stockMarks, type StockChain, type StockMark } from "@/lib/stocks/stockPrices";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 20;
 
 export async function GET() {
-  // The registry alone: its mints, with no figures (the switch-off rows).
-  const mints = equityFixtureRows(false).map((r) => r.mint);
-  const found = await stockMarks("solana", mints);
   const marks: Record<string, Pick<StockMark, "priceUsd" | "change24hPct" | "marketCapUsd">> = {};
-  for (const mint of mints) {
-    const mark = found.get(stockMarkKey("solana", mint));
-    if (mark) marks[mint] = { priceUsd: mark.priceUsd, change24hPct: mark.change24hPct, marketCapUsd: mark.marketCapUsd };
-  }
-  const ok = Object.keys(marks).length > 0;
+  const read = async (chain: StockChain, addresses: string[]): Promise<number> => {
+    const found = await stockMarks(chain, addresses);
+    for (const address of addresses) {
+      const mark = found.get(stockMarkKey(chain, address));
+      if (mark) marks[address] = { priceUsd: mark.priceUsd, change24hPct: mark.change24hPct, marketCapUsd: mark.marketCapUsd };
+    }
+    return found.size;
+  };
+  const on = (chain: "base" | "robinhood") => EVM_STOCK_TOKENS.filter((s) => s.chain === chain).map((s) => s.address);
+  const [solana] = await Promise.all([
+    // The registry alone: its mints, with no figures (the switch-off rows).
+    read("solana", equityFixtureRows(false).map((r) => r.mint)),
+    read("base", on("base")),
+    read("robinhood", on("robinhood")),
+  ]);
+  const ok = solana > 0;
   return NextResponse.json(
     { ok, marks },
     // The marks are held a minute on the server; a failed read is not kept.

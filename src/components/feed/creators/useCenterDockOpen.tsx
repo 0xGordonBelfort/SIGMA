@@ -25,7 +25,8 @@
 //
 // I previously wrote here that an external row's mint is `chain:address`,
 // so sigma.buy() rejects it as a malformed pubkey. THAT WAS WRONG ABOUT MY
-// OWN CODE: toLaunch() below passes `token.tokenAddress`, the BARE address.
+// OWN CODE: toLaunch() (boardLaunch.ts) passes `token.tokenAddress`, the BARE
+// address.
 //
 // The consequence differs by chain, and only one of the two matches what I
 // claimed:
@@ -51,7 +52,7 @@
 // opens this docking station, and "Buy lives inside the dock". So the Stocks
 // board's rows come through this hook exactly as Memes rows do, and a
 // registry stock (src/lib/stocks/spotEquities.ts, stockTokenFor — keyed on the
-// row's chain plus the BARE address, which is what toLaunch() below already
+// row's chain plus the BARE address, which is what toLaunch() already
 // passes) no longer takes the curve path described above. Its Buy, inside
 // this same ticket, goes to the intent rail instead — TradePanel's dock-only
 // stock prop and the bolt — spending the USD balance into the stock token, in
@@ -72,51 +73,8 @@ import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { toLaunch } from "./boardLaunch";
 import type { BoardToken } from "./useWorkspaceTokens";
-
-/**
- * BoardToken -> the launch shape the ticket pipeline expects.
- *
- * A COMPATIBILITY SHIM, not a claim. terminalEntryFromLaunch/entryToTv2Token
- * were built around Sigma launches, so the row is dressed in that shape with
- * the REAL figures where they exist and inert values where they do not —
- * `raisedSol: null`, `chartSeries: []`, `holders: 0` — rather than seeded
- * fiction. The ticket then renders real price, market cap and 24h move.
- */
-function toLaunch(token: BoardToken): FakeSigmaLaunch {
-  return {
-    mint: token.tokenAddress,
-    ticker: token.symbol,
-    name: token.name,
-    emoji: "🪙",
-    imageUrl: null,
-    logoUrl: token.imageUrl,
-    tagline: "",
-    creator: "",
-    kind: "fair",
-    phase: "live",
-    // The row's REAL chain (the vendor says "bsc" where the launch union
-    // says "bnb") — without it the ticket defaulted every board token to
-    // Solana, so Chainlink wore a Solana badge (beta item 24).
-    chain: (token.chain === "bsc" ? "bnb" : token.chain) as FakeSigmaLaunch["chain"],
-    priceUsd: token.priceUsd ?? 0,
-    change24h: token.change24hPct ?? 0,
-    marketCapUsd: token.marketCapUsd ?? 0,
-    volumeUsd24h: token.volume24hUsd ?? 0,
-    holders: 0,
-    raisedSol: null,
-    graduationSol: 0,
-    chartSeries: [],
-    // The row's real pair-creation time; unknown stays empty (unparseable),
-    // never an invented "launched yesterday". Only a fixture fallback row
-    // (`sample`, which exists only behind the viewer's demo switch) keeps
-    // today's 1-day demo age.
-    launchedAt:
-      token.pairCreatedAt ??
-      (token.sample ? new Date(Date.now() - 86_400_000).toISOString() : ""),
-  };
-}
 
 export function useCenterDockOpen(): {
   openToken: (token: BoardToken) => void;

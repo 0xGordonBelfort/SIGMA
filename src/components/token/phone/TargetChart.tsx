@@ -1,6 +1,6 @@
 "use client";
 
-// The target chart: the screen a tap on the thesis drawer's Target opens.
+// The target chart: the screen the chart button beside a drawer's Target opens.
 // Founder, 2026-12-23: "When you create a thesis and pick your market cap or
 // price exit / expectations. We should have it where you click on the target
 // bubble and a modal with a chart pops up and you slide your thumb to
