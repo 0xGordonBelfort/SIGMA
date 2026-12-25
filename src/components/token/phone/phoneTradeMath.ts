@@ -24,9 +24,9 @@ export const SHARES = [10, 25, 50, 100] as const;
 export type Key = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "." | "back";
 
 /** The amount's text after one more key. Dollars and cents only: one point,
- *  two places after it, no leading zeros, and nothing past MAX_ORDER_USD (a
- *  key that would go over is ignored, as a full field ignores a key). */
-export function pressKey(text: string, key: Key): string {
+ *  two places after it, no leading zeros, and nothing past the most an order
+ *  may be (a key that would go over is ignored, as a full field ignores a key). */
+export function pressKey(text: string, key: Key, most: number = MAX_ORDER_USD): string {
   if (key === "back") return text.slice(0, -1);
   if (key === ".") {
     if (text.includes(".")) return text;
@@ -35,7 +35,7 @@ export function pressKey(text: string, key: Key): string {
   const point = text.indexOf(".");
   if (point !== -1 && text.length - point > 2) return text;
   const next = text === "0" ? key : text + key;
-  return amountOf(next) > MAX_ORDER_USD ? text : next;
+  return amountOf(next) > most ? text : next;
 }
 
 /** The dollars a typed amount stands for. "", "0." and "." are zero. */
@@ -58,9 +58,9 @@ export function amountLabel(text: string): string {
 /** A dollar figure as amount text: at most two places, no trailing zeros
  *  ("25", "12.5", "7.03"). Rounded DOWN to the cent, so a share of a balance
  *  never asks for a cent the balance does not have. */
-export function textOf(usd: number): string {
+export function textOf(usd: number, most: number = MAX_ORDER_USD): string {
   if (!Number.isFinite(usd) || usd <= 0) return "";
-  const cents = Math.floor(Math.min(MAX_ORDER_USD, usd) * 100 + 1e-6);
+  const cents = Math.floor(Math.min(most, usd) * 100 + 1e-6);
   if (cents <= 0) return "";
   const s = (cents / 100).toFixed(2);
   return s.replace(/\.?0+$/, "");

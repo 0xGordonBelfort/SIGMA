@@ -1,0 +1,818 @@
+"use client";
+
+// A PERPS MARKET'S PAGE ON A PHONE: the token page (components/token/phone/
+// PhoneTokenPage), part for part, for something that is traded long and short.
+//
+// Founder, 2026-12-24: "Okay those last two graphics look great. The perps tab
+// has [not] been built out on Mobil yet. We will do that next." Eight screens
+// were drawn first and approved the same night ("Looks good but make sure all
+// token graphics are square with rounded corners"); this is screens 2 and 5,
+// and it opens the rest: the amount screen (PerpKeypad), the TP / SL drawer
+// (token/phone/OrderDrawers), Quick trades (PerpQuick) and what follows a trade
+// (token/phone/TradeDone).
+//
+// WHAT DIFFERS FROM A TOKEN'S PAGE
+//   the chart        in dollars of price, not of market cap
+//   beside the name  the most leverage the market allows; there is no contract
+//                    to copy and nothing to verify
+//   the bar          Long and Short; with a trade open, Close and the way it
+//                    goes
+//   under the tabs   the open trade's own card, first (PerpTradeCard)
+//   over the chart   its take profit, its stop loss and where it would be
+//                    closed, in the line a token's orders stand in
+//   the tabs         the same Thesis tab; its own Holders, Activity and About
+//                    (PerpHolders, PerpTabs)
+//
+// THE PRICE AND THE CHART ARE THE REAL MARKET'S. A trade is made on the network
+// Sigma's perps are set to, and everything about it (its entry, its value, its
+// levels, how far its leverage goes) is that network's: usePhonePerp has why.
+//
+// NOT HERE YET: the alarm clock of the approved drawing (limit orders). A
+// control that cannot act is hidden until it can (founder, 2026-10-19).
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  Activity,
+  ArrowUp,
+  ChartLine,
+  ChevronLeft,
+  ChevronsUpDown,
+  History,
+  Maximize2,
+  Minimize2,
+  Pencil,
+  Share,
+  Star,
+  Trash2,
+  X,
+  Zap,
+} from "lucide-react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
+import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
+import { Tv2TokenProvider } from "@/components/launchpad/tradeViewV2/tokenContext";
+import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
+import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
+import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
+import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
+import { OrderNotes } from "@/components/token/phone/OrderNotes";
+import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "@/components/token/phone/pageParts";
+import s from "@/components/token/phone/phoneToken.module.css";
+import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdPrice } from "@/components/token/phone/phoneTokenMath";
+import t from "@/components/token/phone/phoneTrade.module.css";
+import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "@/components/token/phone/phoneTradeMath";
+import { practiceOn } from "@/components/token/phone/practice";
+import type { SeedPad } from "@/components/token/phone/SeedMarket";
+import { shareLink } from "@/components/token/phone/shareLink";
+import { FilterGlyph } from "@/components/token/phone/TabParts";
+import { thesesUrl, type TabToken } from "@/components/token/phone/tabToken";
+import { TargetChart } from "@/components/token/phone/TargetChart";
+import type { TargetPad } from "@/components/token/phone/TargetField";
+import { perpUsdText } from "@/components/token/phone/targetPick";
+import { TokenChart, type TradeMark } from "@/components/token/phone/TokenChart";
+import { TokenMaxOrb } from "@/components/token/phone/TokenMaxOrb";
+import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "@/components/token/phone/TokenTabs";
+import x from "@/components/token/phone/tokenTabs.module.css";
+import type { TradeDoneProps } from "@/components/token/phone/TradeDone";
+import { useChartPrefs } from "@/components/token/phone/useChartPrefs";
+import { practiceTrade, usePhoneTrade } from "@/components/token/phone/usePhoneTrade";
+import { useOrderLines } from "@/components/token/phone/useTokenOrders";
+import { ChainCorner } from "@/components/ui/ChainCorner";
+import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
+import { holdPostTradePrompt, type PromptAsset } from "@/lib/thesis/postTradePrompt";
+import { toast } from "@/lib/ui/toast";
+import { cn } from "@/lib/utils";
+import { FillDiamondFx } from "../FillDiamondFx";
+import { FundsSheet } from "../FundsSheet";
+import type { UniverseMarket } from "../hl/universe";
+import { describeCoin, perpLogoUrl, tickerOf, venueIconUrl } from "../marketNames";
+import { perpLink } from "../marketLink";
+import { setPerpsWatched, usePerpsWatchlist } from "../perpsWatchlist";
+import { useLivePrice } from "../useLivePrice";
+import { PerpHolders } from "./PerpHolders";
+import { PerpKeypad } from "./PerpKeypad";
+import { MaxLeverageChip, PerpLogo } from "./PerpParts";
+import { PerpQuick } from "./PerpQuick";
+import { PerpAbout, PerpActivity } from "./PerpTabs";
+import { PerpTradeCard } from "./PerpTradeCard";
+import { perpCap } from "./perpCap";
+import { axisPrice, signOf, type PerpSide } from "./perpMath";
+import { usePhonePerp, type PerpDone } from "./usePhonePerp";
+import { usePhonePerpChart } from "./usePhonePerpChart";
+
+// Needed only once a trade lands: fetched as the page opens, so the trade finds
+// it ready.
+const tradeDone = warmableLazy<typeof import("@/components/token/phone/TradeDone"), TradeDoneProps>(
+  () => import("@/components/token/phone/TradeDone"),
+  (m) => m.TradeDone
+);
+const TradeDoneScreen = tradeDone.Component;
+
+/** How often the page's price is put on screen at the most. */
+const PRICE_EVERY_MS = 400;
+const nothing = () => {};
+const NO_TRADES: readonly TradeMark[] = [];
+
+export interface PhonePerpPageProps {
+  market: UniverseMarket;
+  onClose: () => void;
+}
+
+export function PhonePerpPage({ market, onClose }: PhonePerpPageProps) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => setHost(document.body), []);
+  const { coin } = market;
+  const title = tickerOf(coin);
+  const name = market.name ?? describeCoin(coin, null).name ?? title;
+  const picture = perpLogoUrl(coin, market.logo);
+  // The tabs, the after-trade screen and the amount screen know what they are
+  // about by the token page's own context. The figures in it are the ones the
+  // page opened with; the page hands them the live ones itself.
+  const [first] = useState(market);
+  const token = useMemo(
+    () => ({
+      ...entryToTv2Token(
+        terminalEntryFromLaunch(
+          {
+            mint: coin,
+            ticker: title,
+            name,
+            emoji: "",
+            imageUrl: picture,
+            logoUrl: picture,
+            chain: "hyperevm",
+            tagline: "",
+            creator: "",
+            kind: "fair",
+            phase: "live",
+            priceUsd: first.markPx,
+            change24h: first.change24h ?? 0,
+            marketCapUsd: perpCap(first) ?? 0,
+            volumeUsd24h: first.volume24h,
+            athUsd: 0,
+            holders: 0,
+            raisedSol: null,
+            graduationSol: 0,
+            chartSeries: [],
+            launchedAt: "",
+          },
+          false
+        )
+      ),
+      isSigma: false,
+    }),
+    [coin, title, name, picture, first]
+  );
+  if (!host) return null;
+  return createPortal(
+    <Tv2TokenProvider value={token}>
+      <Page market={market} title={title} name={name} picture={picture} onClose={onClose} />
+    </Tv2TokenProvider>,
+    host
+  );
+}
+
+type Stat = "cap" | "volume" | "interest";
+const STAT_LABEL: Record<Stat, string> = { cap: "Market cap", volume: "24h volume", interest: "Open interest" };
+
+function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
+  const { coin } = market;
+  const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
+  const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
+  const cap = perpCap(market, priceNow);
+  const volume = live.ctx?.dayNtlVlm ?? market.volume24h;
+  const interest = live.ctx?.openInterest != null ? live.ctx.openInterest * priceNow : market.openInterest;
+  const [priceAtOpen] = useState(priceNow);
+  const [practice] = useState(practiceOn);
+  const chart = usePhonePerpChart(coin, priceNow);
+  const { range, setRange } = chart;
+  const perp = usePhonePerp({ coin, price: priceNow, marketMax: market.maxLeverage, practice });
+  const { position } = perp;
+  const quick = useQuickBuy();
+  // What a thesis market on it is bought and seeded with.
+  const cash = usePhoneTrade(null, priceNow);
+  const trade = practice ? practiceTrade(cash, 0) : cash;
+
+  const [tab, setTab] = useState<TokenTab>("holders");
+  const [stat, setStat] = useState(0);
+  const [pinned, setPinned] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
+  const [tool, setTool] = useState<DrawingKind | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [pad, setPad] = useState<PerpSide | "close" | null>(null);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const [levelsOpen, setLevelsOpen] = useState(false);
+  const [done, setDone] = useState<PerpDone | null>(null);
+  const prefs = useChartPrefs(`perp:${coin}`);
+  const [orderLines, setOrderLine] = useOrderLines();
+  const starred = usePerpsWatchlist().includes(coin);
+  const scroller = useRef<HTMLDivElement>(null);
+  const hero = useRef<HTMLElement>(null);
+  const priceRow = useRef<HTMLDivElement>(null);
+  const rangeBefore = useRef<typeof range | null>(null);
+
+  // The page takes the whole screen, and shows its own after-trade screen.
+  useEffect(() => {
+    const before = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    void tradeDone.warm();
+    const release = holdPostTradePrompt();
+    return () => {
+      document.body.style.overflow = before;
+      release();
+    };
+  }, []);
+  // Escape steps back one thing at a time.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (done) setDone(null);
+      else if (pad) setPad(null);
+      else if (quickOpen) setQuickOpen(false);
+      else if (tool) setTool(null);
+      else if (expanded) setExpanded(false);
+      else onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose, done, pad, quickOpen, tool, expanded]);
+  // Once the big price has scrolled under the market's row, that row carries
+  // the price and the move.
+  useEffect(() => {
+    const root = scroller.current;
+    const target = priceRow.current;
+    if (!root || !target) return;
+    const io = new IntersectionObserver(([entry]) => setPinned(!entry.isIntersecting), { root, rootMargin: "-111px 0px 0px 0px" });
+    io.observe(target);
+    return () => io.disconnect();
+  }, [expanded]);
+
+  const showTab = useCallback((next: TokenTab, jump: boolean) => {
+    setTab(next);
+    const root = scroller.current;
+    if (!root) return;
+    const top = restAt(root, hero.current);
+    if (jump || root.scrollTop > top) root.scrollTo({ top });
+  }, []);
+  const share = useCallback(() => shareLink(`${title} on Sigma`, perpLink(coin)), [title, coin]);
+
+  const shownSpec = RANGES.find((r) => r.key === chart.shown) ?? RANGES[1];
+  const chartMove = chart.points && chart.points.length > 0 ? movePct(chart.points) : null;
+  const move = chartMove ?? market.change24h;
+  const moveWindow = chartMove !== null ? shownSpec.label.toLowerCase() : "24h";
+
+  // ── the open trade's levels, over the chart and in the line along its top ──
+  const levels = [
+    ...(position && orderLines.exit && position.takeProfitUsd !== null ? [{ value: position.takeProfitUsd, label: "Take profit", quiet: true }] : []),
+    ...(position && orderLines.exit && position.stopLossUsd !== null ? [{ value: position.stopLossUsd, label: "Stop loss", quiet: true }] : []),
+    ...(position && position.liqUsd !== null ? [{ value: position.liqUsd, label: "Liq.", quiet: true }] : []),
+  ];
+  const notes = (
+    position
+      ? [
+          { id: "tp", name: "Take profit", at: orderLines.exit ? position.takeProfitUsd : null },
+          { id: "sl", name: "Stop loss", at: orderLines.exit ? position.stopLossUsd : null },
+          { id: "liq", name: "Liq.", at: position.liqUsd },
+        ]
+      : []
+  )
+    .filter((one): one is { id: string; name: string; at: number } => one.at !== null)
+    .sort((a, b) => b.at - a.at)
+    .map((one) => ({ id: one.id, text: `${one.name} ${perpUsdText(one.at)} ${one.at >= (perp.tradePrice ?? priceNow) ? "▲" : "▼"}` }));
+  const notesLine = <OrderNotes notes={notes} more={0} onNext={nothing} unit="usd" onUnit={nothing} canCap={false} />;
+
+  const chartProps = {
+    points: chart.points,
+    history: chart.history,
+    candles: prefs.candles,
+    spanMs: shownSpec.ms,
+    live: range === "live" && chart.shown === "live",
+    emptyText: "No price history yet",
+    show: prefs.show,
+    indicators: prefs.indicators,
+    trades: NO_TRADES,
+    avgEntry: position?.entryUsd ?? null,
+    levels,
+    drawings: prefs.drawings,
+    selected,
+    onSelect: setSelected,
+    onDrawn: (drawing: Drawing) => {
+      prefs.addDrawing(drawing);
+      setTool(null);
+    },
+    onMoved: prefs.moveDrawing,
+    axisText: axisPrice,
+    tagText: perpUsdText,
+  };
+  const rangeButtons = RANGES.map((r) => (
+    <button
+      key={r.key}
+      type="button"
+      className={cn(s.range, r.key === range && s.rangeOn)}
+      aria-pressed={r.key === range}
+      onClick={() => setRange(r.key)}
+    >
+      {r.label}
+      {r.key === "live" ? <span className={s.liveDot} aria-hidden="true" /> : null}
+    </button>
+  ));
+  const chartTypeButton = (
+    <button
+      type="button"
+      className={s.chartTool}
+      aria-label={prefs.candles ? "Show line chart" : "Show candlestick chart"}
+      onClick={() => prefs.setCandles(!prefs.candles)}
+    >
+      {prefs.candles ? <Activity size={19} strokeWidth={2.4} color="#4ade80" /> : <CandlesIcon />}
+    </button>
+  );
+  const corner = <ChainCorner chain="hyperevm" size={18} />;
+  const logo = (
+    <div className={s.logo}>
+      <div className={s.logoTile}>
+        <PerpLogo coin={coin} logo={market.logo} blank={s.logoBlank} />
+      </div>
+      {corner}
+    </div>
+  );
+  const padLogo = <PerpLogo coin={coin} logo={market.logo} blank={t.padLogoBlank} />;
+  const titleRow = (
+    <div className={s.titleRow}>
+      <span className={s.title}>{title}</span>
+      <MaxLeverageChip max={market.maxLeverage} />
+    </div>
+  );
+  const priceAndMove = (
+    <>
+      <div className={s.pinnedCap}>{usdPrice(priceNow)}</div>
+      <div className={cn(s.pinnedMove, tone(move))}>
+        <Tri n={move} />
+        {pctAbs(move)}
+      </div>
+    </>
+  );
+  const chartHead = (close: () => void, closeLabel: string) => (
+    <div className={s.expHead}>
+      <button type="button" className={cn(s.back, s.expClose)} aria-label={closeLabel} onClick={close}>
+        <X size={20} strokeWidth={2.4} />
+      </button>
+      {logo}
+      <div className={s.names}>
+        {titleRow}
+        <div className={s.subRow}>
+          <span className={s.sub}>{name}</span>
+        </div>
+      </div>
+      <div className={cn(s.pinned, s.pinnedOn)}>{priceAndMove}</div>
+    </div>
+  );
+  const stats: readonly { key: Stat; value: number | null }[] =
+    cap !== null
+      ? [
+          { key: "cap", value: cap },
+          { key: "volume", value: volume },
+        ]
+      : [
+          { key: "volume", value: volume },
+          { key: "interest", value: interest },
+        ];
+  const shownStat = stats[stat % stats.length];
+  const nextStat = stats[(stat + 1) % stats.length];
+  const statButton = (
+    <button type="button" className={s.stat} aria-label={`Show ${STAT_LABEL[nextStat.key].toLowerCase()}`} onClick={() => setStat((was) => was + 1)}>
+      <span className={s.statValue}>
+        <ChevronsUpDown size={14} strokeWidth={2.4} />
+        {usdCompact3(shownStat.value !== null && shownStat.value > 0 ? shownStat.value : null)}
+      </span>
+      <span className={s.statLabel}>{STAT_LABEL[shownStat.key]}</span>
+    </button>
+  );
+  const levelsSet = position !== null && (position.takeProfitUsd !== null || position.stopLossUsd !== null);
+  const pageRanges = (
+    <div className={cn(s.ranges, s.rangesLed)}>
+      <button
+        type="button"
+        className={cn(s.range, levelsSet && s.rangeSet)}
+        aria-label={levelsSet ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
+        aria-haspopup="dialog"
+        onClick={() => {
+          if (position) setLevelsOpen(true);
+          else toast("Open a long or a short first");
+        }}
+      >
+        TP/SL
+      </button>
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+      <button type="button" className={s.chartTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
+        <MarksIcon />
+      </button>
+      <button type="button" className={s.chartTool} aria-label="Expand the chart" onClick={() => setExpanded(true)}>
+        <Maximize2 size={16} strokeWidth={2.2} />
+      </button>
+    </div>
+  );
+  const targetRanges = (
+    <div className={cn(s.ranges, s.expRanges)}>
+      {rangeButtons}
+      <span className={s.divider} aria-hidden="true" />
+      {chartTypeButton}
+    </div>
+  );
+  // While a target is set the chart shows its widest window, and then the one
+  // it had.
+  const targetPad: TargetPad = (ask) => (
+    <TargetChart
+      {...ask}
+      head={chartHead(ask.onClose, "Close")}
+      ranges={targetRanges}
+      chart={chartProps}
+      onOpened={() => {
+        if (rangeBefore.current === null) rangeBefore.current = range;
+        setRange("all");
+      }}
+      onGone={() => {
+        const was = rangeBefore.current;
+        rangeBefore.current = null;
+        if (was !== null) setRange(was);
+      }}
+    />
+  );
+  // A thesis market on it is bought and seeded on the app's own buy screen, as
+  // on every other page.
+  const buyScreen = { side: "buy", trade, title, logo: padLogo, plate: corner, capUsd: cap, priceUsd: priceNow, move, onDone: nothing } as const;
+  const seedPad: SeedPad = ({ onClose: closeSeed, confirm }) => (
+    <BuyKeypad {...buyScreen} onClose={closeSeed} seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }} />
+  );
+  const tabToken = useMemo<TabToken>(() => ({ kind: "perp", chain: "hyperevm", address: coin, maxLeverage: market.maxLeverage }), [coin, market.maxLeverage]);
+  const asset = useMemo<PromptAsset>(
+    () => ({ assetClass: "PERP", key: coin, name, ticker: `${title}-PERP`, imageUrl: venueIconUrl(coin), chain: "hyperevm" }),
+    [coin, name, title]
+  );
+  const tokenTabs = useTokenTabs({
+    tab,
+    token: tabToken,
+    asset,
+    priceNow,
+    // Everything about a perp is read by its price.
+    capNow: null,
+    priceAtOpen,
+    capAtOpen: null,
+    art: padLogo,
+    copied: false,
+    onCopy: nothing,
+    onShareToken: () => void share(),
+    practice,
+    quick,
+    cash: trade.availableUsd,
+    marketOrders: process.env.NODE_ENV === "development",
+    onHolder: nothing,
+    onTheses: () => showTab("thesis", true),
+    onClose,
+    renderBuy: ({ market: on, confirm }, close) => (
+      <BuyKeypad
+        {...buyScreen}
+        onClose={close}
+        market={{ question: on.question, sides: on.sides, min: 1, max: MARKET_MAX_USD, amounts: [5, 25, 100, 500], confirm }}
+      />
+    ),
+    seedPad,
+    targetPad,
+    renderSeeded: (seeded, close) => (
+      <TradeDoneScreen
+        done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
+        title={title}
+        asset={null}
+        imageUrl={null}
+        marketMint={null}
+        seededAs={seeded}
+        onClose={close}
+      />
+    ),
+    bodies: (tools) => ({
+      holders: (
+        <>
+          {position ? <PerpTradeCard title={title} name={name} picture={picture} position={position} /> : null}
+          <PerpHolders coin={coin} priceNow={priceNow} priceAtOpen={priceAtOpen} maxLeverage={market.maxLeverage} tools={tools} />
+        </>
+      ),
+      activity: <PerpActivity coin={coin} filter={tools.trades} now={tools.now} />,
+      about: (
+        <PerpAbout capUsd={cap} volumeUsd={volume} openInterestUsd={interest} funding={live.ctx?.funding ?? null} maxLeverage={market.maxLeverage} />
+      ),
+    }),
+  });
+
+  /** A trade was made: its screen, and nothing else over the page. */
+  const land = (next: PerpDone) => {
+    setPad(null);
+    setQuickOpen(false);
+    setDone(next);
+    exitKinds.current = next.fill?.takeProfitUsd != null ? ["takeProfit"] : [];
+    if (next.missed) toast(next.missed);
+  };
+  // The exit set on the after-trade screen's chart is the trade's own: its take
+  // profit, or its stop where the level is on the losing side of the price. It
+  // is one level: moved across the price, the one it was comes off.
+  const exitKinds = useRef<("takeProfit" | "stopLoss")[]>([]);
+  const setExit = async (at: number | null): Promise<boolean> => {
+    const was = exitKinds.current;
+    const losing = at !== null && position !== null && (at - (perp.markPrice ?? priceNow)) * signOf(position.side) < 0;
+    const is = at === null ? [] : [losing ? ("stopLoss" as const) : ("takeProfit" as const)];
+    if (was.length + is.length === 0) return true;
+    const { set, says } = await perp.setLevels(Object.fromEntries([...was.map((kind) => [kind, null]), ...is.map((kind) => [kind, at])]));
+    if (says) toast(says);
+    // One that would not come off is still this screen's to clear.
+    if (set) exitKinds.current = says ? [...was, ...is] : is;
+    return set;
+  };
+  const account = perp.source?.tester ? perp.source.state.account : null;
+  const sheets = (
+    <>
+      {sheet === "displays" ? <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} /> : null}
+      {sheet === "indicators" ? <IndicatorsSheet picked={prefs.indicators} onToggle={prefs.pickIndicator} onClose={() => setSheet(null)} /> : null}
+      {sheet === "drawings" ? (
+        <DrawingsSheet
+          onPick={(kind) => {
+            prefs.showDrawings();
+            setSelected(null);
+            setTool(kind);
+            setSheet(null);
+          }}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
+      {levelsOpen && position ? (
+        <TakeProfitStopDrawer
+          // Its levels wait for the price on the trade's own network.
+          priceNow={perp.markPrice ?? priceNow}
+          capNow={null}
+          heldUsd={position.valueUsd}
+          entryUsd={position.entryUsd}
+          terms={{ side: signOf(position.side), leverage: position.leverage, liqUsd: position.liqUsd }}
+          drawn={orderLines.exit}
+          onDrawn={(on) => setOrderLine("exit", on)}
+          takeProfit={position.takeProfitUsd}
+          stopLoss={position.stopLossUsd}
+          onSave={async (next) => {
+            const { set, says } = await perp.setLevels(next);
+            if (says) toast(says);
+            return set;
+          }}
+          onCancel={async () => {
+            const { set, says } = await perp.setLevels({ takeProfit: null, stopLoss: null });
+            if (set) setLevelsOpen(false);
+            toast(says ?? "TP / SL cancelled");
+          }}
+          onClose={() => setLevelsOpen(false)}
+        />
+      ) : null}
+      {quickOpen && !pad && !done ? <PerpQuick perp={perp} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
+      {pad && !done ? (
+        <PerpKeypad
+          mode={pad === "close" ? "close" : "open"}
+          side={pad === "close" ? "long" : pad}
+          perp={perp}
+          title={title}
+          marketMax={market.maxLeverage}
+          sub={cap !== null ? `${usdCompact(cap, 1)} MC` : `${usdCompact(volume, 1)} Vol`}
+          priceUsd={priceNow}
+          move={move}
+          logo={padLogo}
+          plate={corner}
+          drawn={orderLines.exit}
+          onDrawn={(on) => setOrderLine("exit", on)}
+          onClose={() => setPad(null)}
+          onDone={land}
+        />
+      ) : null}
+      {done ? (
+        <TradeDoneScreen
+          done={done.done}
+          title={title}
+          asset={done.asset}
+          imageUrl={picture}
+          marketMint={done.asset ? `perp:${coin}` : null}
+          perp={done.fill}
+          closed={done.closed}
+          thesesFrom={thesesUrl(tabToken)}
+          priceNow={priceNow}
+          capNow={null}
+          targetPad={targetPad}
+          onExit={setExit}
+          entryUsd={done.fill?.entryUsd ?? null}
+          practice={practice}
+          seedPad={seedPad}
+          onClose={() => setDone(null)}
+        />
+      ) : null}
+      {perp.depositing && perp.source ? <FundsSheet testnet={perp.source} mode="deposit" onClose={() => perp.setDepositing(false)} /> : null}
+    </>
+  );
+  const go = (side: PerpSide) => (quick.on ? setQuickOpen(true) : setPad(side));
+  const bar = (
+    <div className={s.buyRow}>
+      {position ? (
+        <button type="button" className={t.sell} onClick={() => setPad("close")}>
+          Close
+        </button>
+      ) : null}
+      {position?.side !== "short" ? (
+        <button type="button" className={s.buy} onClick={() => go("long")}>
+          Long
+        </button>
+      ) : null}
+      {position?.side !== "long" ? (
+        <button type="button" className={position ? cn(s.buy, s.orderSetSell) : t.sell} onClick={() => go("short")}>
+          Short
+        </button>
+      ) : null}
+      <button
+        type="button"
+        className={cn(s.bolt, quick.on && t.boltOn)}
+        aria-label="Quick trades"
+        aria-pressed={quick.on}
+        onClick={() => {
+          if (!quick.on) writeQuickBuy({ ...quick, on: true });
+          setQuickOpen(true);
+        }}
+      >
+        <Zap size={20} strokeWidth={0} fill="currentColor" />
+      </button>
+    </div>
+  );
+
+  if (expanded) {
+    return (
+      <div className={s.root} role="dialog" aria-modal="true" aria-label={`${title} chart`}>
+        <div className={s.exp}>
+          {chartHead(() => setExpanded(false), "Close the expanded chart")}
+          <div className={s.expChart}>
+            {tool ? (
+              <button type="button" className={s.chip} onClick={() => setTool(null)} aria-label={`Stop drawing: ${toolOf(tool).label}`}>
+                {toolOf(tool).label}
+                <X size={14} strokeWidth={2.6} />
+              </button>
+            ) : selected ? (
+              <button
+                type="button"
+                className={s.chip}
+                onClick={() => {
+                  prefs.removeDrawing(selected);
+                  setSelected(null);
+                }}
+              >
+                <Trash2 size={14} strokeWidth={2.2} />
+                Delete drawing
+              </button>
+            ) : null}
+            <TokenChart {...chartProps} tool={tool} editable />
+            {notesLine}
+          </div>
+          <div className={cn(s.ranges, s.expRanges)}>
+            {rangeButtons}
+            <span className={s.divider} aria-hidden="true" />
+            {chartTypeButton}
+            <button type="button" className={s.chartTool} aria-label="Close the expanded chart" onClick={() => setExpanded(false)}>
+              <Minimize2 size={16} strokeWidth={2.2} />
+            </button>
+          </div>
+          <div className={s.expRule} aria-hidden="true" />
+          <div className={s.expTools}>
+            <button type="button" className={s.expTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
+              <MarksIcon />
+            </button>
+            <button
+              type="button"
+              className={cn(s.expTool, tool && s.expToolOn)}
+              aria-label="Drawings"
+              aria-haspopup="dialog"
+              onClick={() => setSheet("drawings")}
+            >
+              <Pencil size={20} strokeWidth={2} fill="currentColor" />
+            </button>
+            <button type="button" className={s.expTool} aria-label="Indicators" aria-haspopup="dialog" onClick={() => setSheet("indicators")}>
+              <ChartLine size={22} strokeWidth={2} />
+            </button>
+          </div>
+          <div className={s.expFoot}>{bar}</div>
+        </div>
+        {sheets}
+        <FillDiamondFx account={account} />
+      </div>
+    );
+  }
+
+  const tabs: { key: TokenTab; label: string }[] = [
+    { key: "holders", label: "Holders" },
+    { key: "thesis", label: "Thesis" },
+    { key: "activity", label: "Activity" },
+    { key: "about", label: "About" },
+  ];
+  return (
+    <div className={s.root} role="dialog" aria-modal="true" aria-label={`${title} market`}>
+      <div className={s.scroll} ref={scroller}>
+        <header className={s.top}>
+          <div className={s.bar}>
+            <div className={s.barLeft}>
+              <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
+                <ChevronLeft size={22} strokeWidth={2.6} />
+              </button>
+            </div>
+            <div className={s.barRight}>
+              <div className={s.tools}>
+                <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
+                  <History size={20} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
+                  className={cn(s.tool, starred && s.toolOn)}
+                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
+                  aria-pressed={starred}
+                  onClick={() => setPerpsWatched(coin, !starred)}
+                >
+                  <Star size={20} strokeWidth={2.2} fill={starred ? "currentColor" : "none"} />
+                </button>
+                <button type="button" className={s.tool} aria-label="Share" onClick={() => void share()}>
+                  <Share size={20} strokeWidth={2.2} />
+                </button>
+              </div>
+              <TokenMaxOrb />
+            </div>
+          </div>
+          <div className={s.identity}>
+            {logo}
+            <div className={s.names}>
+              {titleRow}
+              <div className={s.subRow}>
+                <span className={s.sub}>{name}</span>
+              </div>
+            </div>
+            <div className={cn(s.pinned, pinned && s.pinnedOn)} aria-hidden={!pinned}>
+              {priceAndMove}
+            </div>
+          </div>
+        </header>
+
+        <section className={s.hero} ref={hero} aria-label="Price">
+          <div className={s.priceRow} ref={priceRow}>
+            <div>
+              <div className={s.price}>{usdPrice(priceNow)}</div>
+              <div className={cn(s.move, tone(move))}>
+                <Tri n={move} />
+                {pctAbs(move)}
+                {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
+              </div>
+            </div>
+            {statButton}
+          </div>
+          <div className={s.chart}>
+            <TokenChart {...chartProps} height={281} tool={null} editable={false} />
+            {notesLine}
+          </div>
+          <div className={s.handle} aria-hidden="true" />
+        </section>
+
+        <div className={s.bar2}>
+          {pageRanges}
+          <div className={s.tabs} role="tablist">
+            {tabs.map(({ key, label }) => {
+              // The open tab, where there is something to set: a tap opens it.
+              const set = key === tab ? tokenTabs.filterOn(key) : undefined;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="tab"
+                  aria-selected={key === tab}
+                  aria-haspopup={set !== undefined ? "dialog" : undefined}
+                  className={cn(s.tab, key === tab && s.tabOn)}
+                  onClick={() => (set !== undefined ? tokenTabs.openFilter(key) : showTab(key, false))}
+                >
+                  {label}
+                  {set !== undefined ? <FilterGlyph on={set} /> : null}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className={s.tabHeld}>{tokenTabs.body}</div>
+      </div>
+
+      {tab === "about" && pinned ? (
+        <button type="button" className={x.toTop} aria-label="Back to the top" onClick={() => scroller.current?.scrollTo({ top: 0, behavior: "smooth" })}>
+          <ArrowUp size={19} strokeWidth={2.4} />
+        </button>
+      ) : null}
+      {quickOpen ? null : <div className={s.buyBar}>{bar}</div>}
+      {sheets}
+      {tokenTabs.sheets}
+      {/* Asks the server to credit a real fill's diamonds, and flies them. */}
+      <FillDiamondFx account={account} />
+    </div>
+  );
+}

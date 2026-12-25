@@ -118,6 +118,7 @@ import {
   orderWords,
   stepWords,
   type ExitKind,
+  type GainTerms,
   type LevelUnit,
   type LimitKind,
   type TokenOrder,
@@ -125,6 +126,7 @@ import {
 import s from "./phoneToken.module.css";
 import { pctAbs, usdCompact, usdCompact3, usdFull, usdPrice } from "./phoneTokenMath";
 import t from "./phoneTrade.module.css";
+import { perpUsdText } from "./targetPick";
 import { SlideBar } from "./SlideBar";
 import { SlideToConfirm } from "./SlideToConfirm";
 
@@ -148,11 +150,12 @@ interface Held {
 
 /** Where the reader stands, small and grey under the drawer's title: their
  *  own position in the token (its value and its gain, and its average entry)
- *  beside today's market cap and price. */
-function Standing({ heldUsd, entryUsd, priceNow, capNow }: Held & { priceNow: number; capNow: number | null }) {
+ *  beside today's market cap and price. A perps trade's has the price it would
+ *  be liquidated at in place of a market cap. */
+function Standing({ heldUsd, entryUsd, priceNow, capNow, terms }: Held & { priceNow: number; capNow: number | null; terms?: GainTerms }) {
   const holds = heldUsd != null && heldUsd > 0;
   const entry = holds && entryUsd != null && entryUsd > 0 ? entryUsd : null;
-  const gain = entry != null ? gainOf(entry, priceNow) : null;
+  const gain = entry != null ? gainOf(entry, priceNow, terms) : null;
   const cap = capNow != null && capNow > 0 ? capNow : null;
   return (
     <div className={s.orderNow}>
@@ -169,7 +172,7 @@ function Standing({ heldUsd, entryUsd, priceNow, capNow }: Held & { priceNow: nu
         {holds ? (
           <span>
             <em>Avg. entry</em>
-            {entry == null ? "\u2014" : cap != null ? `${usdCompact(cap * (entry / priceNow), 1)} MC` : usdPrice(entry)}
+            {entry == null ? "\u2014" : cap != null ? `${usdCompact(cap * (entry / priceNow), 1)} MC` : terms ? perpUsdText(entry) : usdPrice(entry)}
           </span>
         ) : null}
       </div>
@@ -182,8 +185,14 @@ function Standing({ heldUsd, entryUsd, priceNow, capNow }: Held & { priceNow: nu
         ) : null}
         <span>
           <em>Price</em>
-          {usdPrice(priceNow)}
+          {terms ? perpUsdText(priceNow) : usdPrice(priceNow)}
         </span>
+        {terms?.liqUsd != null ? (
+          <span>
+            <em>Liq.</em>
+            {perpUsdText(terms.liqUsd)}
+          </span>
+        ) : null}
       </div>
     </div>
   );
@@ -302,6 +311,7 @@ function GainLevel({
   baseUsd,
   priceNow,
   capNow,
+  terms,
 }: {
   kind: ExitKind;
   name: string;
@@ -317,10 +327,11 @@ function GainLevel({
   baseUsd: number;
   priceNow: number;
   capNow: number | null;
+  terms?: GainTerms;
 }) {
-  const level = kept ?? (place > 0 ? gainLevel(baseUsd, places[place - 1]) : null);
-  const gain = kept != null ? gainOf(baseUsd, kept) : place > 0 ? places[place - 1] : null;
-  const metrics = level != null ? levelMetrics(level, priceNow, capNow) : null;
+  const level = kept ?? (place > 0 ? gainLevel(baseUsd, places[place - 1], terms) : null);
+  const gain = kept != null ? gainOf(baseUsd, kept, terms) : place > 0 ? places[place - 1] : null;
+  const metrics = level == null ? null : terms ? perpUsdText(level) : levelMetrics(level, priceNow, capNow);
   return (
     <div className={s.orderSet}>
       <div className={s.orderHead}>
@@ -367,11 +378,24 @@ function OrderTools({ words, ending, onEnding, onEdit }: { words: string; ending
   );
 }
 
-/** The slide the X brings out: nothing is cancelled by a tap. */
-function CancelSlide({ onCancel }: { onCancel: () => void }) {
+/** The slide the X brings out: nothing is cancelled by a tap. One that has to
+ *  be sent somewhere (a perps trade's) waits for its answer. */
+function CancelSlide({ onCancel }: { onCancel: () => void | Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
   return (
     <div className={s.limitTradeSlide}>
-      <SlideToConfirm label="Slide to cancel" side="sell" ready busy={false} onConfirm={onCancel} />
+      <SlideToConfirm
+        label={busy ? "Cancelling\u2026" : "Slide to cancel"}
+        side="sell"
+        ready={!busy}
+        busy={busy}
+        onConfirm={() => {
+          const sent = onCancel();
+          if (!sent) return;
+          setBusy(true);
+          void sent.finally(() => setBusy(false));
+        }}
+      />
     </div>
   );
 }
@@ -686,6 +710,7 @@ function ExitTrade({
   baseUsd,
   priceNow,
   capNow,
+  terms,
   onEdit,
   onCancel,
 }: {
@@ -695,14 +720,15 @@ function ExitTrade({
   baseUsd: number;
   priceNow: number;
   capNow: number | null;
+  terms?: GainTerms;
   onEdit: () => void;
-  onCancel: () => void;
+  onCancel: () => void | Promise<unknown>;
 }) {
   const [ending, setEnding] = useState(false);
   const rows = [
     { name: "TP", level: takeProfit },
     { name: "SL", level: stopLoss },
-  ].flatMap(({ name, level }) => (level == null ? [] : [{ name, level, gain: gainOf(baseUsd, level) }]));
+  ].flatMap(({ name, level }) => (level == null ? [] : [{ name, level, gain: gainOf(baseUsd, level, terms) }]));
   return (
     <div className={s.limitTrade}>
       <div className={s.exitTrade}>
@@ -711,7 +737,7 @@ function ExitTrade({
             <div key={name} className={s.exitTradeRow}>
               <span>{name}</span>
               <span style={{ color: gain > 0 ? UP : gain < 0 ? DOWN : "#fff" }}>{gainText(gain)}</span>
-              <span className={s.orderMetrics}>{levelMetrics(level, priceNow, capNow)}</span>
+              <span className={s.orderMetrics}>{terms ? perpUsdText(level) : levelMetrics(level, priceNow, capNow)}</span>
             </div>
           ))}
         </div>
@@ -720,6 +746,13 @@ function ExitTrade({
       {ending ? <CancelSlide onCancel={onCancel} /> : null}
     </div>
   );
+}
+
+/** What the TP / SL slide hands over, for each level it moved: null for "Off".
+ *  A level it does not name was not moved, and stays as it is kept. */
+export interface ExitLevels {
+  takeProfit?: number | null;
+  stopLoss?: number | null;
 }
 
 /** The two bars of the TP / SL drawer and its slide: a new pair, or the one
@@ -733,6 +766,7 @@ function ExitForm({
   onDrawn,
   takeProfit,
   stopLoss,
+  terms,
   onSave,
   onClose,
 }: Held &
@@ -741,9 +775,11 @@ function ExitForm({
   capNow: number | null;
   takeProfit: number | null;
   stopLoss: number | null;
-  onSave: (levels: { takeProfit?: number | null; stopLoss?: number | null }) => void;
+  terms?: GainTerms;
+  onSave: (levels: ExitLevels, gains: ExitLevels) => void | Promise<boolean>;
   onClose: () => void;
 }) {
+  const [busy, setBusy] = useState(false);
   // The bars are laid out once, as they are opened: what gains are counted
   // from, the gains each bar offers, and the places the kept levels are
   // nearest. A price that ticks while the drawer is open does not move them
@@ -752,10 +788,10 @@ function ExitForm({
     // Gains are counted from the reader's average entry where they hold the
     // token and it is on record, else from today's price.
     const base = gainBase(heldUsd != null && heldUsd > 0 ? entryUsd : null, priceNow);
-    const tpPlaces = gainPlaces("take-profit", base, priceNow);
-    const slPlaces = gainPlaces("stop-loss", base, priceNow);
+    const tpPlaces = gainPlaces("take-profit", base, priceNow, terms);
+    const slPlaces = gainPlaces("stop-loss", base, priceNow, terms);
     const start = (places: readonly number[], keptUsd: number | null) => {
-      const at = keptUsd != null ? nearestPlace(places, gainOf(base, keptUsd)) : null;
+      const at = keptUsd != null ? nearestPlace(places, gainOf(base, keptUsd, terms)) : null;
       return at === null ? 0 : at + 1;
     };
     return { base, now: priceNow, cap: capNow, tpPlaces, slPlaces, tpStart: start(tpPlaces, takeProfit), slStart: start(slPlaces, stopLoss) };
@@ -765,7 +801,7 @@ function ExitForm({
   const tpMoved = tp !== open.tpStart;
   const slMoved = sl !== open.slStart;
   const kept = takeProfit !== null || stopLoss !== null;
-  const priceOf = (places: readonly number[], place: number) => (place === 0 ? null : gainLevel(open.base, places[place - 1]));
+  const priceOf = (places: readonly number[], place: number) => (place === 0 ? null : gainLevel(open.base, places[place - 1], terms));
   // Nothing kept and both bars on Off: there is nothing to set yet.
   const ready = kept || tpMoved || slMoved;
 
@@ -781,6 +817,7 @@ function ExitForm({
         baseUsd={open.base}
         priceNow={open.now}
         capNow={open.cap}
+        terms={terms}
       />
       <GainLevel
         kind="stop-loss"
@@ -792,23 +829,36 @@ function ExitForm({
         baseUsd={open.base}
         priceNow={open.now}
         capNow={open.cap}
+        terms={terms}
       />
       <ShowOnChart id="exit-on-chart" drawn={drawn} onDrawn={onDrawn} />
 
       <div className={s.orderFoot}>
         <div className={s.orderSlideTo}>
           <SlideToConfirm
-            label={kept ? "Slide to update" : ready ? "Slide to set" : "Set a level"}
+            label={busy ? "Setting\u2026" : kept ? "Slide to update" : ready ? "Slide to set" : "Set a level"}
             side="buy"
-            ready={ready}
-            busy={false}
+            ready={ready && !busy}
+            busy={busy}
             onConfirm={() => {
               // A level that was not moved is left exactly as it is kept.
-              onSave({
-                ...(tpMoved ? { takeProfit: priceOf(open.tpPlaces, tp) } : {}),
-                ...(slMoved ? { stopLoss: priceOf(open.slPlaces, sl) } : {}),
-              });
-              onClose();
+              const sent = onSave(
+                {
+                  ...(tpMoved ? { takeProfit: priceOf(open.tpPlaces, tp) } : {}),
+                  ...(slMoved ? { stopLoss: priceOf(open.slPlaces, sl) } : {}),
+                },
+                {
+                  ...(tpMoved ? { takeProfit: open.tpPlaces[tp - 1] ?? null } : {}),
+                  ...(slMoved ? { stopLoss: open.slPlaces[sl - 1] ?? null } : {}),
+                }
+              );
+              if (!sent) {
+                onClose();
+                return;
+              }
+              // One that has to be sent stays open until it is set.
+              setBusy(true);
+              void sent.then((set) => (set ? onClose() : setBusy(false)));
             }}
           />
         </div>
@@ -819,7 +869,8 @@ function ExitForm({
 
 /** The "TP/SL" drawer: a take profit and a stop loss, either or both, each
  *  set by the gain it is to sell at, or the ones already set. Each sells the
- *  whole position. */
+ *  whole position. With `terms` it is a perps trade's: the gain is on the
+ *  margin, and what it sets is sent (`onSave` and `onCancel` answer). */
 export function TakeProfitStopDrawer({
   onCancel,
   onClose,
@@ -831,19 +882,20 @@ export function TakeProfitStopDrawer({
   /** The levels already kept, as prices. Null: none. */
   takeProfit: number | null;
   stopLoss: number | null;
-  /** What the slide sets, for each level: a price, null for "Off", or
-   *  nothing at all for a level that was not moved (it stays as it is kept). */
-  onSave: (levels: { takeProfit?: number | null; stopLoss?: number | null }) => void;
+  terms?: GainTerms;
+  /** What the slide sets, as prices and as the gains they are. An answer to
+   *  wait for says whether it was set. */
+  onSave: (levels: ExitLevels, gains: ExitLevels) => void | Promise<boolean>;
   /** Both of them, cancelled. */
-  onCancel: () => void;
+  onCancel: () => void | Promise<unknown>;
   onClose: () => void;
 }) {
-  const { heldUsd, entryUsd, priceNow, capNow, takeProfit, stopLoss, drawn, onDrawn } = rest;
+  const { heldUsd, entryUsd, priceNow, capNow, takeProfit, stopLoss, terms, drawn, onDrawn } = rest;
   const [editing, setEditing] = useState(false);
   const kept = takeProfit !== null || stopLoss !== null;
   return (
     <ChartSheet title={kept && editing ? "Edit TP / SL" : "TP / SL"} onClose={onClose} wide>
-      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} />
+      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} terms={terms} />
       {editing || !kept ? (
         <ExitForm {...rest} onClose={onClose} />
       ) : (
@@ -854,6 +906,7 @@ export function TakeProfitStopDrawer({
             baseUsd={gainBase(heldUsd != null && heldUsd > 0 ? entryUsd : null, priceNow)}
             priceNow={priceNow}
             capNow={capNow}
+            terms={terms}
             onEdit={() => setEditing(true)}
             onCancel={onCancel}
           />

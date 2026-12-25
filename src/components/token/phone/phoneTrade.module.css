@@ -237,6 +237,13 @@ p.padAskLong {
   color: #58b3ff;
 }
 
+/* Long, on a perps trade: the side's green, as Short is this rose. */
+.padSideLong {
+  border-color: rgba(74, 222, 128, 0.5);
+  background: rgba(74, 222, 128, 0.16);
+  color: #4ade80;
+}
+
 .padSideNo {
   border-color: rgba(251, 113, 133, 0.5);
   background: rgba(251, 113, 133, 0.17);
@@ -796,6 +803,45 @@ p.padAskLong {
 .quickNo .quickSide,
 .quickNo .quickChip {
   color: #fb7185;
+}
+
+/* A perps market's two lines: Long in the buy's green, Short in its rose,
+   their amounts under one another. */
+.quickWay + .quickWay {
+  margin-top: 10px;
+}
+
+.quickWay .quickSide {
+  width: 62px;
+}
+
+.quickShort .quickSide,
+.quickShort .quickChip {
+  color: #fb7185;
+}
+
+.quickShort .quickChip:disabled {
+  color: rgba(251, 113, 133, 0.3);
+}
+
+.quickShort .quickChipArmed,
+.quickShort .quickChipArmed:active {
+  background: #fb7185;
+  color: #2b0a10;
+}
+
+/* "x10": the leverage its trades are made at, beside the title. */
+.quickLev {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  margin-left: 9px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.09);
+  font-size: 13px;
+  font-weight: 700;
+  color: #d4d4d8;
 }
 
 .quickYes .quickChip:disabled {

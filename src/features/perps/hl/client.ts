@@ -562,14 +562,15 @@ export const candleToBar = (c: RawCandle): Bar => ({
 /** A market's latest `count` candles: from the venue, on the network its
  *  read-only data comes from (readNetwork.ts), and in a browser from this
  *  app's own server when the venue fails (see "When this browser cannot read
- *  the venue" above). */
+ *  the venue" above). `net` names the network outright, for a reader that
+ *  shows the real market whatever the test network lists (the phone). */
 export function fetchCandles(
   coin: string,
   interval: CandleInterval,
   count = 240,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  net: VenueNet = readsFromMainnet(coin) ? "mainnet" : "testnet"
 ): Promise<Bar[]> {
-  const net: VenueNet = readsFromMainnet(coin) ? "mainnet" : "testnet";
   return withSigmaFallback({
     net,
     what: "candles",

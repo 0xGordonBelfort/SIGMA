@@ -655,7 +655,7 @@ export function TokenChart({
   const takesFinger = !!drawn;
   const read = scrub !== null && points && drawn ? (points[scrub] ?? null) : null;
   const readX = read && drawn ? drawn.tx(read.t) : 0;
-  const readText = read ? `${usdCompact3(read.c)} · ${timeLabel(read.t, spanMs)}` : "";
+  const readText = read ? `${(tagTextOf ?? usdCompact3)(read.c)} · ${timeLabel(read.t, spanMs)}` : "";
   const readWidth = readText.length * 5.7 + 16;
 
   return (

@@ -19,7 +19,7 @@ import {
   type RawCandle,
 } from "./hl/client";
 import { onConnection, subscribe } from "./hl/ws";
-import { rateLimitedMs } from "./hl/readBudget";
+import { rateLimitedMs, type VenueNet } from "./hl/readBudget";
 import {
   BOOK_FEED_START,
   BOOK_POLL_MS,
@@ -355,7 +355,10 @@ const CANDLE_RETRY_MS = 3000;
  *  must recover by itself once the endpoint answers again. */
 const CANDLE_SLOW_RETRY_MS = [15_000, 30_000, 60_000];
 
-export function useCandles(coin: string | null, interval: CandleInterval, count = 240) {
+/** `from` names the network outright, for a reader that shows the real market
+ *  whatever the test network lists (the phone's market page); left out, it is
+ *  the network the coin's data comes from (hl/readNetwork.ts). */
+export function useCandles(coin: string | null, interval: CandleInterval, count = 240, from?: VenueNet) {
   const [bars, setBars] = useState<Bar[]>([]);
   // Which market and timeframe `bars` belongs to. The effect below clears the
   // array, but only AFTER the first render of a switch — without this tag
@@ -387,7 +390,7 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
     // is a try thrown away: the next one waits for the stand-down to end
     // (hl/readBudget.ts), a moment longer so the polls it held do not all
     // land in the same instant.
-    const net = readsFromMainnet(coin) ? "mainnet" : "testnet";
+    const net: VenueNet = from ?? (readsFromMainnet(coin) ? "mainnet" : "testnet");
     const retryIn = (ms: number) => {
       const held = rateLimitedMs(net);
       return held > 0 ? Math.max(ms, held + 250) : ms;
@@ -397,7 +400,7 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
     setTag(key);
     setFailure(null);
     const attempt = () => {
-      fetchCandles(coin, interval, count, ctl.signal)
+      fetchCandles(coin, interval, count, ctl.signal, from)
         .then((snapshot) => {
           if (ctl.signal.aborted) return;
           tries = 0;
@@ -413,7 +416,7 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
               if (bar.time === last.time) return [...cur.slice(0, -1), bar];
               return cur;
             });
-          });
+          }, from);
         })
         .catch((err) => {
           if (ctl.signal.aborted) return;
@@ -439,7 +442,7 @@ export function useCandles(coin: string | null, interval: CandleInterval, count 
       if (timer !== undefined) clearTimeout(timer);
       off();
     };
-  }, [coin, interval, count, nonce]);
+  }, [coin, interval, count, nonce, from]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
   // A switched-off feed is never current: it returns no candles and
   // "loading", never the last activation's candles as if they were live.

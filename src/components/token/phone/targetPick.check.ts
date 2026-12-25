@@ -21,6 +21,7 @@ import {
   snapStep,
   stepText,
   targetCapText,
+  perpUsdText,
   targetUsdText,
   valueAt,
   yAt,
@@ -179,6 +180,7 @@ const typed = (words: string, over: Partial<Parameters<typeof typedTarget>[1]> =
   return `${letter}|${readTarget({ set: priceUsd, unit: o.inCap ? "mc" : "usd", priceNow: o.priceNow, capNow: o.capNow }).text}`;
 };
 const says = (name: string, got: string, want: string) => check(`${name}: ${got}`, got === want, want);
+says("a perps price drops its cents from ten thousand up", [49_562.5, 10_000.4, 9_999.5, 1_573.4, 61.95, 0.012345678].map(perpUsdText).join(" "), "$49,563 $10,000 $9,999.50 $1,573.40 $61.95 $0.01235");
 says("a market cap is counted in today's letter", typed("850"), "M|$850M");
 says("...a point in it too", typed("92.5"), "M|$92.5M");
 says("...and past a thousand of it", typed("1200"), "M|$1.2B");

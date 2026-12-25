@@ -425,13 +425,13 @@ export function useTesterPerps(active: boolean): PerpsSource {
       markOf: accountMark,
       now: Date.now,
     });
-    const publish = (fast: Awaited<ReturnType<typeof readFast>>) => {
+    const publish = (fast: Awaited<ReturnType<typeof readFast>>, readAt: number) => {
       if (!alive || !slow) return;
       const { account } = exec.mapAccount(user, fast.state, fast.orders, slow.fills, slow.agents, slow.maxFee);
       setReads({
         user,
         loaded: true,
-        account,
+        account: { ...account, readAt },
         agents: slow.agents,
         maxFee: slow.maxFee,
         error: slow.agentsFailed >= AGENT_READ_FAILURES ? UNREACHABLE : null,
@@ -450,8 +450,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
     /** When the last pass ended (0 before the first). */
     let passEnded = 0;
     const pass = async () => {
+      const began = Date.now();
       try {
-        publish(await readFast());
+        publish(await readFast(), began);
       } catch {
         fail();
       } finally {
@@ -656,7 +657,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
           type: order.type === "limit" ? "limit" : "market",
           price: typeof order.price === "number" ? order.price : null,
           sizeUsd: order.sizeUsd,
-          reduceOnly: false,
+          reduceOnly: order.reduceOnly === true,
           slippagePct: null,
           ...levels,
         }),

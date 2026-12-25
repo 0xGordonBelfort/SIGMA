@@ -507,6 +507,14 @@
   display: none;
 }
 
+/* Perps' three pills: no filter control before them, and they all fit, so the
+   row starts at the screen's margin and no edge fades. */
+.tabsAlone {
+  padding-left: 16px;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
 .tab {
   flex: none;
   height: 35px;

@@ -16,6 +16,8 @@
 // lists them), the crypto market-cap indexes are crypto, Treasury yields
 // ("rates") are indexes.
 
+import { coinImageKey } from "../../lib/marketTokens/artShape";
+
 export type MarketKind = "crypto" | "stock" | "preipo" | "index" | "commodity" | "fx" | "other";
 
 type Named = readonly [name: string, kind: MarketKind];
@@ -295,6 +297,18 @@ export function venueIconUrl(coin: string): string | null {
   // else is not a market name and gets no address.
   if (!/^(?:[a-z0-9]+:)?[A-Za-z0-9]+$/.test(name)) return null;
   return `${VENUE_ICON_BASE}${name}.svg`;
+}
+
+/** THE MARKET'S LOGO AS THIS SITE'S OWN PICTURE (api/perps/logo): the coin's
+ *  picture from the market-cap source where the list carries one (`logo`), else
+ *  the venue's icon, or for a stock the venue has none for, the company's logo
+ *  from elsewhere (perpLogos.ts). A page may copy it, so a trade is shared with
+ *  its picture on the card. A market with no picture at all is a 404, and its
+ *  tile shows the letter. Null: not a market's name. */
+export function perpLogoUrl(coin: string, logo: string | null = null): string | null {
+  if (!venueIconUrl(coin)) return null;
+  const image = logo ? coinImageKey(logo) : null;
+  return `/api/perps/logo/${coin}${image ? `?img=${encodeURIComponent(image)}` : ""}`;
 }
 
 // ── Search and order ────────────────────────────────────────────────────────

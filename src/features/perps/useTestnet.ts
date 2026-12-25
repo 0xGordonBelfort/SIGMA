@@ -52,6 +52,9 @@ export interface TestnetCloseResult {
 
 export interface TestnetAccount {
   user: string;
+  /** When this read of it began, on this device's clock: whatever was done
+   *  before then is in it. Absent from the shared wallet's. */
+  readAt?: number;
   accountValue: number;
   withdrawable: number;
   /** The maintenance margin the cross account's positions need, USD. Absent
@@ -166,6 +169,9 @@ export interface PlaceInput {
    *  same size. Left out, none is attached. */
   takeProfit?: number;
   stopLoss?: number;
+  /** Only ever shrinks an open position: closing part of one (the phone's
+   *  Close screen). It takes no Take Profit or Stop Loss. */
+  reduceOnly?: boolean;
 }
 
 /** A position's Take Profit and Stop Loss as the card's editor saves them. */

@@ -66,6 +66,32 @@ const SAMPLE_ROWS = 20;
 const at = (handle: string) => `@${handle.replace(/^@/, "")}`;
 const bare = (handle: string) => handle.replace(/^@/, "").toLowerCase();
 
+/** What is written under a holder's row: a member's own latest words, or a
+ *  sample holder's. Where the Thesis tab has a sample person's thesis it is that
+ *  one, the same words, age and counts on both; else a line from the sample
+ *  book. Never a real person's words under a made-up holder, nor the other way
+ *  round. */
+export function useHolderWords(theses: TokenTheses, mint: string, opened: number) {
+  // Each person's latest thesis, by their handle (the list is newest first).
+  const saidBy = useMemo(() => {
+    const map = new Map<string, TokenThesis>();
+    for (const t of theses.theses) {
+      const key = bare(t.author.handle);
+      if (t.text && !map.has(key)) map.set(key, t);
+    }
+    return map;
+  }, [theses.theses]);
+  return {
+    ofMember: (handle: string | null) => (handle && !theses.sample ? saidBy.get(bare(handle)) : undefined),
+    ofSample: (handle: string, i: number) => {
+      const said = theses.sample ? saidBy.get(handle) : undefined;
+      if (said) return said;
+      const loose = sampleWords(mint, i, handle, opened);
+      return loose ? theses.laid(loose) : undefined;
+    },
+  };
+}
+
 interface Row {
   key: string;
   name: string;
@@ -152,16 +178,7 @@ export function HoldersTab({
     [sample, book, priceAtOpen, token.address, opened]
   );
 
-  // Each person's latest thesis, by their handle (the list is newest first).
-  const saidBy = useMemo(() => {
-    const map = new Map<string, TokenThesis>();
-    for (const t of theses.theses) {
-      const key = bare(t.author.handle);
-      if (t.text && !map.has(key)) map.set(key, t);
-    }
-    return map;
-  }, [theses.theses]);
-
+  const words = useHolderWords(theses, token.address, opened);
   const stock = token.kind === "stock";
   const rows: Row[] = [];
   if (book === "open" && sample && capAtOpen !== null) {
@@ -170,10 +187,6 @@ export function HoldersTab({
       if (following && !follows(handle)) continue;
       const h = sampleHolding(token.address, i, capAtOpen, null, capUsd);
       const ratio = h.entryCapUsd !== null && capUsd !== null && capUsd > 0 ? h.entryCapUsd / capUsd : null;
-      // Where the Thesis tab has this person's thesis it is that one: the same
-      // words, age and counts on both. Else a line from the sample book. Never
-      // a real person's words under a made-up holder.
-      const loose = theses.sample && saidBy.has(handle) ? undefined : sampleWords(token.address, i, handle, opened);
       rows.push({
         key: `demo-holder-${i}`,
         name: at(handle),
@@ -187,7 +200,7 @@ export function HoldersTab({
               : null,
         valueUsd: h.valueUsd,
         movePct: h.movePct,
-        words: (theses.sample ? saidBy.get(handle) : undefined) ?? (loose ? theses.laid(loose) : undefined),
+        words: words.ofSample(handle, i),
         subject: {
           key: `demo-holder-${i}`,
           name: at(handle),
@@ -217,7 +230,7 @@ export function HoldersTab({
         entry: h.entryUsd !== null ? usdPrice(h.entryUsd) : came.entryCapUsd !== null ? `${usdCompact(came.entryCapUsd, 1)} MC` : null,
         valueUsd: value,
         movePct: came.movePct,
-        words: h.handle && !theses.sample ? saidBy.get(bare(h.handle)) : undefined,
+        words: words.ofMember(h.handle),
         subject: { key: h.key, name, handle: h.handle, avatarUrl: h.avatarUrl, owner: h.owner, sample: null, tokens: h.tokens, valueUsd: value, entryRatio: ratio },
       });
     }

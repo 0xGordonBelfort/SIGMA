@@ -131,25 +131,33 @@ import {
   PerpsComingSoonNote,
 } from "./PerpsComingSoonScribble";
 import dynamic from "next/dynamic";
-import { SIGMA_PERPS } from "@/features/perps/config";
+import { PhoneGround } from "@/components/feed/home/PhoneGround";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { PERPS_ON_PHONE, SIGMA_PERPS } from "@/features/perps/config";
 import { PerpsFitPane } from "@/features/perps/PerpsFitPane";
 const PerpsTab = dynamic(
   () => import("@/features/perps/PerpsTab").then((m) => m.PerpsTab),
   { ssr: false }
 );
-// PHONES AND TABLETS ARE BLOCKED from live Perps until the founder approves
-// their design (2026-11-22): under `lg`, and on any coarse-pointer device
-// (an iPad in landscape is 1024px+ wide, so width alone would let it in),
-// the tab shows one static line and PerpsTab is NOT MOUNTED, so no order
-// path exists there. Two layers:
+// UNDER `lg`, PERPS IS THE PHONE'S OWN LIST and its market pages
+// (features/perps/phone), in this page's place, header and all. Drawn first and
+// approved 2026-12-24 ("Looks good"); until then phones and tablets had one
+// line here saying Perps was on desktop only.
+const PhonePerps = dynamic(
+  () => import("@/features/perps/phone/PerpsBoard").then((m) => m.PerpsBoard),
+  { ssr: false }
+);
+// THE DESKTOP'S PERPS STAYS OFF PHONES AND TABLETS (2026-11-22): under `lg`,
+// and on any coarse-pointer device (an iPad in landscape is 1024px+ wide, so
+// width alone would let it in), PerpsTab is NOT MOUNTED. A wide tablet still
+// has the one static line. Two layers:
 //   – CSS first (PERPS_BLOCK_QUERY's twin in the classes at the mount), so
 //     nothing flashes before hydration;
 //   – this store, which keeps PerpsTab unmounted. The server snapshot says
 //     "blocked": PerpsTab is ssr:false anyway, so desktop loses nothing, and
 //     a phone never mounts it even for the hydrating render.
-// A dev-only door, ?perpsMobile=1, opens it again when NODE_ENV is
-// "development" (so the phone layout can still be worked on); a production
-// build ignores the parameter.
+// A dev-only door, ?perpsMobile=1, opens it there when NODE_ENV is
+// "development"; a production build ignores the parameter.
 const PERPS_BLOCK_QUERY = "(max-width: 1023.98px), (pointer: coarse)";
 const subscribePerpsBlock = (onChange: () => void) => {
   const mq = window.matchMedia(PERPS_BLOCK_QUERY);
@@ -327,11 +335,13 @@ export function LaunchpadPageLayout({
   // updates so dev review mounts of this layout stay on their own route.
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  // Perps on phones/tablets: blocked (see usePerpsDeviceBlocked). The door
-  // exists only in a development build.
+  // The desktop's Perps on phones/tablets: blocked (see usePerpsDeviceBlocked).
+  // The door exists only in a development build.
   const perpsDeviceBlocked = usePerpsDeviceBlocked();
   const perpsMobileDoor =
     process.env.NODE_ENV === "development" && searchParams.get("perpsMobile") === "1";
+  const phonePerps = PERPS_ON_PHONE && !perpsMobileDoor;
+  const phoneLayout = usePhoneLayout();
   // The viewer's demo switch (pinned for the page). It decides whether a
   // fixture mint resolves on a deep link / watchlist, whether a real launch's
   // board entry carries seeded metrics (terminalEntryFromLaunch), and the
@@ -2079,7 +2089,20 @@ export function LaunchpadPageLayout({
         // empty-state idiom. Content direction TBD by the user.
         // From `lg` the pane is exactly the window under the shell's chrome
         // (PerpsFitPane measures the top bar, <main>'s padding and the fixed
-        // status bar), so the page never scrolls on Perps.
+        // status bar), so the page never scrolls on Perps. Under it, the
+        // phone's own Perps stands in the whole pane's place.
+        <>
+        {phonePerps ? (
+          <div className="lg:hidden">
+            {phoneLayout ? (
+              <>
+                <PhoneGround />
+                <PhonePerps linked />
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        <div className={phonePerps ? "contents max-lg:hidden" : "contents"}>
         <PerpsFitPane>
           {header}
           {/* No trending carousel on live Perps (founder, 2026-11-22): the
@@ -2100,9 +2123,9 @@ export function LaunchpadPageLayout({
               <PerpsTab leftColumnInShell />
             ) : (
               <>
-                {/* Phones and tablets: one static line, no PerpsTab. The
-                    classes show it before hydration; plain strings, no
-                    twMerge, so neither display utility is dropped. */}
+                {/* Tablets: one static line, no PerpsTab. The classes show it
+                    before hydration; plain strings, no twMerge, so neither
+                    display utility is dropped. */}
                 <div className="hidden min-h-0 flex-1 items-center justify-center p-10 text-center max-lg:flex [@media(pointer:coarse)]:flex">
                   <div className="text-sm font-semibold text-ink-200">Perps is on desktop only for now.</div>
                 </div>
@@ -2127,6 +2150,8 @@ export function LaunchpadPageLayout({
             </div>
           )}
         </PerpsFitPane>
+        </div>
+        </>
       ) : activeTab === "creator" ? (
         // CREATORS = THE COMMUNITIES HUB (founder 2026-11-23): every token
         // launch auto-creates a community, so Creators and Communities were

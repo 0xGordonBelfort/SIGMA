@@ -125,6 +125,7 @@ export function ThesisAssetBubble({
   profitUsd,
   positionLabel = "Position",
   volumeUsd = null,
+  under,
   narrow = false,
 }: {
   name: string;
@@ -144,6 +145,9 @@ export function ThesisAssetBubble({
    *  out ... the [volume] that market has produced thus far"). Null with no
    *  market open: there is no line. */
   volumeUsd?: number | null;
+  /** In the volume's place, on the reader's own open perps trade: the margin it
+   *  stands on and what that has gained (features/perps/phone/PerpTradeCard). */
+  under?: ReactNode;
   /** The phone's shorter card: the figures stand closer, for the name's sake. */
   narrow?: boolean;
 }) {
@@ -185,6 +189,10 @@ export function ThesisAssetBubble({
         {volumeUsd !== null ? (
           <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>
             Volume {usdCompact(volumeUsd)}
+          </span>
+        ) : under ? (
+          <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>
+            {under}
           </span>
         ) : null}
       </div>

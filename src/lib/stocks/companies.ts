@@ -34,7 +34,7 @@ export interface Company {
 export const STOCK_SHARES_READ_ON = "2026-12-25";
 
 /** What the whole company is worth, in dollars, at this price for a share. */
-export const companyCap = (c: Company, shareUsd: number): number => c.shares * 1e6 * shareUsd;
+export const companyCap = (c: Pick<Company, "shares">, shareUsd: number): number => c.shares * 1e6 * shareUsd;
 
 const SHARES: Readonly<Record<string, number>> = {
   AAPL: 14532.182,
@@ -111,6 +111,10 @@ function listed(ticker: string): Company | null {
   // Asked its type, not whether it is there: every object has a "constructor".
   return typeof shares === "number" ? { ticker, shares, logo: `/api/stocks/logo/${ticker}` } : null;
 }
+
+/** The company with exactly this ticker, for a list that names companies by
+ *  theirs. companyOf below would take "MUU", a fund, for Micron. */
+export const companyByTicker = (ticker: string): Company | null => listed(ticker);
 
 /** The company a registry symbol is a share of: "NVDA" itself, or the same
  *  with its issuer's letter ("NVDAX", "NVDAc"). */

@@ -256,10 +256,28 @@ export function limitSize(kind: LimitKind, usd: number, heldUsd: number | null):
 // today's price, which for a position in profit includes gains: a stop that
 // locks profit in.
 //
+// A LEVERAGED TRADE'S GAIN IS ON ITS MARGIN (GainTerms). At x10 a price 5% up
+// is a gain of 50%, and a short gains as the price falls. Its bars offer the
+// same gains, each at the price that gain comes to there; a stop never stands
+// past the price the trade would be liquidated at, where it would be too late.
+//
 // AN ORDER STILL KEEPS A PRICE. The gain is how the level is chosen and read.
 // What is kept (TokenOrder.priceUsd) is the price that gain came to when it
 // was set, so an order means the same thing after the entry moves; its gain
 // is worked out again from the entry each time it is shown.
+
+/** How a price turns into a gain: a token held is 1 up at 1 times. */
+export interface GainTerms {
+  /** 1 gains as the price climbs, -1 as it falls. */
+  side: 1 | -1;
+  leverage: number;
+  /** Where the trade would be liquidated; null while it is not known. */
+  liqUsd?: number | null;
+}
+const HELD: GainTerms = { side: 1, leverage: 1 };
+/** The furthest a perps level may stand from today's price: nine tenths of it
+ *  (the venue's order builder, hl/exec.ts, refuses past that). */
+const FARTHEST = 0.9;
 
 /** What a gain is counted from: the reader's average entry where there is
  *  one, else today's price. */
@@ -281,23 +299,34 @@ const GAIN_LADDER: readonly number[] = (() => {
 const TAKE_PROFIT_PLACES = 15;
 
 /** The price a gain comes to: the base, that many percent up (or down). */
-export function gainLevel(baseUsd: number, gainPct: number): number {
-  return baseUsd * (1 + gainPct / 100);
+export function gainLevel(baseUsd: number, gainPct: number, terms: GainTerms = HELD): number {
+  return baseUsd * (1 + (terms.side * gainPct) / (100 * terms.leverage));
 }
 
 /** A price as a gain on the base, in percent. */
-export function gainOf(baseUsd: number, priceUsd: number): number {
-  return (priceUsd / baseUsd - 1) * 100;
+export function gainOf(baseUsd: number, priceUsd: number, terms: GainTerms = HELD): number {
+  return (priceUsd / baseUsd - 1) * 100 * terms.side * terms.leverage;
 }
 
 /** The gains a bar offers, in the bar's own order: from the place nearest
  *  today's price outward. A take profit's climb from the first gain over
  *  today's price (and never from under the entry); a stop's fall from the
  *  first under it, down to -90. */
-export function gainPlaces(kind: ExitKind, baseUsd: number, nowUsd: number): number[] {
+export function gainPlaces(kind: ExitKind, baseUsd: number, nowUsd: number, terms?: GainTerms): number[] {
   if (!(baseUsd > 0) || !(nowUsd > 0)) return [];
-  if (kind === "take-profit") return GAIN_LADDER.filter((g) => g >= 0 && gainLevel(baseUsd, g) > nowUsd).slice(0, TAKE_PROFIT_PLACES);
-  return GAIN_LADDER.filter((g) => gainLevel(baseUsd, g) < nowUsd).reverse();
+  const { side } = terms ?? HELD;
+  /** How far past today's price a gain's level is, the way the trade gains. */
+  const past = (g: number) => (gainLevel(baseUsd, g, terms) - nowUsd) * side;
+  /** A perps level: a price, near enough to be taken, and a stop's on this side
+   *  of the liquidation. */
+  const stands = (g: number) => {
+    if (!terms) return true;
+    const level = gainLevel(baseUsd, g, terms);
+    if (!(level > 0) || Math.abs(level / nowUsd - 1) > FARTHEST) return false;
+    return kind === "take-profit" || terms.liqUsd == null || (level - terms.liqUsd) * side > 0;
+  };
+  if (kind === "take-profit") return GAIN_LADDER.filter((g) => g >= 0 && past(g) > 0 && stands(g)).slice(0, TAKE_PROFIT_PLACES);
+  return GAIN_LADDER.filter((g) => past(g) < 0 && stands(g)).reverse();
 }
 
 /** A gain as the page writes a signed figure: "+50%", "\u221220%", "0%",
