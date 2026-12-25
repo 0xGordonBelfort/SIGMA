@@ -273,6 +273,7 @@ import {
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import { postCallout } from "@/lib/launchpad/postCallout";
+import { thesisShares } from "@/lib/thesis/fee";
 import { cn } from "@/lib/utils";
 import {
   useTradePresets,
@@ -4063,7 +4064,7 @@ function DockDevAuditBody({
       <div className="flex min-h-0 flex-1 flex-col" data-testid="dock-semi-audit-market-detail">
         <BackHeader title={m.question} sub={`${m.category} · ${daysUntil(m.closesAt)}`} />
         <div className="flex min-h-0 flex-1 flex-col gap-2 px-2.5 py-2">
-          <DockOutcomePair yes={yes} no={no} />
+          <DockOutcomePair yes={yes} no={no} thesis={!!m.thesis} />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-white/10">
             <PredictionPriceChart
               slug={m.slug}
@@ -7990,10 +7991,13 @@ export function outcomePct(o: LivePredictionCardOutcome | undefined): string {
 /** The multiple a side pays per $1 at its current price, or null when the
  *  price is missing or outside (0,1) — 1/price is only meaningful inside
  *  it. Not a new number: PredictionBuyForm computes `maxPayout = stake /
- *  price`, so at the current price a $1 stake returns 1/price. */
-export function outcomePayout(o: LivePredictionCardOutcome | undefined): number | null {
+ *  price`, so at the current price a $1 stake returns 1/price. In a thesis
+ *  market it is what that dollar buys once the market's fee is out of it, as
+ *  the same form has it. */
+export function outcomePayout(o: LivePredictionCardOutcome | undefined, thesis = false): number | null {
   const p = o ? Number.parseFloat(o.currentPrice) : NaN;
-  return Number.isFinite(p) && p > 0 && p < 1 ? 1 / p : null;
+  if (!(Number.isFinite(p) && p > 0 && p < 1)) return null;
+  return thesis ? thesisShares(1, p) : 1 / p;
 }
 
 /** YES / NO price pair — the market's equivalent of the token card's
@@ -8012,12 +8016,14 @@ export function outcomePayout(o: LivePredictionCardOutcome | undefined): number 
 export function DockOutcomePair({
   yes,
   no,
+  thesis = false,
 }: {
   yes: LivePredictionCardOutcome | undefined;
   no: LivePredictionCardOutcome | undefined;
+  thesis?: boolean;
 }) {
-  const yesPay = outcomePayout(yes);
-  const noPay = outcomePayout(no);
+  const yesPay = outcomePayout(yes, thesis);
+  const noPay = outcomePayout(no, thesis);
   return (
     <div className="grid grid-cols-2 gap-2" data-testid="dock-semi-odds">
       <div className="rounded-xl border border-[#4ade80]/25 bg-[#4ade80]/[0.07] px-3 py-1.5">

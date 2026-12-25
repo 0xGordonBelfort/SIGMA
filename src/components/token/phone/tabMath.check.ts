@@ -125,12 +125,12 @@ ok("what a share costs, and what a buy pays", () => {
   assert.equal(cents(0.36), "36\u00a2");
   assert.equal(cents(0.625), "62.5\u00a2");
   assert.equal(cents(0.999), "99\u00a2");
-  assert.equal(shareWords(25, 0.64), "39.06 shares at 64\u00a2, $1 each");
+  // The five percent comes out of the dollars first (lib/thesis/fee).
+  assert.equal(shareWords(25, 0.64), "37.2 shares at 64\u00a2 + 5% fee, $1 each");
   assert.equal(shareWords(25, 1), "");
-  assert.equal(payout(25, 0.5), 50);
+  assert.ok(Math.abs((payout(52.5, 0.5) ?? 0) - 100) < 1e-9);
   assert.equal(payout(0, 0.5), null);
-  // His reference: $5 to win $32.37 is a side at 15.4%.
-  assert.equal(Math.round((payout(5, 0.15446) ?? 0) * 100) / 100, 32.37);
+  assert.equal(Math.round((payout(100, 0.5) ?? 0) * 100) / 100, 190.48);
 });
 
 ok("how long a market is open", () => {

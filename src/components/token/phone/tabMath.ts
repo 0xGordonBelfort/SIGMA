@@ -3,6 +3,7 @@
 // odds. Pure: no React, no fetch, no clock of its own. tabMath.check.ts runs
 // every rule.
 
+import { THESIS_FEE_PCT, thesisShares } from "@/lib/thesis/fee";
 import { fmtUsd } from "@/lib/thesis/math";
 import type { LiveThesisMarket, MarketHold, MarketSide, MarketTrade, OddsPoint } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
@@ -332,8 +333,9 @@ export function sideTally(trades: readonly MarketTrade[], side: MarketSide, sinc
   return { buys: buys.length, usd: own.reduce((sum, t) => sum + t.usd, 0), buyers: new Set(buys.map((t) => t.handle)).size };
 }
 
-/** What `usd` on a side pays if that side is right. */
-export const payout = (usd: number, price: number): number | null => (usd > 0 && price > 0 && price < 1 ? usd / price : null);
+/** What `usd` on a side pays if that side is right: a dollar for every share
+ *  it buys once the market's fee is paid. */
+export const payout = (usd: number, price: number): number | null => thesisShares(usd, price) || null;
 
 /** "64¢": what a share of a side costs. A price between two cents, as the
  *  middle of a bid and an ask can be, keeps its half. */
@@ -342,11 +344,11 @@ export function cents(price: number): string {
   return `${Number.isInteger(c) ? c : c.toFixed(1)}¢`;
 }
 
-/** "39.06 shares at 64¢, $1 each": the maths of a buy, in grey. */
+/** "37.2 shares at 64¢ + 5% fee, $1 each": the maths of a buy, in grey. */
 export function shareWords(usd: number, price: number): string {
   const shares = payout(usd, price);
   if (shares === null) return "";
-  return `${shares.toLocaleString("en-US", { maximumFractionDigits: 2 })} shares at ${cents(price)}, $1 each`;
+  return `${shares.toLocaleString("en-US", { maximumFractionDigits: 2 })} shares at ${cents(price)} + ${THESIS_FEE_PCT}% fee, $1 each`;
 }
 
 /** "6d 4h", "3h 12m", "40m": how long a market still takes trades. */

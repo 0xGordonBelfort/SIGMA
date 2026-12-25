@@ -718,6 +718,7 @@ export function LivePredictionCard({
             marketId={market.id}
             question={market.question}
             outcome={openOutcome}
+            thesis={!!market.thesis}
             hidePaper={hidePaper}
             onClose={() => setBetOutcomeId(null)}
             onSuccess={(result) => {
@@ -1300,6 +1301,7 @@ export function LivePredictionCard({
           marketId={market.id}
           question={market.question}
           outcome={openOutcome}
+          thesis={!!market.thesis}
           onClose={() => setBetOutcomeId(null)}
           onSuccess={(result) => {
             applyBetSuccess(result.market.outcomes, {

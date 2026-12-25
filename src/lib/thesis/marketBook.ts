@@ -24,17 +24,20 @@ export const tradesOf = (bets: readonly BetRow[]): MarketTrade[] =>
   bets.map((b) => ({ key: b.id, handle: b.handle, avatarUrl: b.avatarUrl, side: b.side, act: "buy", usd: b.usd, price: b.price, at: b.at }));
 
 /** What each person holds of each side: their shares, and what one cost them on
- *  average. Most dollars in first. */
+ *  average (the market's fee is not in it, as a trade's is not in a token's
+ *  entry). Most dollars in first. */
 export function holdsOf(bets: readonly BetRow[]): MarketHold[] {
   const paid = new Map<string, number>();
+  const cost = new Map<string, number>();
   const holds = new Map<string, MarketHold>();
   for (const b of bets) {
     if (!(b.shares > 0) || !(b.usd > 0)) continue;
     const key = `${b.handle}:${b.side}`;
-    const in_ = (paid.get(key) ?? 0) + b.usd;
+    const worth = (cost.get(key) ?? 0) + b.shares * b.price;
     const shares = (holds.get(key)?.shares ?? 0) + b.shares;
-    paid.set(key, in_);
-    holds.set(key, { key, handle: b.handle, avatarUrl: b.avatarUrl, side: b.side, shares, entry: in_ / shares, sold: null });
+    paid.set(key, (paid.get(key) ?? 0) + b.usd);
+    cost.set(key, worth);
+    holds.set(key, { key, handle: b.handle, avatarUrl: b.avatarUrl, side: b.side, shares, entry: worth / shares, sold: null });
   }
   return [...holds.values()].sort((a, b) => (paid.get(b.key) ?? 0) - (paid.get(a.key) ?? 0));
 }

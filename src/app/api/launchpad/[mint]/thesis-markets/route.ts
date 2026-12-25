@@ -12,7 +12,9 @@
 //          market seeded on one thesis names it (`thesis`), one open market a
 //          thesis: that is what turns the thesis's money sign green. It keeps
 //          the price it is decided on (the thesis's own target, or the one
-//          sent with it), and with neither it does not open. Any
+//          sent with it), and with neither it does not open. Its row
+//          carries the founder's rates (lib/thesis/fee) and every buy pays
+//          them, the seed first. Any
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
@@ -52,6 +54,7 @@ import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
+import { THESIS_FEE_ROW } from "@/lib/thesis/fee";
 import { THESIS_SEED_MIN_USD, thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
 import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { getDemoMode } from "@/lib/demoModeServer";
@@ -223,6 +226,7 @@ export async function POST(
           resolvesAt,
           createdById: user.id,
           tokenMint: mint,
+          ...THESIS_FEE_ROW,
           outcomes: {
             create: [
               { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(0.5) },

@@ -800,6 +800,7 @@ export function InlineTrade({
         <PredictionBuyForm
           marketId={marketId}
           outcome={activeOutcome}
+          thesis={!!market?.thesis}
           compact
           hidePaper={hidePaper}
           onSuccess={(result) => {

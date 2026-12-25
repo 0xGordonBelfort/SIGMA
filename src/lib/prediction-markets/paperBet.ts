@@ -8,8 +8,15 @@
 //
 // Paper only: a market with an escrowAddress or engine PARIMUTUEL is
 // settled on-chain and never reaches this — the caller refuses it first.
+//
+// A THESIS market (one about a token) takes the founder's five percent from
+// every buy, its seed included, and the rest buys the shares (lib/thesis/fee
+// has the sum and whose the legs are). A bet row therefore says what its fee
+// was: the stake, less its shares at the price they were bought at. The
+// market's row keeps the running totals, in millionths of a dollar.
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { feeLegs, feeOf, thesisShares } from "@/lib/thesis/fee";
 
 export const MIN_STAKE_USDC = 1;
 export const MAX_STAKE_USDC = 10_000;
@@ -63,7 +70,7 @@ export async function serializableTransaction<T>(
 export type PaperBetResult =
   | {
       kind: "ok";
-      bet: { id: string; stakeUsdc: number; priceAtBet: number; shares: number };
+      bet: { id: string; stakeUsdc: number; priceAtBet: number; shares: number; feeUsdc: number };
       /** The instant stamped on every snapshot row this bet wrote. */
       capturedAt: Date;
       market: {
@@ -109,7 +116,9 @@ export async function placePaperBet(
   if (!Number.isFinite(priceNum) || priceNum <= 0) {
     return { kind: "error", code: "PRICE_INVALID" };
   }
-  const shares = stake / priceNum;
+  const cut = market.tokenMint !== null ? feeOf(stake) : null;
+  const legs = cut ? feeLegs(cut.fee, false) : null;
+  const shares = cut ? thesisShares(stake, priceNum) : stake / priceNum;
 
   const newVolumes = market.outcomes.map((o) => ({
     id: o.id,
@@ -161,13 +170,19 @@ export async function placePaperBet(
     data: {
       volumeUsdc: { increment: new Prisma.Decimal(stake) },
       betCount: { increment: 1 },
+      // Sigma's leg, and the author's and the opener's together. The market
+      // was read in this same serializable transaction.
+      ...(legs && {
+        feePlatformRaw: (market.feePlatformRaw ?? 0n) + legs.sigma,
+        feeCreatorRaw: (market.feeCreatorRaw ?? 0n) + legs.author + legs.creator,
+      }),
     },
     select: { volumeUsdc: true, betCount: true },
   });
 
   return {
     kind: "ok",
-    bet: { id: bet.id, stakeUsdc: stake, priceAtBet: priceNum, shares },
+    bet: { id: bet.id, stakeUsdc: stake, priceAtBet: priceNum, shares, feeUsdc: cut ? Number(cut.fee) / 1e6 : 0 },
     capturedAt,
     market: {
       volumeUsdc: updatedMarket.volumeUsdc.toString(),

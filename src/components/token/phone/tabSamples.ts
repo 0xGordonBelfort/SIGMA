@@ -14,6 +14,7 @@
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { ClosedHolder } from "@/lib/holders/types";
+import { thesisShares } from "@/lib/thesis/fee";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { SAMPLE_HANDLES, sampleHolding, sampleThesis, unitOf, usdCompact, usdPrice } from "./phoneTokenMath";
@@ -218,7 +219,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
     const who = { key: `${m.id}-seed`, handle: "you", avatarUrl: null, side: own.side };
     return {
       trades: [{ ...who, act: "buy", usd: m.volumeUsd, price: 0.5, at: own.at }],
-      holds: [{ ...who, shares: m.volumeUsd / 0.5, entry: 0.5, sold: null }],
+      holds: [{ ...who, shares: thesisShares(m.volumeUsd, 0.5), entry: 0.5, sold: null }],
     };
   }
   const opened = history[0]?.t ?? now;
@@ -236,7 +237,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
     return { handle, side, at, size, price: i === 0 ? 0.5 : costAt(side, at), soldAt, out: soldAt === null ? null : costAt(side, soldAt) };
   });
   const seed = 100;
-  const rest = people.slice(1).reduce((sum, o) => sum + o.size * (1 + (o.out === null ? 0 : o.out / o.price)), 0);
+  const rest = people.slice(1).reduce((sum, o) => sum + o.size * (1 + (o.out === null ? 0 : thesisShares(1, o.price) * o.out)), 0);
   const each = rest > 0 ? (m.volumeUsd - seed) / rest : 0;
   const neat = (usd: number, i: number) => {
     if (u("cents", i) < 0.2) return Math.max(1, Math.round(usd * 100) / 100);
@@ -247,7 +248,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
   const holds: MarketHold[] = [];
   people.forEach((o, i) => {
     const usd = i === 0 ? seed : neat(o.size * each, i);
-    const shares = usd / o.price;
+    const shares = thesisShares(usd, o.price);
     const who = { handle: o.handle, avatarUrl: null, side: o.side };
     trades.push({ key: `demo-buy-${m.id}-${i}`, ...who, act: "buy", usd, price: o.price, at: o.at });
     if (o.soldAt !== null && o.out !== null) trades.push({ key: `demo-sell-${m.id}-${i}`, ...who, act: "sell", usd: shares * o.out, price: o.out, at: o.soldAt });

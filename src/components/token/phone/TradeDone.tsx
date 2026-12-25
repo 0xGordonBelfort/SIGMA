@@ -152,11 +152,12 @@
 // through shows the diamonds it comes to (phoneTradeMath.seedDiamonds).
 // ⚠️ Where the seed goes today: the thesis-market route that exists
 // (/api/launchpad/[mint]/thesis-markets) runs on the PAPER ledger, so a seed
-// is play money, no rake is taken and the points engine records nothing for
-// it. His rules for the real thing are in the decisions register (the $100
-// seed is the first YES order on the book; the rake is 5%: Sigma 3%, author
-// 1%, market creator 1%), and the order-book contracts carry them, but no
-// route in the app places that order yet. This screen is built to his flow;
+// is play money and the points engine records nothing for it. The founder's
+// rules for the real thing are in the decisions register (the $100 seed is the
+// first YES order on the book; the rake is 5%: Sigma 3%, author 1%, market
+// creator 1%). The paper ledger takes that 5% from every buy already
+// (lib/thesis/fee), and the order-book contracts carry it, but no route in the
+// app places a real order yet. This screen is built to his flow;
 // the seed is still marked PAPER because that is what happens. Told to him.
 //
 // A token Create Thesis cannot find (one that did not launch on Sigma and is

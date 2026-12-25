@@ -20,9 +20,10 @@
 // question already, and its drawer is the one it always was.
 //
 // ⚠️ The route it posts to (/api/launchpad/[mint]/thesis-markets) runs on the
-// PAPER ledger: no money moves and no fee is taken. The screen that follows a
-// seed says so. A market seeded on a thesis names it, which is what turns that
-// thesis's money sign green.
+// PAPER ledger: no money moves yet, and the screen that follows a seed says so.
+// The 5% is counted there as it will be on a real seed (lib/thesis/fee). A
+// market seeded on a thesis names it, which is what turns that thesis's money
+// sign green.
 
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";

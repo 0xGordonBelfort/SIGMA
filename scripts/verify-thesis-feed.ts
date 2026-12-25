@@ -32,6 +32,7 @@ import {
   stanceLabel,
   vwap,
 } from "../src/lib/thesis/math";
+import { THESIS_FEE_PCT, THESIS_FEE_ROW, feeLegs, feeOf, thesisShares } from "../src/lib/thesis/fee";
 import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src/lib/thesis/types";
 
 const ROOT = join(__dirname, "..");
@@ -217,6 +218,34 @@ section("§C  The feed shaper");
       /targetUsd: markets\.get\(r\.id\)\?\.targetUsd \?\? num\(r\.targetPriceUsd\),/.test(shape) &&
       /const goal = t\.market\?\.targetUsd \?\? t\.targetUsd;/.test(read("src/lib/thesis/tokenTheses.ts")) &&
       /const way = stance === "SHORT" \? "below" : "above";/.test(read("src/components/token/phone/marketQuestion.ts"))
+  );
+  const step = read("src/lib/prediction-markets/paperBet.ts");
+  const legs = feeLegs(feeOf(105).fee, false);
+  check(
+    "the founder's five percent is taken from every buy in a thesis market, its seed too, and from no other market here: three to Sigma, one to the author, one to whoever opened it, both ones to somebody who is both (2026-12-11; 2026-12-24: \"Make sure the fee split is piped in\")",
+    THESIS_FEE_PCT === 5 &&
+      THESIS_FEE_ROW.platformFeeBps === 300 &&
+      THESIS_FEE_ROW.creatorFeeBps === 200 &&
+      legs.sigma === 3_000_000n &&
+      legs.author === 1_000_000n &&
+      legs.creator === 1_000_000n &&
+      feeLegs(feeOf(105).fee, true).author === 2_000_000n &&
+      Math.abs(thesisShares(105, 0.5) - 200) < 1e-9 &&
+      /import \{ split \} from "\.\/book\/math";/.test(read("src/lib/thesis/fee.ts")) &&
+      /const cut = market\.tokenMint !== null \? feeOf\(stake\) : null;/.test(step) &&
+      /const shares = cut \? thesisShares\(stake, priceNum\) : stake \/ priceNum;/.test(step) &&
+      /feePlatformRaw: \(market\.feePlatformRaw \?\? 0n\) \+ legs\.sigma,/.test(step) &&
+      /feeCreatorRaw: \(market\.feeCreatorRaw \?\? 0n\) \+ legs\.author \+ legs\.creator,/.test(step) &&
+      /tokenMint: mint,\s*\.\.\.THESIS_FEE_ROW,/.test(seed)
+  );
+  check(
+    "…and every screen that says what a buy pays says it with the fee out",
+    /export const payout = \(usd: number, price: number\): number \| null => thesisShares\(usd, price\) \|\| null;/.test(read("src/components/token/phone/tabMath.ts")) &&
+      /thesis \? thesisShares\(stake, priceNum\)/.test(read("src/components/prediction-markets/PredictionBuyForm.tsx")) &&
+      (read("src/components/prediction-markets/LivePredictionCard.tsx").match(/thesis=\{!!market\.thesis\}/g) ?? []).length === 2 &&
+      /thesis=\{!!market\?\.thesis\}/.test(read("src/components/prediction-markets/PredictionPageRightRail.tsx")) &&
+      /thesis=\{!!market\.thesis\}/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) &&
+      /<DockOutcomePair yes=\{yes\} no=\{no\} thesis=\{!!m\.thesis\} \/>/.test(read("src/components/dock/DockSemiExpanded.tsx"))
   );
 }
 
