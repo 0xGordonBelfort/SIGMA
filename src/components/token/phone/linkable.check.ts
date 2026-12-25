@@ -4,7 +4,7 @@
 // Pure: fetches nothing, stores nothing.
 import type { BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
 import { EVM_STOCK_TOKENS, allSpotEquities } from "@/lib/stocks/spotEquities";
-import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type Lists } from "./linkable";
+import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, foundThesis, linkable, tokenId, type Found, type Lists } from "./linkable";
 
 let failed = 0;
 let passed = 0;
@@ -71,6 +71,16 @@ check("...and behind one that matches better", names(linkable("sol", { ...others
 check("they are found by name alone, and only for a thesis", linkable("", others).every((f) => !("asset" in f)) && linkable("sol", lists).length === 0);
 check("BNB is one chain by either name, an EVM address one token in any case", tokenId({ chain: "bnb", address: "0xAB" }) === tokenId({ chain: "bsc", address: "0xab" }));
 check("...and a Solana address is not", tokenId({ chain: "solana", address: "Ab" }) !== tokenId({ chain: "solana", address: "ab" }));
+
+// The token a thesis's market is on.
+const on = (marketMint: string | null, over: Partial<Parameters<typeof foundThesis>[0]> = {}) =>
+  foundThesis({ marketMint, assetClass: "MEME", ticker: "$CAT", name: "Cat", imageUrl: null, chain: "bnb", ...over }, [launch], [goat, cat, nvda]);
+check("a launch's market is filed under its bare mint, and opens the launch", on(goat.tokenAddress, { chain: "solana" }) === launch);
+check("any other token's under its chain too, in either name for BNB and any case", [on(`bsc:${cat.tokenAddress}`), on(`bnb:${cat.tokenAddress.toLowerCase()}`)].every((f) => f?.row === cat));
+check("...and opens as its own row does", on(`bsc:${cat.tokenAddress}`)?.open().launch.mint === foundRow(cat).open().launch.mint);
+const gone = on("bsc:0xCCccCCccCCccCCccCCccCCccCCccCCccCCccCCcc");
+check("one on no list opens from what the thesis keeps", gone?.row.symbol === "$CAT" && gone.row.chain === "bsc" && gone.row.priceUsd === null && gone.open().opts.aggregated === true, gone?.row);
+check("a perp has a page of its own, a collection has none", on("perp:BTC", { assetClass: "PERP" }) === null && on(null, { assetClass: "NFT" }) === null);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

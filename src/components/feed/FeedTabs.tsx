@@ -745,10 +745,12 @@ export function FeedTabs({
     let startY = 0;
     let dx = 0;
     let dy = 0;
+    // On a phone the thesis markets are a tab of the landing surface itself
+    // (home/HomeBoard, founder 2026-12-25), so there is no third stop.
     const order: Tab[] = [
       "creators",
       feedMode === "following" ? "following" : "foryou",
-      "thesis",
+      ...(phone === true ? [] : (["thesis"] as const)),
     ];
     const slotOf = (t: Tab) => (FEED_TABS.includes(t) ? 1 : order.indexOf(t));
     function onStart(e: TouchEvent) {
@@ -783,7 +785,7 @@ export function FeedTabs({
       node.removeEventListener("touchmove", onMove);
       node.removeEventListener("touchend", onEnd);
     };
-  }, [tab, feedMode]);
+  }, [tab, feedMode, phone]);
 
   // THE PHONE BAR'S SIGMA BUTTON OPENS THE DEX, AND ON A PHONE THE DEX IS THIS
   // PAGE'S LANDING SURFACE (founder 2026-12-22: "That first landing page we

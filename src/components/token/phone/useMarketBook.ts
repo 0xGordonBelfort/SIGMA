@@ -21,10 +21,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { subscribeMarketChannel } from "@/lib/prediction-markets/marketChannelBus";
 import { createClient } from "@/lib/supabase/client";
 import type { LiveThesisMarket, MarketBook, MarketBookAnswer, MarketSide, OddsPoint } from "@/lib/thesis/market";
+import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { toast } from "@/lib/ui/toast";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { usdFull } from "./phoneTokenMath";
 import { useSampleFollows } from "./sampleFollows";
+import { toggleSampleStar, useSampleStars } from "./sampleStars";
 import { sampleBook, sampleOdds, sampleRule } from "./tabSamples";
 import { useRead } from "./useRead";
 
@@ -73,15 +75,15 @@ function refusal(status: number, body: { error?: unknown; message?: unknown } | 
 
 export function useMarketBook({
   market: known,
-  author,
+  thesis,
   practice,
   opened,
   onTraded,
 }: {
   /** The market as the thesis carries it; null while none is open. */
   market: LiveThesisMarket | null;
-  /** Who wrote the thesis: a sample market is seeded by them. */
-  author: string;
+  /** The thesis it stands on: a sample market is seeded by whoever wrote it. */
+  thesis: TokenThesis | null;
   /** Development only: nothing is sent on a practice run. */
   practice: boolean;
   /** When the page was opened: a sample's history ends there. */
@@ -90,6 +92,7 @@ export function useMarketBook({
   onTraded: () => void;
 }): MarketView | null {
   const sample = known !== null && isSampleMarket(known);
+  const author = thesis?.author.handle ?? "";
   const slug = known !== null && !sample ? known.slug : null;
   const read = useRead<Partial<MarketBookAnswer>>(slug ? bookUrl(slug) : null, EVERY_MS);
   const { data, reload } = read;
@@ -123,14 +126,15 @@ export function useMarketBook({
   // The star: the reader's own, over what was read.
   const [star, setStar] = useState<{ id: string; on: boolean } | null>(null);
   const pretends = sample || practice;
-  const starred = star !== null && star.id === known?.id ? star.on : !pretends && data?.starred === true;
+  const sampleStars = useSampleStars();
+  const starred = known !== null && (pretends ? sampleStars.has(known.id) : star !== null && star.id === known.id ? star.on : data?.starred === true);
   const onStar = useCallback(() => {
     if (!known) return;
-    const next = !starred;
     if (pretends) {
-      setStar({ id: known.id, on: next });
+      if (thesis) toggleSampleStar({ ...thesis, market: known });
       return;
     }
+    const next = !starred;
     if (data?.starred === undefined) return;
     if (data.starred === null) {
       toast("Sign in to save a market.");
@@ -152,7 +156,7 @@ export function useMarketBook({
       setStar({ id: known.id, on: !next });
       toast(res?.status === 401 ? "Sign in to save a market." : "Couldn't save the market. Try again.");
     })();
-  }, [known, starred, pretends, data]);
+  }, [known, thesis, starred, pretends, data]);
 
   const buy = useCallback(
     async (side: MarketSide, usd: number): Promise<boolean> => {

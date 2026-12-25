@@ -22,6 +22,7 @@ import { EVM_STOCK_TOKENS, companyFor, stockTokenFor } from "@/lib/stocks/spotEq
 import { matchRank, rankResults } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { nftAssets, perpAsset } from "@/lib/thesis/searchAssets";
+import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 
 interface Shown {
   /** The row, as the token's own list draws it. */
@@ -77,6 +78,49 @@ export const evmStocks = (marks: EquityMarks): FoundToken[] =>
 
 /** A Sigma launch. */
 export const foundLaunch = (row: BoardToken, launch: FakeSigmaLaunch): FoundToken => ({ row, open: () => ({ launch, opts: {} }) });
+
+/** The token a thesis's market is on, as its own list opens it. One that is on
+ *  no list opens from what the thesis itself keeps, and its page reads the
+ *  rest. Null for a perp, which has a page of its own. */
+export function foundThesis(t: ThesisToken, launches: readonly FoundToken[], every: readonly BoardToken[]): FoundToken | null {
+  const on = marketToken(t);
+  if (on === null) return null;
+  const { chain, address } = on;
+  const id = tokenId(on);
+  const listed = launches.find((f) => idOf(f) === id) ?? null;
+  if (listed) return listed;
+  const row = every.find((r) => tokenId({ chain: r.chain, address: r.tokenAddress }) === id);
+  if (row) return foundRow(row);
+  const bare: BoardToken = {
+    key: `${chain}:${address}`,
+    chain,
+    chainLabel: "",
+    tokenAddress: address,
+    symbol: t.ticker,
+    name: t.name,
+    imageUrl: t.imageUrl,
+    dexUrl: null,
+    priceUsd: null,
+    marketCapUsd: null,
+    volume24hUsd: null,
+    liquidityUsd: null,
+    change24hPct: null,
+    pairCreatedAt: null,
+    sample: false,
+  };
+  return on.launch ? foundLaunch(bare, toLaunch(bare)) : foundRow(bare);
+}
+type ThesisToken = Pick<TokenThesis, "marketMint" | "assetClass" | "ticker" | "name" | "imageUrl" | "chain">;
+
+/** The token a thesis's market is filed under (lib/thesis/market
+ *  thesisMarketMint): a launch by its bare mint, any other token by its chain
+ *  too, in the market feed's own name for it. */
+export function marketToken(t: ThesisToken): { chain: string; address: string; launch: boolean } | null {
+  const mint = t.marketMint;
+  if (mint === null || t.assetClass === "PERP") return null;
+  const at = mint.indexOf(":");
+  return { chain: feedChain(at > 0 ? mint.slice(0, at) : (t.chain ?? "solana")), address: mint.slice(at + 1), launch: at < 0 };
+}
 
 /** The row of something that is not a token. */
 const assetRow = (asset: PromptAsset, figures: Partial<BoardToken> = {}): BoardToken => ({

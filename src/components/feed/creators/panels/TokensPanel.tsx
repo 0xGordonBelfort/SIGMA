@@ -571,12 +571,11 @@ export function StocksPanel({
    WATCHLIST — every starred token and stock on ONE list
    ═══════════════════════════════════════════════════════════════════════ */
 
-/** The phone homepage's Watchlist tab (founder 2026-12-22, feed/home/
- *  HomeBoard). On the desktop each board keeps its own Watchlist chip; a phone
- *  has ONE Watchlist tab (FOMO's first row: Watchlist, Tokens, Perps), so the
- *  two lists that can be starred — the market board's tokens and the
- *  registry's stocks — are read from the ONE favourites store and drawn as one
- *  list, tokens first.
+/** Under the star of the phone homepage's Tokens tab (feed/home/HomeBoard). On
+ *  the desktop each board keeps its own Watchlist chip; a phone's Tokens has one
+ *  star, so the two lists that can be starred there — the market board's tokens
+ *  and the registry's stocks — are read from the ONE favourites store and drawn
+ *  as one list, tokens first.
  *
  *  It lives here for the reason the three boards do: it is the same store,
  *  the same row and the same click into the docking station, and sample tokens
@@ -587,12 +586,9 @@ export function StocksPanel({
 export function WatchlistPanel({
   selectedKey,
   onOpen,
-  more,
 }: {
   selectedKey: string | null;
   onOpen: (token: BoardToken) => void;
-  /** What else the reader has starred, under these: the page's own rows. */
-  more?: ReactNode;
 }) {
   const { rows, loading, failed, loaded, usingFallback, reload } =
     useWorkspaceTokens();
@@ -614,7 +610,7 @@ export function WatchlistPanel({
 
   // A starred token's row comes from the market feed: until that has answered
   // once, "nothing on your watchlist" is not something this list knows.
-  if (!loaded && loading && stocks.length === 0 && !more) {
+  if (!loaded && loading && stocks.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-ink-400">
         <Loader2 size={16} className="animate-spin" />
@@ -622,7 +618,7 @@ export function WatchlistPanel({
     );
   }
 
-  if (tokens.length === 0 && stocks.length === 0 && !more) {
+  if (tokens.length === 0 && stocks.length === 0) {
     return (
       <PanelEmpty
         icon={<Star size={18} />}
@@ -664,7 +660,6 @@ export function WatchlistPanel({
           onOpen={onOpen}
         />
       ))}
-      {more}
     </div>
   );
 }

@@ -306,8 +306,8 @@ export interface PhoneTokenPageProps {
   /** The watchlist's key for it, when that is not the mint (an outside pair
    *  and a stock are kept as `chain:address`). */
   favoriteKey?: string;
-  /** The drawer it opens with, already up: its token was linked in that
-   *  drawer, on another token's page. */
+  /** What it opens with, already up: the drawer its token was linked in, on
+   *  another token's page, or a market tapped in a list. */
   open?: PageOpen;
   /** Opens another token's page in this one's place. */
   onLink?: (launch: FakeSigmaLaunch, opts: OpenTokenSemiOpts) => void;
@@ -1057,7 +1057,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     capNow: cap,
     priceAtOpen,
     capAtOpen,
-    art: padLogo,
+    art: logo,
     copied,
     onCopy: () => void copyAddress(),
     onShareToken: () => void share(),
@@ -1372,6 +1372,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       </div>
     );
   }
+
+  if (open?.kind === "page") return tokenTabs.sheets;
 
   return (
     <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>

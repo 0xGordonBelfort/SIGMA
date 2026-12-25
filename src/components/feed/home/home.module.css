@@ -377,22 +377,32 @@
 
 /* ── The two tab rows ───────────────────────────────────────────────── */
 
-/* FOMO's two rows, measured off the founder's screenshot (x 390/369):
-     row 1   three equal tabs across the screen, 46 tall, 15px labels each
-             centred in its third (Watchlist with its 17px star, 10 away);
-             the one in use is white over a 2px line the width of its third,
-             sitting on a hairline that runs the whole screen.
-     row 2   12 under that hairline, 35 tall: the filter control (37 x 35),
-             then pills 8 apart with 15px labels and 10-11 of padding; the one
-             in use is filled, the rest carry a faint outline.
+/* FOMO's two rows, measured off the founder's screenshot of 2026-12-22 (x
+   390/369), in his order of 2026-12-25:
+     row 1   the filter control (37 x 35), then three equal tabs, 46 tall, 15px
+             labels each centred in its third; the one in use is white over a 2px
+             line the width of its third, sitting on a hairline that runs the
+             whole screen.
+     row 2   12 under that hairline, 35 tall: the star, the filter control's own
+             size and place, then pills 8 apart with 15px labels and 10-11 of
+             padding; the one in use is filled, the rest carry a faint outline.
    The colours are Sigma's: the line is the logo's own cyan-to-blue, the
    filled pill is the bottom bar's glass. */
 
-.views {
+.head {
   margin: 6px -16px 0;
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* The first tab's line starts where the first pill under it does. */
+.views {
+  flex: 1;
+  min-width: 0;
+  margin-left: 8px;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .view {
@@ -400,7 +410,6 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
   height: 46px;
   min-width: 0;
   font-size: 15px;
@@ -437,9 +446,9 @@
   align-items: center;
 }
 
-/* The filter control leads the row and stays put while the pills travel under
-   their fade. */
-.filter {
+/* What leads each row: the filter control on the first, the star on the second,
+   where it stays put while the pills travel under their fade. */
+.tool {
   flex: none;
   margin-left: 16px;
   display: grid;
@@ -453,13 +462,20 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-.filter:disabled {
+/* The star, lit: gold, as on a token's page, on the glass of a pill in use. */
+.tool[aria-pressed="true"] {
+  color: #facc15;
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.tool:disabled {
   color: #6b6b74;
   border-color: rgba(255, 255, 255, 0.08);
   cursor: default;
 }
 
-.filter:focus-visible {
+.tool:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
@@ -505,14 +521,6 @@
 
 .tabs::-webkit-scrollbar {
   display: none;
-}
-
-/* Perps' three pills: no filter control before them, and they all fit, so the
-   row starts at the screen's margin and no edge fades. */
-.tabsAlone {
-  padding-left: 16px;
-  -webkit-mask-image: none;
-  mask-image: none;
 }
 
 .tab {

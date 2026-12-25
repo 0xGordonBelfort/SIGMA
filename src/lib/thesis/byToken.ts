@@ -67,6 +67,13 @@ function keysOf(chain: string, address: string, stock: StockToken | null): strin
   return [...new Set(keys)];
 }
 
+/** A thesis from before its class was kept, filed under a registry stock. */
+function isStock(subjectId: string): boolean {
+  const mint = thesisMarketMint(subjectId) ?? "";
+  const at = mint.indexOf(":");
+  return at > 0 && stockTokenFor(mint.slice(0, at), mint.slice(at + 1)) !== null;
+}
+
 type Held = TokenThesis["held"];
 type Sold = TokenThesis["sold"];
 
@@ -137,15 +144,22 @@ export function thesesOnToken(chain: string, address: string, viewerId: string |
 export const thesesOnSubject = (subject: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
   thesesOn({ keys: [subject], stock: null, launch: null }, viewerId, demo);
 
+/** These theses, as a list of markets shows them: with no positions, which the
+ *  token's own page reads. */
+export const thesesById = (ids: string[], viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
+  thesesOn({ ids, stock: null, launch: null }, viewerId, demo);
+
 interface Asked {
-  keys: string[];
+  /** The keys they are filed under, or the theses themselves. */
+  keys?: string[];
+  ids?: string[];
   stock: StockToken | null;
   /** The mint, where Sigma's own ledger may have its trades. */
   launch: string | null;
 }
 
 async function thesesOn(
-  { keys, stock, launch }: Asked,
+  { keys, ids, stock, launch }: Asked,
   viewerId: string | null,
   demo: boolean
 ): Promise<TokenThesis[]> {
@@ -162,7 +176,7 @@ async function thesesOn(
   const rows = await prisma.callout.findMany({
     where: {
       subjectKind: "TOKEN",
-      subjectId: { in: keys },
+      ...(ids ? { id: { in: ids } } : { subjectId: { in: keys ?? [] } }),
       userId: blocked.length ? { notIn: blocked } : undefined,
       user: mayShow,
       OR: [
@@ -206,10 +220,10 @@ async function thesesOn(
   if (rows.length === 0) return [];
 
   const classOf = (r: (typeof rows)[number]): ThesisAssetClass =>
-    CLASSES.has(r.assetClass ?? "") ? (r.assetClass as ThesisAssetClass) : stock ? "STOCK" : "MEME";
+    CLASSES.has(r.assetClass ?? "") ? (r.assetClass as ThesisAssetClass) : stock || isStock(r.subjectId) ? "STOCK" : "MEME";
   const posts = rows.flatMap((r) => (r.postId ? [r.postId] : []));
   const spot = [...new Set(rows.filter((r) => classOf(r) !== "PERP").map((r) => r.userId))];
-  const perp = [...new Set(rows.filter((r) => classOf(r) === "PERP").map((r) => r.userId))];
+  const perp = ids ? [] : [...new Set(rows.filter((r) => classOf(r) === "PERP").map((r) => r.userId))];
   const none = <T>() => new Map<string, T>();
 
   const [likes, mineReposts, lastReposts, markets, trades, positions, fills] = await Promise.all([

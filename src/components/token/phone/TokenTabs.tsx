@@ -67,11 +67,14 @@ import { isSample, useTokenTheses, type TokenFace, type TokenTheses } from "./us
 
 export type TokenTab = "holders" | "thesis" | "activity" | "about";
 
-/** A drawer the page opens with, already up: the one its token was linked in,
- *  as it stood there. A thesis can be linked to a perp or an NFT collection
- *  too, which has no page: `onAsset` then has it. */
+/** What the page opens with, already up: the drawer its token was linked in, as
+ *  it stood there, or a market's own page. A thesis can be linked to a perp or
+ *  an NFT collection too, which has no page: `onAsset` then has it. */
 export type PageOpen =
   | ({ kind: "market" } & MarketStart)
+  /** Tapped in a list of markets: that market alone is drawn, and back is the
+   *  list. */
+  | { kind: "page"; thesis: TokenThesis }
   | ({ kind: "thesis"; onAsset: (asset: PromptAsset, start: ThesisStart) => void } & ThesisStart);
 
 /** A market being bought on the app's buy screen, and what its slide does with
@@ -211,7 +214,7 @@ export function useTokenTabs({
   const [span, setSpan] = useState<TapeKey>("1h");
   // What is open over the page.
   const [small, setSmall] = useState<Small | null>(null);
-  const [tapped, setTapped] = useState<TokenThesis | null>(null);
+  const [tapped, setTapped] = useState<TokenThesis | null>(open?.kind === "page" ? open.thesis : null);
   const [buying, setBuying] = useState(false);
   const [seeding, setSeeding] = useState<SeedOn | null>(() =>
     open?.kind === "market" ? seedOnAsset(asset, { side: open.side, days: open.days }) : null
@@ -249,7 +252,7 @@ export function useTokenTabs({
   const thesis = tapped === null ? null : (theses.theses.find((t) => t.id === tapped.id) ?? tapped);
   const market = useMarketBook({
     market: thesis?.market ?? tapped?.market ?? null,
-    author: thesis?.author.handle ?? "",
+    thesis,
     practice,
     opened,
     onTraded: theses.reload,
@@ -412,7 +415,7 @@ export function useTokenTabs({
               if (market.sample) onShareToken();
               else void shareLink(market.market.question, `/prediction-markets?market=${encodeURIComponent(market.market.slug)}`);
             }}
-            onClose={() => setTapped(null)}
+            onClose={open?.kind === "page" ? onClose : () => setTapped(null)}
           />
         ) : null}
         {buying && market ? renderBuy({ market: market.market, confirm: market.buy }, () => setBuying(false)) : null}

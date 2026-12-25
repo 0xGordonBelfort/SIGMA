@@ -72,7 +72,7 @@ import type { TargetPad } from "@/components/token/phone/TargetField";
 import { perpUsdText } from "@/components/token/phone/targetPick";
 import { TokenChart, type TradeMark } from "@/components/token/phone/TokenChart";
 import { TokenMaxOrb } from "@/components/token/phone/TokenMaxOrb";
-import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "@/components/token/phone/TokenTabs";
+import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "@/components/token/phone/TokenTabs";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import type { TradeDoneProps } from "@/components/token/phone/TradeDone";
 import { useChartPrefs } from "@/components/token/phone/useChartPrefs";
@@ -116,10 +116,12 @@ const NO_TRADES: readonly TradeMark[] = [];
 
 export interface PhonePerpPageProps {
   market: UniverseMarket;
+  /** A thesis market tapped in a list: it alone is drawn. */
+  open?: PageOpen;
   onClose: () => void;
 }
 
-export function PhonePerpPage({ market, onClose }: PhonePerpPageProps) {
+export function PhonePerpPage({ market, open, onClose }: PhonePerpPageProps) {
   const [host, setHost] = useState<HTMLElement | null>(null);
   useEffect(() => setHost(document.body), []);
   const { coin } = market;
@@ -167,7 +169,7 @@ export function PhonePerpPage({ market, onClose }: PhonePerpPageProps) {
   if (!host) return null;
   return createPortal(
     <Tv2TokenProvider value={token}>
-      <Page market={market} title={title} name={name} picture={picture} onClose={onClose} />
+      <Page market={market} title={title} name={name} picture={picture} open={open} onClose={onClose} />
     </Tv2TokenProvider>,
     host
   );
@@ -176,7 +178,7 @@ export function PhonePerpPage({ market, onClose }: PhonePerpPageProps) {
 type Stat = "cap" | "volume" | "interest";
 const STAT_LABEL: Record<Stat, string> = { cap: "Market cap", volume: "24h volume", interest: "Open interest" };
 
-function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
+function Page({ market, title, name, picture, open, onClose }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
   const { coin } = market;
   const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
   const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
@@ -456,12 +458,13 @@ function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { 
     tab,
     token: tabToken,
     asset,
+    open,
     priceNow,
     // Everything about a perp is read by its price.
     capNow: null,
     priceAtOpen,
     capAtOpen: null,
-    art: padLogo,
+    art: logo,
     copied: false,
     onCopy: nothing,
     onShareToken: () => void share(),
@@ -712,6 +715,8 @@ function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { 
     { key: "activity", label: "Activity" },
     { key: "about", label: "About" },
   ];
+  if (open?.kind === "page") return tokenTabs.sheets;
+
   return (
     <div className={s.root} role="dialog" aria-modal="true" aria-label={`${title} market`}>
       <div className={s.scroll} ref={scroller}>

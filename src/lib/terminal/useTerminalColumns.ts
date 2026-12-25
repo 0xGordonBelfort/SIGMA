@@ -100,6 +100,11 @@ const boardKey = (tab: TerminalTab, demo: boolean) => `${tab}|${demo ? "demo" : 
 /** Two refresh periods: a board any mounted surface has been keeping current. */
 const SEED_MAX_AGE_MS = 2 * REFRESH_MS;
 const emptyColumns = (): TerminalColumns => ({ new: [], mid: [], graduated: [] });
+/** That board while it is fresh, for one look at a launch: no read of its own. */
+export function lastBoard(tab: TerminalTab, demo: boolean): TerminalColumns | null {
+  const kept = lastLiveBoard.get(boardKey(tab, demo));
+  return kept && Date.now() - kept.at < SEED_MAX_AGE_MS ? kept.columns : null;
+}
 
 /**
  * WHERE THE ROWS ON SCREEN ACTUALLY CAME FROM. The board previously had no

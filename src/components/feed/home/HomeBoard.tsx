@@ -1,39 +1,36 @@
 "use client";
 
-// HomeBoard — the phone homepage's lists: FOMO's two rows of tabs and, under
-// them, the rows, flat on the page.
+// HomeBoard — the phone homepage's lists: two rows of controls and, under them,
+// the rows, flat on the page.
 //
-// Founder 2026-12-22, three inserts in one afternoon (the last one stands
-// wherever they differ):
-//   1. one row of twelve tabs, and "Token rows render flat on black with no
-//      bubble containers."
-//   2. against his FOMO screenshot: "it should be Watchlist with the star,
-//      Tokens, Perps on that first row. Thesis Markets doesn't belong up
-//      there. Below that first row, the second row with the three-line filter
-//      icon and the full category list … rebuild the second row with the
-//      filter icon leading into the category tabs."
-//   3. "The category row next to the three-line filter icon should read, in
-//      order: Trending, Crypto, Stocks, NFTs, Most Held, Graduated, Bonding,
-//      Top Gainers. Nothing else in that row."
-// (Inserts 1 and 2 said "LTs" where 3 says NFTs, and listed Community, which 3
-// drops. "LTs" was dictation for NFTs.)
+// THE FOUNDER'S ORDER, 2026-12-25 (it stands over the three of 2026-12-22, which
+// had Watchlist, Tokens and Perps on the first row and the filter control on the
+// second): "take watchlist and make it just a star symbol button and put it in
+// place [of] the filter button, put the filter button on the same line as
+// tokens. So the first eyeline will go filter button, Tokens, perps, Thesis.
+// Second line will now be a star and then continue on with trending etc".
+//
+// From 2026-12-22, still so: "Token rows render flat on black with no bubble
+// containers", and "The category row ... should read, in order: Trending,
+// Crypto, Stocks, NFTs, Most Held, Graduated, Bonding, Top Gainers. Nothing else
+// in that row."
 //
 // Under `lg` this stands where the centre docking station (CreatorsWorkspace)
 // stands on a desktop. The desktop board is untouched: its panels, its
 // Memes / Stocks / NFTs row, its chips and its splits.
 //
-// ── ROW 1: WHICH LIST ──
-//   watchlist   the one favourites store: starred tokens, then starred stocks
-//               (TokensPanel WatchlistPanel), then the perps pairs starred on
-//               Perps (features/perps/perpsWatchlist).
+// ── ROW 1: THE FILTER CONTROL, THEN WHICH LIST ──
 //   tokens      the token lists; row 2 says which. Opens here, as FOMO does.
-//   perps       the perps markets, with a second row of its own (Trending,
-//               Crypto, Stocks) and a page for each market: features/perps/
-//               phone/PerpsBoard, drawn first and approved 2026-12-24. Where
-//               Perps is switched off, the Perps page's own sentence.
-// Row 2 below belongs to Tokens and shows only there, as FOMO's does.
+//   perps       the perps markets and a page for each: features/perps/phone/
+//               PerpsBoard, drawn first and approved 2026-12-24. Where Perps is
+//               switched off, the Perps page's own sentence.
+//   thesis      the thesis markets: ThesisBoard.
 //
-// ── ROW 2: WHICH TOKENS ── (nothing here is a new data source)
+// ── ROW 2: THE STAR, THEN WHICH TOKENS ── (HomeRow; Perps and Thesis have the
+// same row with pills of their own. Nothing here is a new data source.)
+//   the star    the one favourites store: starred tokens, then starred stocks
+//               (TokensPanel WatchlistPanel). Starred perps pairs are under the
+//               star on Perps.
 //   trending    the market board, by 24h volume — the homepage's list as it
 //               was, and the pill it opens on.
 //   crypto      no source: see MEMES_UNBACKED in TokensPanel. Says so.
@@ -44,32 +41,29 @@
 //               Sigma's own launches, from the launch board (LaunchRows).
 //   gainers     the market board, by 24h rise.
 //
-// NOT ON A PHONE'S ROWS: Thesis Markets and Community (his words, above —
-// Thesis Markets stays on the Sigma button's menu and on the page's own Thesis
-// surface), and the desktop board's New pairs and Alerts chips. His list is
-// the rows.
+// NOT ON A PHONE'S ROWS: Community, and the desktop board's New pairs and
+// Alerts chips. His list is the rows.
 //
 // ── THE FILTER CONTROL OPENS THE SIGMA FILTERS SHEET ──
-// Founder, the same day: "the three-line filter icon next to the category row
+// Founder, 2026-12-22: "the three-line filter icon next to the category row
 // should open the Sigma Filters sheet." It opens HomeFiltersSheet, which edits
 // the app's one Sigma Filters state, and the two MARKET lists (Trending, Top
 // Gainers) are run through that state and the sheet's sort (homeFilters.ts).
-// On the other pills the control is disabled, with the words the DEX's own
-// Filter button uses on a tab its filters do not reach: Stocks, NFTs and the
-// launch lists are other sources, and Crypto and Most Held have no rows. Its
+// Everywhere else the control is disabled, with the words the DEX's own Filter
+// button uses on a tab its filters do not reach: Stocks, NFTs, the launch lists,
+// Perps and Thesis are other sources, and Crypto and Most Held have no rows. Its
 // dot is the DEX button's dot: lit while the set has any constraint (the
-// standing $3K market-cap floor is one), solid while the filters are on,
-// hollow while the master switch is off.
+// standing $3K market-cap floor is one), solid while the filters are on, hollow
+// while the master switch is off.
 //
 // Both choices are remembered per device, read AFTER mount so the server's
 // HTML and the first paint agree.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ListFilter, Star } from "lucide-react";
+import { ListFilter } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { HOME_VIEW_EVENT, HOME_VIEW_KEY } from "@/components/nav/dexView";
 import { PERPS_ON_PHONE } from "@/features/perps/config";
-import { usePerpsWatchlist } from "@/features/perps/perpsWatchlist";
 import { DEX_BOARD_TAB } from "@/lib/filters/fields";
 import { filterButtonStatus } from "@/lib/filters/predicate";
 import { useSigmaFilters } from "@/lib/filters/sigmaFilters";
@@ -86,27 +80,22 @@ import {
 import s from "./home.module.css";
 import { homeList, isMarketPill, moveOver, useHomeSort } from "./homeFilters";
 import { HomeFiltersSheet } from "./HomeFiltersSheet";
+import { HomeRow, STARRED, rowLabelId, useHomeRow } from "./HomeRow";
 import { LaunchRows } from "./LaunchRows";
-import { useMouseDragScroll } from "./useMouseDragScroll";
-import { useOwnSwipes } from "./useOwnSwipes";
+import { ThesisBoard } from "./ThesisBoard";
 
 // Perps comes in with the first look at it, or shortly after the page is up.
 const perps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), { listId?: string }>(
   () => import("@/features/perps/phone/PerpsBoard"),
   (m) => m.PerpsBoard
 );
-const watchedPerps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), { onPage: (open: boolean) => void }>(
-  () => import("@/features/perps/phone/PerpsBoard"),
-  (m) => m.WatchedPerps
-);
 const PerpsBoard = perps.Component;
-const WatchedPerps = watchedPerps.Component;
 const WARM_AFTER_MS = 4_000;
 
 const VIEWS = [
-  ["watchlist", "Watchlist"],
   ["tokens", "Tokens"],
   ["perps", "Perps"],
+  ["thesis", "Thesis"],
 ] as const;
 
 const CATEGORIES = [
@@ -121,40 +110,37 @@ const CATEGORIES = [
 ] as const;
 
 type ViewKey = (typeof VIEWS)[number][0];
-type CategoryKey = (typeof CATEGORIES)[number][0];
 
-const DEFAULT_VIEW: ViewKey = "tokens";
-const DEFAULT_CATEGORY: CategoryKey = "trending";
+const LIST_ID = "home-list";
 /** `sigma:` so the sign-out sweep (clearUserLocalState) takes it with the rest. */
 const CATEGORY_KEY = "sigma:home:category";
-/** Room kept between the pill in use and the row's faded edges. */
-const EDGE_ROOM_PX = 26;
 
 const isView = (v: string | null): v is ViewKey => VIEWS.some(([key]) => key === v);
-const isCategory = (v: string | null): v is CategoryKey =>
-  CATEGORIES.some(([key]) => key === v);
-
-function remember(key: string, value: string) {
-  try {
-    window.localStorage.setItem(key, value);
-  } catch {
-    /* storage blocked: the choice lasts the visit */
-  }
-}
 
 export function HomeBoard() {
-  const [view, setView] = useState<ViewKey>(DEFAULT_VIEW);
-  const [category, setCategory] = useState<CategoryKey>(DEFAULT_CATEGORY);
+  const [view, setView] = useState<ViewKey>("tokens");
+  useEffect(() => {
+    try {
+      const last = window.localStorage.getItem(HOME_VIEW_KEY);
+      if (last === STARRED) {
+        // Watchlist was a tab of row 1 until 2026-12-25: now it is Tokens, its
+        // star lit. Written before the row below reads its own.
+        window.localStorage.setItem(HOME_VIEW_KEY, "tokens");
+        window.localStorage.setItem(CATEGORY_KEY, STARRED);
+      } else if (isView(last)) setView(last);
+    } catch {
+      /* storage blocked: it opens on Tokens */
+    }
+  }, []);
+  const row = useHomeRow(CATEGORY_KEY, CATEGORIES);
+  const category = row.pill;
   // No row is marked as the open one here: on a phone a token opens as its
   // own full page, so there is nothing docked beside the list to point at,
   // and the mark (an outline round the row) was left on the token just
   // tapped. Founder, 2026-12-23: "there shouldn't be a border around any
   // tokens when I click on them on the dex page."
   const { openToken, portal } = useCenterDockOpen();
-  const { ref: pillsRef, handlers: dragHandlers } = useMouseDragScroll<HTMLDivElement>();
   const tokens = view === "tokens";
-  const [perpPage, setPerpPage] = useState(false);
-  const starredPerps = usePerpsWatchlist().length > 0 || perpPage;
   useEffect(() => {
     if (!PERPS_ON_PHONE) return;
     const later = window.setTimeout(() => void perps.warm(), WARM_AFTER_MS);
@@ -166,7 +152,7 @@ export function HomeBoard() {
   const order = useHomeSort();
   const [sheetOpen, setSheetOpen] = useState(false);
   const filterRef = useRef<HTMLButtonElement>(null);
-  const filterable = tokens && isMarketPill(category);
+  const filterable = tokens && !row.starred && isMarketPill(category);
   const status = filterButtonStatus(filters, "dex", DEX_BOARD_TAB);
   const listFor = useCallback(
     (rows: BoardToken[], chip: string) =>
@@ -183,27 +169,17 @@ export function HomeBoard() {
     setSheetOpen(false);
     filterRef.current?.focus();
   }, []);
-  // A swipe along the pills scrolls the pills; the page's own sideways swipe
-  // (it switches Trenches, Feed and Thesis) never hears it. The row is only
-  // rendered under Tokens.
-  useOwnSwipes(pillsRef, tokens);
-
-  useEffect(() => {
-    try {
-      const storedView = window.localStorage.getItem(HOME_VIEW_KEY);
-      if (isView(storedView)) setView(storedView);
-      const storedCategory = window.localStorage.getItem(CATEGORY_KEY);
-      if (isCategory(storedCategory)) setCategory(storedCategory);
-    } catch {
-      /* storage blocked: the defaults stand */
-    }
-  }, []);
 
   const pickView = useCallback((key: ViewKey) => {
     setView(key);
-    remember(HOME_VIEW_KEY, key);
+    try {
+      window.localStorage.setItem(HOME_VIEW_KEY, key);
+    } catch {
+      /* storage blocked: the choice lasts the visit */
+    }
   }, []);
-  // The bottom bar's DEX and Perps doors, while this page is already up.
+  // The bottom bar's DEX, Perps and Thesis Markets doors, while this page is
+  // already up.
   useEffect(() => {
     const onAsk = (e: Event) => {
       const asked = (e as CustomEvent<string>).detail;
@@ -212,128 +188,67 @@ export function HomeBoard() {
     window.addEventListener(HOME_VIEW_EVENT, onAsk);
     return () => window.removeEventListener(HOME_VIEW_EVENT, onAsk);
   }, []);
-  const pickCategory = useCallback((key: CategoryKey) => {
-    setCategory(key);
-    remember(CATEGORY_KEY, key);
-  }, []);
-
-  // Keep the pill in use in view: the least scroll that shows all of it. A row
-  // that has just appeared is placed at once (it is where the row starts, not
-  // a move); a pick inside it glides.
-  const placedRow = useRef<HTMLElement | null>(null);
-  useEffect(() => {
-    const row = pillsRef.current;
-    if (!row) {
-      placedRow.current = null;
-      return;
-    }
-    const pill = row.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (!pill) return;
-    const rowBox = row.getBoundingClientRect();
-    const pillBox = pill.getBoundingClientRect();
-    let left = row.scrollLeft;
-    // Where the pill ends when the row stands at its start.
-    const endAtStart = pillBox.right - rowBox.left + row.scrollLeft;
-    if (endAtStart + EDGE_ROOM_PX <= row.clientWidth) {
-      // It fits with the row at its start, so the row goes back there: the
-      // first pill is never left half under the filter control for nothing.
-      left = 0;
-    } else if (pillBox.left < rowBox.left + EDGE_ROOM_PX) {
-      left += pillBox.left - rowBox.left - EDGE_ROOM_PX;
-    } else if (pillBox.right > rowBox.right - EDGE_ROOM_PX) {
-      left += pillBox.right - rowBox.right + EDGE_ROOM_PX;
-    }
-    row.scrollTo({
-      left: Math.max(0, left),
-      behavior: placedRow.current === row ? "smooth" : "auto",
-    });
-    placedRow.current = row;
-  }, [category, tokens, pillsRef]);
 
   return (
     <div data-testid="home-board">
-      <div role="tablist" aria-label="Lists" className={s.views}>
-        {VIEWS.map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            id={`home-view-${key}`}
-            aria-selected={view === key}
-            aria-controls="home-list"
-            onClick={() => pickView(key)}
-            className={s.view}
-          >
-            {key === "watchlist" ? (
-              <Star size={17} strokeWidth={1.8} aria-hidden="true" />
+      <div className={s.head}>
+        <button
+          ref={filterRef}
+          type="button"
+          className={s.tool}
+          disabled={!filterable}
+          aria-label="Filters"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          title={filterable ? "Sigma Filters" : "Filters don't apply here"}
+          onClick={() => setSheetOpen(true)}
+        >
+          <span className={s.filterIcon}>
+            <ListFilter size={17} strokeWidth={2} aria-hidden="true" />
+            {filterable && status.count > 0 ? (
+              <span
+                aria-hidden="true"
+                className={cn(s.filterDot, !status.enabled && s.filterDotOff)}
+              />
             ) : null}
-            {label}
-          </button>
-        ))}
+          </span>
+        </button>
+        <div role="tablist" aria-label="Lists" className={s.views}>
+          {VIEWS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              id={`home-view-${key}`}
+              aria-selected={view === key}
+              aria-controls={LIST_ID}
+              onClick={() => pickView(key)}
+              className={s.view}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {tokens ? (
-        <div className={s.tabsRow}>
-          <button
-            ref={filterRef}
-            type="button"
-            className={s.filter}
-            disabled={!filterable}
-            aria-label="Filters"
-            aria-haspopup="dialog"
-            aria-expanded={sheetOpen}
-            title={filterable ? "Sigma Filters" : "Filters don't apply here"}
-            onClick={() => setSheetOpen(true)}
-          >
-            <span className={s.filterIcon}>
-              <ListFilter size={17} strokeWidth={2} aria-hidden="true" />
-              {filterable && status.count > 0 ? (
-                <span
-                  aria-hidden="true"
-                  className={cn(s.filterDot, !status.enabled && s.filterDotOff)}
-                />
-              ) : null}
-            </span>
-          </button>
-          <div
-            ref={pillsRef}
-            role="tablist"
-            aria-label="Token lists"
-            className={s.tabs}
-            {...dragHandlers}
-          >
-            {CATEGORIES.map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                id={`home-tab-${key}`}
-                aria-selected={category === key}
-                aria-controls="home-list"
-                onClick={() => pickCategory(key)}
-                className={s.tab}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : null}
+      {tokens ? <HomeRow label="Token lists" listId={LIST_ID} pills={CATEGORIES} row={row} /> : null}
 
-      {view === "perps" && PERPS_ON_PHONE ? (
-        <PerpsBoard listId="home-list" />
+      {view === "thesis" ? (
+        <ThesisBoard listId={LIST_ID} />
+      ) : view === "perps" && PERPS_ON_PHONE ? (
+        <PerpsBoard listId={LIST_ID} />
       ) : (
         <div
-          id="home-list"
+          id={LIST_ID}
           role="tabpanel"
-          aria-labelledby={tokens ? `home-tab-${category}` : `home-view-${view}`}
+          aria-labelledby={tokens ? rowLabelId(LIST_ID, row) : `home-view-${view}`}
           className={s.list}
         >
-          {view === "watchlist" ? (
-            <WatchlistPanel selectedKey={null} onOpen={openToken} more={PERPS_ON_PHONE && starredPerps ? <WatchedPerps onPage={setPerpPage} /> : null} />
-          ) : view === "perps" ? (
+          {view === "perps" ? (
             // The Perps page's own line where Perps is switched off.
             <PanelEmpty title="Perps — perpetual futures coming soon" />
+          ) : row.starred ? (
+            <WatchlistPanel selectedKey={null} onOpen={openToken} />
           ) : category === "stocks" ? (
             <StocksPanel chip="all" selectedKey={null} onOpen={openToken} />
           ) : category === "nfts" ? (

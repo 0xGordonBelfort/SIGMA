@@ -422,3 +422,16 @@ export function textParts(text: string): TextPart[] {
   add(text.slice(from));
   return out;
 }
+
+const SIZES: Readonly<Record<string, number>> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+
+/** Whether `words` have this dollar figure in them, as near as writing it round
+ *  leaves it: a market's question may be its poster's own, and then need not
+ *  say what it is decided on. */
+export function saysFigure(words: string, usd: number): boolean {
+  for (const [, figure, size] of words.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?|\.\d+)\s?([KMBT])?(?![a-z\d])/gi)) {
+    const said = Number(figure.replace(/,/g, "")) * (size ? SIZES[size.toUpperCase()] : 1);
+    if (Math.abs(said / usd - 1) < 0.03) return true;
+  }
+  return false;
+}

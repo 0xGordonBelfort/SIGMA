@@ -19,6 +19,7 @@ import {
   orderTheses,
   cents,
   payout,
+  saysFigure,
   shareWords,
   sidePct,
   sideTally,
@@ -328,6 +329,24 @@ ok("the question a thesis's market asks", () => {
   assert.equal(ask({ stance: "SHORT", targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
   assert.equal(ask({ name: "NVDAc", targetUsd: 250 }), "Will NVDAc trade above $250 in 7 days?");
   assert.equal(ask({ stance: "SHORT", targetUsd: 250 }), "Will PONS trade below $250 in 7 days?");
+});
+
+ok("whether a question says what it is decided on", () => {
+  assert.ok(saysFigure("Will PONS trade above a $150M market cap in 7 days?", 150_000_000));
+  assert.ok(saysFigure("Will BTC trade above $60,000 in 3 days?", 60_000));
+  assert.ok(saysFigure("Does it hit $1.2b by Friday", 1_212_000_000), "as near as writing it round leaves it");
+  assert.ok(saysFigure("Will PEPE see $.0000125?", 0.0000125));
+  assert.ok(!saysFigure("Will PONS flip JUP this week?", 150_000_000));
+  assert.ok(!saysFigure("Will PONS trade above a $150M market cap?", 250_000_000), "another figure");
+  assert.ok(!saysFigure("Will PONS trade above $150?", 150_000_000), "the same figures at another size");
+  assert.ok(!saysFigure("$5 monthly beats $4", 5_000_000), "an M that begins a word is not millions");
+  // Every one the app writes itself does, at any size.
+  for (const cap of [450_000, 7_400_000_000, 987_654_321]) {
+    assert.ok(saysFigure(marketQuestion({ name: "X", stance: "LONG", days: 7, targetUsd: 1, targetCap: cap }), cap), String(cap));
+  }
+  for (const usd of [0.0000001234, 0.75, 13.1, 141, 60_000]) {
+    assert.ok(saysFigure(marketQuestion({ name: "X", stance: "SHORT", days: 7, targetUsd: usd, targetCap: null }), usd), String(usd));
+  }
 });
 
 ok("every question it writes is one the route takes", () => {
