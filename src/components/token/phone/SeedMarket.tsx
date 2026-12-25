@@ -61,6 +61,7 @@ import { handToFeed, sendThesis, type SentThesis } from "./sendThesis";
 import { SlideBar } from "./SlideBar";
 import { PANE, TargetField, dropKeyboard, type TargetPad } from "./TargetField";
 import { readTarget, targetWanted, type TargetNow, type TargetUnit } from "./targetPick";
+import { WordsField } from "./WordsField";
 import t from "./phoneTrade.module.css";
 import x from "./tokenTabs.module.css";
 
@@ -87,50 +88,43 @@ export interface MarketStart {
 }
 
 export interface MarketDraft {
+  /** What the market will ask: the poster's own words, or the suggestion. */
   question: string;
+  /** The question as the thesis puts it. */
+  suggested: string;
+  /** What the poster has written over it. */
+  written: string;
   side: "YES" | "NO";
   days: number;
   /** The route takes a question of this length. */
   ok: boolean;
-  /** The question as the thesis would put it, unless it has been rewritten. */
-  open: () => void;
   rewrite: (question: string) => void;
   pickSide: (side: "YES" | "NO") => void;
   pickDays: (days: number) => void;
 }
 
-/** What the drawer holds. `write` is the question for so many days: it stands
- *  until the poster writes their own. `target` is the price it is about: a new
- *  one is a new question, and takes the place of whatever was written about the
- *  old one. */
-export function useMarketDraft(write: (days: number) => string, target: number | null, opened = false, start?: MarketStart): MarketDraft {
+/** What the drawer holds. `write` is the question for so many days: it is asked
+ *  until the poster writes their own. `target` is the price it is about: words
+ *  written about one target are not asked about another. */
+export function useMarketDraft(write: (days: number) => string, target: number | null, start?: MarketStart): MarketDraft {
   const [days, setDays] = useState<number>(start?.days ?? CLOSES_DEFAULT_DAYS);
-  const [question, setQuestion] = useState(() => (opened ? write(days) : ""));
   const [side, setSide] = useState<"YES" | "NO">(start?.side ?? "YES");
-  const [rewritten, setRewritten] = useState(false);
-  const [about, setAbout] = useState(target);
-  if (about !== target) {
-    setAbout(target);
-    setRewritten(false);
-    setQuestion(write(days));
-  }
+  // The poster's own words, and the target there was as they wrote them (null:
+  // none yet, so they are about whichever is set next).
+  const [own, setOwn] = useState<{ words: string; about: number | null }>({ words: "", about: null });
+  const written = own.about === null || own.about === target ? own.words : "";
+  const suggested = write(days);
+  const question = written.trim() ? written : suggested;
   return {
     question,
+    suggested,
+    written,
     side,
     days,
     ok: question.trim().length >= QUESTION_MIN,
-    open: () => {
-      if (!rewritten) setQuestion(write(days));
-    },
-    rewrite: (next) => {
-      setQuestion(next);
-      setRewritten(true);
-    },
+    rewrite: (words) => setOwn({ words, about: target }),
     pickSide: setSide,
-    pickDays: (next) => {
-      setDays(next);
-      if (!rewritten) setQuestion(write(next));
-    },
+    pickDays: setDays,
   };
 }
 
@@ -232,13 +226,13 @@ export function SeedMarketPane({
         <h2 className="m-0 text-[15px] font-extrabold leading-5 tracking-[-0.025em] text-white">Post a thesis market</h2>
         {corner}
       </div>
-      <textarea
-        value={draft.question}
-        onChange={(e) => draft.rewrite(e.target.value)}
+      <WordsField
+        label="The yes or no question"
+        suggestion={draft.suggested}
+        value={draft.written}
         maxLength={QUESTION_MAX}
         rows={2}
-        aria-label="The yes or no question"
-        className={cn("box-border block w-full resize-none rounded-[10px] px-3 py-2 text-[16px] font-medium leading-[22px] text-white outline-none", PANE)}
+        onChange={draft.rewrite}
       />
       {/* No words stand beside the rows, and the target's name is inside its
           own box (founder, 2026-12-24: "Get rid of the your side text, put the
@@ -431,7 +425,6 @@ export function SeedMarketSheet({
         targetCap: target.capUsd,
       }),
     target.priceUsd,
-    true,
     thesis.start
   );
 

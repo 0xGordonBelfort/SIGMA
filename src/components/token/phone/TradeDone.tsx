@@ -211,6 +211,7 @@ import type { TokenTarget } from "./useTokenTarget";
 import { readTarget, targetCapText, targetUsdText, targetWanted, type TargetUnit } from "./targetPick";
 import { priceTargetToCap, saleProfit, seedDiamonds } from "./phoneTradeMath";
 import type { TradeDone as Done } from "./usePhoneTrade";
+import { WordsField } from "./WordsField";
 import t from "./phoneTrade.module.css";
 
 /** The dotted grid behind the mark. The sign-up board sets its grid's centre
@@ -890,7 +891,6 @@ function ThesisSheet({
   function openMarket() {
     if (!marketMint) return;
     setAsks(goal.priceUsd === null);
-    draft.open();
     setView("market");
   }
 
@@ -976,14 +976,13 @@ function ThesisSheet({
       </div>
       <div className="flex flex-col gap-3">
         <div className="flex flex-col gap-1">
-          <textarea
-            aria-label="Thesis"
-            placeholder={exampleThesis(asset.ticker.trim() || asset.name.trim(), stance)}
-            rows={3}
-            maxLength={MAX_TEXT}
+          <WordsField
+            label="Thesis"
+            suggestion={exampleThesis(asset.ticker.trim() || asset.name.trim(), stance)}
             value={text}
-            onChange={(e) => setText(e.target.value)}
-            className="box-border block min-h-[76px] w-full resize-none break-words border-0 bg-transparent p-0 text-[17px] font-medium leading-[25.5px] text-white outline-none placeholder:text-[#8b938b]"
+            maxLength={MAX_TEXT}
+            rows={3}
+            onChange={setText}
           />
           <div className="flex items-center justify-between gap-3">
             {/* The entry, greyed, above the bubble's top left (founder,
