@@ -26,6 +26,7 @@
 
 import { getPersonaByHandle } from "@/lib/mock-content";
 import { DEMO_CONVERSATION_PREFIX } from "@/lib/demoMessages";
+import type { OrderNotice } from "@/lib/orders/notice";
 
 /** The row shape /notifications renders — shared by the real DB rows and
  *  the fixtures below. */
@@ -71,6 +72,12 @@ export interface NotificationRowData {
     threshold: string;
     triggeredValue: string | null;
   } | null;
+  /** Set for SPOT_ORDER rows — the spot order whose level was reached, as it
+   *  is when the row is read (src/lib/orders/notice.ts). The Notification
+   *  table has no order column: the readers look it up through the order's
+   *  own history (orders/server/notificationOrders.ts). Null or absent when
+   *  there is no order to name; the row then says only what is known. */
+  order?: OrderNotice | null;
   /** Optional carrier for amounts/labels that mock-only types
    *  (super chat, token buy, points earned, market resolved) need
    *  to render. Real DB notifications don't set this. */
