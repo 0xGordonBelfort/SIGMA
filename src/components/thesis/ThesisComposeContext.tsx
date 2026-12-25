@@ -11,6 +11,11 @@
 //   • openWithAsset(asset)  — the modal with an asset already picked (the
 //                             post-trade prompt's "Add thesis" after a spot
 //                             buy or an NFT buy or mint).
+// ON A PHONE the first and the last open the phone's own drawer in place of the
+// modal (token/phone/PhoneCreateThesis; founder, 2026-12-24: "Make the create
+// thesis modal from the creat[e] flow a drawer like everything else"). Which one
+// is decided as it opens, by the line the phone's pages switch on
+// (usePhoneLayout), and stands until it closes.
 // This provider also registers the post-trade prompt's host
 // (src/lib/thesis/postTradePrompt.ts): the house toast with its two actions,
 // "Add thesis" through the doors above, and "Add market", which opens the
@@ -69,6 +74,7 @@ import {
 } from "react";
 import { useRouter } from "next/navigation";
 import { warmableLazy } from "@/components/dock/warmableLazy";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { toast } from "@/lib/ui/toast";
 import { registerPostTradeHost, setPendingMarket } from "@/lib/thesis/postTradePrompt";
 import type { ThesisAsset, ThesisFill } from "@/lib/thesis/types";
@@ -78,6 +84,13 @@ const createThesis = warmableLazy(
   (m) => m.CreateThesisModal
 );
 const CreateThesisModal = createThesis.Component;
+const phoneThesis = warmableLazy(
+  () => import("@/components/token/phone/PhoneCreateThesis"),
+  (m) => m.PhoneCreateThesis
+);
+const PhoneCreateThesis = phoneThesis.Component;
+/** Fetches the phone's drawer ahead of the tap that opens it. */
+export const warmPhoneThesis = phoneThesis.warm;
 
 /** A modal chunk that fails to load (or a modal that throws) closes the modal
  *  with a toast instead of taking the whole shell — and the trade page the
@@ -126,6 +139,8 @@ interface Session {
   id: number;
   fill: ThesisFill | null;
   asset: ThesisAsset | null;
+  /** The phone's drawer, not the modal. */
+  phone: boolean;
 }
 
 export function ThesisComposeProvider({ children }: { children: ReactNode }) {
@@ -144,7 +159,7 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
     const active = typeof document !== "undefined" ? document.activeElement : null;
     openerRef.current = active instanceof HTMLElement && active !== document.body ? active : null;
     seq.current += 1;
-    setSession({ id: seq.current, fill, asset: fill ? null : asset });
+    setSession({ id: seq.current, fill, asset: fill ? null : asset, phone: fill === null && phoneLayoutNow() });
   }, []);
 
   const openThesis = useCallback(() => open(null, null), [open]);
@@ -235,7 +250,11 @@ export function ThesisComposeProvider({ children }: { children: ReactNode }) {
       {children}
       {session && (
         <ModalBoundary key={session.id} onError={failed}>
-          <CreateThesisModal fill={session.fill} asset={session.asset} onClose={close} />
+          {session.phone ? (
+            <PhoneCreateThesis asset={session.asset} onClose={close} />
+          ) : (
+            <CreateThesisModal fill={session.fill} asset={session.asset} onClose={close} />
+          )}
         </ModalBoundary>
       )}
     </Ctx.Provider>

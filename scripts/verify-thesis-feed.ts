@@ -220,7 +220,7 @@ section("§C  The feed shaper");
       /description: on \? thesisMarketNote\(on\.thesis, on\.targetUsd\) : null,/.test(seed)
   );
   const drawer = read("src/components/token/phone/SeedMarket.tsx");
-  const after = read("src/components/token/phone/TradeDone.tsx");
+  const after = read("src/components/token/phone/ThesisDrawer.tsx");
   check(
     "every open market has a target and shows it (founder 2026-12-24: \"Users have to see the target market cap so they understand when the market concludes\"): the thesis's own, else its seeder's; without one the route refuses and neither drawer seeds; the feed's card and the token page's both read the market's",
     /const targetUsd = Number\(thesis\.targetPriceUsd\) \|\| body\.targetUsd;\s*if \(!targetUsd\) \{\s*return NextResponse\.json\(\{ error: "TARGET_NEEDED" \}, \{ status: 400 \}\);/.test(seed) &&
@@ -315,6 +315,16 @@ section("§F  Create Thesis");
   check("Enter or an arrow never acts on rows ranked for an older query", /query\.trim\(\) !== debounced\) \{\s*e\.preventDefault\(\);\s*setDebounced\(query\.trim\(\)\);/.test(m));
   check("the picked bubble spans the modal's 598 px column", /const MODAL_COLUMN = 598;/.test(m) && /<FitWidth base=\{MODAL_COLUMN\}>/.test(m));
   check("Long and Short, never Bullish or Bearish", /Long/.test(m) && /Short/.test(m) && !/Bullish|Bearish/.test(m));
+  const phone = read("src/components/token/phone/ThesisDrawer.tsx");
+  check(
+    "on a phone it is the phone's own drawer (founder 2026-12-24: \"Make the create thesis modal from the creat[e] flow a drawer like everything else\"), the one that follows a trade, and it posts nothing until something is linked to it",
+    /phone: fill === null && phoneLayoutNow\(\)/.test(ctx) &&
+      /\{session\.phone \? \(\s*<PhoneCreateThesis asset=\{session\.asset\} onClose=\{close\} \/>/.test(ctx) &&
+      /<ThesisDrawer\s+asset=\{asset\}\s+own=\{\{/.test(read("src/components/token/phone/CreateThesisSheet.tsx")) &&
+      /<ThesisDrawer\s+asset=\{asset\}\s+bought=\{bought\}/.test(read("src/components/token/phone/TradeDone.tsx")) &&
+      /const thesisReady = [^;]*&& asset !== null && stance !== null;/.test(phone) &&
+      /if \(busy \|\| !thesisReady\) return;/.test(phone)
+  );
   check("no web-font loader", !/next\/font/.test(raw("src/components/thesis/CreateThesisModal.tsx")));
 }
 

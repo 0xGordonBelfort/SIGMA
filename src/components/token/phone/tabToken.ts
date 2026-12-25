@@ -11,6 +11,7 @@ import { CHAINS, ROBINHOOD_NETWORK } from "@/lib/wallets/chains";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import type { SigmaChain } from "@/lib/wallets/chains";
 import type { TapeKey } from "@/lib/marketTokens/tokenFeed";
+import { thesisSubjectId, type ThesisAssetClass } from "@/lib/thesis/types";
 import type { ThesisOrder, TradeFilter } from "./tabMath";
 
 export interface TabToken {
@@ -32,6 +33,9 @@ export const hasLedger = (t: TabToken): boolean => t.kind === "launch" && t.chai
 const of = (t: TabToken, url: string): string | null => (t.kind === "demo" ? null : url);
 
 export const thesesUrl = (t: TabToken) => of(t, `/api/theses/by-token?${query(t)}`);
+/** The theses on something with no address: a perp, an NFT collection. */
+export const subjectThesesUrl = (a: { assetClass: ThesisAssetClass; key: string }) =>
+  `/api/theses/by-token?${new URLSearchParams({ subject: thesisSubjectId(a.assetClass, a.key) })}`;
 export const membersUrl = (t: TabToken, who: "everyone" | "following") => of(t, `/api/market-tokens/members?${query(t)}&who=${who}`);
 export const holdersUrl = (t: TabToken) => of(t, `${launchPath(t)}/holders`);
 export const closedUrl = (t: TabToken) => of(t, `${launchPath(t)}/holders/closed`);

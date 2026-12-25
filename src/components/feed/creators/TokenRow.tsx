@@ -122,8 +122,9 @@ export function TokenRow({
   /** The headline figure. "marketCap" (the default, so every Memes row
    *  renders exactly as before) is the market cap with its muted "MC";
    *  "price" (the Stocks board) is the price, bare. See the note at the
-   *  figures below. */
-  figure?: "marketCap" | "price";
+   *  figures below. Null draws no figures at all: an NFT collection in the
+   *  phone's search, whose floor is not on record. */
+  figure?: "marketCap" | "price" | null;
 }) {
   const change = move !== undefined ? move : token.change24hPct;
   const hasChange = typeof change === "number" && Number.isFinite(change);
@@ -166,6 +167,7 @@ export function TokenRow({
           this one — with NO suffix, because the figure is not a market cap.
           Same span, same classes, same move line under it; both fail closed
           to the em dash. */}
+      {figure === null ? null : (
       <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
         <span className="text-[13.5px] font-extrabold leading-none text-white">
           {figure === "price" ? (
@@ -190,6 +192,7 @@ export function TokenRow({
           {pct(change)}
         </span>
       </span>
+      )}
     </button>
   );
 }

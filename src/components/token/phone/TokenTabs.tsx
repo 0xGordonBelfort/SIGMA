@@ -22,6 +22,9 @@
 //                                itself; its thesis is then first in the list
 //   the search in that drawer    another token's page, with the drawer up on it
 //                                (LinkToken; useOpenTokenSemi opens it)
+//   the "+", once this token has been linked in it
+//                                Create Thesis (CreateThesisSheet), up as the page
+//                                opens; the thesis is then first in the list
 //   a thesis's "..."             its post, a market on it, a link to it
 //   Concentration                how much of the token its holders have
 //   Apply for a verified team    the app's own badges window
@@ -42,12 +45,13 @@ import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { AboutTab } from "./AboutTab";
 import { ActivityTab } from "./ActivityTab";
+import { CreateThesisSheet } from "./CreateThesisSheet";
 import type { HolderSubject } from "./HolderDrawer";
 import type { HolderBook } from "./HoldersParts";
 import { HoldersTab } from "./HoldersTab";
 import { MarketPage } from "./MarketPage";
-import type { Found } from "./linkable";
-import { SeedMarketSheet, seedOnAsset, type LinkedToken, type MarketStart, type SeedOn, type SeedPad } from "./SeedMarket";
+import type { FoundToken } from "./linkable";
+import { SeedMarketSheet, seedOnAsset, type LinkedToken, type MarketStart, type SeedMade, type SeedOn, type SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
 import type { ThesisOrder, TradeFilter } from "./tabMath";
 import { ownThesis, sampleSeed, type SampleToken } from "./tabSamples";
@@ -55,6 +59,7 @@ import { PickSheet, SplitSheet, ThesisSheet } from "./TabSheets";
 import { THESIS_ORDERS, TRADE_FILTERS, thesesUrl, type TabToken } from "./tabToken";
 import { ThesisTab, type ThesisActions } from "./ThesisTab";
 import type { TargetPad } from "./TargetField";
+import type { ThesisMade, ThesisStart } from "./ThesisDrawer";
 import type { Seeded } from "./TradeDone";
 import { useMarketBook } from "./useMarketBook";
 import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
@@ -62,8 +67,11 @@ import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
 export type TokenTab = "holders" | "thesis" | "activity" | "about";
 
 /** A drawer the page opens with, already up: the one its token was linked in,
- *  as it stood there. */
-export type PageOpen = { kind: "market" } & MarketStart;
+ *  as it stood there. A thesis can be linked to a perp or an NFT collection
+ *  too, which has no page: `onAsset` then has it. */
+export type PageOpen =
+  | ({ kind: "market" } & MarketStart)
+  | ({ kind: "thesis"; onAsset: (asset: PromptAsset, start: ThesisStart) => void } & ThesisStart);
 
 /** A market being bought on the app's buy screen, and what its slide does with
  *  the side picked there and the dollars. */
@@ -129,7 +137,7 @@ export function useTokenTabs({
   /** The drawer the page opened with. */
   open?: PageOpen;
   /** Opens another token's page in this one's place, with a drawer up. */
-  onLink?: (found: Found, open: PageOpen) => void;
+  onLink?: (found: FoundToken, open: PageOpen) => void;
   priceNow: number | null;
   capNow: number | null;
   priceAtOpen: number | null;
@@ -182,7 +190,10 @@ export function useTokenTabs({
   const [small, setSmall] = useState<Small | null>(null);
   const [tapped, setTapped] = useState<TokenThesis | null>(null);
   const [buying, setBuying] = useState(false);
-  const [seeding, setSeeding] = useState<SeedOn | null>(() => (open ? seedOnAsset(asset, { side: open.side, days: open.days }) : null));
+  const [seeding, setSeeding] = useState<SeedOn | null>(() =>
+    open?.kind === "market" ? seedOnAsset(asset, { side: open.side, days: open.days }) : null
+  );
+  const [writing, setWriting] = useState(open?.kind === "thesis" ? open : null);
   const [seeded, setSeeded] = useState<Seeded | null>(null);
 
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
@@ -316,7 +327,22 @@ export function useTokenTabs({
       },
     [onLink, token.chain, token.address, face]
   );
-  const pretends = practice || token.kind === "demo" || (seeding !== null && seeding.id !== null && isSample({ id: seeding.id }));
+  // Nothing is sent about a sample token, or on a practice run: what is made
+  // there is here, and nowhere else. Nor is a market on a sample thesis.
+  const pretends = practice || token.kind === "demo";
+  const pretendsSeed = pretends || (seeding !== null && seeding.id !== null && isSample({ id: seeding.id }));
+  const standing = (m: SeedMade) => sampleSeed({ ...m, side: m.side === "YES" ? "Yes" : "No" }, Date.now());
+  /** The reader has posted a thesis from here, with a market on it where `seed`
+   *  is one. The list it is now first in is what they come back to. */
+  const posted = (made: ThesisMade, seed: SeedMade | null = null) => {
+    if (pretends) {
+      const { assetClass, marketMint } = seedOnAsset(asset);
+      const market = seed && standing(seed);
+      const { text, stance, targetUsd } = made;
+      theses.add(ownThesis({ ...face, assetClass, marketMint, market, text, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, Date.now()));
+    } else theses.reload();
+    onTheses();
+  };
 
   return {
     body,
@@ -339,7 +365,7 @@ export function useTokenTabs({
             cash={cash}
             maxUsd={MARKET_MAX_USD}
             orders={marketOrders}
-            covered={buying || small !== null || seeding !== null || seeded !== null || badges.modalOpen}
+            covered={buying || small !== null || seeding !== null || writing !== null || seeded !== null || badges.modalOpen}
             onBuy={() => setBuying(true)}
             onShare={() => {
               // A sample market is nowhere to be linked to.
@@ -356,28 +382,21 @@ export function useTokenTabs({
             thesis={seeding}
             priceUsd={priceNow}
             capUsd={capNow}
-            pretends={pretends}
+            pretends={pretendsSeed}
             thesesFrom={thesesUrl(token)}
             linked={linked}
             seedPad={seedPad}
             targetPad={targetPad}
-            onSeeded={({ usd, side, question, days, targetUsd, stance }) => {
-              if (pretends) {
-                const at = Date.now();
-                const market = sampleSeed({ question, side: side === "YES" ? "Yes" : "No", usd, days, targetUsd }, at);
-                if (seeding.id !== null) theses.stand({ id: seeding.id }, market);
-                else {
-                  const { assetClass, marketMint } = seeding;
-                  theses.add(ownThesis({ ...face, assetClass, marketMint, market, text: question, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, at));
-                }
-              } else theses.reload();
-              // One opened from the token is on a thesis of its own: the list
-              // it is now first in is what the screen after it closes on.
-              if (seeding.id === null) onTheses();
+            onSeeded={(made) => {
+              // One opened from the token stands on a thesis of its own, whose
+              // words are its question.
+              if (seeding.id === null) posted({ ...made, text: made.question }, made);
+              else if (pretendsSeed) theses.stand({ id: seeding.id }, standing(made));
+              else theses.reload();
               setSeeding(null);
               // A practice run shows it as a real-money seed reads; a real one
               // goes to the paper ledger today, and says so.
-              setSeeded({ usd, side, paper: !practice, sample: pretends && !practice });
+              setSeeded({ usd: made.usd, side: made.side, paper: !practice, sample: pretendsSeed && !practice });
             }}
             onPosted={theses.reload}
             onTaken={() => {
@@ -385,6 +404,34 @@ export function useTokenTabs({
               theses.reload();
             }}
             onClose={() => setSeeding(null)}
+          />
+        ) : null}
+        {writing ? (
+          <CreateThesisSheet
+            asset={asset}
+            linked={{ chain: token.chain, address: token.address, ticker: face.ticker, imageUrl: face.imageUrl }}
+            start={writing}
+            still
+            priceNow={priceNow}
+            capNow={capNow}
+            practice={practice}
+            sample={token.kind === "demo"}
+            thesesFrom={thesesUrl(token)}
+            seedPad={seedPad}
+            targetPad={targetPad}
+            onToken={(found, start) => onLink?.(found, { ...writing, ...start })}
+            onAsset={writing.onAsset}
+            onPosted={(made) => {
+              setWriting(null);
+              posted(made);
+            }}
+            onAlone={theses.reload}
+            onSeeded={(made) => {
+              setWriting(null);
+              posted(made, made);
+              setSeeded(made);
+            }}
+            onClose={() => setWriting(null)}
           />
         ) : null}
         {seeded ? renderSeeded(seeded, () => setSeeded(null)) : null}

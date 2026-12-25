@@ -219,6 +219,7 @@ import {
   tradeDiamonds,
   type TradeSide,
 } from "./phoneTradeMath";
+import { practiceOn } from "./practice";
 import { QuickTrades } from "./QuickTrades";
 import type { SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
@@ -227,7 +228,7 @@ import { FilterGlyph } from "./TabParts";
 import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
-import type { Found } from "./linkable";
+import type { FoundToken } from "./linkable";
 import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
 import type { TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
@@ -266,33 +267,12 @@ function devPreview(name: string): string | null {
   return new URLSearchParams(window.location.search).get(name);
 }
 
-const PRACTICE_KEY = "sigma:practice";
 /** Development only: the `?tradeDone=sell` preview opens the after-sale
  *  screen with no trade behind it, so it has no position to take a profit
  *  from: it stands in one entered at this share of today's price. (A practice
  *  sale needs none: it sells what the practice run bought.) A production
  *  build never reads it. */
 const PRACTICE_SALE_ENTRY = 0.8;
-
-/** DEVELOPMENT ONLY: is this a practice run? On one, the whole buy flow is
- *  walked as it is built and nothing is sent at the end of it
- *  (usePhoneTrade.practiceTrade has the founder's words). It is asked for
- *  with `?practice=1` (the old `?tradeDone=buy` link asks too), kept for the
- *  browser so a walk survives moving between pages, and ended with
- *  `?practice=0`. The phone's door (public/phone.html, a local tool) asks for
- *  it. A production build never reads any of it. */
-function practiceOn(): boolean {
-  if (process.env.NODE_ENV !== "development" || typeof window === "undefined") return false;
-  const q = new URLSearchParams(window.location.search);
-  const asked = q.get("practice") ?? (q.get("tradeDone") === "buy" ? "1" : null);
-  try {
-    if (asked === "1") window.localStorage.setItem(PRACTICE_KEY, "1");
-    else if (asked === "0") window.localStorage.removeItem(PRACTICE_KEY);
-    return window.localStorage.getItem(PRACTICE_KEY) === "1";
-  } catch {
-    return asked === "1";
-  }
-}
 
 /** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
  *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
@@ -1053,7 +1033,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     />
   );
   const link = useMemo(
-    () => onLink && ((found: Found, next: PageOpen) => {
+    () => onLink && ((found: FoundToken, next: PageOpen) => {
       const { launch: to, opts } = found.open();
       onLink(to, { ...opts, open: next });
     }),

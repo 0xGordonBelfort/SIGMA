@@ -4,18 +4,22 @@
 //
 // Founder, 2026-12-24, of "Post a thesis market": "There could be a small
 // search in the top right of this drawer that lets [you] search then link a
-// token to your market."
+// token to your market." And of Create Thesis from the "+", the same day: "the
+// user needs to link a token to their thesis".
 //
-// So: a chip in the corner (the token the market is on, and a magnifier), and
-// the sheet it opens over the drawer: a box to type in and the tokens under
-// it. A target is set on the token's own chart, so a pick opens that token's
-// page with the same drawer already up on it.
+// So: a chip in the corner (what the drawer is on, and a magnifier; "Link a
+// token" while it is on nothing), and the sheet it opens over the drawer: a box
+// to type in and the tokens under it. A target is set on the token's own chart,
+// so a pick opens that token's page with the same drawer already up on it.
 //
 // WHAT IT FINDS (linkable.ts has the order)
 //   Sigma launches   the launch board, as the homepage's lists read it. A
 //                    pre-sale is left out: it has no chart yet
 //   stocks           the registry at its venues' prices, as the Stocks list
 //   every other      the market feed's tokens, on all six chains
+//   perps and NFTs   for a thesis alone (`onAsset`), as the desktop's Create
+//                    Thesis finds them. The phone has no page for one, so the
+//                    drawer stays where it is
 // Each is the app's own row (TokenRow), with no chain on it: the founder's
 // decision, written there.
 
@@ -28,24 +32,46 @@ import { TokenRow } from "@/components/feed/creators/TokenRow";
 import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
 import { boardTokenFor } from "@/components/feed/home/LaunchRows";
 import { ArtImg } from "@/components/ui/ArtImg";
+import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { equityBoardRows } from "@/lib/stocks/equityFixture";
 import { useStockMarks } from "@/lib/stocks/useStockMarks";
 import { getMockTerminalColumns } from "@/lib/terminal/source";
 import { useTerminalColumns } from "@/lib/terminal/useTerminalColumns";
+import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
+import { NFT_TAKE, serverQuery } from "@/lib/thesis/searchAssets";
 import { cn } from "@/lib/utils";
-import { evmStocks, foundLaunch, foundRow, linkable, tokenId, type Found } from "./linkable";
+import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type FoundToken } from "./linkable";
 import { PANE } from "./TargetField";
+import { useRead } from "./useRead";
 import t from "./phoneTrade.module.css";
 import x from "./tokenTabs.module.css";
 
+/** Every perp, with its price and its coin's market cap. */
+export const PERPS_URL = "/api/perps/universe";
+export interface PerpsAnswer {
+  markets?: UniverseMarket[];
+}
+
 /** The chip: what is linked, and the way to link another. */
-export function LinkChip({ ticker, imageUrl, onOpen }: { ticker: string; imageUrl: string | null; onOpen: () => void }) {
+export function LinkChip({ linked, onOpen }: { linked: { ticker: string; imageUrl: string | null } | null; onOpen: () => void }) {
   return (
-    <button type="button" className={x.linkChip} aria-haspopup="dialog" aria-label={`Link a token. Linked: ${ticker}`} onClick={onOpen}>
-      <span className={x.linkArt} aria-hidden="true">
-        {imageUrl ? <ArtImg src={imageUrl} /> : ticker.slice(0, 1).toUpperCase()}
-      </span>
-      <span className="min-w-0 truncate">{ticker}</span>
+    <button
+      type="button"
+      className={x.linkChip}
+      aria-haspopup="dialog"
+      aria-label={linked ? `Link a token. Linked: ${linked.ticker}` : undefined}
+      onClick={onOpen}
+    >
+      {linked ? (
+        <>
+          <span className={x.linkArt} aria-hidden="true">
+            {linked.imageUrl ? <ArtImg src={linked.imageUrl} /> : linked.ticker.replace(/^\$/, "").slice(0, 1).toUpperCase()}
+          </span>
+          <span className="min-w-0 truncate">{linked.ticker}</span>
+        </>
+      ) : (
+        <span className="pl-1">Link a token</span>
+      )}
       <Search size={14} strokeWidth={2.4} className="flex-none text-[#8b938b]" aria-hidden="true" />
     </button>
   );
@@ -69,7 +95,33 @@ function useKeyboardRoom(): number {
   return room;
 }
 
-function useFound(query: string) {
+/** How long the box rests before the server is asked. */
+const REST_MS = 200;
+
+/** The perps, and the NFT collections by that name. */
+function useOthers(query: string, on: boolean) {
+  const q = on ? serverQuery(query) : "";
+  const [rested, setRested] = useState(q);
+  useEffect(() => {
+    const id = window.setTimeout(() => setRested(q), REST_MS);
+    return () => window.clearTimeout(id);
+  }, [q]);
+  const perps = useRead<PerpsAnswer>(on ? PERPS_URL : null);
+  const nfts = useRead<{ error?: unknown }>(rested ? `/api/marketplace/collections?q=${encodeURIComponent(rested)}&take=${NFT_TAKE}` : null);
+  const found = useMemo(() => [...foundPerps(perps.data?.markets ?? []), ...foundNfts(nfts.data)], [perps.data, nfts.data]);
+  return {
+    found,
+    waiting: perps.loading || nfts.loading || rested !== q,
+    // The collections route says a read that failed inside a 200.
+    failed: perps.failed || nfts.failed || typeof nfts.data?.error === "string",
+    reload: () => {
+      perps.reload();
+      nfts.reload();
+    },
+  };
+}
+
+function useFound(query: string, withOthers: boolean) {
   const demo = useDemoMode();
   const board = useWorkspaceTokens();
   const live = useTerminalColumns("trending", { seedFromLastGood: true });
@@ -89,23 +141,38 @@ function useFound(query: string) {
   );
   const rows = useMemo(() => [...board.rows.map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks]);
   const every = useMemo(() => board.every.map((r) => foundRow(r)), [board.every]);
-  const found = useMemo(() => linkable(query, { launches, stocks, board: rows, every }), [query, launches, stocks, rows, every]);
-  return { found, waiting: !board.loaded, failed: board.failed && board.rows.length === 0, reload: board.reload };
+  const others = useOthers(query, withOthers);
+  const found = useMemo(
+    () => linkable(query, { launches, stocks, board: rows, every, others: others.found }),
+    [query, launches, stocks, rows, every, others.found]
+  );
+  return {
+    found,
+    waiting: !board.loaded || others.waiting,
+    failed: (board.failed && board.rows.length === 0) || others.failed,
+    reload: () => {
+      board.reload();
+      others.reload();
+    },
+  };
 }
 
 export function LinkTokenSheet({
   linked,
   onPick,
+  onAsset,
   onClose,
 }: {
-  /** The token linked now: picking it again changes nothing. */
+  /** What is linked now: picking it again changes nothing. */
   linked: { chain: string; address: string } | null;
-  onPick: (found: Found) => void;
+  onPick: (found: FoundToken) => void;
+  /** A perp or an NFT collection. Left out, neither is searched for. */
+  onAsset?: (asset: PromptAsset) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const asked = useDeferredValue(query);
-  const { found, waiting, failed, reload } = useFound(asked);
+  const { found, waiting, failed, reload } = useFound(asked, onAsset !== undefined);
   const keyboard = useKeyboardRoom();
 
   useEffect(() => {
@@ -120,6 +187,7 @@ export function LinkTokenSheet({
 
   const pick = (f: Found) => {
     if (linked && tokenId(linked) === tokenId({ chain: f.row.chain, address: f.row.tokenAddress })) onClose();
+    else if ("asset" in f) onAsset?.(f.asset);
     else onPick(f);
   };
 

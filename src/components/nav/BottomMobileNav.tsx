@@ -84,7 +84,7 @@ import {
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 import { DEX_HOME_EVENT, DEX_VIEW_EVENT, type DexView } from "@/components/nav/dexView";
 import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
-import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
+import { useThesisCompose, warmPhoneThesis } from "@/components/thesis/ThesisComposeContext";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { cn } from "@/lib/utils";
@@ -229,6 +229,11 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
   useEffect(() => {
     close();
   }, [pathname, close]);
+
+  // Its thesis drawer is ready by the time it is tapped.
+  useEffect(() => {
+    if (open === "create") void warmPhoneThesis();
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

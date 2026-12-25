@@ -2,8 +2,9 @@
 //
 // silent-fails.static.test.ts pins how the search is wired by reading the code.
 // This file runs it. The modal's own source is transpiled and called with a
-// small stand-in for React's hooks. Its ranking (src/lib/thesis/math.ts) is the
-// real one; every other import is a stand-in. The two fetched sources answer
+// small stand-in for React's hooks. Its ranking (src/lib/thesis/math.ts) and
+// what it makes of an answer (src/lib/thesis/searchAssets.ts) are the real
+// ones; every other import is a stand-in. The two fetched sources answer
 // from this file, the debounce fires when told to, and a toast is recorded
 // instead of drawn. Nothing real is loaded: no DOM, no network, no timers.
 //
@@ -212,6 +213,7 @@ function openModal() {
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "@/lib/ui/toast": { toast: (text: string) => void said.push(text), apiErrorMessage: () => "" },
       "@/lib/thesis/math": load("src/lib/thesis/math.ts", {}),
+      "@/lib/thesis/searchAssets": load("src/lib/thesis/searchAssets.ts", {}),
       "@/lib/stocks/spotEquities": { allSpotEquities: () => [], EVM_STOCK_TOKENS: [] },
       "@/lib/portfolio/format": { formatCompactUsd: (n: number) => `$${n}` },
       "@/features/perps/hooks": { usePerpUniverse: () => ({ markets: [] }) },

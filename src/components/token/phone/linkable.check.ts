@@ -4,7 +4,7 @@
 // Pure: fetches nothing, stores nothing.
 import type { BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
 import { EVM_STOCK_TOKENS, allSpotEquities } from "@/lib/stocks/spotEquities";
-import { evmStocks, foundLaunch, foundRow, linkable, tokenId, type Found, type Lists } from "./linkable";
+import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type Lists } from "./linkable";
 
 let failed = 0;
 let passed = 0;
@@ -46,6 +46,11 @@ const lists: Lists = {
   every: [goat, cat, nvda, smallCat].map((r) => foundRow(r)),
 };
 const names = (found: Found[]) => found.map((f) => `${f.row.symbol}@${f.row.chain}`);
+const perp = (coin: string, volume24h: number, name: string | null = null) =>
+  ({ coin, name, markPx: 0.75, marketCap: 750_000_000, volume24h, change24h: -2 }) as Parameters<typeof foundPerps>[0][number];
+const perps = foundPerps([perp("GOAT", 10), perp("SOL", 9_000, "Solana"), perp("xyz:NVDA", 99_000)]);
+const nfts = foundNfts({ collections: [{ id: "c1", name: "Goat Club", symbol: " gclub ", avatarUrl: "", chain: "Robinhood" }, { id: 7 }] });
+const others: Lists = { ...lists, others: [...perps, ...nfts] };
 
 const all = linkable("", lists);
 check("nothing typed: what traded most first, one row a token", names(all).slice(0, 3).join() === "CAT@bsc,NVDAc@base,GOAT@solana" && new Set(all.map((f) => tokenId({ chain: f.row.chain, address: f.row.tokenAddress }))).size === all.length, names(all));
@@ -55,10 +60,15 @@ check("the feed's row of a stock stands before the registry's", linkable("nvda",
 check("a stock reads its price, a token its market cap", all.every((f) => (f.figure === "price") === EVM_STOCK_TOKENS.some((s) => s.address === f.row.tokenAddress)));
 check("...a Solana one too", foundRow(row({ chain: "solana", tokenAddress: allSpotEquities()[0].mint, symbol: "X" })).figure === "price");
 const bb = linkable("blackberry", lists)[0];
-check("a stock the feed has no row for is found, at its price", bb?.row.symbol === "BB" && bb.row.priceUsd === 13.1 && bb.open().launch.priceUsd === 13.1, bb?.row);
+check("a stock the feed has no row for is found, at its price", bb?.row.symbol === "BB" && bb.row.priceUsd === 13.1 && "open" in bb && bb.open().launch.priceUsd === 13.1, bb?.row);
 check("...and is there with no price while they are being read", evmStocks("loading").length === EVM_STOCK_TOKENS.length && evmStocks("loading").every((f) => f.row.priceUsd === null));
 check("a pasted address finds the token its ticker is folded behind", names(linkable(smallCat.tokenAddress.toLowerCase(), lists))[0] === "CAT@base", names(linkable(smallCat.tokenAddress.toLowerCase(), lists)));
 check("no such token: nothing", linkable("zzzznotatoken", lists).length === 0);
+check("a thesis finds the main venue's perps, busiest first, at their price", perps.map((f) => `${f.asset.assetClass}:${f.asset.key} ${f.row.symbol} ${f.row.priceUsd}`).join() === "PERP:SOL SOL-PERP 0.75,PERP:GOAT GOAT-PERP 0.75", perps);
+check("...and the NFT collections, with no figures", nfts.length === 1 && nfts[0].asset.ticker === "GCLUB" && nfts[0].asset.imageUrl === null && nfts[0].asset.chain === "robinhood" && nfts[0].figure === null, nfts);
+check("a token stands before a perp and a collection that match as well", names(linkable("goat", others)).join() === "GOAT@solana,GOAT-PERP@hyperevm,GCLUB@robinhood", names(linkable("goat", others)));
+check("...and behind one that matches better", names(linkable("sol", { ...others, board: [foundRow(row({ chain: "base", tokenAddress: "0x1", symbol: "SOLX" }))] }))[0] === "SOL-PERP@hyperevm");
+check("they are found by name alone, and only for a thesis", linkable("", others).every((f) => !("asset" in f)) && linkable("sol", lists).length === 0);
 check("BNB is one chain by either name, an EVM address one token in any case", tokenId({ chain: "bnb", address: "0xAB" }) === tokenId({ chain: "bsc", address: "0xab" }));
 check("...and a Solana address is not", tokenId({ chain: "solana", address: "Ab" }) !== tokenId({ chain: "solana", address: "ab" }));
 

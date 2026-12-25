@@ -3,16 +3,16 @@
 // Posting a thesis market: the question, the poster's side, how long it stays
 // open, and "Seed market", which opens the buy screen in its seed mode ("Slide
 // to seed", a hundred dollars at the least). Three places open it:
-//   after a trade      the drawer's $ square (TradeDone), with the thesis just
-//                      written
+//   on a new thesis    the $ square of Create Thesis (ThesisDrawer), after a
+//                      trade or from the "+", with the thesis just written
 //   on any thesis      the blue money sign, or "Seed a market" in its "..."
 //                      (TokenTabs). Founder, 2026-12-07: "Anyone can click a
 //                      blue add-market icon on any thesis later".
 //   on the token       the grey money sign beside Open / Closed (HoldersParts),
 //                      while its chart is on screen (2026-12-24: "create a
 //                      market straight from looking at said chart").
-// It is the one drawer, by his design of 2026-12-23; TradeDone.tsx has his
-// words for each part of it.
+// It is the one drawer, by the founder's design of 2026-12-23: ThesisDrawer.tsx
+// has the founder's words for each part of it.
 //
 // EVERY MARKET STANDS ON A THESIS: that is what puts it on the timeline and in
 // the token's Thesis tab, and what its 5% pays an author for. Opened from the
@@ -53,7 +53,7 @@ import { thesisSubjectId, type ThesisStance } from "@/lib/thesis/types";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { LinkChip, LinkTokenSheet } from "./LinkToken";
-import type { Found } from "./linkable";
+import type { FoundToken } from "./linkable";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
 import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords } from "./phoneTradeMath";
@@ -327,13 +327,17 @@ export interface SeedOn extends Pick<TokenThesis, "assetClass" | "name" | "ticke
   start?: MarketStart;
 }
 
-/** The token a drawer is on, and what opens another one's page in its place. */
-export interface LinkedToken {
+/** What a drawer is on, as its corner shows it. */
+export interface LinkedAs {
   chain: string;
   address: string;
   ticker: string;
   imageUrl: string | null;
-  onLink: (found: Found, start: MarketStart) => void;
+}
+
+/** That, and what opens another token's page in its place. */
+export interface LinkedToken extends LinkedAs {
+  onLink: (found: FoundToken, start: MarketStart) => void;
 }
 
 export const seedOnAsset = (asset: PromptAsset, start?: MarketStart): SeedOn => ({
@@ -494,7 +498,7 @@ export function SeedMarketSheet({
             linked ? (
               // Drawn inside the tap, so that the box it opens on takes the
               // phone's keyboard with it.
-              <LinkChip ticker={linked.ticker} imageUrl={linked.imageUrl} onOpen={() => flushSync(() => setSearching(true))} />
+              <LinkChip linked={linked} onOpen={() => flushSync(() => setSearching(true))} />
             ) : undefined
           }
           target={

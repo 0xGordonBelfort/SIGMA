@@ -778,6 +778,18 @@ p.aboutAsk {
   animation: none;
 }
 
+/* The drawer goes on under the foot of the screen: a turn to one of another
+   height (glide.ts) lifts it off the foot on its way. */
+.seedSheet > section::after {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 200px;
+  background: rgba(0, 0, 0, 0.9);
+  content: "";
+}
+
 /* ── Linking a token (LinkToken) ──
    The small search in a drawer's top right corner: what is linked, and a
    magnifier. It opens a tall sheet of the same glass over the drawer: the box

@@ -1,7 +1,7 @@
 "use client";
 
 // A thesis's target, as the two drawers that set one show it: Create Thesis
-// (TradeDone), and a market on a thesis that has none (SeedMarket). One line:
+// (ThesisDrawer), and a market on a thesis that has none (SeedMarket). One line:
 // the box it is typed in and, beside it, the button that opens the token's
 // chart to slide it to instead.
 //
