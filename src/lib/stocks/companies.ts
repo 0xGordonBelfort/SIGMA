@@ -34,7 +34,7 @@ export interface Company {
 export const STOCK_SHARES_READ_ON = "2026-12-25";
 
 /** What the whole company is worth, in dollars, at this price for a share. */
-export const companyCap = (c: Company, shareUsd: number): number => c.shares * 1e6 * shareUsd;
+export const companyCap = (c: Pick<Company, "shares">, shareUsd: number): number => c.shares * 1e6 * shareUsd;
 
 const SHARES: Readonly<Record<string, number>> = {
   AAPL: 14532.182,
