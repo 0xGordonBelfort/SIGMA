@@ -96,6 +96,7 @@ import { MaxLeverageChip, PerpLogo } from "./PerpParts";
 import { PerpQuick } from "./PerpQuick";
 import { PerpAbout, PerpActivity } from "./PerpTabs";
 import { PerpTradeCard } from "./PerpTradeCard";
+import { perpCap } from "./perpCap";
 import { axisPrice, signOf, type PerpSide } from "./perpMath";
 import { usePhonePerp, type PerpDone } from "./usePhonePerp";
 import { usePhonePerpChart } from "./usePhonePerpChart";
@@ -147,7 +148,7 @@ export function PhonePerpPage({ market, onClose }: PhonePerpPageProps) {
             phase: "live",
             priceUsd: first.markPx,
             change24h: first.change24h ?? 0,
-            marketCapUsd: first.marketCap ?? 0,
+            marketCapUsd: perpCap(first) ?? 0,
             volumeUsd24h: first.volume24h,
             athUsd: 0,
             holders: 0,
@@ -179,8 +180,7 @@ function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { 
   const { coin } = market;
   const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
   const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
-  // A coin's market cap moves with its price between two reads of the list.
-  const cap = market.marketCap !== null && market.markPx > 0 ? market.marketCap * (priceNow / market.markPx) : null;
+  const cap = perpCap(market, priceNow);
   const volume = live.ctx?.dayNtlVlm ?? market.volume24h;
   const interest = live.ctx?.openInterest != null ? live.ctx.openInterest * priceNow : market.openInterest;
   const [priceAtOpen] = useState(priceNow);

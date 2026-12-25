@@ -112,6 +112,10 @@ function listed(ticker: string): Company | null {
   return typeof shares === "number" ? { ticker, shares, logo: `/api/stocks/logo/${ticker}` } : null;
 }
 
+/** The company with exactly this ticker, for a list that names companies by
+ *  theirs. companyOf below would take "MUU", a fund, for Micron. */
+export const companyByTicker = (ticker: string): Company | null => listed(ticker);
+
 /** The company a registry symbol is a share of: "NVDA" itself, or the same
  *  with its issuer's letter ("NVDAX", "NVDAc"). */
 export function companyOf(symbol: string): Company | null {

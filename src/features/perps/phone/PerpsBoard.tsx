@@ -37,6 +37,7 @@ import { takeLinkedPerp } from "../marketLink";
 import { compareMarkets, inFilter, tickerOf, watchlistRows } from "../marketNames";
 import { usePerpsWatchlist } from "../perpsWatchlist";
 import { MaxLeverageChip, PerpLogo } from "./PerpParts";
+import { perpCap } from "./perpCap";
 import { usePerpPage } from "./usePerpPage";
 
 const LISTS = [
@@ -53,6 +54,7 @@ const isList = (v: string | null): v is ListKey => LISTS.some(([key]) => key ===
 export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (market: UniverseMarket) => void }) {
   const move = market.change24h;
   const known = typeof move === "number" && Number.isFinite(move);
+  const cap = perpCap(market);
   return (
     <button
       type="button"
@@ -72,7 +74,7 @@ export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (m
           <MaxLeverageChip max={market.maxLeverage} small />
         </span>
         <span className="truncate text-[11px] leading-none text-ink-400">
-          {market.marketCap ? `${usdCompact(market.marketCap)} MC` : `${usdCompact(market.volume24h)} Vol`}
+          {cap ? `${usdCompact(cap)} MC` : `${usdCompact(market.volume24h)} Vol`}
         </span>
       </span>
       <span className="flex shrink-0 flex-col items-end gap-1 tabular-nums">
