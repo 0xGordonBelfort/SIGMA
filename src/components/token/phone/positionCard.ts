@@ -76,6 +76,8 @@
 // The chart, the gain and "Open" keep the page's bright green.
 
 import { usdCompact, usdFull } from "./phoneTokenMath";
+import { SIGMA_MARK_H, SIGMA_MARK_PATH, SIGMA_MARK_W } from "@/components/ui/sigmaMarkShape";
+import type { ArtCover } from "@/lib/marketTokens/artShape";
 
 export const CARD_W = 360;
 export const CARD_H = 421.7;
@@ -129,11 +131,11 @@ export interface PositionCardInput {
   refCode: string | null;
 }
 
-/** A picture the card may draw: its image, and for token art how a round
- *  logo is made to fill its tile (ui/ArtImg). */
+/** A picture the card may draw: its image, and for token art how it is made
+ *  to fill its tile (ui/ArtImg). */
 export interface CardPicture {
   img: HTMLImageElement;
-  cover?: { scale: number; fill: string | null } | null;
+  cover?: ArtCover | null;
 }
 
 export interface PositionCardModel {
@@ -159,8 +161,6 @@ export interface PositionCardModel {
   currentWords: string;
   /** The sharer's own referral code, when they have one. */
   refCode: string | null;
-  /** Sigma's mark. */
-  mark: HTMLImageElement | null;
 }
 
 /** The three switches under the card, and where a replay stands. */
@@ -232,16 +232,36 @@ function tile(ctx: Ctx, pic: CardPicture | null, left: number, top: number, side
   ctx.save();
   rounded(ctx, x, y, size, size, r);
   ctx.clip();
-  ctx.fillStyle = pic?.cover?.fill ?? "#1b1e1b";
+  const cover = pic?.cover ?? null;
+  ctx.fillStyle = cover?.fill ?? cover?.under ?? "#1b1e1b";
   ctx.fillRect(x, y, size, size);
   if (pic) {
     const { img } = pic;
-    // Cover the tile, and enlarge a round logo until its disc does.
-    const grow = pic.cover && !pic.cover.fill ? pic.cover.scale : 1;
+    // Cover the tile, as ui/ArtImg draws it: a round logo enlarged until its
+    // disc does, or the disc alone on its own colour.
+    const grow = cover?.scale ?? 1;
     const k = (Math.max(size / img.naturalWidth, size / img.naturalHeight) || 1) * grow;
     const w = img.naturalWidth * k;
     const h = img.naturalHeight * k;
+    ctx.save();
+    if (cover && cover.clip !== null) {
+      ctx.beginPath();
+      ctx.arc(x + size / 2, y + size / 2, (size / 2) * cover.clip * grow, 0, Math.PI * 2);
+      if (cover.under) {
+        ctx.fillStyle = cover.under;
+        ctx.fill();
+      }
+      ctx.clip();
+    }
     ctx.drawImage(img, x + (size - w) / 2, y + (size - h) / 2, w, h);
+    ctx.restore();
+    if (cover?.lift) {
+      // Its black up to the tile's grey, white left white: ArtImg's filter as
+      // a blend (Safari's canvas has no filter).
+      ctx.globalCompositeOperation = "screen";
+      ctx.fillStyle = `rgb(${cover.lift}, ${cover.lift}, ${cover.lift})`;
+      ctx.fillRect(x, y, size, size);
+    }
   } else {
     ctx.fillStyle = INK;
     ctx.font = `700 ${size * 0.4}px ${family}`;
@@ -307,22 +327,18 @@ function triangle(ctx: Ctx, x: number, top: number, foot: number, w: number, up:
  *  its colour is laid over it. This card draws it that way twice, both by the
  *  founder's word and nowhere else in the app: the small grey mark in its top
  *  corner ("a greyed out sigma logo") and the white one in its foot ("for
- *  this section only ... make the sigma symbol white"). */
-function flatMark(ctx: Ctx, mark: HTMLImageElement, x: number, y: number, h: number, color: string): number {
-  const w = (h * mark.naturalWidth) / Math.max(1, mark.naturalHeight);
-  // As sharp as the card itself is being drawn.
-  const k = Math.max(1, density(ctx));
-  const plate = document.createElement("canvas");
-  plate.width = Math.max(1, Math.ceil(w * k));
-  plate.height = Math.max(1, Math.ceil(h * k));
-  const p = plate.getContext("2d");
-  if (!p) return w;
-  p.drawImage(mark, 0, 0, plate.width, plate.height);
-  p.globalCompositeOperation = "source-in";
-  p.fillStyle = color;
-  p.fillRect(0, 0, plate.width, plate.height);
-  ctx.drawImage(plate, snap(ctx, x, "x"), snap(ctx, y, "y"), w, h);
-  return w;
+ *  this section only ... make the sigma symbol white"). It is drawn from its
+ *  outline, never from a picture that has to arrive first: "The sigma symbol
+ *  in white is missing in these last two screenshots" (2026-12-24). */
+function flatMark(ctx: Ctx, x: number, y: number, h: number, color: string): number {
+  const k = h / SIGMA_MARK_H;
+  ctx.save();
+  ctx.translate(snap(ctx, x, "x"), snap(ctx, y, "y"));
+  ctx.scale(k, k);
+  ctx.fillStyle = color;
+  ctx.fill(new Path2D(SIGMA_MARK_PATH));
+  ctx.restore();
+  return SIGMA_MARK_W * k;
 }
 
 export const signedUsd = (n: number) => `${n < 0 ? "\u2212" : "+"}${usdFull(Math.abs(n))}`;
@@ -568,7 +584,7 @@ function foot(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   let x = 17.6;
   // The mark, white on the green (see "The green, and the white mark on it"),
   // 28 tall as the reference's wordmark is.
-  if (m.mark) x += flatMark(ctx, m.mark, x, 377.4, 28, INK) + 8.5;
+  x += flatMark(ctx, x, 377.4, 28, INK) + 8.5;
   write(ctx, family, "Sigma", x, 400.8, { size: 26, weight: 700, color: INK });
   if (!look.ref || !m.refCode) return;
   const right = 343.3;
@@ -607,7 +623,7 @@ export function drawPositionCard(ctx: Ctx, m: PositionCardModel, look: CardLook,
   ctx.fill();
   write(ctx, family, state, 76 + stateW / 2, 58.4, { size: 12, weight: 700, color: m.open ? UP : SOFT, align: "center" });
   // The small grey mark: 15 tall, its right edge at 337.3, centred on 51.5.
-  if (m.mark) flatMark(ctx, m.mark, 337.3 - (15 * m.mark.naturalWidth) / Math.max(1, m.mark.naturalHeight), 44, 15, FAINT);
+  flatMark(ctx, 337.3 - (15 * SIGMA_MARK_W) / SIGMA_MARK_H, 44, 15, FAINT);
 
   chart(ctx, m, look, family);
   panel(ctx, m, look, family);
@@ -655,17 +671,4 @@ export function loadPicture(url: string | null | undefined): Promise<HTMLImageEl
   }
   if (local) return attempt(url, false);
   return attempt(url, true).then((img) => img ?? attempt(`/_next/image?url=${encodeURIComponent(url)}&w=128&q=75`, false));
-}
-
-/** Sigma's mark, as a picture a canvas can draw at any size. The file has no
- *  size of its own (only its proportions), and a canvas needs one. */
-export async function loadSigmaMark(): Promise<HTMLImageElement | null> {
-  try {
-    const res = await fetch("/sigma-mark.svg");
-    if (!res.ok) return null;
-    const svg = (await res.text()).replace("<svg ", '<svg width="164" height="296" ');
-    return await loadPicture(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
-  } catch {
-    return null;
-  }
 }

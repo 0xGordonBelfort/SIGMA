@@ -8,6 +8,7 @@
 
 import { createRequire } from "node:module";
 import { toFunctionSelector } from "viem";
+import { companyCap, companyOf } from "./companies";
 import { EVM_STOCK_TOKENS, allSpotEquities } from "./spotEquities";
 
 let passed = 0;
@@ -48,8 +49,8 @@ interface PoolSays {
   quote: string;
   usd: number;
   liq: number;
+  /** What the venue calls its market cap, which is not the company's. */
   cap?: number;
-  fdv?: number;
 }
 let dexScreener: PoolSays[] | "down" = [];
 let coinGecko: PoolSays[] | "down" = [];
@@ -77,7 +78,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         priceChange: { h24: 1.5 },
         liquidity: { usd: p.liq },
         marketCap: p.cap,
-        fdv: p.fdv,
       }))
     );
   }
@@ -96,7 +96,6 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           reserve_in_usd: String(p.liq),
           price_change_percentage: { h24: "2.5" },
           market_cap_usd: p.cap == null ? null : String(p.cap),
-          fdv_usd: p.fdv == null ? null : String(p.fdv),
         },
         relationships: { base_token: { data: { id: `${network}_${p.base}` } }, quote_token: { data: { id: `${network}_${p.quote}` } } },
       })),
@@ -155,7 +154,7 @@ async function main() {
     const r = world({ ds: [{ base: SNDK, quote: USDC, usd: 692, liq: 5e5, cap: 4e6 }], mints: { [SNDK]: [8, 8, 0] } });
     const m = await one(r, "solana", SNDK);
     check("a raw token that is eight shares: the price is one share's", m?.priceUsd === 86.5 && m.sharesPerToken === 8, m);
-    check("its market cap is the token's own", m?.marketCapUsd === 4e6, m);
+    check("its market cap is the whole company's, at a share's price", m?.marketCapUsd === companyCap(companyOf("SNDK")!, 86.5) && m.marketCapUsd! > 9e10, m);
     check("the pool it came from goes with it, for the chart", m?.pool?.address === "ds-500000" && m.pool.createdAt === 1_780_000_000_000, m?.pool);
   }
   {
@@ -196,7 +195,7 @@ async function main() {
   {
     const r = world({ ds: [{ base: CRCL, quote: USDG, usd: 47.67, liq: 1.6e6, cap: 8.1e6 }] });
     const m = await one(r, "robinhood", CRCL);
-    check("a Robinhood stock has a price", m?.priceUsd === 47.67 && m.marketCapUsd === 8.1e6, m);
+    check("a Robinhood stock has a price, and its company's market cap", m?.priceUsd === 47.67 && m.marketCapUsd === companyCap(companyOf("CRCL")!, 47.67), m);
     check("asked for in any case of letters", (await one(r, "robinhood", CRCL.toLowerCase()))?.priceUsd === 47.67);
   }
 
@@ -204,11 +203,11 @@ async function main() {
   {
     const r = world({
       ds: [{ base: DNUT, quote: USDC, usd: 2.96, liq: 843 }],
-      cg: [{ base: DNUT, quote: USDC, usd: 2.92, liq: 52_000, cap: 9e5, fdv: 5e4 }],
+      cg: [{ base: DNUT, quote: USDC, usd: 2.92, liq: 52_000, cap: 9e5 }],
     });
     const m = await one(r, "solana", DNUT);
     check("the first feed names a nearly empty pool: the second's deep one is the price", m?.priceUsd === 2.92 && m.pool?.address === "cg-52000", m);
-    check("a market cap over the diluted value is not one", m?.marketCapUsd === 5e4, m);
+    check("and its market cap is the company's here too", m?.marketCapUsd === companyCap(companyOf("DNUT")!, 2.92), m);
     check("its 24h move is the pool's", m?.change24hPct === 2.5, m);
   }
   {

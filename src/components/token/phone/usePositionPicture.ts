@@ -20,7 +20,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { artCoverOf } from "@/components/ui/ArtImg";
 import {
   loadPicture,
-  loadSigmaMark,
   renderPositionCard,
   type CardPicture,
   type PositionCardInput,
@@ -32,7 +31,6 @@ const WEIGHTS = [400, 500, 600, 700, 800];
 interface Pictures {
   avatar: CardPicture | null;
   art: CardPicture | null;
-  mark: HTMLImageElement | null;
 }
 
 /** A canvas as a PNG, without waiting. */
@@ -53,7 +51,7 @@ function pngNow(canvas: HTMLCanvasElement | null): Blob | null {
  *  Null only where a canvas cannot be read at all. */
 export function usePositionPicture(input: PositionCardInput, usd: boolean, marks: boolean, ref: boolean): { take: () => Blob | null } {
   const [family, setFamily] = useState<string | null>(null);
-  const [pics, setPics] = useState<Pictures>({ avatar: null, art: null, mark: null });
+  const [pics, setPics] = useState<Pictures>({ avatar: null, art: null });
   const made = useRef<{ key: string; blob: Blob } | null>(null);
 
   // The page's own typeface, once its weights are in.
@@ -74,15 +72,6 @@ export function usePositionPicture(input: PositionCardInput, usd: boolean, marks
   }, []);
 
   const { avatarUrl, tokenImage } = input;
-  useEffect(() => {
-    let live = true;
-    void loadSigmaMark().then((mark) => {
-      if (live) setPics((p) => ({ ...p, mark }));
-    });
-    return () => {
-      live = false;
-    };
-  }, []);
   useEffect(() => {
     let live = true;
     setPics((p) => (p.avatar ? { ...p, avatar: null } : p));
@@ -122,7 +111,6 @@ export function usePositionPicture(input: PositionCardInput, usd: boolean, marks
       entryWords: input.entryWords,
       currentWords: input.currentWords,
       refCode: input.refCode,
-      mark: pics.mark,
     }),
     [input, pics]
   );
@@ -150,7 +138,6 @@ export function usePositionPicture(input: PositionCardInput, usd: boolean, marks
         family,
         pics.avatar?.img.src ?? null,
         pics.art?.img.src ?? null,
-        pics.mark !== null,
       ]),
     [input, usd, marks, ref, family, pics]
   );

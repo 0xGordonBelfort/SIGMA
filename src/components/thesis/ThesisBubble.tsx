@@ -26,10 +26,11 @@
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArtImg } from "@/components/ui/ArtImg";
-import { ChainPlate } from "@/components/filters/primitives/ChainMark";
+import { ChainCorner } from "@/components/ui/ChainCorner";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import { usdCompact } from "@/components/token/phone/phoneTokenMath";
+import { chainSign } from "@/lib/marketTokens/chainSign";
 import { fmtSignedUsd, fmtUsd, stanceLabel } from "@/lib/thesis/math";
 import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "@/lib/thesis/types";
 import { cn } from "@/lib/utils";
@@ -61,6 +62,7 @@ export function ThesisAssetArt({
   ticker,
   imageUrl,
   chain,
+  assetClass = null,
   size,
   plate,
   radius,
@@ -69,6 +71,9 @@ export function ThesisAssetArt({
   ticker: string;
   imageUrl: string | null;
   chain: DexChain | null;
+  /** What it is: a perp and a stock have a chain graphic of their own, and a
+   *  network's coin has none (lib/marketTokens/chainSign). */
+  assetClass?: ThesisAssetClass | null;
   size: number;
   /** The chain plate's size; 0 draws none. */
   plate: number;
@@ -104,21 +109,7 @@ export function ThesisAssetArt({
           {firstLetter(name, ticker)}
         </span>
       )}
-      {chain && plate > 0 && (
-        <span
-          className="absolute z-[1] inline-flex overflow-hidden"
-          style={{
-            right: -Math.round(plate * 0.215),
-            bottom: -Math.round(plate * 0.215),
-            width: plate,
-            height: plate,
-            borderRadius: Math.round(plate / 4),
-            boxShadow: "0 0 0 1px rgba(0,0,0,0.7), 0 1px 4px rgba(0,0,0,0.6)",
-          }}
-        >
-          <ChainPlate chain={chain} size={plate} className="rounded-none" />
-        </span>
-      )}
+      <ChainCorner chain={chainSign({ chain, ticker, assetClass })} size={plate} />
     </span>
   );
 }
@@ -130,6 +121,7 @@ export function ThesisAssetBubble({
   ticker,
   imageUrl,
   chain,
+  assetClass = null,
   positionUsd,
   profitUsd,
   positionLabel = "Position",
@@ -140,6 +132,7 @@ export function ThesisAssetBubble({
   ticker: string;
   imageUrl: string | null;
   chain: DexChain | null;
+  assetClass?: ThesisAssetClass | null;
   positionUsd: number | null;
   profitUsd: number | null;
   /** The first figure's name. "Position" everywhere but the phone's thesis
@@ -161,7 +154,7 @@ export function ThesisAssetBubble({
       className="box-border flex h-[136px] w-full items-start gap-4 rounded-[10px] border border-[#232723] bg-[#151815] p-[23px] font-sans"
       data-testid="thesis-bubble"
     >
-      <ThesisAssetArt name={name} ticker={ticker} imageUrl={imageUrl} chain={chain} size={88} plate={28} radius={8} />
+      <ThesisAssetArt name={name} ticker={ticker} imageUrl={imageUrl} chain={chain} assetClass={assetClass} size={88} plate={28} radius={8} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-[20px] font-bold leading-[28px] text-white">{name}</span>
         <span className="truncate text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
@@ -342,6 +335,7 @@ export function ThesisPair({ thesis }: { thesis: ShapedThesis }) {
         ticker={thesis.ticker}
         imageUrl={thesis.imageUrl}
         chain={thesis.chain}
+        assetClass={thesis.assetClass}
         positionUsd={thesis.positionUsd}
         profitUsd={thesis.profitUsd}
         positionLabel={thesis.exitUsd != null ? "Exit" : undefined}

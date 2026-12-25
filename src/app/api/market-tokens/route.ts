@@ -4,6 +4,9 @@
 // endpoint is about tokens that already trade elsewhere, not about
 // Sigma's own launches.
 //
+// What each token costs and is worth is read now, not off the table
+// (lib/marketTokens/figures.ts); the table says which tokens there are.
+//
 // The response carries a `stale` flag rather than hiding old data. If the
 // sync cron has stopped, the board keeps rendering the last known figures
 // and the client says so — silently serving hour-old prices as live is
@@ -22,16 +25,16 @@ import {
   isMissingColumn,
 } from "@/lib/marketTokens/legacyColumns";
 import { servable7d } from "@/lib/marketTokens/coingecko7d";
-import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
-import { sharesPerToken } from "@/lib/stocks/stockShares";
+import { withFigures } from "@/lib/marketTokens/figures";
 
 export const dynamic = "force-dynamic";
 
 /** What every read tier returns: the windows' columns (nulls when absent)
- *  and the 7d pair (nulls when absent). */
+ *  and the 7d ones (nulls when absent; the coin's id came with them). */
 type BoardRow = Prisma.MarketTokenGetPayload<{ select: typeof MARKET_TOKEN_WINDOWS_SELECT }> & {
   change7dPct: Prisma.Decimal | null;
   change7dAt: Date | null;
+  coingeckoId: string | null;
 };
 
 /** Rows older than this are reported as stale. The sync runs every 5
@@ -39,16 +42,21 @@ type BoardRow = Prisma.MarketTokenGetPayload<{ select: typeof MARKET_TOKEN_WINDO
 const STALE_AFTER_MS = 20 * 60 * 1000;
 
 const SORTS = {
-  volume: [{ volume24hUsd: { sort: "desc" as const, nulls: "last" as const } }],
-  mcap: [{ marketCapUsd: { sort: "desc" as const, nulls: "last" as const } }],
-  gainers: [{ change24hPct: { sort: "desc" as const, nulls: "last" as const } }],
-  liquidity: [{ liquidityUsd: { sort: "desc" as const, nulls: "last" as const } }],
-};
+  volume: "volume24hUsd",
+  mcap: "marketCapUsd",
+  gainers: "change24hPct",
+  liquidity: "liquidityUsd",
+} as const;
+
+/** Largest first, unknown last. */
+const desc = (a: number | null, b: number | null) =>
+  a === null || b === null ? Number(a === null) - Number(b === null) : b - a;
 
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const sortKey = url.searchParams.get("sort") ?? "volume";
-  const orderBy = SORTS[sortKey as keyof typeof SORTS] ?? SORTS.volume;
+  const sortBy = SORTS[sortKey as keyof typeof SORTS] ?? SORTS.volume;
+  const orderBy = { [sortBy]: { sort: "desc" as const, nulls: "last" as const } };
   const chainParam = url.searchParams.get("chain");
   // ── NO DEFAULT CAP: THE BOARD SHOWS EVERYTHING IT HAS ──
   //
@@ -94,22 +102,24 @@ export async function GET(req: Request) {
       quoteSymbol: null,
       quoteAddress: null,
     };
-    const noSevenDay = { change7dPct: null, change7dAt: null };
+    const noSevenDay = { change7dPct: null, change7dAt: null, coingeckoId: null };
+    // Every row, whatever `limit` says: today's figures decide which are first.
+    const take = RUNAWAY_GUARD;
     const tiers: Array<() => Promise<BoardRow[]>> = [
-      () => prisma.marketToken.findMany({ where, orderBy, take: limit }),
+      () => prisma.marketToken.findMany({ where, orderBy, take }),
       async () => {
-        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_WINDOWS_SELECT });
+        const r = await prisma.marketToken.findMany({ where, orderBy, take, select: MARKET_TOKEN_WINDOWS_SELECT });
         sevenDayMissing = true;
         return r.map((x) => ({ ...x, ...noSevenDay }));
       },
       async () => {
-        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_LEGACY_7D_SELECT });
+        const r = await prisma.marketToken.findMany({ where, orderBy, take, select: MARKET_TOKEN_LEGACY_7D_SELECT });
         windowsMissing = true;
         sevenDayMissing = false;
         return r.map((x) => ({ ...x, ...noWindows }));
       },
       async () => {
-        const r = await prisma.marketToken.findMany({ where, orderBy, take: limit, select: MARKET_TOKEN_LEGACY_SELECT });
+        const r = await prisma.marketToken.findMany({ where, orderBy, take, select: MARKET_TOKEN_LEGACY_SELECT });
         windowsMissing = true;
         sevenDayMissing = true;
         return r.map((x) => ({ ...x, ...noWindows, ...noSevenDay }));
@@ -125,7 +135,7 @@ export async function GET(req: Request) {
       }
       throw new Error("no MarketToken select tier succeeded");
     };
-    const rows = await loadRows();
+    const rows = (await withFigures(await loadRows())).sort((a, b) => desc(a[sortBy], b[sortBy])).slice(0, limit);
     if (windowsMissing) console.error(`[market-tokens] ${MISSING_WINDOWS_HINT}`);
     if (sevenDayMissing) console.error(`[market-tokens] ${MISSING_7D_HINT}`);
 
@@ -134,14 +144,6 @@ export async function GET(req: Request) {
       0
     );
     const stale = rows.length === 0 || Date.now() - newest > STALE_AFTER_MS;
-
-    // A stock's pool prices a raw token, which can stand for several shares.
-    // The row says what one share costs, as the stock's own page does.
-    const stocks = [...new Set(rows.flatMap((r) => stockTokenFor(r.chain, r.tokenAddress)?.chain ?? []))];
-    const shares = new Map<string, (address: string) => number>(
-      await Promise.all(stocks.map(async (c: StockToken["chain"]) => [c, await sharesPerToken(c)] as const))
-    );
-    const perShare = (chain: string, address: string, usd: number) => usd / (shares.get(chain)?.(address) ?? 1);
 
     return NextResponse.json({
       tokens: rows.map((r) => ({
@@ -153,18 +155,17 @@ export async function GET(req: Request) {
         pairAddress: r.pairAddress,
         dexId: r.dexId,
         dexUrl: r.dexUrl,
-        // Decimals cross the wire as numbers here (the board only ever
-        // formats them); null stays null so the UI can print an em dash
+        // A figure nobody knows is null, so the UI can print an em dash
         // instead of inventing a zero.
-        priceUsd: r.priceUsd === null ? null : perShare(r.chain, r.tokenAddress, Number(r.priceUsd)),
-        marketCapUsd: r.marketCapUsd === null ? null : Number(r.marketCapUsd),
-        fdvUsd: r.fdvUsd === null ? null : Number(r.fdvUsd),
-        volume24hUsd: r.volume24hUsd === null ? null : Number(r.volume24hUsd),
-        liquidityUsd: r.liquidityUsd === null ? null : Number(r.liquidityUsd),
-        change24hPct: r.change24hPct === null ? null : Number(r.change24hPct),
-        change5mPct: r.change5mPct === null ? null : Number(r.change5mPct),
-        change1hPct: r.change1hPct === null ? null : Number(r.change1hPct),
-        change6hPct: r.change6hPct === null ? null : Number(r.change6hPct),
+        priceUsd: r.priceUsd,
+        marketCapUsd: r.marketCapUsd,
+        fdvUsd: r.fdvUsd,
+        volume24hUsd: r.volume24hUsd,
+        liquidityUsd: r.liquidityUsd,
+        change24hPct: r.change24hPct,
+        change5mPct: r.change5mPct,
+        change1hPct: r.change1hPct,
+        change6hPct: r.change6hPct,
         // 7d from CoinGecko — served only within 24h of our fetch.
         change7dPct: servable7d(r.change7dPct === null ? null : Number(r.change7dPct), r.change7dAt),
         txns24h: r.txns24h,

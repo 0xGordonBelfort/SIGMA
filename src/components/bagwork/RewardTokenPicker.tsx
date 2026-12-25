@@ -4,6 +4,7 @@
 // platform meme coins (/api/bagwork/tokens). Selecting sets the reward token
 // (currency / mint / symbol / decimals / image) for the bounty.
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Search, X, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -21,12 +22,9 @@ const glyphRadius = (size: number) => Math.max(5, size * 0.12);
 function TokenGlyph({ opt, size = 24 }: { opt: RewardTokenOption; size?: number }) {
   if (opt.imageUrl) {
     return (
-      <img
-        src={opt.imageUrl}
-        alt=""
-        className="object-cover"
-        style={{ width: size, height: size, borderRadius: glyphRadius(size) }}
-      />
+      <span className="block shrink-0 overflow-hidden bg-[#1b1e1b]" style={{ width: size, height: size, borderRadius: glyphRadius(size) }}>
+        <ArtImg src={opt.imageUrl} className="block h-full w-full object-cover" />
+      </span>
     );
   }
   const bg =

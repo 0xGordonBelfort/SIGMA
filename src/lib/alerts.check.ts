@@ -1,8 +1,9 @@
-// A price alert goes off on the price its owner sees. For a tokenized stock
-// that is one share, while the table holds the pool's price for one raw token.
+// A price alert goes off on the figures its owner sees. For a tokenized stock
+// that is one share's price and its whole company's market cap, while the
+// table holds the pool's price for one raw token.
 //
-// The real sweep runs over a database made up here: nothing leaves the
-// machine.
+// The real sweep and the real figures (marketTokens/figures) run over a
+// database and a feed made up here: nothing leaves the machine.
 //
 // Run: npx tsx src/lib/alerts.check.ts
 
@@ -30,11 +31,28 @@ interface Row {
 }
 let alerts: Row[] = [];
 let fired: { id: string; at: number | null }[] = [];
+const stored = { chain: "base", pairAddress: "0xpool", imageUrl: null, coingeckoId: null, marketCapUsd: 25_000_000, change24hPct: 1, liquidityUsd: 1_000_000, lastSyncedAt: NOW };
 const board = [
-  { chain: "base", tokenAddress: SNDKc, priceUsd: 692, marketCapUsd: 25_000_000, change24hPct: 1, liquidityUsd: 1_000_000, lastSyncedAt: NOW },
-  { chain: "base", tokenAddress: MEME, priceUsd: 692, marketCapUsd: 25_000_000, change24hPct: 1, liquidityUsd: 1_000_000, lastSyncedAt: NOW },
-  { chain: "base", tokenAddress: "0xempty", priceUsd: null, marketCapUsd: 5, change24hPct: 1, liquidityUsd: 1_000_000, lastSyncedAt: NOW },
+  { ...stored, tokenAddress: SNDKc, priceUsd: 692 },
+  { ...stored, tokenAddress: MEME, priceUsd: 692 },
+  { ...stored, tokenAddress: "0xempty", priceUsd: null, marketCapUsd: 5 },
 ];
+/** What the memecoin trades at now, or null while the feed is silent. */
+let trades: number | null = null;
+globalThis.fetch = (async (input: RequestInfo | URL) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (trades === null || !url.startsWith("https://api.dexscreener.com/")) return new Response("{}", { status: 503 });
+  return Response.json([
+    {
+      chainId: "base",
+      pairAddress: "0xpool",
+      baseToken: { address: MEME, symbol: "MEME", name: "Meme" },
+      quoteToken: { address: "0x4200000000000000000000000000000000000006" },
+      priceUsd: String(trades),
+      liquidity: { usd: 1_000_000 },
+    },
+  ]);
+}) as typeof fetch;
 
 const load = createRequire(__filename);
 const stand = (id: string, exports: unknown) => {
@@ -56,16 +74,17 @@ const prisma = {
   $transaction: async (run: (tx: unknown) => Promise<unknown>) =>
     run({ alert, notification: { create: async () => ({ id: "n", recipientId: "u" }) } }),
 };
+stand("server-only", {});
 stand("./prisma", { prisma });
 stand("./notifications", { broadcastNotification: async () => {} });
 
 async function main() {
   const { runAlertSweep } = load("./alerts") as typeof import("./alerts");
-  const eight = async (_chain: string, address: string) => (address === SNDKc ? 8 : 1);
+  const { withFigures } = load("./marketTokens/figures") as typeof import("./marketTokens/figures");
   const run = async (...rows: Row[]) => {
     alerts = rows;
     fired = [];
-    const r = await runAlertSweep(eight, NOW);
+    const r = await runAlertSweep(withFigures, NOW);
     return { ids: fired.map((f) => f.id).join(), at: fired[0]?.at ?? null, r };
   };
   const row = (id: string, subjectId: string, direction: string, threshold: number, metric = "PRICE"): Row => ({ id, subjectId, metric, direction, threshold });
@@ -78,12 +97,25 @@ async function main() {
   check("and below $90", below.ids === "c", below);
   const bare = await run(row("d", SNDKc, "ABOVE", 100));
   check("the same by its bare address", bare.ids === "", bare);
-  const cap = await run(row("e", `base:${SNDKc}`, "ABOVE", 20_000_000, "MARKET_CAP"));
-  check("its market cap is the token's own, never divided", cap.ids === "e" && cap.at === 25_000_000, cap);
+  // The table says $25M. (A figure this large is more than the alert's own
+  // column holds, so none is kept with it.)
+  const cap = await run(row("e", `base:${SNDKc}`, "ABOVE", 26_000_000, "MARKET_CAP"));
+  check("its market cap is the whole company's, not what is minted on Base", cap.ids === "e" && cap.at === null, cap);
   const meme = await run(row("f", `base:${MEME}`, "ABOVE", 100));
   check("any other token is judged on its own price", meme.ids === "f" && meme.at === 692, meme);
   const none = await run(row("g", "base:0xempty", "BELOW", 100));
   check("no price is still no answer, never a zero", none.ids === "" && none.r.skipped === 1, none);
+
+  // The table can be minutes behind; the figures are read now.
+  trades = 50;
+  const now = await run(row("h", `base:${MEME}`, "BELOW", 100));
+  check("what it trades at now decides, not what the table last wrote", now.ids === "h" && now.at === 50, now);
+  for (const t of board) t.lastSyncedAt = new Date(NOW.getTime() - 3 * 86_400_000);
+  const old = await run(row("i", `base:${MEME}`, "BELOW", 100));
+  check("a row days old is no bar to it", old.ids === "i" && old.at === 50, old);
+  trades = null;
+  const silent = await run(row("j", `base:${MEME}`, "ABOVE", 100));
+  check("with the feed silent, a row that old answers nothing", silent.ids === "" && silent.r.skipped === 1, silent);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

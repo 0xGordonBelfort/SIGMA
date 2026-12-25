@@ -7,7 +7,7 @@ import "server-only";
 // Entry for a thesis posted without a fill is the server's own price at
 // posting, or null (the row draws "—"), never a guess and never a zero:
 //   MEME   the launch's last-trade price (TokenLaunch.lastPriceUsd); for a
-//          token that did not launch here, the board's (MarketToken.priceUsd)
+//          token that did not launch here, the board's (marketTokens/figures)
 //   PERP   mainnet's mid, the figure the search rows show
 //   STOCK  what a share trades at (src/lib/stocks/stockPrices.ts)
 //   NFT    null: no reliable floor is recorded.
@@ -16,8 +16,9 @@ import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import { splitMint } from "@/lib/communities/externalCommunity";
 import { CRYPTO_NAMES, baseSymbol, describeCoin, tickerOf, venueIconUrl } from "@/features/perps/marketNames";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
+import { withFigures } from "@/lib/marketTokens/figures";
 import { prisma } from "@/lib/prisma";
-import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
 import { perpMainnetMid } from "./perpsFill";
 import { thesisSubjectId, type ThesisAssetClass } from "./types";
@@ -43,6 +44,13 @@ const num = (v: unknown): number | null => {
 };
 
 const COLLECTION_CHAIN: Record<string, DexChain> = { SOLANA: "solana", ROBINHOOD: "robinhood", ETHEREUM: "ethereum" };
+
+/** A stored thesis's picture. A stock's is its company's logo, whatever its row
+ *  was written with: most stocks had none before 2026-12-25. */
+export function thesisPicture(r: { assetClass: string | null; subjectId: string; assetImageUrl: string | null }): string | null {
+  const [, chain, address] = r.assetClass === "STOCK" ? r.subjectId.split(":") : [];
+  return companyFor(chain, address)?.logo ?? r.assetImageUrl;
+}
 
 export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: string): Promise<ResolvedThesisAsset | null> {
   const k = key.trim();
@@ -80,7 +88,7 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
     // any chain we service"). It is filed under `chain:address`, in the
     // board's own spelling of both, which is what a market on it goes by too.
     // An address on several chains, sent with none, is its deepest pool's.
-    const listed = await prisma.marketToken.findFirst({
+    const stored = await prisma.marketToken.findFirst({
       where: {
         ...(chain ? { chain } : {}),
         // The board keeps an EVM address in mixed case, and any case is the
@@ -88,9 +96,10 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
         tokenAddress: address.startsWith("0x") ? { equals: address, mode: "insensitive" } : address,
       },
       orderBy: { liquidityUsd: { sort: "desc", nulls: "last" } },
-      select: { chain: true, tokenAddress: true, symbol: true, name: true, imageUrl: true, priceUsd: true, marketCapUsd: true },
+      select: { chain: true, tokenAddress: true, pairAddress: true, symbol: true, name: true, imageUrl: true, coingeckoId: true, priceUsd: true, marketCapUsd: true },
     });
-    if (!listed) return null;
+    if (!stored) return null;
+    const [listed] = await withFigures([stored]);
     return {
       assetClass,
       subjectId: thesisSubjectId(assetClass, `${listed.chain}:${listed.tokenAddress}`),
@@ -110,18 +119,13 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
     const stock = stockTokenFor(k.slice(0, i), k.slice(i + 1));
     if (!stock) return null;
     const tokenAddress = stock.chain === "solana" ? stock.address : stock.address.toLowerCase();
-    const [art, marks] = await Promise.all([
-      prisma.marketToken
-        .findFirst({ where: { chain: stock.chain, tokenAddress }, select: { imageUrl: true } })
-        .catch(() => null),
-      stockMarks(stock.chain, [stock.address]),
-    ]);
+    const marks = await stockMarks(stock.chain, [stock.address]);
     return {
       assetClass,
       subjectId: thesisSubjectId(assetClass, `${stock.chain}:${tokenAddress}`),
       name: stock.name,
       ticker: stock.symbol,
-      imageUrl: art?.imageUrl ?? null,
+      imageUrl: companyFor(stock.chain, stock.address)?.logo ?? null,
       chain: stock.chain,
       entryUsd: num(marks.get(stockMarkKey(stock.chain, stock.address))?.priceUsd),
       marketCapUsd: null,

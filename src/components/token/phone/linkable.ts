@@ -18,7 +18,7 @@ import type { BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { EquityMarks } from "@/lib/stocks/equityFixture";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
-import { EVM_STOCK_TOKENS, stockTokenFor } from "@/lib/stocks/spotEquities";
+import { EVM_STOCK_TOKENS, companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { matchRank, rankResults } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { nftAssets, perpAsset } from "@/lib/thesis/searchAssets";
@@ -44,13 +44,11 @@ export interface FoundAsset extends Shown {
 
 export type Found = FoundToken | FoundAsset;
 
-/** A row of the market feed, or a registry stock's. `opened` is the token its
- *  page opens on, where that is not the row itself: a stock's sample figures
- *  never leave the list. */
-export const foundRow = (row: BoardToken, opened: BoardToken = row): FoundToken => ({
+/** A row of the market feed, or a registry stock's. */
+export const foundRow = (row: BoardToken): FoundToken => ({
   row,
   figure: stockTokenFor(row.chain, row.tokenAddress) ? "price" : undefined,
-  open: () => ({ launch: toLaunch(opened), opts: { favoriteKey: row.key, aggregated: !row.key.startsWith("sample:") } }),
+  open: () => ({ launch: toLaunch(row), opts: { favoriteKey: row.key, aggregated: !row.key.startsWith("sample:") } }),
 });
 
 /** The registry's stocks on Base and Robinhood Chain. The Stocks list has none
@@ -65,7 +63,7 @@ export const evmStocks = (marks: EquityMarks): FoundToken[] =>
       tokenAddress: s.address,
       symbol: s.symbol,
       name: s.name,
-      imageUrl: null,
+      imageUrl: companyFor(s.chain, s.address)?.logo ?? null,
       dexUrl: null,
       priceUsd: mark?.priceUsd ?? null,
       marketCapUsd: mark?.marketCapUsd ?? null,

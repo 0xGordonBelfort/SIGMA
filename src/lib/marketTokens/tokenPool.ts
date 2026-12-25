@@ -6,8 +6,10 @@ import "server-only";
 // they are about the same pool and the same token.
 
 import { cgConfig } from "@/lib/marketTokens/coingecko7d";
-import type { Chain } from "@/lib/marketTokens/dexscreener";
+import { quoteHasPrice, tokenKey, type Chain } from "@/lib/marketTokens/dexscreener";
+import { liveTokens } from "@/lib/marketTokens/figures";
 import { onchainBase } from "@/lib/marketTokens/priceHistory";
+import { coinOf } from "@/lib/marketTokens/wholeCoin";
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
@@ -15,8 +17,9 @@ import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
 /** The pool behind each token, kept for ten minutes: a board token's most
  *  liquid pair (its MarketToken row), a registry stock's own (stockPrices).
  *  `token` is the address as the feed knows it, `per` what the feed's prices
- *  are divided by: shares in one raw token (1 for everything but a stock). */
-export type TokenPool = { token: string; pool: string | null; createdAt: number | null; per: number } | null;
+ *  are divided by: shares in one raw token (1 for everything but a stock).
+ *  `coin` is the coin it is, for wholeCoins, when CoinGecko knows it. */
+export type TokenPool = { token: string; pool: string | null; createdAt: number | null; per: number; coin: string | null } | null;
 
 const POOL_MS = 10 * 60_000;
 const POOLS_MAX = 2_000;
@@ -36,20 +39,26 @@ export async function poolOf(chain: Chain, address: string): Promise<TokenPool> 
     const mark = (await stockMarks(stock.chain, [stock.address])).get(stockMarkKey(stock.chain, stock.address));
     // Kept only once there is one: a feed that did not answer is asked again.
     const from = mark?.pool ?? null;
-    const pool = { token: stock.address, pool: from?.address ?? null, createdAt: from?.createdAt ?? null, per: mark?.sharesPerToken ?? 1 };
+    const pool = { token: stock.address, pool: from?.address ?? null, createdAt: from?.createdAt ?? null, per: mark?.sharesPerToken ?? 1, coin: null };
     return from ? keep(pool) : pool;
   }
   const row = await prisma.marketToken.findFirst({
     // A Solana mint is case-sensitive; an EVM address is not, and the board
     // stores it in mixed case.
     where: { chain, tokenAddress: chain === "solana" ? address : { equals: address, mode: "insensitive" } },
-    select: { tokenAddress: true, pairAddress: true, pairCreatedAt: true },
+    select: { chain: true, tokenAddress: true, pairAddress: true, pairCreatedAt: true, quoteAddress: true, coingeckoId: true },
   });
-  return keep(
-    row
-      ? { token: row.tokenAddress, pool: row.pairAddress || null, createdAt: row.pairCreatedAt?.getTime() ?? null, per: 1 }
-      : null
-  );
+  if (!row) return keep(null);
+  // A pool against a token nobody else prices draws whatever its maker likes
+  // (dexscreener betterPool): look for a real one before drawing from it.
+  const from = (!quoteHasPrice(chain, row.quoteAddress) && (await liveTokens([row])).get(tokenKey(row))) || row;
+  return keep({
+    token: row.tokenAddress,
+    pool: from.pairAddress || null,
+    createdAt: from.pairCreatedAt?.getTime() ?? null,
+    per: 1,
+    coin: row.coingeckoId && coinOf(row.coingeckoId),
+  });
 }
 
 const TIMEOUT_MS = 8_000;

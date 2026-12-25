@@ -14,6 +14,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Search, X } from "lucide-react";
 import { DEMO_MODE } from "@/lib/demoMode";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { formatUsdCompact } from "@/lib/communities/format";
 import {
@@ -142,8 +143,7 @@ export function TokenPickerPanel({
           >
             <span className="grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-[6px] bg-ink-800 text-[15px] text-ink-300 ring-1 ring-inset ring-ink-700">
               {r.imageUrl ? (
-                // eslint-disable-next-line @next/next/no-img-element -- launch art is user-hosted
-                <img src={r.imageUrl} alt="" className="h-full w-full object-cover" />
+                <ArtImg src={r.imageUrl} className="h-full w-full object-cover" />
               ) : (
                 "◆"
               )}

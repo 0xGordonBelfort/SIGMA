@@ -2,48 +2,76 @@
 
 // ArtImg — a token's picture, as an <img> that fills its tile.
 //
-// Token art is drawn as a square with rounded corners, never a circle. Many
-// coin logos are round discs on a transparent ground, and such a logo in a
-// square tile shows as a circle sitting inside a square. Founder, 2026-12-23:
-// "make sure all token graphics or any picture graphic are square with
-// rounded corners. I just seen a Solana logo that was round inside a square
-// and it looked funny."
+// Token art is drawn as a square with rounded corners, never a circle, and
+// never with a line round it. Founder, 2026-12-23: "make sure all token
+// graphics or any picture graphic are square with rounded corners. I just
+// seen a Solana logo that was round inside a square and it looked funny"; and
+// 2026-12-24: "make sure all token graphics are square with rounded corners."
 //
-// So a round logo is made to fill its tile, and the tile's own rounded
-// corners are then the picture's: where the disc's edge is one colour the
-// corners are painted that colour (nothing of the logo is cut), otherwise the
-// picture is enlarged until its disc covers the tile. ArtImg is a plain <img>
-// (every attribute passes through) that does exactly that and nothing else.
+// So a picture that is not a full square of its own is made one, and the
+// tile's own rounded corners are then the picture's: a round logo's corners
+// are painted its edge's colour (or it is enlarged until its disc covers the
+// tile), a bare mark gets a ground, and a picture that is black at its edge
+// is lifted to the tile's dark grey, or it would have no tile at all on the
+// black page. lib/marketTokens/artShape.ts is the reader and has every case.
+// ArtImg is a plain <img> (every attribute passes through) that does exactly
+// that and nothing else.
 // THE TILE CLIPS: put it in an element with `overflow: hidden` and the radius.
 //
-// How it knows (lib/marketTokens/artShape.ts is the reader):
-//   • the board's vendor pictures and the perps venue's icons cannot be read
-//     by a page, so their shape is asked of /api/market-tokens/art-shape (one
-//     small cached answer each);
+// How it knows:
+//   • the board's vendor pictures, CoinGecko's and the perps venue's icons
+//     are asked of /api/market-tokens/art-shape (one small cached answer
+//     each): most of those hosts let no page read them;
 //   • a picture from this site or from our own bucket is read here, on a
 //     canvas (both allow it);
 //   • a picture from any other host is not asked about at all: a host that
 //     refuses the read would only be loaded a second time for nothing.
-// A picture nobody can read is drawn as it always was. The question is asked
-// only once the picture has loaded, so a lazy row far down a list asks
-// nothing until it is scrolled to.
+// A picture nobody can read is drawn as it always was.
+//
+// Until the answer is in, the tile stands empty: a round logo is never seen
+// round first and square a moment later. So the question goes out with the
+// picture's own request where the tile is on screen, or near it; a lazy row
+// far down a list asks nothing until its picture has loaded, and then behind
+// everything else the page is waiting for: over a slow line, a list's worth of
+// them would hold up its prices. An answer that is SLOW seconds away is not
+// waited for.
 
-import { useEffect, useRef, useState, type ImgHTMLAttributes } from "react";
+import { useEffect, useRef, useSyncExternalStore, type CSSProperties, type ImgHTMLAttributes } from "react";
 import { ART_SAMPLE, ART_SHAPE_VERSION, artCover, artShapeQuery, type ArtCover } from "@/lib/marketTokens/artShape";
 
 const known = new Map<string, ArtCover | null>();
 const asking = new Map<string, Promise<ArtCover | null>>();
+const drawing = new Set<() => void>();
+const SLOW = 4;
+
+function learn(url: string, cover: ArtCover | null) {
+  known.set(url, cover);
+  drawing.forEach((redraw) => redraw());
+}
+function listen(redraw: () => void) {
+  drawing.add(redraw);
+  return () => void drawing.delete(redraw);
+}
 
 /** A cover as the route sends it, or null: nothing else is trusted. */
 function coverOf(raw: unknown): ArtCover | null {
   if (!raw || typeof raw !== "object") return null;
-  const { scale, fill } = raw as { scale?: unknown; fill?: unknown };
-  if (typeof scale !== "number" || !(scale > 1) || scale > 3) return null;
-  return { scale, fill: typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill : null };
+  const c = raw as Partial<Record<keyof ArtCover, unknown>>;
+  const colour = (v: unknown) => (typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : null);
+  if (typeof c.scale !== "number" || !(c.scale >= 1) || c.scale > 3) return null;
+  const fill = colour(c.fill);
+  return {
+    scale: c.scale,
+    fill,
+    clip: fill && typeof c.clip === "number" && c.clip > 0.4 && c.clip < 1.2 ? c.clip : null,
+    under: colour(c.under),
+    lift: typeof c.lift === "number" && c.lift > 0 && c.lift < 64 ? c.lift : 0,
+    mark: c.mark === true,
+  };
 }
 
-function askServer(query: string): Promise<ArtCover | null> {
-  return fetch(`/api/market-tokens/art-shape?${query}&v=${ART_SHAPE_VERSION}`)
+function askServer(query: string, onScreen: boolean): Promise<ArtCover | null> {
+  return fetch(`/api/market-tokens/art-shape?${query}&v=${ART_SHAPE_VERSION}`, { priority: onScreen ? "auto" : "low" })
     .then((res) => (res.ok ? (res.json() as Promise<{ cover?: unknown }>) : null))
     .then((body) => coverOf(body?.cover))
     .catch(() => null);
@@ -52,17 +80,23 @@ function askServer(query: string): Promise<ArtCover | null> {
 function readHere(url: string): Promise<ArtCover | null> {
   return new Promise((resolve) => {
     const img = new Image();
-    img.crossOrigin = "anonymous";
+    // This site's own picture is the one the tile is loading already. Another
+    // host's has to be asked for in the way that lets a page read it.
+    if (new URL(url, window.location.href).origin !== window.location.origin) img.crossOrigin = "anonymous";
     img.decoding = "async";
     img.onload = () => {
       try {
-        if (Math.abs(img.naturalWidth - img.naturalHeight) > 2) return resolve(null);
+        const w = img.naturalWidth;
+        const h = img.naturalHeight;
+        const side = Math.min(w, h);
         const canvas = document.createElement("canvas");
         canvas.width = ART_SAMPLE;
         canvas.height = ART_SAMPLE;
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) return resolve(null);
-        ctx.drawImage(img, 0, 0, ART_SAMPLE, ART_SAMPLE);
+        if (!ctx || side < 1) return resolve(null);
+        ctx.imageSmoothingQuality = "high";
+        // The middle square of it: what a tile shows (object-fit: cover).
+        ctx.drawImage(img, (w - side) / 2, (h - side) / 2, side, side, 0, 0, ART_SAMPLE, ART_SAMPLE);
         resolve(artCover(ctx.getImageData(0, 0, ART_SAMPLE, ART_SAMPLE).data, ART_SAMPLE));
       } catch {
         // The host does not allow the read: no answer.
@@ -84,15 +118,17 @@ function readable(url: string): boolean {
   }
 }
 
-function ask(url: string): Promise<ArtCover | null> {
-  const answer = known.get(url);
-  if (answer !== undefined) return Promise.resolve(answer);
+function ask(url: string, onScreen = true): Promise<ArtCover | null> {
   let p = asking.get(url);
   if (p) return p;
+  const answer = known.get(url);
+  if (answer !== undefined) return Promise.resolve(answer);
   const query = artShapeQuery(url);
-  p = (query ? askServer(query) : readable(url) ? readHere(url) : Promise.resolve(null)).then((cover) => {
-    known.set(url, cover);
+  const slow = window.setTimeout(() => learn(url, null), SLOW * 1000);
+  p = (query ? askServer(query, onScreen) : readable(url) ? readHere(url) : Promise.resolve(null)).then((cover) => {
+    window.clearTimeout(slow);
     asking.delete(url);
+    learn(url, cover);
     return cover;
   });
   asking.set(url, p);
@@ -106,45 +142,66 @@ export function artCoverOf(url: string): Promise<ArtCover | null> {
   return ask(url);
 }
 
-export function ArtImg({ src, style, alt = "", ...rest }: Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & { src: string }) {
+const pct = (v: number) => `${Math.round(v * 1000) / 10}%`;
+
+/** The answer as the <img>'s own style. */
+function drawn(src: string, c: ArtCover, ownGround: boolean): CSSProperties | null {
+  if (c.mark && ownGround) return null;
+  const style: CSSProperties = {};
+  // Black goes up to the tile's grey and white stays white. The same sum as
+  // the Position card's (positionCard.ts, PositionCardView.tsx).
+  if (c.lift > 0) style.filter = `invert(1) brightness(${Math.round((1 - c.lift / 255) * 1000) / 1000}) invert(1)`;
+  if (c.clip !== null && c.fill) {
+    // Only the disc is wanted, out to `clip`. The <img> draws itself out of
+    // sight and has the same picture as its background, with the disc's
+    // colour laid over everything outside it.
+    const edge = c.clip * c.scale;
+    return {
+      ...style,
+      objectFit: "none",
+      objectPosition: "-9999px -9999px",
+      backgroundColor: c.under ?? c.fill,
+      backgroundImage: `radial-gradient(circle farthest-side at center, transparent ${pct(edge - 0.01)}, ${c.fill} ${pct(edge)}), url(${JSON.stringify(src)})`,
+      backgroundPosition: "center",
+      backgroundRepeat: "no-repeat",
+      backgroundSize: `100% 100%, ${c.scale === 1 ? "cover" : `${pct(c.scale)} auto`}`,
+    };
+  }
+  const ground = c.under ?? c.fill;
+  if (ground) style.backgroundColor = ground;
+  if (c.scale !== 1) style.transform = `scale(${c.scale})`;
+  return style;
+}
+
+export function ArtImg({
+  src,
+  style,
+  alt = "",
+  ownGround = false,
+  ...rest
+}: Omit<ImgHTMLAttributes<HTMLImageElement>, "src"> & {
+  src: string;
+  /** This surface has a ground of its own (the homepage's banner): a bare
+   *  mark is drawn on that. */
+  ownGround?: boolean;
+}) {
   const ref = useRef<HTMLImageElement>(null);
-  const [cover, setCover] = useState<ArtCover | null>(() => known.get(src) ?? null);
+  // Undefined: not answered yet.
+  const cover = useSyncExternalStore(listen, () => known.get(src), () => undefined);
   useEffect(() => {
-    setCover(known.get(src) ?? null);
     const img = ref.current;
-    if (!img) return;
-    let live = true;
-    const go = () => {
-      void ask(src).then((c) => {
-        if (live) setCover(c);
-      });
-    };
-    // Asked once the picture is on screen: a lazy picture loads only then.
-    if (img.complete && img.naturalWidth > 0) go();
-    else img.addEventListener("load", go, { once: true });
-    return () => {
-      live = false;
-      img.removeEventListener("load", go);
-    };
+    if (!img || known.has(src)) return;
+    const go = () => void ask(src, img.getBoundingClientRect().top < window.innerHeight);
+    if (img.complete || img.getBoundingClientRect().top < window.innerHeight * 1.5) {
+      go();
+      return;
+    }
+    img.addEventListener("load", go, { once: true });
+    return () => img.removeEventListener("load", go);
   }, [src]);
+  const look = cover === undefined ? { opacity: 0 } : cover ? drawn(src, cover, ownGround) : null;
   return (
     // eslint-disable-next-line @next/next/no-img-element -- token art comes from any host
-    <img
-      ref={ref}
-      src={src}
-      alt={alt}
-      {...rest}
-      style={
-        cover
-          ? cover.fill
-            ? // The picture's own ground behind its clear corners. No edge
-              // is drawn round it (founder, 2026-12-23: "there shouldn't be
-              // a border around any tokens"): a black logo on the black
-              // page simply has no visible tile.
-              { ...style, backgroundColor: cover.fill }
-            : { ...style, transform: `scale(${cover.scale})` }
-          : style
-      }
-    />
+    <img ref={ref} src={src} alt={alt} {...rest} style={look ? { ...style, ...look } : style} />
   );
 }

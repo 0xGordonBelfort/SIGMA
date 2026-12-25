@@ -15,8 +15,10 @@ import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { ArtImg } from "@/components/ui/ArtImg";
+import { ChainCorner } from "@/components/ui/ChainCorner";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { chainSign } from "@/lib/marketTokens/chainSign";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { BuyKeypad } from "./BuyKeypad";
 import { CreateThesisSheet } from "./CreateThesisSheet";
@@ -132,7 +134,7 @@ function Alone({ asset, start, still, onToken, onAsset, onClose }: LinkingProps 
         trade={trade}
         title={asset.ticker}
         logo={asset.imageUrl ? <ArtImg src={asset.imageUrl} /> : <span className={t.padLogoBlank}>{asset.ticker.slice(0, 1).toUpperCase()}</span>}
-        plate={null}
+        plate={<ChainCorner chain={chainSign(asset)} size={18} />}
         capUsd={capNow}
         priceUsd={priceNow ?? 0}
         move={perp?.change24h ?? null}

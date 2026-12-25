@@ -75,7 +75,7 @@ import { FitWidth, ThesisAssetArt, ThesisAssetBubble } from "@/components/thesis
 import { usePerpUniverse } from "@/features/perps/hooks";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { formatCompactUsd } from "@/lib/portfolio/format";
-import { allSpotEquities, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
+import { allSpotEquities, companyFor, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
 import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, parseUsdInput, rankResults } from "@/lib/thesis/math";
 import { NFT_TAKE, nftAssets, perpAsset, serverQuery } from "@/lib/thesis/searchAssets";
 import type { CreateThesisBody, ThesisAsset, ThesisFill, ThesisStance } from "@/lib/thesis/types";
@@ -178,7 +178,7 @@ function stockRows(): SearchRow[] {
       key: `solana:${s.mint}`,
       name: s.name,
       ticker: s.symbol,
-      imageUrl: null,
+      imageUrl: companyFor("solana", s.mint)?.logo ?? null,
       chain: "solana",
       figure: "—",
       under: null,
@@ -191,7 +191,7 @@ function stockRows(): SearchRow[] {
       key: `${t.chain}:${t.address}`,
       name: t.name,
       ticker: t.symbol,
-      imageUrl: null,
+      imageUrl: companyFor(t.chain, t.address)?.logo ?? null,
       chain: t.chain,
       figure: "—",
       under: null,
@@ -868,6 +868,7 @@ export function CreateThesisModal({
                     ticker={asset.ticker}
                     imageUrl={asset.imageUrl}
                     chain={asset.chain}
+                    assetClass={asset.assetClass}
                     positionUsd={fill ? fill.sizeUsd : null}
                     profitUsd={fill ? 0 : null}
                   />

@@ -5,10 +5,7 @@
 // What a share of every registry stock is trading at right now: the Stocks
 // board's price feed. Founder, 2026-12-23: "put real prices on the stocks list".
 //
-// The board used to draw a fixture's sample prices under a "Sample prices"
-// banner, because no equity feed was wired (lib/stocks/equityFixture.ts has
-// that history, and the three steps it said a feed would take; this is step
-// one and two). The feed is the mark lib/stocks/stockPrices.ts already reads
+// The feed is the mark lib/stocks/stockPrices.ts already reads
 // for the portfolio: the market each stock trades in, from DexScreener or
 // CoinGecko. /api/stocks/mark answers for one stock; this answers for all of
 // them in one read, so a list of 65 rows costs one request.
@@ -16,7 +13,7 @@
 // A stock the venue cannot mark (no pool deep enough) is LEFT OUT: its row
 // reads an em dash, never a sample and never 0. `ok` is false when the venue
 // answered for none of them, which is a feed that is down and not 65 stocks
-// without a market: the board then falls back to what it drew before.
+// without a market: the page keeps the prices it has, or says they didn't load.
 //
 // The registry's stocks on Base and Robinhood Chain are marked with them, by
 // the address the registry writes: the phone's search for a token to link
@@ -47,7 +44,7 @@ export async function GET() {
   const on = (chain: "base" | "robinhood") => EVM_STOCK_TOKENS.filter((s) => s.chain === chain).map((s) => s.address);
   const [solana] = await Promise.all([
     // The registry alone: its mints, with no figures (the switch-off rows).
-    read("solana", equityFixtureRows(false).map((r) => r.mint)),
+    read("solana", equityFixtureRows().map((r) => r.mint)),
     read("base", on("base")),
     read("robinhood", on("robinhood")),
   ]);

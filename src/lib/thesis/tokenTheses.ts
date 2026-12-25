@@ -127,7 +127,8 @@ export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: n
   const held = t.held && t.held.tokens > 0 ? t.held : null;
   const sold = held ? null : t.sold;
   const heldEntryUsd = held ? (held.entryUsd ?? (held.entryRatio !== null && price !== null ? held.entryRatio * price : null)) : null;
-  const posted = cap !== null && pos(t.entryCapUsd) ? t.entryCapUsd : show(t.entryUsd);
+  // From the price it was posted at, so it is counted the way today's cap is.
+  const posted = show(t.entryUsd) ?? (cap !== null && pos(t.entryCapUsd) ? t.entryCapUsd : null);
   const entry = held
     ? held.entryUsd !== null
       ? show(held.entryUsd)

@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { Avatar } from "@/components/ui/Avatar";
 import { formatCompact } from "@/lib/communities/format";
 import { useShareDM } from "@/components/launchpad/useShareDM";
@@ -579,10 +580,8 @@ export function RoomLeaderboardPanel({
               <div className="flex items-center gap-2">
                 <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-ink-900 ring-1 ring-ink-700">
                   {composeCall.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <ArtImg
                       src={composeCall.imageUrl}
-                      alt=""
                       aria-hidden
                       className="h-full w-full object-cover"
                     />

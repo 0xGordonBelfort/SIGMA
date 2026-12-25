@@ -25,6 +25,7 @@
 // holdings token avatar was already rendering real logos but with
 // `rounded-avatar`, so a launch WITH a logo was round while the same launch's
 // fallback was square. One helper for both now.
+import { ArtImg } from "@/components/ui/ArtImg";
 import { cn } from "@/lib/utils";
 
 export function TokenArt({
@@ -42,18 +43,11 @@ export function TokenArt({
 }) {
   if (logoUrl) {
     return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={logoUrl}
-        alt=""
-        aria-hidden
-        width={size}
-        height={size}
-        // `avatar-square` already carries overflow:hidden, so object-cover
-        // crops to the square rather than letterboxing a non-square upload.
-        className={cn("avatar-square shrink-0 bg-[#1e221e] object-cover", className)}
-        style={{ width: size, height: size }}
-      />
+      // `avatar-square` clips (it carries overflow:hidden) and the picture
+      // fills it: a round logo is never a circle inside a square (ui/ArtImg).
+      <span aria-hidden className={cn("avatar-square block shrink-0 bg-[#1e221e]", className)} style={{ width: size, height: size }}>
+        <ArtImg src={logoUrl} width={size} height={size} className="block h-full w-full object-cover" />
+      </span>
     );
   }
   return (

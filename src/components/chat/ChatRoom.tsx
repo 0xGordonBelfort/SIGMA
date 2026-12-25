@@ -56,6 +56,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { Avatar } from "@/components/ui/Avatar";
 import {
   appendRoomMessage,
@@ -2989,10 +2990,8 @@ export function ChatRoom({
                 </span>
                 <span className="grid h-7 w-7 shrink-0 place-items-center overflow-hidden rounded-[5px] bg-ink-800 text-[15px] ring-1 ring-inset ring-ink-700">
                   {tokenPin.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
+                    <ArtImg
                       src={tokenPin.imageUrl}
-                      alt=""
                       className="h-full w-full object-cover"
                     />
                   ) : (

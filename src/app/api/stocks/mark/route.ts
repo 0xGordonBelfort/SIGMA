@@ -30,6 +30,7 @@ export async function GET(req: Request) {
   const mark = found
     ? { priceUsd: found.priceUsd, change24hPct: found.change24hPct, marketCapUsd: found.marketCapUsd }
     : null;
-  // The marks are held a minute on the server; the page asks about as often.
-  return NextResponse.json({ mark }, { headers: { "Cache-Control": "public, max-age=30" } });
+  // The marks are held a minute on the server; the page asks about as often. No
+  // mark is not kept: the page asks again in seconds.
+  return NextResponse.json({ mark }, { headers: { "Cache-Control": mark ? "public, max-age=30" : "no-store" } });
 }

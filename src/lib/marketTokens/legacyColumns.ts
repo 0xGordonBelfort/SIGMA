@@ -53,6 +53,7 @@ export const MARKET_TOKEN_LEGACY_7D_SELECT = {
   ...MARKET_TOKEN_LEGACY_SELECT,
   change7dPct: true,
   change7dAt: true,
+  coingeckoId: true,
 } satisfies Prisma.MarketTokenSelect;
 
 export const MISSING_7D_HINT =

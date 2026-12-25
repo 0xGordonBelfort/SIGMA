@@ -55,15 +55,21 @@
 }
 
 .padLogo {
+  position: relative;
   flex: none;
   width: 48px;
   height: 48px;
+}
+
+.padLogoTile {
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   border-radius: 12px;
   background: #151815;
 }
 
-.padLogo img {
+.padLogoTile img {
   display: block;
   width: 100%;
   height: 100%;

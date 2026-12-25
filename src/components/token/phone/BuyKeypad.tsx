@@ -271,7 +271,10 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
     >
       <button type="button" className={s.padGrab} aria-label="Close" onClick={onClose} onPointerDown={pullDown} onPointerUp={pullUp} />
       <div className={s.padHead} onPointerDown={pullDown} onPointerUp={pullUp}>
-        <div className={s.padLogo}>{logo}</div>
+        <div className={s.padLogo}>
+          <div className={s.padLogoTile}>{logo}</div>
+          {plate}
+        </div>
         <div className={s.padNames}>
           {market ? (
             <p className={cn(s.padAsk, market.question.length > 62 && s.padAskLong)}>{market.question}</p>
@@ -279,7 +282,6 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
             <>
               <div className={s.padTitleRow}>
                 <span className={s.padTitle}>{title}</span>
-                {plate}
               </div>
               <div className={s.padSub}>{capUsd != null ? `${usdCompact(capUsd, 1)} MC` : "—"}</div>
             </>

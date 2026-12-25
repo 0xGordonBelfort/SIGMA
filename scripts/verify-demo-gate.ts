@@ -229,7 +229,6 @@ const SIGNATURES: Record<string, string[]> = {
   "src/lib/diamonds/demo.ts": ["demoDiamondMarket"],
   "src/lib/dashboard/demo.ts": ["getDashboardDemo"],
   "src/lib/portfolio/demo.ts": ["getPortfolioDemo"],
-  "src/lib/stocks/equityFixture.ts": ["equityFixtureRows"],
   "src/lib/marketplace/listings.ts": ["listingSource"],
 };
 {
@@ -601,13 +600,15 @@ async function sectionE() {
   section("§E  Founder decisions 2026-10-19");
   {
     const eq = await import("../src/lib/stocks/equityFixture");
-    const off = eq.equityFixtureRows(false) as readonly Record<string, unknown>[];
-    const on = eq.equityFixtureRows(true) as readonly Record<string, unknown>[];
-    const priced = (r: Record<string, unknown>) => typeof r.priceUsd === "number";
+    // Founder 2026-12-25 ("make sure the prices and the markets are correct
+    // metrics for these tokens"): a stock has a real price, so the board has no
+    // sample to fall back to, switch on or off.
+    const rows = [...eq.equityFixtureRows(), ...eq.equityBoardRows("loading"), ...eq.equityBoardRows("failed")];
+    const figures = rows.filter((r) => r.priceUsd !== null || r.change24hPct !== null || r.marketCapUsd !== null);
     check(
-      "Stocks: off → the real tickers with no price and no 24h move; on → the sample prices",
-      off.length > 0 && off.every((r) => r.priceUsd == null && r.change24hPct == null) && on.some(priced),
-      `off rows=${off.length} priced=${off.filter(priced).length}; on priced=${on.filter(priced).length}`
+      "Stocks: a ticker nobody has priced yet carries no figure, whatever the switch says",
+      rows.length > 0 && figures.length === 0 && !/sample(Price|Change)|demo\s*:/.test(read("src/lib/stocks/equityFixture.ts")),
+      `rows=${rows.length} with a figure=${figures.length}`
     );
   }
   {

@@ -16,7 +16,7 @@ import { resolvePortfolioOwners } from "@/lib/portfolio/owners";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { CHAINS } from "@/lib/wallets/chains";
-import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
+import { companyFor, isSpotEquityMint } from "@/lib/stocks/spotEquities";
 import {
   readStockHoldings,
   type StockHolding,
@@ -248,7 +248,7 @@ function stockRows(holdings: StockHolding[]): TokenHoldingVM[] {
       mint: h.token.address,
       ticker: h.token.symbol,
       name: h.token.name,
-      logoUrl: null,
+      logoUrl: companyFor(h.token.chain, h.token.address)?.logo ?? null,
       colorRgb: tintFor(h.token.address),
       balanceLabel: `${shareCount(h.uiAmount)} ${h.token.symbol}`,
       phase: "live" as const,

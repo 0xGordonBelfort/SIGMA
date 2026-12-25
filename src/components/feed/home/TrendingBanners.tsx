@@ -261,9 +261,11 @@ export function TrendingBanners({
               >
                 {launch.imageUrl ? (
                   // The art is the token's own, from wherever it is hosted. A
-                  // round logo is enlarged to cover the card (ui/ArtImg).
+                  // round logo is made to cover the card (ui/ArtImg); a bare
+                  // mark stands on the card's own ground.
                   <ArtImg
                     src={launch.imageUrl}
+                    ownGround
                     aria-hidden="true"
                     draggable={false}
                     loading={i === 0 ? "eager" : "lazy"}

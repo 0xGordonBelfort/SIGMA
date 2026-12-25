@@ -5,6 +5,7 @@
 // a stock as `${chain}:${address}`, an NFT collection by its id.
 //
 // Every buy and mint is LONG. Pure; reads nothing.
+import { companyOf } from "../stocks/companies";
 import type { PostTrade, PromptChain } from "./postTradePrompt";
 
 const tick = (t: string | null | undefined): string => {
@@ -43,7 +44,7 @@ export function stockBuyTrade(
       key: `${stock.chain}:${stock.address}`,
       name: stock.name,
       ticker: stock.symbol,
-      imageUrl: null,
+      imageUrl: companyOf(stock.symbol)?.logo ?? null,
       chain: stock.chain,
     },
   };

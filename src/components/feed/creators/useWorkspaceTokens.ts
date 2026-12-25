@@ -191,6 +191,20 @@ type ApiToken = {
   change6hPct?: number | null;
 };
 
+/** Two chains' readings of one coin differ by less than this. */
+const SAME_COIN = 0.05;
+
+/** Is `a` the market a ticker means, rather than `b`? */
+export function outranks(
+  a: Pick<BoardToken, "marketCapUsd" | "liquidityUsd">,
+  b: Pick<BoardToken, "marketCapUsd" | "liquidityUsd">
+): boolean {
+  const [x, y] = [a.marketCapUsd ?? -1, b.marketCapUsd ?? -1];
+  return x > 0 && y > 0 && Math.abs(x - y) <= SAME_COIN * Math.max(x, y)
+    ? (a.liquidityUsd ?? 0) > (b.liquidityUsd ?? 0)
+    : x > y;
+}
+
 async function load() {
   if (inFlight) return;
   inFlight = true;
@@ -254,6 +268,10 @@ async function load() {
     // the same tie-break the per-chain dedupe uses, and the one that answers
     // "which cbBTC did you mean?" the way a reader expects.
     //
+    // A coin on several chains has ONE market cap on all of them, a hair apart
+    // with each pool's price (founder, 2026-12-25: a market cap is the whole
+    // coin's). Its row is then the chain it trades most on: SOL is Solana's.
+    //
     // ⚠️ CONSEQUENCE FOR THE "NEW PAIRS" VIEW (2026-10-09). The tie-break is
     // market cap, NOT pairCreatedAt — so when one ticker trades on two
     // chains, New pairs shows the creation time of the BIGGER market, which
@@ -267,9 +285,7 @@ async function load() {
     for (const r of rows) {
       const k = r.symbol.toUpperCase();
       const prev = byTicker.get(k);
-      if (!prev || (r.marketCapUsd ?? -1) > (prev.marketCapUsd ?? -1)) {
-        byTicker.set(k, r);
-      }
+      if (!prev || outranks(r, prev)) byTicker.set(k, r);
     }
     const deduped = [...byTicker.values()];
 

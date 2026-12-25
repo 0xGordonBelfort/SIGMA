@@ -20,6 +20,9 @@
 // "refresh what you can" — a dead vendor must never take the board down,
 // and it must never blank rows that were valid a minute ago.
 
+import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
+import { stockTokenFor } from "@/lib/stocks/spotEquities";
+
 /** DexScreener's own chain slugs. Stored verbatim on MarketToken.chain so
  *  adding a chain is a config change, not a migration. */
 // ⚠️ SLUG TRUTH — AND THIS NOTE USED TO STATE IT BACKWARDS.
@@ -319,6 +322,80 @@ export function boardRuleViolation(row: {
   return null;
 }
 
+/* ── WHICH POOL A TOKEN'S PRICE IS TAKEN FROM ──
+ * The deepest one, among those whose other side has a price of its own.
+ *
+ * DexScreener prices a pool, and values its liquidity, off whatever the QUOTE
+ * token is said to be worth. Anyone can pair a real token with one of their
+ * own making and have both figures read as they like: HYPE on Solana stood at
+ * $659,429 a coin (2026-12-25), from a pool against a token called MM that
+ * claimed $15.4M of liquidity, while its real pools said $70.
+ *
+ * A quote that is not listed here is not refused: a token that trades only
+ * against such a quote keeps that pool. It gives way to a pool that is. */
+const PRICED_QUOTES: Record<Chain, ReadonlySet<string>> = {
+  solana: new Set([
+    "So11111111111111111111111111111111111111112", // SOL
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", // USDT
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB", // USD1
+    "J1toso1uCk3RLmjorhTtrVwY9HJ7X8V9yYac6Y7kGCPn", // JitoSOL
+    // What pump.fun lets a launch be paired with: USDC, ZEC, PUMP, the stocks.
+    ...PUMP_PAIRS.flatMap((p) => p.address ?? []),
+  ]),
+  base: new Set([
+    "0x0000000000000000000000000000000000000000", // ETH
+    "0x4200000000000000000000000000000000000006", // WETH
+    "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", // USDC
+    "0xcbb7c0000ab88b473b1f5afd9ef808440eed33bf", // cbBTC
+  ]),
+  bsc: new Set([
+    "0x0000000000000000000000000000000000000000", // BNB
+    "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c", // WBNB
+    "0x55d398326f99059ff775485246999027b3197955", // USDT
+    "0x8ac76a51cc950d9822d68b83fe1ad97b32cd580d", // USDC
+    "0x8d0d000ee44948fc98c9b98a4fa4921476f08b0d", // USD1
+  ]),
+  ethereum: new Set([
+    "0x0000000000000000000000000000000000000000", // ETH
+    "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2", // WETH
+    "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48", // USDC
+    "0xdac17f958d2ee523a2206206994597c13d831ec7", // USDT
+  ]),
+  hyperevm: new Set([
+    "0x0000000000000000000000000000000000000000", // HYPE
+    "0x5555555555555555555555555555555555555555", // WHYPE
+    "0xb88339cb7199b77e23db6e890353e22632ba630f", // USDC
+  ]),
+  robinhood: new Set([
+    "0x0000000000000000000000000000000000000000", // ETH
+    "0x0bd7d308f8e1639fab988df18a8011f41eacad73", // WETH
+    "0x5fc5360d0400a0fd4f2af552add042d716f1d168", // USDG
+  ]),
+};
+
+/** A pool holding less than this says little of a price: one trade moves it. */
+const MIN_PRICING_LIQ_USD = 1_000;
+
+/** Does this pool's other side have a price of its own? */
+export function quoteHasPrice(chain: string, quote: string | null): boolean {
+  if (!quote || !isChain(chain)) return false;
+  return PRICED_QUOTES[chain].has(sameCase(chain, quote)) || stockTokenFor(chain, quote) !== null;
+}
+
+type PricedPool = Pick<NormalizedToken, "chain" | "quoteAddress" | "liquidityUsd">;
+
+/** Should a token's price come from `a` rather than from `b`? */
+export function betterPool(a: PricedPool, b: PricedPool): boolean {
+  const real = (p: PricedPool) => (p.liquidityUsd ?? 0) >= MIN_PRICING_LIQ_USD && quoteHasPrice(p.chain, p.quoteAddress);
+  return real(a) !== real(b) ? real(a) : (a.liquidityUsd ?? 0) > (b.liquidityUsd ?? 0);
+}
+
+/** A Solana address is case-sensitive, an EVM one is not. */
+const sameCase = (chain: string, address: string) => (chain === "solana" ? address : address.toLowerCase());
+
+/** One token, whatever case its address came in. */
+export const tokenKey = (t: { chain: string; tokenAddress: string }) => `${t.chain}:${sameCase(t.chain, t.tokenAddress)}`;
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Finite positive numbers only. null is a REFUSAL, never a zero — a
@@ -356,15 +433,21 @@ async function getJson<T>(url: string): Promise<T | null> {
   }
 }
 
-/** A pair is usable only if it is on a chain we serve, names a real base
- *  token, and clears the board rules below: symbol length, the LP
- *  signature, supply plausibility, 24h flow, stablecoins.
+/** A pair may join the board only if it is on a chain we serve, names a real
+ *  base token, and clears every board rule: symbol length, the LP signature,
+ *  supply plausibility, 24h flow, stablecoins.
  *
  *  There is NO liquidity floor. This docblock claimed one for a while,
  *  which is exactly the sentence that would talk the next reader into
  *  re-adding the floor the founder removed — read the note at the top of
  *  this file before touching that. */
 function normalize(pair: DsPair): NormalizedToken | null {
+  const t = readPair(pair);
+  return t && boardRuleViolation(t) === null ? t : null;
+}
+
+/** What a pair says of its base token, or null when it names none we serve. */
+function readPair(pair: DsPair): NormalizedToken | null {
   const chain = pair.chainId;
   if (!isChain(chain)) return null;
 
@@ -376,38 +459,7 @@ function normalize(pair: DsPair): NormalizedToken | null {
   // 32 would launder a search-pollution token into a plausible-looking row.
   if (symbol.length > MAX_SYMBOL_LENGTH) return null;
 
-  // No floor — a $12K bond is exactly what this board is for. Null stays
-  // null so the row can print an em dash rather than a fabricated $0.
-  const liquidityUsd = num(pair.liquidity?.usd);
-
-  // LP/pool tokens: market cap and liquidity move together because they
-  // are the same money. Reject them — see MAX_LIQUIDITY_TO_MCAP.
-  const marketCap = num(pair.marketCap);
-  if (
-    marketCap !== null &&
-    marketCap > 0 &&
-    liquidityUsd !== null &&
-    liquidityUsd / marketCap > MAX_LIQUIDITY_TO_MCAP
-  ) {
-    return null;
-  }
-  // Vendor supply errors — see MAX_PLAUSIBLE_MCAP_USD / MAX_MCAP_TO_LIQUIDITY.
-  if (marketCap !== null && marketCap > MAX_PLAUSIBLE_MCAP_USD) return null;
-  if (
-    marketCap !== null &&
-    liquidityUsd !== null &&
-    liquidityUsd > 0 &&
-    marketCap / liquidityUsd > MAX_MCAP_TO_LIQUIDITY
-  ) {
-    return null;
-  }
-
-  // Dormant pools — see MIN_VOLUME_24H_USD.
-  const volume24hUsd = num(pair.volume?.h24);
-  if (volume24hUsd === null || volume24hUsd < MIN_VOLUME_24H_USD) return null;
-
-  if (STABLE_SYMBOLS.has(symbol.toUpperCase())) return null;
-
+  // Null stays null so the row can print an em dash rather than a made-up $0.
   return {
     chain,
     tokenAddress: address,
@@ -418,10 +470,10 @@ function normalize(pair: DsPair): NormalizedToken | null {
     dexId: pair.dexId ?? null,
     dexUrl: pair.url ?? null,
     priceUsd: num(pair.priceUsd),
-    marketCapUsd: marketCap,
+    marketCapUsd: num(pair.marketCap),
     fdvUsd: num(pair.fdv),
-    volume24hUsd,
-    liquidityUsd,
+    volume24hUsd: num(pair.volume?.h24),
+    liquidityUsd: num(pair.liquidity?.usd),
     change24hPct: signed(pair.priceChange?.h24),
     change5mPct: signed(pair.priceChange?.m5),
     change1hPct: signed(pair.priceChange?.h1),
@@ -520,12 +572,95 @@ async function pairsForTokens(addresses: string[]): Promise<DsPair[] | null> {
   return Array.isArray(data.pairs) ? data.pairs : [];
 }
 
+/* ── READING STORED TOKENS AGAIN ──
+ * The sweep finds what its queries and today's boosts turn up: 92 of the
+ * board's 330 tokens on 2026-12-25. The others kept the figures of the day
+ * they were last found, for up to a week, under a board that said it was
+ * fresh. These two reads ask for a token by name instead. */
+
+/** The most tokens, or pairs, one call takes. */
+const READ_BATCH = 30;
+
+/** A token on the board: which one it is, and the pool its row names. */
+export type StoredToken = { chain: string; tokenAddress: string; pairAddress: string };
+
+/** The calls that read `rows`, each with the rows it is about. The order is
+ *  the addresses' own, so the same board is asked for in the same calls. */
+export function rereadPlan(rows: readonly StoredToken[]): { url: string; about: string[] }[] {
+  const plan: { url: string; about: string[] }[] = [];
+  for (const chain of CHAINS) {
+    const mine = rows
+      .filter((r) => r.chain === chain)
+      .sort((a, b) => (a.tokenAddress < b.tokenAddress ? -1 : a.tokenAddress > b.tokenAddress ? 1 : 0));
+    for (let i = 0; i < mine.length; i += READ_BATCH) {
+      const batch = mine.slice(i, i + READ_BATCH);
+      const about = batch.map(tokenKey);
+      // BOTH, because each is wrong alone. By token, the vendor names one pool
+      // of its own choosing, now and then a nearly empty one. By pool, a token
+      // that has moved on from its bonding curve still reads the curve's last
+      // price.
+      plan.push({ url: `${API}/tokens/v1/${chain}/${batch.map((r) => r.tokenAddress).join(",")}`, about });
+      plan.push({ url: `${API}/latest/dex/pairs/${chain}/${batch.map((r) => r.pairAddress).join(",")}`, about });
+    }
+  }
+  return plan;
+}
+
+/** The pairs in an answer to one of them, or null when it is not an answer. */
+export function pairsIn(answer: unknown): DsPair[] | null {
+  if (Array.isArray(answer)) return answer as DsPair[];
+  if (answer === null || typeof answer !== "object" || !("pairs" in answer)) return null;
+  return Array.isArray(answer.pairs) ? (answer.pairs as DsPair[]) : [];
+}
+
+/**
+ * What the answers to a reread plan say of each token, from its better pool.
+ * NULL is an answer: both calls came back and neither knows a pool, so the
+ * token trades nowhere now. A token that is ABSENT was not answered for, and
+ * its row stands as it is. No board rule applies here: a token that has gone
+ * quiet has a price all the same.
+ */
+export function readAgain(
+  plan: readonly { about: string[] }[],
+  pages: readonly (DsPair[] | null | undefined)[]
+): Map<string, NormalizedToken | null> {
+  const out = new Map<string, NormalizedToken | null>();
+  const unanswered = new Set(plan.flatMap((p, i) => (pages[i] ? [] : p.about)));
+  for (const p of plan) for (const key of p.about) if (!unanswered.has(key)) out.set(key, null);
+  plan.forEach((p, i) => {
+    const asked = new Set(p.about);
+    for (const pair of pages[i] ?? []) {
+      const t = readPair(pair);
+      // Only where it is the BASE token: a pool quoted in it prices another.
+      if (!t || !asked.has(tokenKey(t))) continue;
+      const prev = out.get(tokenKey(t));
+      if (!prev || betterPool(t, prev)) out.set(tokenKey(t), t);
+    }
+  });
+  return out;
+}
+
+/** The same, asked now and at the sweep's own pace (see runFetchPlan). */
+export async function rereadTokens(
+  rows: readonly StoredToken[],
+  budgetMs: number
+): Promise<Map<string, NormalizedToken | null>> {
+  const plan = rereadPlan(rows);
+  const { pages } = await runFetchPlan(
+    plan.map((p) => async () => pairsIn(await getJson<unknown>(p.url))),
+    budgetMs,
+    MAX_IN_FLIGHT
+  );
+  return readAgain(plan, pages);
+}
+
 /**
  * Collect every usable token across all six chains in CHAINS.
  *
  * TWO levels of collapsing, and they answer different problems:
  *
- * 1. SAME TOKEN, MANY POOLS → keep the pool with the DEEPEST liquidity.
+ * 1. SAME TOKEN, MANY POOLS → keep the pool with the DEEPEST liquidity,
+ *    among those whose other side has a price of its own (betterPool).
  *    That is the pool whose price is hardest to push around, so it is the
  *    honest one to quote, and it makes the result deterministic when a
  *    token turns up in several queries.
@@ -697,9 +832,7 @@ export async function fetchMarketTokens(
       if (!t) continue;
       const key = `${t.chain}:${t.tokenAddress}`;
       const prev = best.get(key);
-      if (!prev || (t.liquidityUsd ?? 0) > (prev.liquidityUsd ?? 0)) {
-        best.set(key, t);
-      }
+      if (!prev || betterPool(t, prev)) best.set(key, t);
     }
   };
 

@@ -104,8 +104,8 @@ function toNum(d: Prisma.Decimal | number | null | undefined): number | null {
 export function currentValue(
   launch: {
     lastPriceUsd: Prisma.Decimal | number | null;
-    marketCapUsd: Prisma.Decimal | null;
-    change24hPct: Prisma.Decimal | null;
+    marketCapUsd: Prisma.Decimal | number | null;
+    change24hPct: Prisma.Decimal | number | null;
   },
   metric: AlertMetric
 ): number | null {
@@ -169,10 +169,10 @@ export type SweepResult = {
   errors: number;
 };
 
-/** How many shares one raw token stands for: 1 for anything but a tokenized
- *  stock (lib/stocks/stockShares.ts, sharesOf). Handed to the sweep, because
- *  this file is also loaded in the browser and that reader is the server's. */
-export type SharesOf = (chain: string, address: string) => Promise<number>;
+/** What the screener's tokens cost and are worth now, as every screen shows
+ *  them (lib/marketTokens/figures.ts). Handed to the sweep, because this file
+ *  is also loaded in the browser and that reader is the server's. */
+export type FiguresOf = typeof import("@/lib/marketTokens/figures").withFigures;
 
 /**
  * One evaluation pass over every ARMED alert.
@@ -181,7 +181,7 @@ export type SharesOf = (chain: string, address: string) => Promise<number>;
  * so the cost is O(alerts) writes and O(1) reads regardless of how many
  * users are watching the same token.
  */
-export async function runAlertSweep(sharesOf: SharesOf, now = new Date()): Promise<SweepResult> {
+export async function runAlertSweep(figuresOf: FiguresOf, now = new Date()): Promise<SweepResult> {
   const out: SweepResult = { scanned: 0, skipped: 0, fired: 0, rearmed: 0, errors: 0 };
 
   const armed = await prisma.alert.findMany({
@@ -223,8 +223,8 @@ export async function runAlertSweep(sharesOf: SharesOf, now = new Date()): Promi
   // "when this figure was last refreshed" for the staleness rule.
   type Priced = {
     lastPriceUsd: Prisma.Decimal | number | null;
-    marketCapUsd: Prisma.Decimal | null;
-    change24hPct: Prisma.Decimal | null;
+    marketCapUsd: Prisma.Decimal | number | null;
+    change24hPct: Prisma.Decimal | number | null;
     updatedAt: Date;
   };
   const byMint = new Map<string, Priced>(launches.map((l) => [l.mint, l]));
@@ -236,8 +236,10 @@ export async function runAlertSweep(sharesOf: SharesOf, now = new Date()): Promi
   // showed "Alerts (1)". A mint with no launch row is now priced from
   // MarketToken (the DexScreener sync the screener reads), keyed the way
   // resolveExternalToken keys it: "chain:address" exactly, a bare address
-  // by its deepest pool. Its freshness is the sync's lastSyncedAt, so the
-  // same staleness rule applies and a stalled sync fires nothing.
+  // by its deepest pool. The threshold was typed off a screen, so it is held
+  // to the figures a screen shows: a stock's price for one SHARE, a coin's
+  // whole market cap. They are read now; where the feed did not answer they
+  // are as old as the row's lastSyncedAt, and the staleness rule applies.
   const external = mints.filter((m) => !byMint.has(m));
   if (external.length > 0) {
     const split = external.map((m) => {
@@ -246,34 +248,34 @@ export async function runAlertSweep(sharesOf: SharesOf, now = new Date()): Promi
         ? { key: m, chain: m.slice(0, colon), address: m.slice(colon + 1) }
         : { key: m, chain: null as string | null, address: m };
     });
-    const tokens = await prisma.marketToken.findMany({
-      where: { tokenAddress: { in: [...new Set(split.map((x) => x.address))] } },
-      select: {
-        chain: true,
-        tokenAddress: true,
-        priceUsd: true,
-        marketCapUsd: true,
-        change24hPct: true,
-        liquidityUsd: true,
-        lastSyncedAt: true,
-      },
-    });
+    const tokens = await figuresOf(
+      await prisma.marketToken.findMany({
+        where: { tokenAddress: { in: [...new Set(split.map((x) => x.address))] } },
+        select: {
+          chain: true,
+          tokenAddress: true,
+          pairAddress: true,
+          imageUrl: true,
+          coingeckoId: true,
+          priceUsd: true,
+          marketCapUsd: true,
+          change24hPct: true,
+          liquidityUsd: true,
+          lastSyncedAt: true,
+        },
+      })
+    );
     for (const x of split) {
       const candidates = tokens.filter(
         (t) => t.tokenAddress === x.address && (x.chain === null || t.chain === x.chain)
       );
       if (candidates.length === 0) continue;
-      const best = candidates.reduce((a, b) =>
-        Number(b.liquidityUsd ?? 0) > Number(a.liquidityUsd ?? 0) ? b : a
-      );
-      // The threshold was typed off a screen, and a stock's price there is for
-      // one SHARE. The table holds its pool's price, for one raw token.
-      const per = best.priceUsd === null ? 1 : await sharesOf(best.chain, best.tokenAddress);
+      const best = candidates.reduce((a, b) => ((b.liquidityUsd ?? 0) > (a.liquidityUsd ?? 0) ? b : a));
       byMint.set(x.key, {
-        lastPriceUsd: per === 1 ? best.priceUsd : Number(best.priceUsd) / per,
+        lastPriceUsd: best.priceUsd,
         marketCapUsd: best.marketCapUsd,
         change24hPct: best.change24hPct,
-        updatedAt: best.lastSyncedAt,
+        updatedAt: best.live ? now : best.lastSyncedAt,
       });
     }
   }

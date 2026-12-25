@@ -9,6 +9,7 @@ import "server-only";
 
 import { prisma } from "@/lib/prisma";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import { thesisPicture } from "./assets";
 import { liveThesisMarkets } from "./liveMarkets";
 import { perpExit } from "./math";
 import { livePerpPositions, recentPerpFills } from "./perpsFill";
@@ -93,7 +94,7 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         assetClass: r.assetClass as ThesisAssetClass,
         name: r.subjectName ?? r.assetTicker ?? "",
         ticker: r.assetTicker ?? "",
-        imageUrl: r.assetImageUrl,
+        imageUrl: thesisPicture(r),
         chain: CHAINS.has(r.assetChain as DexChain) ? (r.assetChain as DexChain) : null,
         stance,
         entryUsd: num(r.entryPriceUsd),

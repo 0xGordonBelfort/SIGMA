@@ -153,7 +153,6 @@ import {
 } from "lucide-react";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { warmableLazy } from "@/components/dock/warmableLazy";
-import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { DEX_CHAIN_META, type DexChain } from "@/components/launchpad/dexScreenerData";
 import {
   Tv2TokenProvider,
@@ -163,9 +162,11 @@ import {
 } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ArtImg } from "@/components/ui/ArtImg";
+import { ChainCorner } from "@/components/ui/ChainCorner";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { chainSign } from "@/lib/marketTokens/chainSign";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
-import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
 import { holdPostTradePrompt, type PromptAsset, type PromptFill } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
@@ -335,23 +336,25 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   const boardMint = boardLaunch.mint.includes(":") ? boardLaunch.mint.slice(boardLaunch.mint.indexOf(":") + 1) : boardLaunch.mint;
   const stock = useMemo(() => stockTokenFor(boardLaunch.chain, boardMint), [boardLaunch.chain, boardMint]);
   // A registry stock comes off the board with no price and no market cap of
-  // its own (the Stocks list is a fixture's). The venue it trades on has
-  // both, and the app already reads that venue for the portfolio: its mark
+  // its own (the Stocks list is a fixture's). The venue it trades on has its
+  // price, and the app already reads that venue for the portfolio: its mark
   // fills them in here (founder, 2026-12-23: "Every token has a known market
-  // cap ... We have access to all the needed info"). Everything below reads
+  // cap ... We have access to all the needed info"). Its picture is its
+  // company's logo, wherever the page was opened from. Everything below reads
   // `launch`, so the header, the buy screen and the thesis drawer all get it.
   const stockMark = useStockMark(stock);
   const launch = useMemo(
     () =>
-      stockMark
+      stock
         ? {
             ...boardLaunch,
-            priceUsd: stockMark.priceUsd,
-            marketCapUsd: stockMark.marketCapUsd ?? boardLaunch.marketCapUsd,
-            change24h: stockMark.change24hPct ?? boardLaunch.change24h,
+            imageUrl: companyFor(stock.chain, stock.address)?.logo ?? boardLaunch.imageUrl,
+            priceUsd: stockMark?.priceUsd ?? boardLaunch.priceUsd,
+            marketCapUsd: stockMark?.marketCapUsd ?? boardLaunch.marketCapUsd,
+            change24h: stockMark?.change24hPct ?? boardLaunch.change24h,
           }
         : boardLaunch,
-    [boardLaunch, stockMark]
+    [boardLaunch, stock, stockMark]
   );
   const d = useTv2Display();
   // The address the token's own routes know it by. A boosted pair off the
@@ -877,13 +880,19 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       {prefs.candles ? <Activity size={19} strokeWidth={2.4} color="#4ade80" /> : <CandlesIcon />}
     </button>
   );
+  // The chain it trades on stands on the picture's corner, and nowhere else
+  // on the page (lib/marketTokens/chainSign has the founder's rule).
+  const sign = chainSign({ chain, ticker: title, assetClass: stock ? "STOCK" : null });
   const logo = (
     <div className={s.logo}>
-      {launch.imageUrl ? (
-        <ArtImg src={launch.imageUrl} />
-      ) : (
-        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
-      )}
+      <div className={s.logoTile}>
+        {launch.imageUrl ? (
+          <ArtImg src={launch.imageUrl} />
+        ) : (
+          <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
+        )}
+      </div>
+      <ChainCorner chain={sign} size={18} />
     </div>
   );
   // The chart screen's head (the way back, the token's picture, its name, its
@@ -899,7 +908,6 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       <div className={s.names}>
         <div className={s.titleRow}>
           <span className={s.title}>{title}</span>
-          {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
         </div>
         <div className={s.subRow}>
           <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
@@ -1014,7 +1022,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   ) : (
     <span className={t.padLogoBlank}>{title.slice(0, 1).toUpperCase()}</span>
   );
-  const padPlate = chain ? <ChainPlate chain={chain} size={18} className="rounded-[5px]" /> : null;
+  const padPlate = <ChainCorner chain={sign} size={18} />;
   // Seeding a market is the buy screen again, in its seed mode: after a trade,
   // and on any thesis in the list.
   const seedPad: SeedPad = ({ onClose: closeSeed, confirm }) => (
@@ -1423,7 +1431,6 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
             <div className={s.names}>
               <div className={s.titleRow}>
                 <span className={s.title}>{title}</span>
-                {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
                 {d.isSigma ? <SigmaMark size={18} /> : null}
               </div>
               <div className={s.subRow}>

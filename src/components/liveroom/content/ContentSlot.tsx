@@ -29,6 +29,7 @@ import {
   CreateCalloutComposer,
   type CalloutSubject,
 } from "@/components/launchpad/CreateCalloutComposer";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { BondingBar } from "@/components/launchpad/tradeViewV2/BondingBar";
 import { bondingPctOf } from "@/lib/clip-studio";
 import {
@@ -4543,16 +4544,9 @@ export function TokenCalloutsPanel({
                   className="inline-flex min-w-0 shrink items-center gap-2"
                 >
                   {c.tokenImageUrl ? (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      src={c.tokenImageUrl}
-                      alt=""
-                      aria-hidden
-                      loading="lazy"
-                      decoding="async"
-                      className="shrink-0 rounded-lg object-cover bg-ink-900"
-                      style={{ width: 38, height: 38 }}
-                    />
+                    <span aria-hidden className="block shrink-0 overflow-hidden rounded-lg bg-ink-900" style={{ width: 38, height: 38 }}>
+                      <ArtImg src={c.tokenImageUrl} loading="lazy" decoding="async" className="block h-full w-full object-cover" />
+                    </span>
                   ) : (
                     /* No artwork → a lettered tile, never a broken image. */
                     <span

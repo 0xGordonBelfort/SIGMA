@@ -1,12 +1,13 @@
 // GET /api/market-tokens/art-shape?id=<vendor picture id>&v=<reader version>
+// GET /api/market-tokens/art-shape?coin=<number>/<file>&v=<reader version>
 // GET /api/market-tokens/art-shape?perp=<perps market>&v=<reader version>
 //
-//   { cover: { scale: number, fill: string | null } | null }
+//   { cover: ArtCover | null }
 //
-// Is one of the board's token pictures, or the perps venue's icon of a market,
-// a ROUND logo on a transparent ground, and if so how is it made to fill its
-// square tile: its corners painted the disc's colour (`fill`), or the picture
-// enlarged (`scale`)?
+// How is one of the board's token pictures, CoinGecko's picture of a coin, or
+// the perps venue's icon of a market made to fill its square tile? A round
+// logo's corners take its colour, a bare mark gets a ground, a black picture
+// is lifted off the black page; null is a square picture already.
 // lib/marketTokens/artShape.ts has the whole case and the reader itself.
 //
 // Why a route: the page cannot look. The board's pictures are served by the
@@ -15,32 +16,29 @@
 // pixels (measured 2026-12-23: an anonymous load of either errors); nor does
 // the perps venue (measured 2026-12-24). So the server reads the picture (a
 // 64 px copy of a vendor's, about 2 KB: its smallest size, 32 is refused with
-// 422) and answers with a number and a colour.
+// 422; CoinGecko's own 50 px one) and answers with a few numbers and colours.
 //
-// Not a proxy: `id` is letters, digits, dashes and underscores only, `perp` a
-// market's name, the address is built HERE from it, and no byte of the
-// picture is returned. One that is not known there answers null.
+// Not a proxy: `id` is letters, digits, dashes and underscores only, `coin` a
+// number and one file's name, `perp` a market's name, the address is built
+// HERE from it, and no byte of the picture is returned. One that is not known
+// there answers null.
 //
 // An id names its picture for good (the vendor's ids are content addresses),
 // so an answer is kept for a month at the edge and a day in the browser. A
-// market keeps its name when the venue redraws its icon, so that answer is
-// kept a day. `v` is the reader's version: it only makes a changed reader ask
-// again. A failure answers null for one minute, so it is asked again soon.
+// coin and a market keep their name when their picture is redrawn, so those
+// answers are kept a day. `v` is the reader's version: it only makes a changed
+// reader ask again. A failure answers null for one minute, so it is asked
+// again soon.
 
 import { NextResponse } from "next/server";
 import { VENUE_ICON_BASE } from "@/features/perps/marketNames";
-import { ART_SAMPLE, artCover, isCmsImageId, isVenueIconName, type ArtCover } from "@/lib/marketTokens/artShape";
+import { ART_SAMPLE, artCover, isCmsImageId, isCoinImageKey, isVenueIconName, type ArtCover } from "@/lib/marketTokens/artShape";
+import { fetchPicture, squareOf } from "@/lib/marketTokens/picture";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 10;
 
-const TIMEOUT_MS = 5_000;
-/** A 64 px picture is a couple of kilobytes and a venue icon at most a few
- *  hundred; anything far larger is not one. */
-const MAX_BYTES = 1_000_000;
-/** An icon is drawn at the size it names; one that names a poster's is not. */
-const MAX_PIXELS = 40_000_000;
 const KNOWN_MAX = 5_000;
 const known = new Map<string, ArtCover | null>();
 
@@ -58,6 +56,12 @@ function pictureOf(q: URLSearchParams): { id: string; url: string; accept: strin
   const perp = q.get("perp");
   if (perp !== null)
     return isVenueIconName(perp) ? { id: `perp:${perp}`, url: `${VENUE_ICON_BASE}${perp}.svg`, accept: "image/svg+xml", keep: DAY } : null;
+  const coin = q.get("coin");
+  if (coin !== null) {
+    if (!isCoinImageKey(coin)) return null;
+    const [number, file] = coin.split("/");
+    return { id: `coin:${coin}`, url: `https://coin-images.coingecko.com/coins/images/${number}/small/${file}`, accept: "image/*", keep: DAY };
+  }
   const id = q.get("id") ?? "";
   return isCmsImageId(id)
     ? { id, url: `https://cdn.dexscreener.com/cms/images/${id}?width=64&height=64&quality=90&format=png`, accept: "image/png", keep: MONTH }
@@ -73,41 +77,12 @@ export async function GET(req: Request) {
   const hit = known.get(id);
   if (hit !== undefined) return NextResponse.json({ cover: hit }, KEEP);
 
-  let bytes: Buffer;
-  try {
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      redirect: "error",
-      cache: "no-store",
-      headers: { accept },
-    });
-    // The vendor has no such picture, or none it can size; the venue answers
-    // for one it has not with a page. Nothing to enlarge.
-    if (res.status === 404 || res.status === 422 || (res.ok && !(res.headers.get("content-type") ?? "").startsWith("image/"))) {
-      remember(id, null);
-      return NextResponse.json({ cover: null }, KEEP);
-    }
-    if (!res.ok) return NextResponse.json({ cover: null }, { headers: RETRY });
-    bytes = Buffer.from(await res.arrayBuffer());
-  } catch {
-    return NextResponse.json({ cover: null }, { headers: RETRY });
-  }
-  if (bytes.length === 0 || bytes.length > MAX_BYTES) {
-    remember(id, null);
-    return NextResponse.json({ cover: null }, KEEP);
-  }
-
+  const bytes = await fetchPicture(url, accept);
+  if (bytes === null) return NextResponse.json({ cover: null }, { headers: RETRY });
   let cover: ArtCover | null = null;
   try {
-    const sharp = (await import("sharp")).default;
-    const picture = () => sharp(bytes, { limitInputPixels: MAX_PIXELS });
-    const meta = await picture().metadata();
-    // Only a square picture with an alpha channel can be a disc on a clear
-    // ground; anything else is drawn as it is.
-    if (meta.hasAlpha && meta.width && meta.height && Math.abs(meta.width - meta.height) <= 2) {
-      const data = await picture().ensureAlpha().resize(ART_SAMPLE, ART_SAMPLE, { fit: "fill" }).raw().toBuffer();
-      cover = artCover(data, ART_SAMPLE);
-    }
+    // Without a picture there is nothing to fill a tile with.
+    if (bytes !== "none") cover = artCover(await (await squareOf(bytes, ART_SAMPLE)).raw().toBuffer(), ART_SAMPLE);
   } catch {
     // Not a picture this server can read: asked again later, not decided.
     return NextResponse.json({ cover: null }, { headers: RETRY });

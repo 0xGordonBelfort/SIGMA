@@ -314,6 +314,9 @@ const nextConfig: NextConfig = {
       // these with a plain <img>, so nothing surfaced it until the ticket
       // (which uses next/image) opened.
       { protocol: "https", hostname: "cdn.dexscreener.com" },
+      // A coin's own picture, where the feed above has none for its token
+      // (lib/marketTokens/figures.ts, 2026-12-25). The same ticket draws it.
+      { protocol: "https", hostname: "coin-images.coingecko.com", pathname: "/coins/images/**" },
     ],
   },
   async headers() {

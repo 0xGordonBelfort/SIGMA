@@ -180,6 +180,7 @@ const STRIP_FILTER_GAP_PX = 8;
  *  so a ternary there would fail the build. */
 function fmtUsd(n: number | null): string {
   if (n === null || !Number.isFinite(n)) return "—";
+  if (n >= 1_000_000_000_000) return `$${(n / 1_000_000_000_000).toFixed(2)}T`;
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(1)}K`;

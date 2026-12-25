@@ -29,6 +29,7 @@ import { prisma } from "@/lib/prisma";
 import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
+import { thesisPicture } from "./assets";
 import { liveThesisMarkets } from "./liveMarkets";
 import { thesisMarketMint, type LiveThesisMarket } from "./market";
 import { perpExit } from "./math";
@@ -266,7 +267,7 @@ async function thesesOn(
         assetClass,
         name: r.subjectName ?? r.assetTicker ?? "",
         ticker: r.assetTicker ?? "",
-        imageUrl: r.assetImageUrl,
+        imageUrl: thesisPicture(r),
         chain: CHAINS.has(r.assetChain ?? "") ? (r.assetChain as DexChain) : null,
         stance,
         leverage: r.leverage,

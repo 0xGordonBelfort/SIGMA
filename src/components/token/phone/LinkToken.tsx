@@ -20,14 +20,13 @@
 //   perps and NFTs   for a thesis alone (`onAsset`), as the desktop's Create
 //                    Thesis finds them. The phone has no page for one, so the
 //                    drawer stays where it is
-// Each is the app's own row (TokenRow), with no chain on it: the founder's
-// decision, written there.
+// Each is the app's own row (TokenRow), its chain on the picture's corner.
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { ChevronLeft, Loader2, RotateCw, Search, X } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { PanelEmpty } from "@/components/feed/creators/panels/PanelShared";
-import { dockTokenFor, stockBoardToken } from "@/components/feed/creators/panels/TokensPanel";
+import { stockBoardToken } from "@/components/feed/creators/panels/TokensPanel";
 import { TokenRow } from "@/components/feed/creators/TokenRow";
 import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
 import { boardTokenFor } from "@/components/feed/home/LaunchRows";
@@ -135,10 +134,7 @@ function useFound(query: string, withOthers: boolean) {
         .map((e) => foundLaunch(boardTokenFor(e), e.launch)),
     [columns]
   );
-  const stocks = useMemo(
-    () => equityBoardRows(demo, marks).map((r) => foundRow(stockBoardToken(r), dockTokenFor(r))),
-    [demo, marks]
-  );
+  const stocks = useMemo(() => equityBoardRows(marks).map((r) => foundRow(stockBoardToken(r))), [marks]);
   const rows = useMemo(() => [...board.rows.map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks]);
   const every = useMemo(() => board.every.map((r) => foundRow(r)), [board.every]);
   const others = useOthers(query, withOthers);

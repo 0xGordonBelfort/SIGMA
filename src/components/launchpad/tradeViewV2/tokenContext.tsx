@@ -109,6 +109,7 @@ export function useTv2Creator(): Tv2Creator {
 /** "$1.2M" / "$17.2K" / "$412" — compact USD for market cap + volume. */
 export function tv2Usd(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "$0";
+  if (n >= 1_000_000_000_000) return `$${(n / 1_000_000_000_000).toFixed(2)}T`;
   if (n >= 1_000_000_000) return `$${(n / 1_000_000_000).toFixed(2)}B`;
   if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(2)}M`;
   if (n >= 1_000) return `$${(n / 1_000).toFixed(n >= 10_000 ? 1 : 2)}K`;

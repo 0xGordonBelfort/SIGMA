@@ -538,6 +538,7 @@ export function ThesisDrawer({
                 ticker={asset.ticker}
                 imageUrl={imageUrl ?? asset.imageUrl}
                 chain={asset.chain as DexChain | null}
+                assetClass={asset.assetClass}
                 positionLabel={sold ? "Exit" : undefined}
                 positionUsd={perp ? perp.sizeUsd : usd > 0 ? usd : null}
                 profitUsd={perp ? 0 : sold ? saleProfit(usd, entryUsd, priceNow) : usd > 0 ? 0 : null}

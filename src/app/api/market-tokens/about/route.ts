@@ -20,6 +20,7 @@ import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
 import { GT_NETWORK, isTokenAddress } from "@/lib/marketTokens/priceHistory";
 import { parseAbout } from "@/lib/marketTokens/tokenFeed";
 import { feedGet, poolOf } from "@/lib/marketTokens/tokenPool";
+import { wholeCoins } from "@/lib/marketTokens/wholeCoin";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -47,7 +48,8 @@ export async function GET(req: Request) {
     if (!cgConfig()) return empty("no-key");
     const net = `/networks/${GT_NETWORK[chain as Chain]}`;
     const token = encodeURIComponent(pool.token);
-    const [info, facts, trading] = await Promise.all([
+    const [coins, info, facts, trading] = await Promise.all([
+      wholeCoins(pool.coin ? [pool.coin] : []),
       feedGet(`${net}/tokens/${token}/info`, INFO_TTL_S),
       feedGet(`${net}/tokens/${token}`, TOKEN_TTL_S),
       pool.pool
@@ -64,8 +66,12 @@ export async function GET(req: Request) {
         : NextResponse.json({ error: "UPSTREAM", status: info.status }, { status: 503 });
     }
     const partial = answers.some((a) => a.json === null && a.status !== 404);
+    const about = parseAbout(info.json, facts.json, trading.json, pool.token, pool.per);
+    // The feed counts what is on this one chain. A known coin's supply is all
+    // of it, the one its market cap is (lib/marketTokens/figures).
+    const supply = (pool.coin && coins.get(pool.coin)?.supply) || about.supply;
     return NextResponse.json(
-      { about: parseAbout(info.json, facts.json, trading.json, pool.token, pool.per), ...(partial ? { partial } : {}) },
+      { about: { ...about, supply }, ...(partial ? { partial } : {}) },
       { headers: partial ? { "cache-control": "no-store" } : PRIVATE }
     );
   } catch {
