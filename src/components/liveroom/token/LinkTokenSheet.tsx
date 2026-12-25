@@ -7,6 +7,7 @@
 // bar once graduated). PREVIEW: selection is local state; the real room would
 // PATCH the Stream's tagged mint + activate token features server-side.
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import { useMemo, useState } from "react";
 import { Coins, Search, Check, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -53,8 +54,7 @@ function TokenGlyph({ token }: { token: FakeSigmaLaunch }) {
   return (
     <span className="h-10 w-10 shrink-0 overflow-hidden rounded-xl bg-ink-800 ring-1 ring-white/10 inline-flex items-center justify-center">
       {token.imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
+        <ArtImg
           src={token.imageUrl}
           alt={token.ticker}
           className="h-full w-full object-cover"

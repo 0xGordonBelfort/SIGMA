@@ -27,11 +27,12 @@ const subscribe = (onChange: () => void) => {
   mq.addEventListener("change", onChange);
   return () => mq.removeEventListener("change", onChange);
 };
-const onClient = (): boolean | null => !window.matchMedia(DESKTOP_QUERY).matches;
+/** The same answer once, inside a handler: no render waits on it. */
+export const phoneLayoutNow = (): boolean => !window.matchMedia(DESKTOP_QUERY).matches;
 const onServer = (): boolean | null => null;
 
 /** `true` under `lg`, `false` from `lg` up, `null` on the server and during
  *  the hydrating first paint (render both trees behind their CSS classes). */
 export function usePhoneLayout(): boolean | null {
-  return useSyncExternalStore(subscribe, onClient, onServer);
+  return useSyncExternalStore<boolean | null>(subscribe, phoneLayoutNow, onServer);
 }

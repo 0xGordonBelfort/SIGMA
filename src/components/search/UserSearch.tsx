@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Search as SearchIcon, MessageCircle, Loader2 } from "lucide-react";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -227,9 +228,8 @@ export function UserSearch({
               >
                 <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-ink-800 text-[22px] ring-1 ring-inset ring-white/5">
                   {t.imageUrl ? (
-                    <img
+                    <ArtImg
                       src={t.imageUrl}
-                      alt=""
                       aria-hidden
                       loading="lazy"
                       className="h-full w-full object-cover"

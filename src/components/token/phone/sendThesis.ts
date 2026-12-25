@@ -1,5 +1,5 @@
 // Posting a thesis from one of the phone's own screens: the Create Thesis
-// drawer (TradeDone), and a market opened with no thesis to stand on, whose
+// drawer (ThesisDrawer), and a market opened with no thesis to stand on, whose
 // question is posted as one (SeedMarket).
 //
 // POST /api/theses, the route the desktop's Create Thesis posts to. An answer

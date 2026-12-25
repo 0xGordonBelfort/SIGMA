@@ -138,7 +138,7 @@ section("§D  Item 23 — the four presets, the semi's row");
 section("§E  Item 24 — the header on non-Sigma tokens");
 {
   check("the chain label: Solana only when the launch says so (or a chainless SIGMA launch); an external pair with no chain reads '—', never Solana", /l\.chain === "solana" \|\| \(!l\.chain && data\.isSigma\)\s*\? "Solana"\s*: l\.chain\s*\? dexChainMeta\(l\.chain\)\.label\s*: "—"/.test(ctx));
-  check("the board shim carries the row's chain (bsc → bnb), so Chainlink is Ethereum", /chain: \(token\.chain === "bsc" \? "bnb" : token\.chain\) as FakeSigmaLaunch\["chain"\],/.test(read("src/components/feed/creators/useCenterDockOpen.tsx")));
+  check("the board shim carries the row's chain (bsc → bnb), so Chainlink is Ethereum", /chain: \(token\.chain === "bsc" \? "bnb" : token\.chain\) as FakeSigmaLaunch\["chain"\],/.test(read("src/components/feed/creators/boardLaunch.ts")) && /import \{ toLaunch \} from "\.\/boardLaunch";/.test(read("src/components/feed/creators/useCenterDockOpen.tsx")));
   // grep finds every file that mentions it; each hit is then re-read with
   // comments stripped, so a comment saying the tile is gone cannot fail it
   // and a comment promising it back cannot pass it.

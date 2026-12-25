@@ -6,15 +6,13 @@
 
 import { useEffect, useState } from "react";
 import type { StockToken } from "@/lib/stocks/spotEquities";
+import { askAgainIn } from "@/lib/stocks/useStockMarks";
 
 export interface StockMarkView {
   priceUsd: number;
   change24hPct: number | null;
   marketCapUsd: number | null;
 }
-
-/** As often as the server's own hold on a mark. */
-const EVERY_MS = 60_000;
 
 const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
@@ -26,27 +24,30 @@ export function useStockMark(stock: StockToken | null): StockMarkView | null {
     setMark(null);
     if (!chain || !address) return;
     let live = true;
+    let timer = 0;
+    let failed = 0;
     const read = async () => {
+      let answered = false;
       try {
         const res = await fetch(`/api/stocks/mark?chain=${chain}&address=${encodeURIComponent(address)}`);
-        if (!res.ok) return;
-        const body = (await res.json()) as { mark?: { priceUsd?: unknown; change24hPct?: unknown; marketCapUsd?: unknown } | null };
-        const price = finite(body.mark?.priceUsd);
-        if (!live) return;
-        setMark(
-          price !== null && price > 0
-            ? { priceUsd: price, change24hPct: finite(body.mark?.change24hPct), marketCapUsd: finite(body.mark?.marketCapUsd) }
-            : null
-        );
+        if (res.ok) {
+          const body = (await res.json()) as { mark?: { priceUsd?: unknown; change24hPct?: unknown; marketCapUsd?: unknown } | null };
+          const price = finite(body.mark?.priceUsd);
+          if (price !== null && price > 0) {
+            answered = true;
+            if (live) setMark({ priceUsd: price, change24hPct: finite(body.mark?.change24hPct), marketCapUsd: finite(body.mark?.marketCapUsd) });
+          }
+        }
       } catch {
-        // No answer: the page keeps what it had.
+        // No answer: the page keeps what it had, and asks again shortly.
       }
+      failed = answered ? 0 : failed + 1;
+      if (live) timer = window.setTimeout(() => void read(), askAgainIn(failed));
     };
     void read();
-    const id = window.setInterval(() => void read(), EVERY_MS);
     return () => {
       live = false;
-      window.clearInterval(id);
+      window.clearTimeout(timer);
     };
   }, [chain, address]);
   return mark;

@@ -773,6 +773,114 @@ p.aboutAsk {
   animation: seedUp 0.24s ease-out;
 }
 
+/* Up already, on the page of a token linked in it. */
+.seedStill {
+  animation: none;
+}
+
+/* The drawer goes on under the foot of the screen: a turn to one of another
+   height (glide.ts) lifts it off the foot on its way. */
+.seedSheet > section::after {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: 200px;
+  background: rgba(0, 0, 0, 0.9);
+  content: "";
+}
+
+/* ── Linking a token (LinkToken) ──
+   The small search in a drawer's top right corner: what is linked, and a
+   magnifier. It opens a tall sheet of the same glass over the drawer: the box
+   near the top, clear of the phone's keyboard, and the tokens under it. */
+.linkChip {
+  position: relative;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 8px 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #fff;
+}
+
+/* A thumb's room around it. */
+.linkChip::before {
+  position: absolute;
+  inset: -10px -6px;
+  content: "";
+}
+
+.linkArt {
+  display: grid;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  overflow: hidden;
+  place-items: center;
+  border-radius: 6px;
+  background: #1b1e1b;
+  font-size: 10px;
+  color: #9899a3;
+}
+
+.linkArt img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.linkScrim {
+  position: fixed;
+  inset: 0;
+  z-index: 146;
+  background: rgba(0, 0, 0, 0.62);
+  animation: seedDim 0.2s ease-out;
+}
+
+.linkSheet {
+  position: fixed;
+  top: calc(env(safe-area-inset-top) + 12px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 147;
+  max-width: 440px;
+  margin: 0 auto;
+  animation: seedUp 0.24s ease-out;
+}
+
+.linkGlass {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding-bottom: 0;
+}
+
+.linkList {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -8px;
+  padding-bottom: calc(16px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.linkList::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes seedDim {
   from {
     opacity: 0;
@@ -788,7 +896,9 @@ p.aboutAsk {
 
 @media (prefers-reduced-motion: reduce) {
   .seedScrim,
-  .seedSheet {
+  .seedSheet,
+  .linkScrim,
+  .linkSheet {
     animation: none;
   }
 }

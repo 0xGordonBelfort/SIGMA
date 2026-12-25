@@ -153,7 +153,6 @@ import {
 } from "lucide-react";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { warmableLazy } from "@/components/dock/warmableLazy";
-import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { DEX_CHAIN_META, type DexChain } from "@/components/launchpad/dexScreenerData";
 import {
   Tv2TokenProvider,
@@ -163,13 +162,17 @@ import {
 } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ArtImg } from "@/components/ui/ArtImg";
+import { ChainCorner } from "@/components/ui/ChainCorner";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { chainSign } from "@/lib/marketTokens/chainSign";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
-import { stockTokenFor } from "@/lib/stocks/spotEquities";
+import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
-import { holdPostTradePrompt, type PromptAsset } from "@/lib/thesis/postTradePrompt";
+import { holdPostTradePrompt, type PromptAsset, type PromptFill } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { BuyKeypad } from "./BuyKeypad";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
 import { copyText } from "./copyText";
@@ -217,6 +220,7 @@ import {
   tradeDiamonds,
   type TradeSide,
 } from "./phoneTradeMath";
+import { practiceOn } from "./practice";
 import { QuickTrades } from "./QuickTrades";
 import type { SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
@@ -225,8 +229,9 @@ import { FilterGlyph } from "./TabParts";
 import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
-import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "./TokenTabs";
-import type { PerpTrade, TradeDoneProps } from "./TradeDone";
+import type { FoundToken } from "./linkable";
+import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
+import type { TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
@@ -253,8 +258,8 @@ const TradeDoneScreen = tradeDone.Component;
 const SEEDED_PREVIEW = { usd: SEED_MIN_USD, side: "YES", paper: false } as const;
 
 /** Development only: `?buyPad=buy|sell`, `?quick=1` and `?tradeDone=sell|
- *  sample|perp|seeded` open that part of the buy flow as the page mounts, so
- *  each can be looked at without placing an order. With `?tradeDone`, a token
+ *  sample|long|short|seeded` open that part of the buy flow as the page
+ *  mounts, so each can be looked at without placing an order. With `?tradeDone`, a token
  *  that has no thesis asset (a demo token) borrows a stand-in, so both of the
  *  after-trade actions can be looked at too. Nothing in a production build
  *  reads them. (`?tradeDone=buy` no longer opens anything: see practiceOn.) */
@@ -263,33 +268,12 @@ function devPreview(name: string): string | null {
   return new URLSearchParams(window.location.search).get(name);
 }
 
-const PRACTICE_KEY = "sigma:practice";
 /** Development only: the `?tradeDone=sell` preview opens the after-sale
  *  screen with no trade behind it, so it has no position to take a profit
  *  from: it stands in one entered at this share of today's price. (A practice
  *  sale needs none: it sells what the practice run bought.) A production
  *  build never reads it. */
 const PRACTICE_SALE_ENTRY = 0.8;
-
-/** DEVELOPMENT ONLY: is this a practice run? On one, the whole buy flow is
- *  walked as it is built and nothing is sent at the end of it
- *  (usePhoneTrade.practiceTrade has the founder's words). It is asked for
- *  with `?practice=1` (the old `?tradeDone=buy` link asks too), kept for the
- *  browser so a walk survives moving between pages, and ended with
- *  `?practice=0`. The phone's door (public/phone.html, a local tool) asks for
- *  it. A production build never reads any of it. */
-function practiceOn(): boolean {
-  if (process.env.NODE_ENV !== "development" || typeof window === "undefined") return false;
-  const q = new URLSearchParams(window.location.search);
-  const asked = q.get("practice") ?? (q.get("tradeDone") === "buy" ? "1" : null);
-  try {
-    if (asked === "1") window.localStorage.setItem(PRACTICE_KEY, "1");
-    else if (asked === "0") window.localStorage.removeItem(PRACTICE_KEY);
-    return window.localStorage.getItem(PRACTICE_KEY) === "1";
-  } catch {
-    return asked === "1";
-  }
-}
 
 /** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
  *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
@@ -322,43 +306,55 @@ export interface PhoneTokenPageProps {
   /** The watchlist's key for it, when that is not the mint (an outside pair
    *  and a stock are kept as `chain:address`). */
   favoriteKey?: string;
+  /** The drawer it opens with, already up: its token was linked in that
+   *  drawer, on another token's page. */
+  open?: PageOpen;
+  /** Opens another token's page in this one's place. */
+  onLink?: (launch: FakeSigmaLaunch, opts: OpenTokenSemiOpts) => void;
+  /** Back: to the page this one took the place of, where there is one. */
   onClose: () => void;
+  /** Leaves for somewhere else in the app, whatever is under this page. */
+  onLeave?: () => void;
 }
 
-export function PhoneTokenPage({ token, favoriteKey, onClose }: PhoneTokenPageProps) {
-  const [host, setHost] = useState<HTMLElement | null>(null);
+export function PhoneTokenPage({ token, ...rest }: PhoneTokenPageProps) {
+  // A page that takes another's place is there at once, with no frame of what
+  // is under both.
+  const [host, setHost] = useState<HTMLElement | null>(() => (rest.open ? document.body : null));
   useEffect(() => setHost(document.body), []);
   if (!host) return null;
   return createPortal(
     <Tv2TokenProvider value={token}>
-      <Page favoriteKey={favoriteKey} onClose={onClose} />
+      <Page {...rest} />
     </Tv2TokenProvider>,
     host
   );
 }
 
-function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => void }) {
+function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<PhoneTokenPageProps, "token">) {
   const boardLaunch = useTv2Launch();
   const boardMint = boardLaunch.mint.includes(":") ? boardLaunch.mint.slice(boardLaunch.mint.indexOf(":") + 1) : boardLaunch.mint;
   const stock = useMemo(() => stockTokenFor(boardLaunch.chain, boardMint), [boardLaunch.chain, boardMint]);
   // A registry stock comes off the board with no price and no market cap of
-  // its own (the Stocks list is a fixture's). The venue it trades on has
-  // both, and the app already reads that venue for the portfolio: its mark
+  // its own (the Stocks list is a fixture's). The venue it trades on has its
+  // price, and the app already reads that venue for the portfolio: its mark
   // fills them in here (founder, 2026-12-23: "Every token has a known market
-  // cap ... We have access to all the needed info"). Everything below reads
+  // cap ... We have access to all the needed info"). Its picture is its
+  // company's logo, wherever the page was opened from. Everything below reads
   // `launch`, so the header, the buy screen and the thesis drawer all get it.
   const stockMark = useStockMark(stock);
   const launch = useMemo(
     () =>
-      stockMark
+      stock
         ? {
             ...boardLaunch,
-            priceUsd: stockMark.priceUsd,
-            marketCapUsd: stockMark.marketCapUsd ?? boardLaunch.marketCapUsd,
-            change24h: stockMark.change24hPct ?? boardLaunch.change24h,
+            imageUrl: companyFor(stock.chain, stock.address)?.logo ?? boardLaunch.imageUrl,
+            priceUsd: stockMark?.priceUsd ?? boardLaunch.priceUsd,
+            marketCapUsd: stockMark?.marketCapUsd ?? boardLaunch.marketCapUsd,
+            change24h: stockMark?.change24hPct ?? boardLaunch.change24h,
           }
         : boardLaunch,
-    [boardLaunch, stockMark]
+    [boardLaunch, stock, stockMark]
   );
   const d = useTv2Display();
   // The address the token's own routes know it by. A boosted pair off the
@@ -702,8 +698,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     if (side === "buy" || side === "sell") setPad(side);
     if (devPreview("quick")) setQuickOpen(true);
     const shown = devPreview("tradeDone");
-    if (shown === "sell" || shown === "sample" || shown === "perp" || shown === "seeded") {
-      const usd = shown === "perp" ? 500 : 100;
+    const perp = shown === "long" || shown === "short";
+    if (shown === "sell" || shown === "sample" || perp || shown === "seeded") {
+      const usd = perp ? 500 : 100;
       setDone({
         side: shown === "sell" ? "sell" : "buy",
         usd,
@@ -795,27 +792,27 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       practice || devPreview("tradeDone") ? launchBuyTrade({ mint, ticker: launch.ticker, chain: "solana", id: "phone" }).asset : null,
     [practice, mint, launch.ticker]
   );
-  // Development only: `?tradeDone=perp` draws the sheet as a perps fill
-  // fills it (the perps page is where a real one will come from).
-  const perpPreview = useMemo<PerpTrade | null>(
-    () =>
-      devPreview("tradeDone") === "perp"
-        ? {
-            fill: {
-              venue: "hl-testnet",
-              oid: 0,
-              coin: title.toUpperCase(),
-              side: "LONG",
-              entryUsd: launch.priceUsd > 0 ? launch.priceUsd : 1,
-              sizeUsd: 500,
-            },
-            leverage: 5,
-          }
-        : null,
-    [title, launch.priceUsd]
-  );
+  // Development only: `?tradeDone=long` and `=short` draw the sheet as a perps
+  // fill fills it (the perps page is where a real one will come from): its
+  // side, its leverage, and the take profit the order went out with.
+  const perpPreview = useMemo<PromptFill | null>(() => {
+    const shown = devPreview("tradeDone");
+    if (shown !== "long" && shown !== "short") return null;
+    const long = shown === "long";
+    const entryUsd = priceAtOpen ?? 1;
+    return {
+      venue: "hl-testnet",
+      oid: 0,
+      coin: title.toUpperCase(),
+      side: long ? "LONG" : "SHORT",
+      entryUsd,
+      sizeUsd: 500,
+      leverage: long ? 10 : 5,
+      takeProfitUsd: entryUsd * (long ? 1.2 : 0.85),
+    };
+  }, [title, priceAtOpen]);
   const doneAsset: PromptAsset | null = perpPreview
-    ? { assetClass: "PERP", key: perpPreview.fill.coin, name: launch.name, ticker: perpPreview.fill.coin, imageUrl: launch.imageUrl ?? null, chain: null }
+    ? { assetClass: "PERP", key: perpPreview.coin, name: launch.name, ticker: `${perpPreview.coin}-PERP`, imageUrl: launch.imageUrl ?? null, chain: null }
     : (thesisAsset ?? previewAsset);
   const holderCount = launch.holders > 0 ? ` (${countCompact(launch.holders)})` : "";
   const tabs: { key: TokenTab; label: string }[] = [
@@ -883,13 +880,19 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       {prefs.candles ? <Activity size={19} strokeWidth={2.4} color="#4ade80" /> : <CandlesIcon />}
     </button>
   );
+  // The chain it trades on stands on the picture's corner, and nowhere else
+  // on the page (lib/marketTokens/chainSign has the founder's rule).
+  const sign = chainSign({ chain, ticker: title, assetClass: stock ? "STOCK" : null });
   const logo = (
     <div className={s.logo}>
-      {launch.imageUrl ? (
-        <ArtImg src={launch.imageUrl} />
-      ) : (
-        <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
-      )}
+      <div className={s.logoTile}>
+        {launch.imageUrl ? (
+          <ArtImg src={launch.imageUrl} />
+        ) : (
+          <span className={s.logoBlank}>{title.slice(0, 1).toUpperCase()}</span>
+        )}
+      </div>
+      <ChainCorner chain={sign} size={18} />
     </div>
   );
   // The chart screen's head (the way back, the token's picture, its name, its
@@ -905,7 +908,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       <div className={s.names}>
         <div className={s.titleRow}>
           <span className={s.title}>{title}</span>
-          {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
         </div>
         <div className={s.subRow}>
           <span className={s.sub}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</span>
@@ -1020,7 +1022,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   ) : (
     <span className={t.padLogoBlank}>{title.slice(0, 1).toUpperCase()}</span>
   );
-  const padPlate = chain ? <ChainPlate chain={chain} size={18} className="rounded-[5px]" /> : null;
+  const padPlate = <ChainCorner chain={sign} size={18} />;
   // Seeding a market is the buy screen again, in its seed mode: after a trade,
   // and on any thesis in the list.
   const seedPad: SeedPad = ({ onClose: closeSeed, confirm }) => (
@@ -1038,10 +1040,19 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
     />
   );
+  const link = useMemo(
+    () => onLink && ((found: FoundToken, next: PageOpen) => {
+      const { launch: to, opts } = found.open();
+      onLink(to, { ...opts, open: next });
+    }),
+    [onLink]
+  );
   const tokenTabs = useTokenTabs({
     tab,
     token,
     asset: tokenAsset,
+    open,
+    onLink: link,
     priceNow,
     capNow: cap,
     priceAtOpen,
@@ -1059,7 +1070,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setHolder({ who, at: Date.now(), cap });
     },
     onTheses: () => showTab("thesis", true),
-    onClose,
+    onClose: onLeave,
     renderBuy: ({ market, confirm }, close) => (
       <BuyKeypad
         side="buy"
@@ -1363,7 +1374,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   }
 
   return (
-    <div className={s.root} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>
+    <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
           <div className={s.bar}>
@@ -1420,7 +1431,6 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
             <div className={s.names}>
               <div className={s.titleRow}>
                 <span className={s.title}>{title}</span>
-                {chain ? <ChainPlate chain={chain} size={20} className="rounded-[5px]" /> : null}
                 {d.isSigma ? <SigmaMark size={18} /> : null}
               </div>
               <div className={s.subRow}>

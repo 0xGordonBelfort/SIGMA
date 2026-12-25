@@ -33,6 +33,7 @@
 
 import { PUMP_PAIRS } from "@/lib/launchpad/pumpPairs";
 import { QUOTE_ASSETS } from "@/lib/launchpad/quoteAssets";
+import { companyOf, type Company } from "./companies";
 
 export type SpotEquity = {
   /** The Solana mint (base58, case-significant). */
@@ -171,4 +172,10 @@ export function stockTokenFor(
   return e
     ? { chain: e.chain, address: e.address, symbol: e.symbol, name: e.name, decimals: e.decimals }
     : null;
+}
+
+/** The company a registry stock is a share of; null for any other token. */
+export function companyFor(chain: string | null | undefined, address: string | null | undefined): Company | null {
+  const stock = stockTokenFor(chain, address);
+  return stock && companyOf(stock.symbol);
 }

@@ -29,6 +29,8 @@ export interface FillAnswer {
    *  null when it did not say. */
   partFilled?: string | null;
   avgPx?: string;
+  /** What became of the Take Profit and the Stop Loss sent with it. */
+  attached?: readonly { kind: "tp" | "sl"; ok: boolean; triggerPx: string }[];
 }
 
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
@@ -45,6 +47,8 @@ export function fillPostTrade(i: {
   /** The position in this market before the send, in coin (negative for a
    *  short, 0 for none); null when the account had not been read. */
   priorSize: number | null;
+  /** The multiple the ticket showed as the order went out; null when none. */
+  leverage: number | null;
 }): PostTrade | null {
   try {
     const o = i.order;
@@ -57,6 +61,8 @@ export function fillPostTrade(i: {
     if (!positive(filled) || !positive(entryUsd)) return null;
     if (!Number.isSafeInteger(o.oid) || o.oid <= 0) return null;
     const side = i.buy ? "LONG" : "SHORT";
+    // A level the venue refused is no exit.
+    const takeProfitUsd = Number(o.attached?.find((a) => a.kind === "tp" && a.ok)?.triggerPx);
     return {
       kind: "perp",
       id: `hl-testnet:${o.oid}`,
@@ -69,7 +75,16 @@ export function fillPostTrade(i: {
         imageUrl: venueIconUrl(i.coin),
         chain: "hyperevm",
       },
-      fill: { venue: "hl-testnet", oid: o.oid, coin: i.coin, side, entryUsd, sizeUsd: entryUsd * filled },
+      fill: {
+        venue: "hl-testnet",
+        oid: o.oid,
+        coin: i.coin,
+        side,
+        entryUsd,
+        sizeUsd: entryUsd * filled,
+        leverage: positive(i.leverage) ? i.leverage : null,
+        takeProfitUsd: positive(takeProfitUsd) ? takeProfitUsd : null,
+      },
     };
   } catch {
     return null;

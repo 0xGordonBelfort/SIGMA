@@ -271,12 +271,9 @@ console.log("\n§9 Trenches Stocks rows are the Memes card: no star, no Buy, the
   const boardToken = bodyAt(panel, "function stockBoardToken(");
   check(/key:\s*equityFavoriteKey\(r\.mint\)/.test(boardToken),
     "a stock row is keyed solana:<mint> (the Stocks Watchlist key, the ticket ★'s favoriteKey, aggregated)");
-  const dockToken = bodyAt(panel, "function dockTokenFor(");
-  check(/return\s+isEquityFixtureKey\(r\.key\)\s*\?\s*\{\s*\.\.\.token,\s*priceUsd:\s*null,\s*change24hPct:\s*null\s*\}\s*:\s*token\s*;/.test(dockToken),
-    "dockTokenFor nulls a FIXTURE row's price and move (and only a fixture row's)");
   const rowTag = openTag(stocks, stocks.search(/<TokenRow\b/));
-  check(/onOpen=\{\(\)\s*=>\s*onOpen\(dock\)\}/.test(rowTag) && /dock:\s*dockTokenFor\(/.test(stocks),
-    "a Stocks row hands the docking station dockTokenFor()'s token — a SAMPLE price never reaches it");
+  check(/onOpen=\{onOpen\}/.test(rowTag) && /list\.map\(stockBoardToken\)/.test(stocks) && !/useDemoMode/.test(stocks),
+    "a Stocks row hands the docking station the token it draws, and none of them is a sample");
   const ws = code("src/components/feed/creators/WorkspacePanel.tsx");
   check(/<StocksPanel\b[^>]*onOpen=\{onOpenToken\}/.test(ws),
     "WorkspacePanel hands Stocks the same opener as Memes (the docking station)");

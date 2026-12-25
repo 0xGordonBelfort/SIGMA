@@ -55,6 +55,11 @@ export interface PromptFill {
   side: PromptStance;
   entryUsd: number;
   sizeUsd: number;
+  /** What the trade was set up with: its leverage, and the take profit the
+   *  venue took with the order, which is where its thesis gets out. Null, or
+   *  left out, where there is none. */
+  leverage?: number | null;
+  takeProfitUsd?: number | null;
 }
 
 /** What every success path hands the prompt. */

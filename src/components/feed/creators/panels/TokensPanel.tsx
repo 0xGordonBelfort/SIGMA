@@ -71,9 +71,9 @@ import { AlertsPanel } from "./AlertsPanel";
 import {
   equityFavoriteKey,
   equityBoardRows,
-  isEquityFixtureKey,
   type EquityFixtureRow,
 } from "@/lib/stocks/equityFixture";
+import { companyFor } from "@/lib/stocks/spotEquities";
 import { useStockMarks } from "@/lib/stocks/useStockMarks";
 import {
   useBlockers,
@@ -88,8 +88,8 @@ import {
 // the day a real number arrives.
 import { count as fmtCount, money } from "@/lib/marketplace/money";
 import { seedHash } from "@/lib/marketplace/art";
-// The viewer's demo switch (beta header toggle) — the Stocks sample prices and
-// the NFT board's seeded 24h move follow it.
+// The viewer's demo switch (beta header toggle) — the NFT board's seeded 24h
+// move follows it.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { collectionHref } from "@/lib/collections/href";
 
@@ -443,20 +443,13 @@ export function MemesPanel({
  *     ticket's ★ (useCenterDockOpen passes favoriteKey = token.key) and a DEX
  *     board row for the same mint all read and write ONE entry;
  *   • the name alone, issuer dropped, as on a Memes row;
- *   • no image — TokenRow draws the symbol monogram, as for any token without
- *     art;
- *   • the price and the 24h move exactly as the fixture holds them (null with
- *     the demo switch off → the em dash), and NULL market cap, volume,
- *     liquidity and pair date: the registry has none, and null fails closed
- *     where 0 would read as a measurement. The row is asked for its price
- *     headline (figure="price"), so it never prints the market cap this data
- *     does not have.
- *
- *  `sample: false` because that flag is the Memes FALLBACK cohort's marking
- *  (useCenterDockOpen reads it to stamp a fixture launch age). An equity's
- *  sample marking is its fixture key, which the banner below reads — and
- *  dockTokenFor() strips the sample figures before anything leaves the board. */
-function stockBoardToken(r: EquityFixtureRow): BoardToken {
+ *   • its company's logo (lib/stocks/companies);
+ *   • the price, the 24h move and the company's market cap exactly as its
+ *     mark holds them (null without one → the em dash), and NULL volume,
+ *     liquidity and pair date: the mark has none, and null fails closed where
+ *     0 would read as a measurement. The row is asked for its price headline
+ *     (figure="price"). */
+export function stockBoardToken(r: EquityFixtureRow): BoardToken {
   return {
     key: equityFavoriteKey(r.mint),
     chain: "solana",
@@ -464,34 +457,16 @@ function stockBoardToken(r: EquityFixtureRow): BoardToken {
     tokenAddress: r.mint,
     symbol: r.symbol,
     name: r.name,
-    imageUrl: null,
+    imageUrl: companyFor("solana", r.mint)?.logo ?? null,
     dexUrl: null,
     priceUsd: r.priceUsd,
-    // A live row carries the venue's market cap; a sample or unpriced row
-    // carries none (null fails closed where 0 would read as a measurement).
-    marketCapUsd: r.marketCapUsd ?? null,
+    marketCapUsd: r.marketCapUsd,
     volume24hUsd: null,
     liquidityUsd: null,
     change24hPct: r.change24hPct,
     pairCreatedAt: null,
     sample: false,
   };
-}
-
-/** The token a row hands the docking station: the row's own token, with the
- *  SAMPLE figures removed.
- *
- *  ⚠️ A SAMPLE PRICE MUST NEVER REACH THE DOCKING STATION. On the board it
- *  sits under the amber "Sample prices" banner; inside the ticket there is no
- *  banner, and the ticket is where the buy happens. So a fixture row opens
- *  with a null price and a null move, exactly as a demo-off row already
- *  does. Asked of the row's OWN key (isEquityFixtureKey), the same
- *  derived marking the banner reads, never a flag carried beside it. */
-function dockTokenFor(r: EquityFixtureRow): BoardToken {
-  const token = stockBoardToken(r);
-  return isEquityFixtureKey(r.key)
-    ? { ...token, priceUsd: null, change24hPct: null }
-    : token;
 }
 
 export function StocksPanel({
@@ -507,12 +482,10 @@ export function StocksPanel({
   // on this board writes to it: a stock is starred from the docking station
   // ticket's ★, which writes the same `solana:<mint>` key read below.
   const { mints: favorites } = useLocalFavorites();
-  // The venue's own prices for every ticker (lib/stocks/useStockMarks). The
-  // viewer's demo switch only matters when that feed has never answered: ON →
-  // the fixture's sample prices, OFF → a null price and 24h move (the em dash).
-  const demo = useDemoMode();
+  // The venue's own prices for every ticker (lib/stocks/useStockMarks), and an
+  // em dash where there is none: never a sample.
   const marks = useStockMarks();
-  const all = useMemo(() => equityBoardRows(demo, marks), [demo, marks]);
+  const all = useMemo(() => equityBoardRows(marks), [marks]);
   const loadingMarks = marks === "loading";
 
   const list = useMemo(() => {
@@ -520,10 +493,9 @@ export function StocksPanel({
       return all.filter((r) => favorites.has(equityFavoriteKey(r.mint)));
     }
     if (chip === "trending") {
-      // Biggest absolute mover first. A REAL sort over a SAMPLE column —
-      // which is precisely why the banner below is not optional. Rows with
-      // NO move are DROPPED, not sorted to an end (memesView's rule): an
-      // unknown move is neither big nor small.
+      // Biggest absolute mover first. Rows with NO move are DROPPED, not
+      // sorted to an end (memesView's rule): an unknown move is neither big
+      // nor small.
       return all
         .filter(
           (r): r is EquityFixtureRow & { change24hPct: number } =>
@@ -531,27 +503,15 @@ export function StocksPanel({
         )
         .sort((a, b) => Math.abs(b.change24hPct) - Math.abs(a.change24hPct));
     }
-    // "all" — already alphabetical by ticker from the fixture.
+    // "all" — already alphabetical by ticker.
     return all;
   }, [all, chip, favorites]);
 
-  // The rendered rows as board tokens, built once per list: the token the row
-  // draws, and the one its click hands the docking station (sample figures
-  // stripped — see dockTokenFor).
-  const tokens = useMemo(
-    () => list.map((r) => ({ token: stockBoardToken(r), dock: dockTokenFor(r) })),
-    [list]
-  );
+  const tokens = useMemo(() => list.map(stockBoardToken), [list]);
 
-  // ⚠️ DERIVED FROM WHAT IS RENDERED, NOT TRACKED BESIDE IT. The question is
-  // asked of `list` — the exact array the rows below are built from — so the
-  // banner cannot describe a different set than the screen does. The day a
-  // live feed replaces the fixture, these keys lose the prefix and the banner
-  // disappears on its own, with no second edit to remember.
-  const sample = list.length > 0 && list.every((r) => isEquityFixtureKey(r.key));
-  // Asked of the rendered rows the same way: a list with no price at all (the
-  // feed never answered, and the switch is off) gets the note, not just
-  // dashes. One stock the venue cannot mark on a live list is its own em dash.
+  // Asked of the rendered rows: a list with no price at all (the feed has not
+  // answered) gets the note, not just dashes. One stock the venue cannot mark
+  // on a live list is its own em dash.
   const unpriced = !loadingMarks && list.every((r) => r.priceUsd == null);
 
   if (list.length === 0) {
@@ -590,20 +550,17 @@ export function StocksPanel({
 
   return (
     <div className="flex flex-col gap-0.5 px-1.5 pb-2">
-      {sample && (
-        <SampleDataBanner label="Sample prices — stock price feed unavailable" />
-      )}
       {unpriced && <PanelNotice>{"Stock prices didn't load."}</PanelNotice>}
       {/* THE MEMES ROW, NOT A LOOKALIKE: the same TokenRow, the same list
           container, the same click into the docking station. Only the
           headline figure differs (the price, bare — see TokenRow). */}
-      {tokens.map(({ token, dock }) => (
+      {tokens.map((token) => (
         <TokenRow
           key={token.key}
           token={token}
           figure="price"
           selected={selectedKey === token.key}
-          onOpen={() => onOpen(dock)}
+          onOpen={onOpen}
         />
       ))}
     </div>
@@ -622,10 +579,8 @@ export function StocksPanel({
  *  list, tokens first.
  *
  *  It lives here for the reason the three boards do: it is the same store,
- *  the same row, the same click into the docking station, and the same two
- *  honesty rules — a starred stock still hands the dock a token with its
- *  sample figures stripped (dockTokenFor), and sample figures on screen still
- *  wear their banner.
+ *  the same row and the same click into the docking station, and sample tokens
+ *  on screen still wear their banner.
  *
  *  Collections are not on it: nothing in the app can star one any more (see
  *  the note on the NFTs row below). */
@@ -639,8 +594,7 @@ export function WatchlistPanel({
   const { rows, loading, failed, loaded, usingFallback, reload } =
     useWorkspaceTokens();
   const { mints: favorites } = useLocalFavorites();
-  const demo = useDemoMode();
-  // The Stocks board's own rows: live prices, the fixture only as its fallback.
+  // The Stocks board's own rows.
   const marks = useStockMarks();
 
   const tokens = useMemo(
@@ -649,10 +603,10 @@ export function WatchlistPanel({
   );
   const stocks = useMemo(
     () =>
-      equityBoardRows(demo, marks)
+      equityBoardRows(marks)
         .filter((r) => favorites.has(equityFavoriteKey(r.mint)))
-        .map((r) => ({ row: r, token: stockBoardToken(r), dock: dockTokenFor(r) })),
-    [demo, marks, favorites]
+        .map(stockBoardToken),
+    [marks, favorites]
   );
 
   // A starred token's row comes from the market feed: until that has answered
@@ -684,11 +638,6 @@ export function WatchlistPanel({
     );
   }
 
-  // Asked of the rows on screen, as on the boards themselves.
-  const sampleStocks = stocks.some(
-    ({ row }) => isEquityFixtureKey(row.key) && row.priceUsd != null
-  );
-
   return (
     <div className="flex flex-col gap-0.5 px-1.5 pb-2">
       {usingFallback && tokens.length > 0 && <SampleDataBanner onRetry={reload} />}
@@ -703,16 +652,13 @@ export function WatchlistPanel({
           onOpen={onOpen}
         />
       ))}
-      {sampleStocks && (
-        <SampleDataBanner label="Sample prices — stock price feed unavailable" />
-      )}
-      {stocks.map(({ token, dock }) => (
+      {stocks.map((token) => (
         <TokenRow
           key={token.key}
           token={token}
           figure="price"
           selected={selectedKey === token.key}
-          onOpen={() => onOpen(dock)}
+          onOpen={onOpen}
         />
       ))}
     </div>

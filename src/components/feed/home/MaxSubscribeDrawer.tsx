@@ -22,9 +22,9 @@
 //
 // ── THE CHROME ──
 // The sign-in pass's own bottom sheet (signin/consent.module.css): full width,
-// 28px top corners, #111113 with a #2c2c31 hairline, a 40 x 5 grab handle,
-// over a 62% dim. A tap on the dim, or Escape, closes it. Rendered through a
-// portal, above the bottom bar.
+// 28px top corners, a 40 x 5 grab handle, over a 62% dim, in the black glass
+// every phone drawer is (globals.css, the --drawer set). A tap on the dim, or
+// Escape, closes it. Rendered through a portal, above the bottom bar.
 
 import { useEffect, useId, useRef } from "react";
 import { createPortal } from "react-dom";

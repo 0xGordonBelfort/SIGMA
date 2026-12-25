@@ -37,7 +37,8 @@ import "server-only";
 
 import { cgConfig } from "@/lib/marketTokens/coingecko7d";
 import { GT_NETWORK, onchainBase } from "@/lib/marketTokens/priceHistory";
-import { stockTokenFor, type StockToken } from "./spotEquities";
+import { companyCap } from "./companies";
+import { companyFor, stockTokenFor, type StockToken } from "./spotEquities";
 import { sharesPerToken } from "./stockShares";
 
 /** The chains a registry stock trades on. */
@@ -73,9 +74,8 @@ export type StockMark = {
   priceUsd: number;
   /** The pool's 24h move, or null when the feed reports none. */
   change24hPct: number | null;
-  /** The token's market cap as that venue reports it (its fully diluted
-   *  value where it reports no market cap), or null. The phone token page
-   *  reads it (founder, 2026-12-23: "Every token has a known market cap"). */
+  /** The whole company at this price (companies.ts), never the venue's own
+   *  figure: that is the few tokens an issuer has minted on this one chain. */
   marketCapUsd: number | null;
   /** When the feed was asked for this figure (ms). An answer served again
    *  from the minute's keep has the time it was first asked for, so two reads
@@ -97,7 +97,6 @@ type Pool = {
   usd: number | null;
   liquidityUsd: number;
   change24hPct: number | null;
-  marketCapUsd: number | null;
 };
 
 const cache = new Map<string, { at: number; mark: StockMark | null }>();
@@ -128,8 +127,6 @@ type DsPair = {
   priceUsd?: string | number;
   priceChange?: { h24?: number | string | null } | null;
   liquidity?: { usd?: number | string | null } | null;
-  marketCap?: number | string | null;
-  fdv?: number | string | null;
 };
 
 /** DexScreener's pools for these tokens; null when it did not answer. */
@@ -149,7 +146,6 @@ async function dexScreenerPools(chain: StockChain, batch: string[]): Promise<Poo
       usd: num(p.priceUsd),
       liquidityUsd: num(p.liquidity?.usd) ?? 0,
       change24hPct: num(p.priceChange?.h24),
-      marketCapUsd: positive(num(p.marketCap)) ?? positive(num(p.fdv)),
     }));
   } catch {
     return null;
@@ -165,8 +161,6 @@ type GtPool = {
     base_token_price_usd?: string | null;
     reserve_in_usd?: string | null;
     price_change_percentage?: { h24?: string | null } | null;
-    market_cap_usd?: string | null;
-    fdv_usd?: string | null;
   };
   relationships?: { base_token?: GtRef; quote_token?: GtRef };
 };
@@ -192,8 +186,6 @@ async function coinGeckoPools(chain: StockChain, batch: string[]): Promise<Pool[
     const body = (await res.json()) as { included?: GtPool[] } | null;
     return (body?.included ?? []).map((p) => {
       const a = p.attributes ?? {};
-      const cap = positive(num(a.market_cap_usd));
-      const diluted = positive(num(a.fdv_usd));
       return {
         base: address(p.relationships?.base_token) ?? "",
         quote: address(p.relationships?.quote_token),
@@ -202,9 +194,6 @@ async function coinGeckoPools(chain: StockChain, batch: string[]): Promise<Pool[
         usd: num(a.base_token_price_usd),
         liquidityUsd: num(a.reserve_in_usd) ?? 0,
         change24hPct: num(a.price_change_percentage?.h24),
-        // Their supply figure can lag a mint: a cap over the diluted value
-        // is not one.
-        marketCapUsd: cap !== null && diluted !== null ? Math.min(cap, diluted) : (cap ?? diluted),
       };
     });
   } catch {
@@ -271,10 +260,11 @@ export async function stockMarks(
         // asked again next time.
         if (!pool && first === null) continue;
         const per = shares(a);
+        const company = companyFor(chain, a);
         const mark: StockMark | null = pool && {
           priceUsd: pool.usd / per,
           change24hPct: pool.change24hPct,
-          marketCapUsd: pool.marketCapUsd,
+          marketCapUsd: company && companyCap(company, pool.usd / per),
           readAt: now,
           sharesPerToken: per,
           pool: pool.address ? { address: pool.address, createdAt: pool.createdAt } : null,

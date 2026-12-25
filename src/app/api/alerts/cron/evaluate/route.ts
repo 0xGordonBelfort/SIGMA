@@ -13,7 +13,7 @@ import { timingSafeEqual } from "crypto";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { runAlertSweep } from "@/lib/alerts";
-import { sharesOf } from "@/lib/stocks/stockShares";
+import { withFigures } from "@/lib/marketTokens/figures";
 
 export const dynamic = "force-dynamic";
 // Explicit cap (the other crons' 60 s) rather than the plan default, so a
@@ -41,7 +41,7 @@ async function handle(req: Request) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   try {
-    const result = await runAlertSweep(sharesOf);
+    const result = await runAlertSweep(withFigures);
     return NextResponse.json({ ok: true, ...result });
   } catch (e) {
     console.error("[alerts/cron] sweep failed:", (e as Error).message);

@@ -303,6 +303,23 @@ export const LAUNCHPADS: readonly { key: ProtocolKey; label: string }[] = PROTOC
   (p) => p.surfaces.dex !== "none"
 ).map((p) => ({ key: p.key, label: p.label }));
 
+/** Each launchpad company's own logo, beside its name in the sheet (founder,
+ *  2026-12-24: "make sure every launchpad company has their logo next to their
+ *  name. Looks more professional."). An address is the company's logo at the
+ *  vendor the board's token and chain pictures come from. That vendor has none
+ *  for Moonshot, which wears the mark the desktop filter draws for it.
+ *  Drawn by LaunchpadLogo. */
+export const LAUNCHPAD_LOGO: Partial<Record<ProtocolKey, "sigma" | "drawn" | `https://${string}`>> = {
+  sigma: "sigma",
+  pump: "https://dd.dexscreener.com/ds-data/dexes/pumpfun.png",
+  moonshot: "drawn",
+  fourmeme: "https://dd.dexscreener.com/ds-data/dexes/fourmeme.png",
+  meteoradbc: "https://dd.dexscreener.com/ds-data/dexes/meteoradbc.png",
+};
+
+/** The two rows with no company behind them, and so no logo to show. */
+export const NOT_A_LAUNCHPAD: readonly ProtocolKey[] = ["otherDex", "unknownVenue"];
+
 /** Age, as the sheet offers it. Each is an ordinary Sigma Filters age range,
  *  so a preset picked here reads correctly in the desktop modal too. */
 export const AGE_PRESETS: readonly { label: string; range: AgeRange }[] = [

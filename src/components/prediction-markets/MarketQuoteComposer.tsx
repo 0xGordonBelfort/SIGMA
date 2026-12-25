@@ -55,6 +55,7 @@ import { formatUsdCompact } from "@/lib/communities/format";
 import { formatCalloutCooldown } from "@/lib/launchpad/callouts";
 import { useCalloutCooldownRemaining } from "@/lib/launchpad/useCalloutCooldown";
 import type { MarketOrTokenSubject } from "@/lib/launchpad/launchToPredictionShape";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { formatCategory, formatUsdc, pricePct } from "./PredictionPageRightRail";
 
@@ -357,10 +358,8 @@ function ComposerBody({
                 <div className="flex items-center gap-2.5">
                   <span className="h-9 w-9 shrink-0 overflow-hidden rounded-lg bg-ink-900 inline-flex items-center justify-center">
                     {token.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img
+                      <ArtImg
                         src={token.imageUrl}
-                        alt=""
                         loading="lazy"
                         decoding="async"
                         className="h-full w-full object-cover"

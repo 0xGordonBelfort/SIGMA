@@ -29,6 +29,7 @@ import { prisma } from "@/lib/prisma";
 import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
+import { thesisPicture } from "./assets";
 import { liveThesisMarkets } from "./liveMarkets";
 import { thesisMarketMint, type LiveThesisMarket } from "./market";
 import { perpExit } from "./math";
@@ -126,8 +127,28 @@ async function stockTrades(stock: StockToken, authors: string[]): Promise<Map<st
   return out;
 }
 
-export async function thesesOnToken(chain: string, address: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> {
+export function thesesOnToken(chain: string, address: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> {
   const stock = stockTokenFor(chain, address);
+  return thesesOn({ keys: keysOf(chain, address, stock), stock, launch: !stock && chain === "solana" ? address : null }, viewerId, demo);
+}
+
+/** Every thesis filed under one key (thesisSubjectId): a perp's or an NFT
+ *  collection's, which have no address to go by. */
+export const thesesOnSubject = (subject: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
+  thesesOn({ keys: [subject], stock: null, launch: null }, viewerId, demo);
+
+interface Asked {
+  keys: string[];
+  stock: StockToken | null;
+  /** The mint, where Sigma's own ledger may have its trades. */
+  launch: string | null;
+}
+
+async function thesesOn(
+  { keys, stock, launch }: Asked,
+  viewerId: string | null,
+  demo: boolean
+): Promise<TokenThesis[]> {
   const [blocked, follows] = viewerId
     ? await Promise.all([
         blockedAuthorIdsFor(viewerId),
@@ -141,7 +162,7 @@ export async function thesesOnToken(chain: string, address: string, viewerId: st
   const rows = await prisma.callout.findMany({
     where: {
       subjectKind: "TOKEN",
-      subjectId: { in: keysOf(chain, address, stock) },
+      subjectId: { in: keys },
       userId: blocked.length ? { notIn: blocked } : undefined,
       user: mayShow,
       OR: [
@@ -203,7 +224,7 @@ export async function thesesOnToken(chain: string, address: string, viewerId: st
         })
       : [],
     liveThesisMarkets(rows, demo).catch(() => none<LiveThesisMarket>()),
-    (stock ? stockTrades(stock, spot) : chain === "solana" ? launchTrades(address, spot) : Promise.resolve(none<{ held: Held; sold: Sold }>())).catch(() =>
+    (stock ? stockTrades(stock, spot) : launch ? launchTrades(launch, spot) : Promise.resolve(none<{ held: Held; sold: Sold }>())).catch(() =>
       none<{ held: Held; sold: Sold }>()
     ),
     livePerpPositions(perp).catch(() => null),
@@ -246,7 +267,7 @@ export async function thesesOnToken(chain: string, address: string, viewerId: st
         assetClass,
         name: r.subjectName ?? r.assetTicker ?? "",
         ticker: r.assetTicker ?? "",
-        imageUrl: r.assetImageUrl,
+        imageUrl: thesisPicture(r),
         chain: CHAINS.has(r.assetChain ?? "") ? (r.assetChain as DexChain) : null,
         stance,
         leverage: r.leverage,

@@ -4,6 +4,35 @@
 
 :root {
   color-scheme: dark;
+
+  /* ── THE PHONE'S DRAWERS: ONE SET OF COLOURS ──
+     Founder, 2026-12-24, of the Create Thesis drawer beside a flat one with a
+     green tint: "every drawer should have that color scheme". It is black
+     glass (the founder's own words for it: "Simple, black gradient glass blur
+     and dark"), and it is written once, here. A drawer paints
+       its ground   --drawer-ground, over --drawer-blur, with --drawer-light:
+                    a black that thins toward the top, so what is behind shows
+                    through it blurred, and light along the top edge. The foot
+                    is closed: the green Buy button is under there, and it
+                    would tint the drawer
+       its edge     --drawer-edge along the top, --drawer-line elsewhere
+       what stands  --drawer-field inside a --drawer-line for a field, a row or
+       in it        a box; --drawer-pane for a card
+     and has no black of its own. --drawer-solid is the same glass with nothing
+     to see through it, for a drawer whose content scrolls under its own head. */
+  --drawer-ground:
+    radial-gradient(130% 64px at 50% 0%, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0) 72%),
+    linear-gradient(0deg, rgba(0, 0, 0, 0.88) 0, rgba(0, 0, 0, 0.88) 96px, rgba(0, 0, 0, 0) 170px),
+    linear-gradient(180deg, rgba(30, 30, 34, 0.42) 0%, rgba(12, 12, 14, 0.7) 30%, rgba(0, 0, 0, 0.9) 100%);
+  --drawer-blur: blur(30px) saturate(150%);
+  --drawer-light: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 -22px 48px -20px rgba(0, 0, 0, 0.85);
+  --drawer-edge: rgba(255, 255, 255, 0.14);
+  --drawer-line: rgba(255, 255, 255, 0.09);
+  --drawer-field: rgba(255, 255, 255, 0.045);
+  --drawer-pane: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.025));
+  --drawer-solid:
+    radial-gradient(130% 64px at 50% 0%, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0) 72%),
+    linear-gradient(180deg, #0f0f11 0, #0b0b0c 170px, #050506 460px, #000000 760px);
 }
 
 html,

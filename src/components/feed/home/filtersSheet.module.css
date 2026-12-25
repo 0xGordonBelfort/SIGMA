@@ -13,8 +13,8 @@
      divider         a hairline, 27 under the Age row's centre
      the five rows   label left, value + chevron right, 41 apart
      Save            the content's full width, 45 tall, 11px corners
-   The COLOURS are Sigma's: the sign-in pass's surfaces and hairlines
-   (signin/tokens.ts) and its action green on the one action, Save. */
+   The COLOURS are the phone drawers' own black glass (globals.css, the
+   --drawer set), with the action green on the one action, Save. */
 
 .scrim {
   position: fixed;
@@ -36,9 +36,12 @@
   max-height: calc(100dvh - 32px);
   padding: 0 24px 30px;
   border-radius: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  background: #101012;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: var(--drawer-light);
   color: #fff;
   overflow-x: hidden;
   overflow-y: auto;
@@ -358,6 +361,33 @@
   color: #4ade80;
 }
 
+/* A launchpad's logo and its name. Every logo has the same square of room, so
+   the names line up whatever shape each one is. */
+.named {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.logo {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+}
+
+.logo img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* The two rows with no company behind them: a quiet sign, not a logo. */
+.option .logo .noLogo,
+.value .logo .noLogo {
+  color: #71717a;
+}
+
 .bounds {
   flex: none;
   display: grid;
@@ -381,8 +411,8 @@
   height: 48px;
   padding: 0 14px;
   border-radius: 14px;
-  border: 1px solid #2c2c31;
-  background: #141416;
+  border: 1px solid var(--drawer-line);
+  background: var(--drawer-field);
   font-size: 16px;
   font-weight: 500;
   color: #fff;

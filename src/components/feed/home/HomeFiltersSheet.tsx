@@ -38,7 +38,7 @@
 // (FeedTabs) is a listener on the page's own tree and never hears a touch in
 // here.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
 import { CHAIN_SCOPES, DEX_BOARD_TAB, type ProtocolKey, type RangeFieldKey } from "@/lib/filters/fields";
@@ -47,6 +47,7 @@ import { rangeError } from "@/lib/filters/predicate";
 import { applyConfig, useSigmaFilters } from "@/lib/filters/sigmaFilters";
 import { cn } from "@/lib/utils";
 import s from "./filtersSheet.module.css";
+import { LaunchpadLogo, warmLaunchpadLogos } from "./LaunchpadLogo";
 import {
   AGE_PRESETS,
   DEFAULT_SORT,
@@ -106,6 +107,7 @@ export function HomeFiltersSheet({
   const [order, setOrder] = useState<HomeSort>(savedSort);
   const [page, setPage] = useState<Page>("root");
   const [menu, setMenu] = useState<MenuKey>(null);
+  useEffect(warmLaunchpadLogos, []);
   const sheetRef = useRef<HTMLDivElement>(null);
 
   const set = draft.sets[DEX_BOARD_TAB];
@@ -246,7 +248,13 @@ export function HomeFiltersSheet({
 
         <div className={s.rows}>
           <Row label="Network" value={networkLabel(order.network)} isSet={order.network !== "all"} onOpen={() => setPage("network")} />
-          <Row label="Launchpad" value={launchpadLabel(set.protocols)} isSet={set.protocols !== "all"} onOpen={() => setPage("launchpad")} />
+          <Row
+            label="Launchpad"
+            value={launchpadLabel(set.protocols)}
+            mark={set.protocols !== "all" && set.protocols.length === 1 ? <LaunchpadLogo launchpad={set.protocols[0]} size={18} /> : null}
+            isSet={set.protocols !== "all"}
+            onOpen={() => setPage("launchpad")}
+          />
           {(["mcap", "liquidity", "volume"] as const).map((p) => {
             const text = rangeLabel(rangeOf(set, p));
             return (
@@ -303,7 +311,10 @@ export function HomeFiltersSheet({
                 className={s.option}
                 onClick={() => editSet({ ...set, protocols: pickLaunchpad(set.protocols, key) })}
               >
-                {label}
+                <span className={s.named}>
+                  <LaunchpadLogo launchpad={key} size={22} />
+                  {label}
+                </span>
                 {on ? <Check size={18} strokeWidth={2.4} aria-hidden="true" /> : null}
               </button>
             );
@@ -338,7 +349,10 @@ export function HomeFiltersSheet({
 
   return createPortal(
     <>
-      <div className={s.scrim} aria-hidden="true" onClick={onClose} />
+      {/* With a menu down, a tap out here closes the menu alone. (Its own
+          catcher reaches no further than the drawer: a box that blurs what is
+          behind it holds the fixed boxes inside it.) */}
+      <div className={s.scrim} aria-hidden="true" onClick={() => (menu ? setMenu(null) : onClose())} />
       <div
         ref={sheetRef}
         role="dialog"
@@ -389,11 +403,14 @@ function pickLaunchpad(current: FilterSet["protocols"], key: ProtocolKey): Filte
 function Row({
   label,
   value,
+  mark = null,
   isSet,
   onOpen,
 }: {
   label: string;
   value: string;
+  /** The value's own logo, before it. */
+  mark?: ReactNode;
   isSet: boolean;
   onOpen: () => void;
 }) {
@@ -401,6 +418,7 @@ function Row({
     <button type="button" className={s.row} onClick={onOpen}>
       <span className={s.label}>{label}</span>
       <span className={cn(s.value, isSet && s.valueSet)}>
+        {mark}
         {value}
         <ChevronRight size={17} strokeWidth={2} aria-hidden="true" />
       </span>

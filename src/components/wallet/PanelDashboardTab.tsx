@@ -24,12 +24,11 @@
 // readable inline error + Retry on failure, and an honest empty state
 // when the arrays come back empty.
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { Check, Loader2, Share2 } from "lucide-react";
 import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
-
-/* eslint-disable @next/next/no-img-element */
 
 // ── Response shapes (frozen API contracts — no imports, the routes are
 //    owned by another workstream and may not exist yet) ───────────────
@@ -330,15 +329,13 @@ export function PanelDashboardTab({
           {(tokens ?? []).map((t) => (
             <div key={t.mint} className="flex items-center gap-2 py-1.5">
               {t.imageUrl ? (
-                <img
-                  src={t.imageUrl}
-                  alt=""
-                  className="h-7 w-7 shrink-0 rounded-avatar object-cover"
-                />
+                <span className="block h-7 w-7 shrink-0 overflow-hidden rounded-avatar bg-[#1b1e1b]">
+                  <ArtImg src={t.imageUrl} className="block h-full w-full object-cover" />
+                </span>
               ) : (
                 <span
                   aria-hidden
-                  className="grid h-7 w-7 shrink-0 place-items-center rounded-full text-[9px] font-bold text-white"
+                  className="grid h-7 w-7 shrink-0 place-items-center rounded-avatar text-[9px] font-bold text-white"
                   style={{ background: `rgb(${tintFor(t.mint)})` }}
                 >
                   {t.ticker.slice(0, 3)}

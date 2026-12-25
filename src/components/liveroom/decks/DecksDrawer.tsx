@@ -79,6 +79,7 @@ import {
   Loader2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { Sparkline } from "@/components/streams/Sparkline";
 import { LaunchMiniChart } from "@/components/launchpad/LaunchMiniChart";
 import {
@@ -2359,12 +2360,7 @@ function TokenGraphic({
       )}
     >
       {launch.imageUrl ? (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img
-          src={launch.imageUrl}
-          alt={launch.ticker}
-          className="w-full h-full object-cover"
-        />
+        <ArtImg src={launch.imageUrl} alt={launch.ticker} className="w-full h-full object-cover" />
       ) : (
         <span
           className="select-none leading-none"

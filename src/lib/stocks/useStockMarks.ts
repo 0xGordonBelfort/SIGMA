@@ -4,18 +4,24 @@
 // and shared by every list that draws stocks (the Stocks board, the phone's
 // Watchlist), refreshed each minute while one of them is on screen.
 //
-// "loading" until the first answer; "failed" when the feed has never
-// answered (the board then draws what it drew before there was a feed); a
-// later failed refresh keeps the last prices rather than blanking the list.
+// "loading" until the first answer; "failed" when the feed has never answered
+// (em dashes, and a line saying so); a later failed refresh keeps the last
+// prices rather than blanking the list. A read that failed is asked again in
+// seconds (askAgainIn), not at the next minute.
 
 import { useSyncExternalStore } from "react";
 import type { EquityMark, EquityMarks } from "./equityFixture";
 
 const EVERY_MS = 60_000;
 
+/** How long until a price is asked for again after `failed` reads in a row
+ *  with no answer: 3 seconds, 6, 12 … up to the minute between two good ones. */
+export const askAgainIn = (failed: number): number => (failed === 0 ? EVERY_MS : Math.min(EVERY_MS, 1_500 * 2 ** failed));
+
 let state: EquityMarks = "loading";
 let timer: number | null = null;
 let reading = false;
+let failed = 0;
 const listeners = new Set<() => void>();
 
 const finite = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -41,6 +47,8 @@ async function read() {
     // No answer: handled below.
   }
   reading = false;
+  failed = next ? 0 : failed + 1;
+  if (listeners.size > 0) timer = window.setTimeout(() => void read(), askAgainIn(failed));
   // A refresh that fails keeps the prices already on screen.
   if (next === null && typeof state !== "string") return;
   state = next ?? "failed";
@@ -49,14 +57,11 @@ async function read() {
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  if (listeners.size === 1) {
-    void read();
-    timer = window.setInterval(() => void read(), EVERY_MS);
-  }
+  if (listeners.size === 1) void read();
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0 && timer !== null) {
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       timer = null;
     }
   };

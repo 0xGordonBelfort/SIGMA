@@ -24,8 +24,10 @@
 
 import { useEffect, useId, useState } from "react";
 import { artCoverOf } from "@/components/ui/ArtImg";
+import { SIGMA_MARK_H, SIGMA_MARK_PATH, SIGMA_MARK_W } from "@/components/ui/sigmaMarkShape";
 import { ChartGrid } from "./ChartGrid";
 import { usdCompact } from "./phoneTokenMath";
+import type { ArtCover } from "@/lib/marketTokens/artShape";
 import {
   CARD_COLORS as C,
   CARD_H,
@@ -45,9 +47,15 @@ import {
   type PositionCardInput,
 } from "./positionCard";
 
-const MARK = "/sigma-mark.svg";
-/** The mark is 164 wide to 296 tall. */
-const markWidth = (h: number) => (h * 164) / 296;
+const markWidth = (h: number) => (h * SIGMA_MARK_W) / SIGMA_MARK_H;
+
+/** Sigma's mark in one flat colour, its own shape kept: grey in the card's top
+ *  corner and white in its foot, both by the founder's word (positionCard.ts,
+ *  "The green, and the white mark on it"). Drawn from its outline, so it is
+ *  there the moment the card is. */
+function FlatMark({ x, y, h, fill }: { x: number; y: number; h: number; fill: string }) {
+  return <path d={SIGMA_MARK_PATH} fill={fill} transform={`translate(${x} ${y}) scale(${h / SIGMA_MARK_H})`} />;
+}
 
 /** Whether a picture can be shown (it has loaded). */
 function useShown(url: string | null): boolean {
@@ -112,21 +120,21 @@ export function PositionCardView({
   /** What the card says, for a reader who cannot see it. */
   label: string;
 }) {
-  // This card's own names for its clips, its tint and its two colourings of
-  // the mark: two cards can be on a page at once (TokenChart has the case).
+  // This card's own names for its clips and its tint: two cards can be on a
+  // page at once (TokenChart has the case).
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const ids = {
     avatar: `pos-card-avatar-${uid}`,
     art: `pos-card-art-${uid}`,
+    disc: `pos-card-disc-${uid}`,
+    lift: `pos-card-lift-${uid}`,
     reveal: `pos-card-reveal-${uid}`,
     tint: `pos-card-tint-${uid}`,
-    grey: `pos-card-grey-${uid}`,
-    white: `pos-card-white-${uid}`,
   };
   const face = useFace();
   const avatarShown = useShown(input.avatarUrl);
   const artShown = useShown(input.tokenImage);
-  const [cover, setCover] = useState<{ scale: number; fill: string | null } | null>(null);
+  const [cover, setCover] = useState<ArtCover | null>(null);
   useEffect(() => {
     setCover(null);
     if (!input.tokenImage) return;
@@ -251,7 +259,11 @@ export function PositionCardView({
   const codeSize = Math.max(9, Math.min(15.6, (15.6 * room) / Math.max(1, textWidth(code, 15.6, 700, face))));
 
   const artCx = rowX + 10;
-  const artGrow = cover && !cover.fill ? cover.scale : 1;
+  // How the token's picture fills its tile, as ui/ArtImg draws it: enlarged,
+  // or the disc alone on its own colour, its black lifted to the tile's grey.
+  const artGrow = cover?.scale ?? 1;
+  const artDisc = cover?.clip ? 10 * cover.clip * artGrow : null;
+  const artLift = (cover?.lift ?? 0) / 255;
 
   return (
     <svg
@@ -269,6 +281,16 @@ export function PositionCardView({
         <clipPath id={ids.art}>
           <rect x={rowX} y="224" width="20" height="20" rx="4.4" />
         </clipPath>
+        <clipPath id={ids.disc}>
+          <circle cx={artCx} cy="234" r={artDisc ?? 20} />
+        </clipPath>
+        <filter id={ids.lift} colorInterpolationFilters="sRGB">
+          <feComponentTransfer>
+            <feFuncR type="linear" slope={1 - artLift} intercept={artLift} />
+            <feFuncG type="linear" slope={1 - artLift} intercept={artLift} />
+            <feFuncB type="linear" slope={1 - artLift} intercept={artLift} />
+          </feComponentTransfer>
+        </filter>
         {/* A replay draws the line as far as it has got. */}
         <clipPath id={ids.reveal}>
           <rect x="4" y={GRID.y} width={Math.max(0, (progress >= 1 ? CARD_W - 4 : edge) - 4)} height={GRID.h} />
@@ -277,17 +299,6 @@ export function PositionCardView({
           <stop offset="0" stopColor={lineColor} stopOpacity="0.13" />
           <stop offset="1" stopColor={lineColor} stopOpacity="0" />
         </linearGradient>
-        {/* The mark in one flat colour, its own shape kept: grey in the card's
-            top corner and white in its foot, both by the founder's word
-            (positionCard.ts, "The green, and the white mark on it"). */}
-        <filter id={ids.grey} colorInterpolationFilters="sRGB">
-          <feFlood floodColor={C.FAINT} />
-          <feComposite in2="SourceAlpha" operator="in" />
-        </filter>
-        <filter id={ids.white} colorInterpolationFilters="sRGB">
-          <feFlood floodColor={C.INK} />
-          <feComposite in2="SourceAlpha" operator="in" />
-        </filter>
       </defs>
 
       {/* The frame and the foot are one shape; the ground sits in it. */}
@@ -313,7 +324,7 @@ export function PositionCardView({
       <text x={76 + stateW / 2} y="58.4" textAnchor="middle" fontSize="12" fontWeight="700" fill={input.open ? C.UP : C.SOFT}>
         {state}
       </text>
-      <image href={MARK} x={337.3 - markWidth(15)} y="44" width={markWidth(15)} height="15" filter={`url(#${ids.grey})`} />
+      <FlatMark x={337.3 - markWidth(15)} y={44} h={15} fill={C.FAINT} />
 
       {/* The chart: the dotted ground, the line, each trade's disc. */}
       <g transform={`translate(${GRID.x} ${GRID.y})`}>
@@ -346,23 +357,31 @@ export function PositionCardView({
 
       {/* The panel: the token, the gain, the cells. */}
       <rect x={X + 0.5} y={Y + 0.5} width={W - 1} height={H - 1} rx="11.5" fill={C.PANEL} stroke={C.EDGE} strokeWidth="1" />
-      <rect x={rowX} y="224" width="20" height="20" rx="4.4" fill={cover?.fill ?? "#1b1e1b"} />
       {artShown && input.tokenImage ? (
-        <image
-          href={input.tokenImage}
-          x={rowX}
-          y="224"
-          width="20"
-          height="20"
-          preserveAspectRatio="xMidYMid slice"
-          clipPath={`url(#${ids.art})`}
-          // A round logo is enlarged until its disc covers the tile (ui/ArtImg).
-          transform={artGrow !== 1 ? `translate(${artCx} 234) scale(${artGrow}) translate(${-artCx} -234)` : undefined}
-        />
+        <g clipPath={`url(#${ids.art})`}>
+          <g filter={artLift > 0 ? `url(#${ids.lift})` : undefined}>
+            <rect x={rowX} y="224" width="20" height="20" fill={cover?.fill ?? cover?.under ?? "#1b1e1b"} />
+            <g clipPath={artDisc ? `url(#${ids.disc})` : undefined}>
+              {artDisc && cover?.under ? <rect x={rowX} y="224" width="20" height="20" fill={cover.under} /> : null}
+              <image
+                href={input.tokenImage}
+                x={rowX}
+                y="224"
+                width="20"
+                height="20"
+                preserveAspectRatio="xMidYMid slice"
+                transform={artGrow !== 1 ? `translate(${artCx} 234) scale(${artGrow}) translate(${-artCx} -234)` : undefined}
+              />
+            </g>
+          </g>
+        </g>
       ) : (
-        <text x={artCx} y={234 + 0.4} textAnchor="middle" dominantBaseline="central" fontSize="8" fontWeight="700" fill={C.INK}>
-          {input.tokenName.slice(0, 1).toUpperCase()}
-        </text>
+        <>
+          <rect x={rowX} y="224" width="20" height="20" rx="4.4" fill="#1b1e1b" />
+          <text x={artCx} y={234 + 0.4} textAnchor="middle" dominantBaseline="central" fontSize="8" fontWeight="700" fill={C.INK}>
+            {input.tokenName.slice(0, 1).toUpperCase()}
+          </text>
+        </>
       )}
       <text x={rowX + 27} y="239.7" fontSize="15.5" fontWeight="600" fill={C.INK}>
         {tokenName}
@@ -396,7 +415,7 @@ export function PositionCardView({
 
       {/* The foot: Sigma's mark and name, white on the green; the small print
           and the sharer's code at the right. */}
-      <image href={MARK} x="17.6" y="377.4" width={footMarkW} height="28" filter={`url(#${ids.white})`} />
+      <FlatMark x={17.6} y={377.4} h={28} fill={C.INK} />
       <text x={wordX} y="400.8" fontSize="26" fontWeight="700" fill={C.INK}>
         Sigma
       </text>

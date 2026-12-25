@@ -34,7 +34,10 @@ import {
   boardRuleViolation,
   fetchMarketTokens,
   outranksForTicker,
+  quoteHasPrice,
+  rereadTokens,
   tickerSizeUsd,
+  tokenKey,
   type MarketFetch,
   type NormalizedToken,
 } from "./dexscreener";
@@ -74,9 +77,37 @@ export type SyncResult = {
    *  incomplete. Distinguishes "nothing was old enough to prune"
    *  (pruned = 0, pruneSkipped = false) from "we refused to judge". */
   pruneSkipped: boolean;
+  /** Stored rows this run's queries did not find, read again by name. */
+  refreshed: number;
   /** The 7d step (CoinGecko) — see src/lib/marketTokens/coingecko7d.ts. */
   sevenDay: SevenDayResult | null;
 };
+
+/** What the vendor says of a token's market: every column a price moves. */
+const figuresOf = (t: NormalizedToken) => ({
+  pairAddress: t.pairAddress,
+  dexId: t.dexId,
+  dexUrl: t.dexUrl,
+  priceUsd: t.priceUsd,
+  marketCapUsd: t.marketCapUsd,
+  fdvUsd: t.fdvUsd,
+  volume24hUsd: t.volume24hUsd,
+  liquidityUsd: t.liquidityUsd,
+  change24hPct: t.change24hPct,
+  change5mPct: t.change5mPct,
+  change1hPct: t.change1hPct,
+  change6hPct: t.change6hPct,
+  txns24h: t.txns24h,
+  volume5mUsd: t.volume5mUsd,
+  volume1hUsd: t.volume1hUsd,
+  volume6hUsd: t.volume6hUsd,
+  txns5m: t.txns5m,
+  txns1h: t.txns1h,
+  txns6h: t.txns6h,
+  quoteSymbol: t.quoteSymbol,
+  quoteAddress: t.quoteAddress,
+  pairCreatedAt: t.pairCreatedAt,
+});
 
 /** A row the vendor has not confirmed in this long is dropped — but only
  *  on a run that actually succeeded (see the contract above). */
@@ -85,6 +116,9 @@ const PRUNE_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
 /** The 7d step must be done this long after the sync started — the cron
  *  route's maxDuration is 60s; this leaves a margin for the response. */
 const SEVEN_DAY_DEADLINE_MS = 52_000;
+
+/** The refresh stops here, which leaves the 7d step time for a call. */
+const REFRESH_DEADLINE_MS = 40_000;
 
 /** Below this many rows we assume a partial outage and skip pruning. */
 const HEALTHY_BATCH = 20;
@@ -107,6 +141,7 @@ export async function runMarketTokenSync(
     partial: false,
     coverage: { planned: 0, ok: 0, failed: 0, unstarted: 0 },
     pruneSkipped: false,
+    refreshed: 0,
     sevenDay: null,
   };
 
@@ -156,28 +191,7 @@ export async function runMarketTokenSync(
       symbol: t.symbol,
       name: t.name,
       imageUrl: t.imageUrl,
-      pairAddress: t.pairAddress,
-      dexId: t.dexId,
-      dexUrl: t.dexUrl,
-      priceUsd: t.priceUsd,
-      marketCapUsd: t.marketCapUsd,
-      fdvUsd: t.fdvUsd,
-      volume24hUsd: t.volume24hUsd,
-      liquidityUsd: t.liquidityUsd,
-      change24hPct: t.change24hPct,
-      change5mPct: t.change5mPct,
-      change1hPct: t.change1hPct,
-      change6hPct: t.change6hPct,
-      txns24h: t.txns24h,
-      volume5mUsd: t.volume5mUsd,
-      volume1hUsd: t.volume1hUsd,
-      volume6hUsd: t.volume6hUsd,
-      txns5m: t.txns5m,
-      txns1h: t.txns1h,
-      txns6h: t.txns6h,
-      quoteSymbol: t.quoteSymbol,
-      quoteAddress: t.quoteAddress,
-      pairCreatedAt: t.pairCreatedAt,
+      ...figuresOf(t),
       lastSyncedAt: now,
     };
     const write = (d: typeof data | Omit<typeof data, (typeof MARKET_TOKEN_WINDOW_FIELDS)[number]>) =>
@@ -238,6 +252,7 @@ export async function runMarketTokenSync(
         select: {
           id: true,
           chain: true,
+          tokenAddress: true,
           symbol: true,
           marketCapUsd: true,
           fdvUsd: true,
@@ -251,6 +266,12 @@ export async function runMarketTokenSync(
       // (a) Every board rule, from the SAME predicate ingest uses —
       //     stablecoins, implausible caps, LP tokens, dormant pools,
       //     thin liquidity.
+      //
+      //     A token this run did not find is judged on what it IS, never on
+      //     having gone quiet or fallen: refreshStoredTokens keeps its figures
+      //     current, and one that has dropped to less than its own pool reads
+      //     just like an LP token. It leaves by the week's prune, as ever.
+      const found = new Set(tokens.map(tokenKey));
       for (const r of all) {
         const violation = boardRuleViolation({
           symbol: r.symbol,
@@ -258,7 +279,8 @@ export async function runMarketTokenSync(
           liquidityUsd: r.liquidityUsd === null ? null : Number(r.liquidityUsd),
           volume24hUsd: r.volume24hUsd === null ? null : Number(r.volume24hUsd),
         });
-        if (violation) doomed.add(r.id);
+        const faded = violation === "dormant" || violation === "lp-token";
+        if (violation && !(faded && !found.has(tokenKey(r)))) doomed.add(r.id);
       }
 
       // (b) One contract per ticker — largest market cap wins, among the
@@ -340,6 +362,8 @@ export async function runMarketTokenSync(
     }
   }
 
+  out.refreshed = await refreshStoredTokens(tokens, syncStartedAt);
+
   // 7d from CoinGecko, on its own cadence (≤ every 20 min) — never throws,
   // never blanks a stored reading, skips without a key in production. It is
   // handed what is left of the cron's 60s (maxDuration) minus a margin, and
@@ -347,4 +371,57 @@ export async function runMarketTokenSync(
   out.sevenDay = await runSevenDayStep(now, syncStartedAt + SEVEN_DAY_DEADLINE_MS);
 
   return out;
+}
+
+/**
+ * Read again, by name, every stored token this run's queries did not turn up,
+ * and any it did only in a pool that prices nothing (betterPool). Oldest
+ * first, so a run that is short of time gets to the rest on the next one.
+ *
+ * `lastSyncedAt` is left alone. It says when a query last FOUND the token,
+ * and the week's prune counts from there. A token the vendor no longer knows
+ * keeps its last figures until then.
+ */
+async function refreshStoredTokens(swept: readonly NormalizedToken[], startedAt: number): Promise<number> {
+  const deadline = startedAt + REFRESH_DEADLINE_MS;
+  // Four calls a second, two for every thirty tokens; half the time is for
+  // the writes.
+  const room = Math.floor((deadline - Date.now()) / 1000) * 30;
+  if (room <= 0) return 0;
+  let count = 0;
+  try {
+    const rows = await prisma.marketToken.findMany({
+      where: {
+        OR: [
+          { updatedAt: { lt: new Date(startedAt) } },
+          ...swept
+            .filter((t) => !quoteHasPrice(t.chain, t.quoteAddress))
+            .map((t) => ({ chain: t.chain, tokenAddress: t.tokenAddress })),
+        ],
+      },
+      orderBy: { updatedAt: "asc" },
+      take: room,
+      select: { id: true, chain: true, tokenAddress: true, pairAddress: true },
+    });
+    const now = await rereadTokens(rows, deadline - Date.now());
+    for (const r of rows) {
+      const t = now.get(tokenKey(r));
+      if (!t) continue;
+      if (Date.now() >= deadline) break;
+      const data = { ...figuresOf(t), ...(t.imageUrl ? { imageUrl: t.imageUrl } : {}) };
+      try {
+        await prisma.marketToken.update({
+          where: { id: r.id },
+          data: windowsMissing ? withoutWindows(data) : data,
+          select: { id: true },
+        });
+        count++;
+      } catch (err) {
+        console.error("[market-tokens] refresh failed for", tokenKey(r), (err as Error).message);
+      }
+    }
+  } catch (err) {
+    console.error("[market-tokens] refresh failed:", (err as Error).message);
+  }
+  return count;
 }

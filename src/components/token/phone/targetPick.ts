@@ -11,8 +11,10 @@
 // populate because if someone misspells the market cap and puts 3$ instead of
 // 3 billion that is a problem."
 //
-// So a target is never typed: it is a height on the token's own chart, and
-// the figure is read off the chart's scale. Three rules follow from that.
+// So on the chart a target is a height, and the figure is read off the chart's
+// scale. Three rules follow from that. (Since 2026-12-24 it may be typed too, in
+// the box the chart opens from: typedTarget, at the foot of this file, has what
+// keeps a 3 from standing for three dollars.)
 //   1. THE RANGE opens on the candles with room to slide into on the side the
 //      thesis points (above them for a bullish one, under them for a bearish
 //      one): as much room as the candles are tall. Today's value is always
@@ -26,7 +28,7 @@
 //      only as far as the target needs: a stretch is never a trap, and a
 //      target brought back near the candles is read as finely as before.
 
-import { MAX_TARGET_USD, fmtUsd, parseUsdInput } from "@/lib/thesis/math";
+import { MAX_TARGET_USD, fmtUsd } from "@/lib/thesis/math";
 import { usdCompact } from "./phoneTokenMath";
 import { priceTargetToCap } from "./phoneTradeMath";
 
@@ -223,33 +225,44 @@ export interface TargetRead {
   inCap: boolean;
   /** As the drawer writes it; "" while there is none. */
   text: string;
-  /** What has been typed is not a price. */
-  bad: boolean;
 }
 
-/** Set on the chart, or typed in dollars where there is no chart. A market cap
- *  is read against today's price and market cap (the two targets stand in that
- *  ratio). */
-export function readTarget(o: {
-  set: number | null;
-  typed: string;
-  chartable: boolean;
-  unit: TargetUnit;
+/** What a target is read against: today's price and market cap. The target and
+ *  the market cap it stands for are in those two's ratio. */
+export interface TargetNow {
   priceNow: number | null;
   capNow: number | null;
-}): TargetRead {
-  const canCap = o.chartable && o.capNow != null && o.capNow > 0;
-  const inCap = canCap && o.unit === "mc";
-  const words = o.chartable ? "" : o.typed.trim();
-  const typedUsd = words !== "" ? parseUsdInput(words) : null;
-  const fits = typedUsd != null && typedUsd <= MAX_TARGET_USD;
-  const priceUsd = o.chartable ? o.set : fits ? typedUsd : null;
-  const capUsd = priceUsd != null ? priceTargetToCap(priceUsd, o.priceNow, o.capNow) : null;
-  const text = priceUsd == null ? "" : inCap && capUsd != null ? targetCapText(capUsd) : targetUsdText(priceUsd);
-  return { priceUsd, capUsd, canCap, inCap, text, bad: words !== "" && !fits };
 }
 
-/** What a drawer that cannot go on without a target says on its button; null
- *  once there is one. */
-export const targetWanted = (read: Pick<TargetRead, "priceUsd" | "bad">): string | null =>
-  read.bad ? "Check the target" : read.priceUsd === null ? "Set a target" : null;
+export function readTarget(o: TargetNow & { set: number | null; unit: TargetUnit }): TargetRead {
+  const canCap = o.priceNow != null && o.priceNow > 0 && o.capNow != null && o.capNow > 0;
+  const inCap = canCap && o.unit === "mc";
+  const capUsd = o.set != null ? priceTargetToCap(o.set, o.priceNow, o.capNow) : null;
+  const text = o.set == null ? "" : inCap && capUsd != null ? targetCapText(capUsd) : targetUsdText(o.set);
+  return { priceUsd: o.set, capUsd, canCap, inCap, text };
+}
+
+const SIZES: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+
+/** What has been typed as a target, as the price it comes to; null while it
+ *  comes to none.
+ *
+ *  A MARKET CAP IS COUNTED IN THE LETTER TODAY'S IS WRITTEN WITH: on a token at
+ *  $740M, "850" is $850M and "1200" is $1.2B. `letter` is that letter, for the
+ *  box to show beside the digits. A letter typed with them counts in its
+ *  place, and so does a figure written out (a million or more is the dollars
+ *  themselves). */
+export function typedTarget(words: string, o: TargetNow & { inCap: boolean }): { priceUsd: number | null; letter: string } {
+  const said = /^(\d*\.?\d*)([kmbt]?)$/i.exec(words.replace(/[$,\s]/g, ""));
+  const n = said?.[1] ? Number(said[1]) : NaN;
+  if (!said || !Number.isFinite(n)) return { priceUsd: null, letter: "" };
+  const own = said[2].toUpperCase();
+  const letter = o.inCap && own === "" && n < 1e6 ? (/[KMBT]$/.exec(targetCapText(o.capNow ?? 0))?.[0] ?? "") : "";
+  const usd = n * (SIZES[own || letter] ?? 1);
+  const price = o.inCap ? usd * ((o.priceNow ?? 0) / (o.capNow ?? 1)) : usd;
+  return { priceUsd: price > 0 && price <= MAX_TARGET_USD ? price : null, letter };
+}
+
+/** What a drawer that cannot go on without a target still wants; null once
+ *  there is one. */
+export const targetWanted = (read: Pick<TargetRead, "priceUsd">): string | null => (read.priceUsd === null ? "Set a target" : null);

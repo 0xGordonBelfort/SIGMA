@@ -69,16 +69,15 @@ import {
 import { createPortal, flushSync } from "react-dom";
 import { ArrowDown, ArrowUp, ChartLine, Check, Loader2, Search, X } from "lucide-react";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
-import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { PostCardData } from "@/components/post/PostCard";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { FitWidth, ThesisAssetArt, ThesisAssetBubble } from "@/components/thesis/ThesisBubble";
 import { usePerpUniverse } from "@/features/perps/hooks";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
-import { describeCoin, tickerOf, venueIconUrl } from "@/features/perps/marketNames";
 import { formatCompactUsd } from "@/lib/portfolio/format";
-import { allSpotEquities, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
+import { allSpotEquities, companyFor, EVM_STOCK_TOKENS } from "@/lib/stocks/spotEquities";
 import { CLASS_TAG, MAX_TARGET_USD, MINUS, fmtUsd, parseUsdInput, rankResults } from "@/lib/thesis/math";
+import { NFT_TAKE, nftAssets, perpAsset, serverQuery } from "@/lib/thesis/searchAssets";
 import type { CreateThesisBody, ThesisAsset, ThesisFill, ThesisStance } from "@/lib/thesis/types";
 import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
@@ -94,10 +93,6 @@ const DEBOUNCE_MS = 200;
  *  bubble is drawn at this width, flush with the search bar and the controls,
  *  and scales as one block when the dialog narrows. */
 const MODAL_COLUMN = 598;
-/** NFT collections fetched per search. The route matches anywhere in a name,
- *  newest first; the list keeps word-start matches only, so it asks for more
- *  than it shows. */
-const NFT_TAKE = 12;
 /** How long a modal opened from a fill ignores pointer input. */
 const FILL_GUARD_MS = 800;
 /** The list floats this far under the search bar (the board's 6 px)… */
@@ -156,19 +151,6 @@ const toAsset = ({ assetClass, key, name, ticker, imageUrl, chain }: SearchRow):
   chain,
 });
 
-/** A main-venue perp as Create Thesis draws it. `cryptoName` is the universe
- *  row's name when it has one. */
-function perpAsset(coin: string, cryptoName: string | null): ThesisAsset {
-  return {
-    assetClass: "PERP",
-    key: coin,
-    name: describeCoin(coin, cryptoName).name ?? tickerOf(coin),
-    ticker: `${tickerOf(coin)}-PERP`,
-    imageUrl: venueIconUrl(coin),
-    chain: "hyperevm",
-  };
-}
-
 /** Main-venue coins only (a builder venue's "xyz:NVDA" is skipped), busiest
  *  first: the mark over the 24h change, each only when the venue gave it. */
 function perpRows(markets: readonly UniverseMarket[]): SearchRow[] {
@@ -196,7 +178,7 @@ function stockRows(): SearchRow[] {
       key: `solana:${s.mint}`,
       name: s.name,
       ticker: s.symbol,
-      imageUrl: null,
+      imageUrl: companyFor("solana", s.mint)?.logo ?? null,
       chain: "solana",
       figure: "—",
       under: null,
@@ -209,7 +191,7 @@ function stockRows(): SearchRow[] {
       key: `${t.chain}:${t.address}`,
       name: t.name,
       ticker: t.symbol,
-      imageUrl: null,
+      imageUrl: companyFor(t.chain, t.address)?.logo ?? null,
       chain: t.chain,
       figure: "—",
       under: null,
@@ -243,38 +225,9 @@ function memeRowsFrom(body: unknown): SearchRow[] {
   return out;
 }
 
-const NFT_CHAIN: Record<string, DexChain> = { Solana: "solana", Ethereum: "ethereum", Robinhood: "robinhood" };
-
-/** GET /api/marketplace/collections → collections. No floor is shown: the
- *  route's floorUsd is synthesized for a viewer with the demo switch on. */
-function nftRowsFrom(body: unknown): SearchRow[] {
-  const list = (body as { collections?: unknown } | null)?.collections;
-  if (!Array.isArray(list)) return [];
-  const out: SearchRow[] = [];
-  for (const c of list as Record<string, unknown>[]) {
-    if (!c || typeof c.id !== "string" || typeof c.name !== "string") continue;
-    const symbol = typeof c.symbol === "string" ? c.symbol.trim() : "";
-    out.push({
-      assetClass: "NFT",
-      key: c.id,
-      name: c.name,
-      // The server's own rule for the row (src/lib/thesis/assets.ts).
-      ticker: (symbol || c.name).toUpperCase(),
-      imageUrl: typeof c.avatarUrl === "string" && c.avatarUrl ? c.avatarUrl : null,
-      chain: typeof c.chain === "string" ? (NFT_CHAIN[c.chain] ?? null) : null,
-      figure: "—",
-      under: "Floor",
-      underColor: MUTED,
-    });
-  }
-  return out;
-}
-
-/** What the two server searches are sent: "$SO" and "SOL-PERP" search "SO"
- *  and "SOL". */
-function serverQuery(q: string): string {
-  return q.trim().replace(/^\$/, "").replace(/-perp$/i, "").trim();
-}
+/** The collections as rows. No floor is shown: none is on record. */
+const nftRowsFrom = (body: unknown): SearchRow[] =>
+  nftAssets(body).map((asset) => ({ ...asset, figure: "—", under: "Floor", underColor: MUTED }));
 
 /** The created post as the feed's "sigma:post-created" listener takes it
  *  (PostCardData), with the list fields defaulted the way CreatePostModal
@@ -915,6 +868,7 @@ export function CreateThesisModal({
                     ticker={asset.ticker}
                     imageUrl={asset.imageUrl}
                     chain={asset.chain}
+                    assetClass={asset.assetClass}
                     positionUsd={fill ? fill.sizeUsd : null}
                     profitUsd={fill ? 0 : null}
                   />

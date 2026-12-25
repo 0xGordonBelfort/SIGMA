@@ -99,10 +99,11 @@
   min-height: calc(100% - 67px);
   /* Room for the page's Buy bar, which stands over the drawer's foot. */
   padding-bottom: 150px;
-  border: 1px solid #1b1e1b;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
   border-bottom: 0;
   border-radius: 34px 34px 0 0;
-  background: var(--token-ground, #000000);
+  background: var(--drawer-solid);
 }
 
 /* The drawer's top edge and its grabber (36 x 5, 15px down). It stays at the
@@ -113,10 +114,11 @@
   z-index: 2;
   height: 24px;
   margin: -1px -1px 0;
-  border: 1px solid #1b1e1b;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
   border-bottom: 0;
   border-radius: 34px 34px 0 0;
-  background: var(--token-ground, #000000);
+  background: var(--drawer-solid);
   touch-action: none;
 }
 
@@ -129,7 +131,7 @@
   height: 5px;
   margin-left: -18px;
   border-radius: 2.5px;
-  background: #2a2d2a;
+  background: #3f3f46;
 }
 
 /* ── Who: their picture (32), their name, the way to their profile; Follow
@@ -139,7 +141,7 @@
   align-items: center;
   height: 44px;
   padding: 0 16px 12px;
-  border-bottom: 1px solid #1b1e1b;
+  border-bottom: 1px solid var(--drawer-line);
 }
 
 .person {
@@ -190,8 +192,8 @@
 .following {
   width: auto;
   padding: 0 13px;
-  border: 1px solid #232723;
-  background: #161916;
+  border: 1px solid var(--drawer-line);
+  background: var(--drawer-field);
   color: #fff;
   line-height: 30px;
 }
@@ -234,7 +236,7 @@
   margin: 18px 16px 0;
   padding: 2px;
   border-radius: 16px;
-  background: #151815;
+  background: rgba(255, 255, 255, 0.075);
 }
 
 .pos {
@@ -287,7 +289,7 @@
 .posRule {
   height: 0;
   margin-top: 14px;
-  border-top: 2px dotted #232723;
+  border-top: 2px dotted rgba(255, 255, 255, 0.13);
 }
 
 .posFoot {

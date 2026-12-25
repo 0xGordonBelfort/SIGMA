@@ -37,6 +37,7 @@
 // LAUNCHES — tokens /trade-view-v2 actually renders — never invented tickers
 // whose deep link would 404.
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
 
@@ -198,8 +199,7 @@ export function ProfileHoldings({
               {/* 44px square-rounded art — the prominence FOMO gives it. */}
               <span className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-xl bg-ink-900 text-[22px] ring-1 ring-inset ring-white/10">
                 {r.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={r.imageUrl} alt="" aria-hidden className="h-full w-full object-cover" />
+                  <ArtImg src={r.imageUrl} aria-hidden className="h-full w-full object-cover" />
                 ) : (
                   r.emoji
                 )}

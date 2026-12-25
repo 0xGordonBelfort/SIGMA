@@ -124,7 +124,7 @@ import {
 } from "@/features/max-ai/core/riskCheck";
 import type { Book, PerpMarket } from "./hl/client";
 import { FundsSheet } from "./FundsSheet";
-import { LeverageSlider } from "./LeverageSlider";
+import { LeverageSlider, storedLeverage } from "./LeverageSlider";
 import { shareOfAvailable, sizeForShare } from "./ticketShare";
 import type { Testnet } from "./useTestnet";
 import { readMarket, type MarketRead } from "@/features/max-ai/core/marketRead";
@@ -1041,6 +1041,7 @@ export function PerpsTicket({
     // nothing (fillPostTrade.ts).
     const account = testnet.state.account;
     const priorSize = account ? (account.positions.find((p) => p.coin === market.coin)?.size ?? 0) : null;
+    const leverage = storedLeverage(market.coin);
     sendLock.current = true;
     setSending(true);
     try {
@@ -1076,6 +1077,7 @@ export function PerpsTicket({
         buy,
         ownAccount: testnet.tester != null,
         priorSize,
+        leverage,
       });
       if (post) promptAfterTrade(post);
     } catch {

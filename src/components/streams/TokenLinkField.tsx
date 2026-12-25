@@ -24,6 +24,7 @@
  * before it will store spaceType = CREATOR.
  */
 
+import { ArtImg } from "@/components/ui/ArtImg";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Loader2, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -432,16 +433,13 @@ export function TokenLinkField({
 function TokenGlyph({ token }: { token: LinkedToken }) {
   if (token.imageUrl) {
     return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={token.imageUrl}
-        alt=""
-        className="h-[22px] w-[22px] shrink-0 rounded-avatar object-cover"
-      />
+      <span className="block h-[22px] w-[22px] shrink-0 overflow-hidden rounded-avatar bg-[#1b1e1b]">
+        <ArtImg src={token.imageUrl} className="block h-full w-full object-cover" />
+      </span>
     );
   }
   return (
-    <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full bg-ink-700 text-[11px] leading-none">
+    <span className="inline-flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-avatar bg-ink-700 text-[11px] leading-none">
       {token.emoji || token.ticker.slice(0, 1).toUpperCase()}
     </span>
   );
