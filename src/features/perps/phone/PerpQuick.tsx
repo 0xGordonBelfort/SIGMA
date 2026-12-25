@@ -6,7 +6,7 @@
 // every bolt in the app does; one the balance cannot carry at that leverage is
 // dimmed.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ARM_MS, QuickDrawer, QuickLine } from "@/components/token/phone/QuickTrades";
 import s from "@/components/token/phone/phoneTrade.module.css";
 import { toast } from "@/lib/ui/toast";
@@ -27,31 +27,31 @@ export function PerpQuick({ perp, onClose, onDone }: { perp: PhonePerp; onClose:
     const lapse = window.setTimeout(() => setArmed(null), ARM_MS);
     return () => window.clearTimeout(lapse);
   }, [armed]);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
 
   const tap = useCallback(
     async (side: PerpSide, usd: number) => {
       if (busy) return;
-      if (perp.gate) {
-        if (perp.gate.act) perp.gate.act();
-        else toast(perp.gate.notice ?? perp.gate.label);
+      const second = armed?.side === side && armed.usd === usd;
+      const { gate } = perp;
+      if (gate && !gate.act) {
+        toast(gate.notice ?? gate.label);
         return;
       }
-      if (armed?.side !== side || armed.usd !== usd) {
+      if (gate?.act && (second || !gate.asks)) {
+        setArmed(null);
+        gate.act();
+        return;
+      }
+      if (!second) {
         setArmed({ side, usd });
+        if (gate) toast(`Tap again to ${gate.label.toLowerCase()}`);
         return;
       }
       setArmed(null);
       setBusy({ side, usd });
       const out = await perp.open(side, usd);
-      if (!alive.current) return;
       setBusy(null);
+      // Said even where this drawer was closed meanwhile: the trade went on.
       if (out.status === "done") onDone(out.perp);
       else toast(out.message);
     },

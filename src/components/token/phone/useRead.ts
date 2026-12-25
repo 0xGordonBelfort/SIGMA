@@ -10,8 +10,10 @@
 //
 // `failed` is a read that got no answer. The tab says so and offers another
 // try; it never reads as "nobody" or "nothing". A failed re-read leaves what
-// is on screen. An answer that says it is `partial` (the vendor refused a
-// piece of it) is shown, and asked for again every few seconds until whole.
+// is on screen, and one with nothing on screen is asked for again by itself
+// (RETRY_MS): a phone loses requests on a weak signal. An answer that says it
+// is `partial` (the vendor refused a piece of it) is shown, and asked for again
+// every few seconds until whole.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -28,6 +30,8 @@ export interface Read<T> {
 const KEEP_MS = 5 * 60_000;
 const FRESH_MS = 8_000;
 const PARTIAL_MS = 10_000;
+/** How long after the first, the second and every later try that got nothing. */
+const RETRY_MS = [4_000, 12_000, 30_000];
 const MAX_KEPT = 40;
 const kept = new Map<string, { at: number; data: unknown; status: number }>();
 
@@ -85,8 +89,10 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
     let timer = 0;
     const abort = new AbortController();
     let owed = isPartial(hit?.data);
+    let empty = start(url).data === null;
+    let lost = 0;
     const again = () => {
-      const wait = owed ? PARTIAL_MS : every;
+      const wait = lost > 0 ? RETRY_MS[Math.min(lost, RETRY_MS.length) - 1] : owed ? PARTIAL_MS : every;
       if (!live || wait <= 0) return;
       timer = window.setTimeout(() => {
         if (document.hidden) again();
@@ -99,15 +105,18 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
         const body = (await res.json().catch(() => null)) as T | null;
         if (!live) return;
         if (body === null || res.status >= 500 || res.status === 429) throw new Error(String(res.status));
+        lost = 0;
         if (res.status === 401) {
           setState({ url, data: null, loading: false, failed: false, status: 401 });
         } else {
           owed = isPartial(body);
+          empty = false;
           keep(url, body, res.status);
           setState({ url, data: body, loading: false, failed: false, status: res.status });
         }
       } catch {
         if (!live) return;
+        if (empty) lost += 1;
         setState((s) => (s.url === url ? { ...s, loading: false, failed: s.data === null } : s));
       }
       again();

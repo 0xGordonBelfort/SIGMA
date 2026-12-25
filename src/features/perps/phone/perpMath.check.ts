@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   axisPrice,
   backToBalance,
+  closedPart,
   gainOnMargin,
   liqPrice,
   marginOf,
@@ -11,6 +12,7 @@ import {
   profitAt,
   sideOfSize,
   signOf,
+  tradeResult,
   withTrade,
   type PerpHeld,
 } from "./perpMath";
@@ -93,6 +95,27 @@ const short = withTrade(null, { side: "short", usd: 1_000, price: 100, leverage:
 near(short.held?.coins ?? null, -10, 1e-9, "a short is held as less than nothing");
 near(withTrade(short.held, { side: "long", usd: 800, price: 80, leverage: 10 }).realized, 200, 1e-9, "and makes money going down");
 assert.deepEqual(withTrade(opened.held, { side: "long", usd: 0, price: 100, leverage: 10 }), { held: opened.held, realized: 0 }, "nothing traded, nothing changed");
+
+// ── what a trade is told as ────────────────────────────────────────────────
+const was: PerpHeld = { coins: 10, entry: 100, leverage: 10 };
+const half = closedPart(was, 5, 110);
+near(half.profitUsd, 50, 1e-9, "half of it closed makes half its profit");
+near(half.backUsd, 100, 1e-9, "and gives back half its margin with it");
+assert.ok(!half.whole && half.side === "long" && closedPart(was, 10, 110).whole && closedPart(was, 12, 110).whole, "some of it, and all of it");
+near(closedPart(was, 12, 110).profitUsd, 100, 1e-9, "never more than was open");
+const adds = tradeResult(was, { side: "long", coins: 5, price: 130, leverage: 10 });
+assert.ok(adds.closed === null && !adds.turned && adds.openedUsd === 650, "the same way adds");
+near(adds.held?.entry ?? null, 110, 1e-9, "at the average of the two");
+const less = tradeResult(was, { side: "short", coins: 4, price: 110, leverage: 10 });
+assert.ok(less.closed !== null && !less.closed.whole && less.openedUsd === 0 && !less.turned, "against it takes some off, and opens nothing");
+near(less.held?.coins ?? null, 6, 1e-9, "and leaves the rest");
+const all = tradeResult(was, { side: "short", coins: 10, price: 110, leverage: 10 });
+assert.ok(all.closed?.whole === true && all.held === null, "all of it");
+const round = tradeResult(was, { side: "short", coins: 12, price: 110, leverage: 5 });
+assert.ok(round.turned && round.closed === null && round.held?.leverage === 5, "more than all of it turns it round");
+near(round.openedUsd, 220, 1e-9, "and only what is over is the new trade");
+near(round.held?.coins ?? null, -2, 1e-9, "the other way");
+assert.ok(tradeResult(null, { side: "short", coins: 1, price: 50, leverage: 2 }).openedUsd === 50, "with nothing open it is a trade of its size");
 
 // ── the chart's own price scale ────────────────────────────────────────────
 assert.equal(axisPrice(49_400, 200), "$49,400", "whole dollars where the steps are");

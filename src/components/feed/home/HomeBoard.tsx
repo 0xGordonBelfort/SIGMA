@@ -95,7 +95,7 @@ const perps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), {
   () => import("@/features/perps/phone/PerpsBoard"),
   (m) => m.PerpsBoard
 );
-const watchedPerps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), object>(
+const watchedPerps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), { onPage: (open: boolean) => void }>(
   () => import("@/features/perps/phone/PerpsBoard"),
   (m) => m.WatchedPerps
 );
@@ -153,7 +153,8 @@ export function HomeBoard() {
   const { openToken, portal } = useCenterDockOpen();
   const { ref: pillsRef, handlers: dragHandlers } = useMouseDragScroll<HTMLDivElement>();
   const tokens = view === "tokens";
-  const starredPerps = usePerpsWatchlist().length > 0;
+  const [perpPage, setPerpPage] = useState(false);
+  const starredPerps = usePerpsWatchlist().length > 0 || perpPage;
   useEffect(() => {
     if (!PERPS_ON_PHONE) return;
     const later = window.setTimeout(() => void perps.warm(), WARM_AFTER_MS);
@@ -329,7 +330,7 @@ export function HomeBoard() {
           className={s.list}
         >
           {view === "watchlist" ? (
-            <WatchlistPanel selectedKey={null} onOpen={openToken} more={PERPS_ON_PHONE && starredPerps ? <WatchedPerps /> : null} />
+            <WatchlistPanel selectedKey={null} onOpen={openToken} more={PERPS_ON_PHONE && starredPerps ? <WatchedPerps onPage={setPerpPage} /> : null} />
           ) : view === "perps" ? (
             // The Perps page's own line where Perps is switched off.
             <PanelEmpty title="Perps — perpetual futures coming soon" />

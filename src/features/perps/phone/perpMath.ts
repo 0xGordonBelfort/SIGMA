@@ -109,6 +109,50 @@ export function withTrade(
     : { held: { coins: total, entry: trade.price, leverage: trade.leverage }, realized };
 }
 
+/** What a trade did, for the screen that says so. */
+export interface PerpResult {
+  /** What it left open. */
+  held: PerpHeld | null;
+  /** It only took from what was open: some of it, or all of it. */
+  closed: PerpClosed | null;
+  /** The dollars of it that opened or added, at its own price. */
+  openedUsd: number;
+  /** It closed what was open and went on the other way. */
+  turned: boolean;
+}
+export interface PerpClosed {
+  side: PerpSide;
+  whole: boolean;
+  profitUsd: number;
+  /** What it put back in the balance. */
+  backUsd: number;
+}
+
+/** Closing so many coins of what is open, at a price. */
+export function closedPart(was: PerpHeld, coins: number, price: number): PerpClosed {
+  const open = Math.abs(was.coins);
+  const sold = Math.min(coins, open);
+  const profitUsd = profitAt(Math.sign(was.coins) * sold, was.entry, price);
+  return {
+    side: sideOfSize(was.coins),
+    whole: sold >= open * 0.9995,
+    profitUsd,
+    backUsd: backToBalance((marginOf(open * was.entry, was.leverage) * sold) / open, profitUsd, 1),
+  };
+}
+
+/** What a trade of so many coins made of what was open before it. */
+export function tradeResult(was: PerpHeld | null, trade: { side: PerpSide; coins: number; price: number; leverage: number }): PerpResult {
+  const { side, coins, price, leverage } = trade;
+  const { held } = withTrade(was, { side, usd: coins * price, price, leverage });
+  const against = was !== null && Math.abs(was.coins) > DUST && sideOfSize(was.coins) !== side;
+  if (!against) return { held, closed: null, openedUsd: coins * price, turned: false };
+  const over = coins - Math.abs(was.coins);
+  return over > DUST
+    ? { held, closed: null, openedUsd: over * price, turned: true }
+    : { held, closed: { ...closedPart(was, coins, price), whole: held === null }, openedUsd: 0, turned: false };
+}
+
 /** A label on a chart's price scale: as many places as the step between two of
  *  them needs, and no more ("$49,400", "$0.0125"). */
 export function axisPrice(v: number, step: number): string {

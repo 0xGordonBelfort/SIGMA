@@ -511,19 +511,23 @@ function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { 
     setPad(null);
     setQuickOpen(false);
     setDone(next);
+    exitKinds.current = next.fill?.takeProfitUsd != null ? ["takeProfit"] : [];
     if (next.missed) toast(next.missed);
   };
   // The exit set on the after-trade screen's chart is the trade's own: its take
-  // profit, or its stop where the level is on the losing side of the price.
-  const exitIs = useRef<"takeProfit" | "stopLoss">("takeProfit");
+  // profit, or its stop where the level is on the losing side of the price. It
+  // is one level: moved across the price, the one it was comes off.
+  const exitKinds = useRef<("takeProfit" | "stopLoss")[]>([]);
   const setExit = async (at: number | null): Promise<boolean> => {
-    if (at !== null) {
-      const gains = !position || (at - (perp.markPrice ?? priceNow)) * signOf(position.side) >= 0;
-      exitIs.current = gains ? "takeProfit" : "stopLoss";
-    }
-    const why = await perp.setLevels({ [exitIs.current]: at });
-    if (why) toast(why);
-    return why === null;
+    const was = exitKinds.current;
+    const losing = at !== null && position !== null && (at - (perp.markPrice ?? priceNow)) * signOf(position.side) < 0;
+    const is = at === null ? [] : [losing ? ("stopLoss" as const) : ("takeProfit" as const)];
+    if (was.length + is.length === 0) return true;
+    const { set, says } = await perp.setLevels(Object.fromEntries([...was.map((kind) => [kind, null]), ...is.map((kind) => [kind, at])]));
+    if (says) toast(says);
+    // One that would not come off is still this screen's to clear.
+    if (set) exitKinds.current = says ? [...was, ...is] : is;
+    return set;
   };
   const account = perp.source?.tester ? perp.source.state.account : null;
   const sheets = (
@@ -554,18 +558,14 @@ function Page({ market, title, name, picture, onClose }: PhonePerpPageProps & { 
           takeProfit={position.takeProfitUsd}
           stopLoss={position.stopLossUsd}
           onSave={async (next) => {
-            const why = await perp.setLevels(next);
-            if (why) toast(why);
-            return why === null;
+            const { set, says } = await perp.setLevels(next);
+            if (says) toast(says);
+            return set;
           }}
           onCancel={async () => {
-            const why = await perp.setLevels({ takeProfit: null, stopLoss: null });
-            if (why) {
-              toast(why);
-              return;
-            }
-            setLevelsOpen(false);
-            toast("TP / SL cancelled");
+            const { set, says } = await perp.setLevels({ takeProfit: null, stopLoss: null });
+            if (set) setLevelsOpen(false);
+            toast(says ?? "TP / SL cancelled");
           }}
           onClose={() => setLevelsOpen(false)}
         />

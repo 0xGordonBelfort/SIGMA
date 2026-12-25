@@ -24,7 +24,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
-import { gainLevel, gainText, type GainTerms } from "@/components/token/phone/orderMath";
+import { gainLevel, gainPlaces, gainText, type ExitKind, type GainTerms } from "@/components/token/phone/orderMath";
 import p from "@/components/token/phone/phoneToken.module.css";
 import { pctAbs, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import s from "@/components/token/phone/phoneTrade.module.css";
@@ -105,6 +105,17 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
       ? liqPrice({ side, price, coins, accountValue: perp.accountValue, maxLeverage: perp.maxLeverage, otherMaintenance: perp.otherMaintenance })
       : null;
   const terms: GainTerms = { side: signOf(side), leverage: perp.leverage, liqUsd: liq };
+  /** A gain picked before the amount or the leverage changed, held to the
+   *  farthest the drawer would offer now: a stop past the liquidation is never
+   *  reached, and no price is under nothing. */
+  const within = (kind: ExitKind, gain: number | null) => {
+    const places = gain !== null && price ? gainPlaces(kind, price, price, terms) : [];
+    if (gain === null || places.length === 0) return gain;
+    const end = places[places.length - 1];
+    return kind === "take-profit" ? Math.min(gain, end) : Math.max(gain, end);
+  };
+  const takeProfit = within("take-profit", exits.takeProfit);
+  const stopLoss = within("stop-loss", exits.stopLoss);
   const levelAt = (gain: number | null) => (gain !== null && exitsAt !== null ? gainLevel(exitsAt, gain, terms) : null);
 
   const press = useCallback((key: Key) => {
@@ -114,24 +125,18 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
   const pick = (pct: number) => {
     if (!closing) {
       if (availableUsd == null) return;
-      setText(sizeForShare(pct, availableUsd));
+      // In whole cents, and never one more than there is.
+      setText(sizeForShare(pct, Math.floor(availableUsd * 100 + 1e-6) / 100));
     }
     setShare(pct);
   };
 
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
   const confirm = async () => {
     if (busy || usd <= 0) return;
     setBusy(true);
-    const out = closing ? await perp.close(share !== null ? { pct: share } : { usd }) : await perp.open(side, usd, against ? undefined : exits);
-    if (!alive.current) return;
+    const out = closing ? await perp.close(share !== null ? { pct: share } : { usd }) : await perp.open(side, usd, against ? undefined : { takeProfit, stopLoss });
     setBusy(false);
+    // Said even where this screen was closed meanwhile: the trade went on.
     if (out.status === "done") onDone(out.perp);
     else toast(out.message);
   };
@@ -166,8 +171,8 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
           : `Margin ${dollars(margin)}${liq !== null ? ` · Liq. ${perpUsdText(liq)}` : ""}`;
   const profit = closing ? closing.profitUsd * part : 0;
   const set = [
-    ...(exits.takeProfit !== null ? [`TP ${gainText(exits.takeProfit)}`] : []),
-    ...(exits.stopLoss !== null ? [`SL ${gainText(exits.stopLoss)}`] : []),
+    ...(takeProfit !== null ? [`TP ${gainText(takeProfit)}`] : []),
+    ...(stopLoss !== null ? [`SL ${gainText(stopLoss)}`] : []),
   ];
 
   return (
@@ -233,7 +238,8 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
             <button
               type="button"
               className={s.padTpsl}
-              style={{ marginTop: 16, color: "#9899a3" }}
+              // A trade against what is open takes none: that one keeps its own.
+              style={{ marginTop: 16, color: "#9899a3", visibility: against ? "hidden" : undefined }}
               aria-haspopup="dialog"
               disabled={busy || price == null}
               onClick={() => setExitsAt(price)}
@@ -336,8 +342,8 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
             entryUsd={null}
             drawn={drawn}
             onDrawn={onDrawn}
-            takeProfit={levelAt(exits.takeProfit)}
-            stopLoss={levelAt(exits.stopLoss)}
+            takeProfit={levelAt(takeProfit)}
+            stopLoss={levelAt(stopLoss)}
             terms={terms}
             onSave={(_, gains) => setExits((was) => ({ ...was, ...gains }))}
             onCancel={() => {

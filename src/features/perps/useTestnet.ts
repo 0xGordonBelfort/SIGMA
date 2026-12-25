@@ -52,6 +52,9 @@ export interface TestnetCloseResult {
 
 export interface TestnetAccount {
   user: string;
+  /** When this read of it began, on this device's clock: whatever was done
+   *  before then is in it. Absent from the shared wallet's. */
+  readAt?: number;
   accountValue: number;
   withdrawable: number;
   /** The maintenance margin the cross account's positions need, USD. Absent

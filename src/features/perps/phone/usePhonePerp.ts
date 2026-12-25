@@ -12,8 +12,13 @@
 //     be liquidated, how far the market's leverage goes) is read on the
 //     network the trade is on, never worked out from the price on the page.
 //   • A TRADE ENDS AS DONE OR NOT DONE (founder: "we should instantly almost
-//     know what is executing"). When a send gets no answer, the account is
-//     read again until its fills say which, and only then is anything said.
+//     know what is executing"). When a send gets no answer, the account is read
+//     until it says which (perpSent.ts), and only then is anything said. Where
+//     it cannot be read either, that order is looked for again before the next
+//     one goes out: a second slide never trades twice.
+//   • THE LEVELS ON A TRADE'S CARD ARE THE WHOLE TRADE'S. One sent with an order
+//     is of that order's size on the venue, so an amount added later is brought
+//     under it, and it goes when what it waited on is gone.
 //   • THE SHARED TEST WALLET IS NEVER USED. A development build with nobody
 //     signed in trades that wallet on the desktop; here it is as if nobody
 //     were signed in, and what can be walked is the practice run, which sends
@@ -23,7 +28,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { tradeDiamonds } from "@/components/token/phone/phoneTradeMath";
 import type { TradeDone } from "@/components/token/phone/usePhoneTrade";
 import type { PromptAsset, PromptFill } from "@/lib/thesis/postTradePrompt";
+import { toast } from "@/lib/ui/toast";
 import { fillPostTrade, type FillAnswer } from "../fillPostTrade";
+import type { CloseResult } from "../hl/exec";
 import { tradableOnTestnet } from "../hl/readNetwork";
 import { roundPrice } from "../hl/rounding";
 import { usePerpMarkets } from "../hooks";
@@ -32,8 +39,21 @@ import { currentTpsl, positionMark, positionPnl } from "../PositionCards";
 import { withoutVenueName } from "../TpslEditor";
 import { useActivePerps } from "../useActivePerps";
 import { useLivePrice } from "../useLivePrice";
-import type { PerpsReply, PerpsSource, TestnetAccount } from "../useTestnet";
-import { backToBalance, liqPrice, maintenanceRate, marginOf, priceAtGain, sideOfSize, signOf, type PerpSide } from "./perpMath";
+import type { PerpsSource, TestnetAccount } from "../useTestnet";
+import {
+  closedPart,
+  liqPrice,
+  maintenanceRate,
+  marginOf,
+  priceAtGain,
+  sideOfSize,
+  tradeResult,
+  type PerpClosed,
+  type PerpHeld,
+  type PerpResult,
+  type PerpSide,
+} from "./perpMath";
+import { fillsIn, heldIn, levelsMissing, looseLevels, positionIn, resultOf, sameLevel, tradedSince, type LevelKind, type Sent, type Traded } from "./perpSent";
 import { usePracticePerp } from "./usePracticePerp";
 
 /** The multiple a market opens at when none was ever picked for it, and the
@@ -64,6 +84,9 @@ export interface PhonePerpPosition {
 export interface PerpGate {
   label: string;
   act?: () => void;
+  /** What it does is a decision of its own: an amount tapped in Quick trades
+   *  asks before it takes it. */
+  asks?: boolean;
   notice?: string;
 }
 
@@ -84,9 +107,16 @@ export interface PerpDone {
   /** What a thesis on it is about; null when it takes none (a close, or a
    *  trade that turned a position round). */
   asset: PromptAsset | null;
-  closed: { side: PerpSide; whole: boolean; profitUsd: number; backUsd: number } | null;
+  closed: PerpClosed | null;
   /** The trade was made and a level sent with it was not taken: which. */
   missed: string | null;
+}
+
+/** Whether levels stand. `says` is why not or, where they do, what is still
+ *  beside them; null when there is nothing to say. */
+export interface LevelsSet {
+  set: boolean;
+  says: string | null;
 }
 
 export type PerpOutcome = { status: "done"; perp: PerpDone } | { status: "refused"; message: string };
@@ -111,9 +141,8 @@ export interface PhonePerp {
   open: (side: PerpSide, usd: number, exits?: PerpExits) => Promise<PerpOutcome>;
   /** Close a share of it, in percent, or that many dollars of it. */
   close: (size: { pct: number } | { usd: number }) => Promise<PerpOutcome>;
-  /** Null when the levels are set; the reason when they are not. A level not
-   *  named is left as it is, and null takes it off. */
-  setLevels: (levels: { takeProfit?: number | null; stopLoss?: number | null }) => Promise<string | null>;
+  /** A level not named is left as it is, and null takes it off. */
+  setLevels: (levels: { takeProfit?: number | null; stopLoss?: number | null }) => Promise<LevelsSet>;
   /** The account source the deposit sheet reads; null on a practice run. */
   source: PerpsSource | null;
   depositing: boolean;
@@ -122,10 +151,12 @@ export interface PhonePerp {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
 
-/** How often, and for how long, an unanswered send is looked for in the
- *  account's own fills. */
-const LOOK_EVERY_MS = 1_500;
-const LOOKS = 10;
+/** How often it is looked whether the account has been read again, and how
+ *  many times before there is no connection: half a minute. */
+const LOOK_EVERY_MS = 250;
+const LOOKS = 120;
+/** How long after a lost answer a read must begin for its silence to count. */
+const SURE_AFTER_MS = 4_000;
 
 /** A refusal, in words for the person who slid the bar. */
 function words(error: unknown): string {
@@ -137,8 +168,30 @@ function words(error: unknown): string {
 }
 
 const NO_SIGNAL = "No connection. Check your signal and try again";
+const NO_TAKER = words("could not immediately match");
 
-type Fill = TestnetAccount["fills"][number];
+const refused = (message: string): PerpOutcome => ({ status: "refused", message });
+
+const namesOf = (kinds: readonly LevelKind[]) => (kinds.length > 1 ? "Take profit and stop loss" : kinds[0] === "tp" ? "Take profit" : "Stop loss");
+const notSet = (kinds: readonly LevelKind[]) => `${namesOf(kinds)} not set. Set ${kinds.length > 1 ? "them" : "it"} from TP/SL`;
+
+/** The levels on what is open: the two its card shows, the orders they are,
+ *  and those of them that came with an order (looseLevels). */
+interface LevelsOn {
+  tp: number | null;
+  sl: number | null;
+  ids: readonly number[];
+  loose: readonly number[];
+}
+function levelsIn(account: TestnetAccount | null, coin: string): LevelsOn {
+  const p = positionIn(account, coin);
+  if (!account || !p) return { tp: null, sl: null, ids: [], loose: [] };
+  const { tp, sl, ids } = currentTpsl(account.orders, p);
+  return { tp, sl, ids, loose: looseLevels(account, coin, heldIn(account, coin)) };
+}
+/** An order on its way, with the levels that were on what is open: null when
+ *  the account has not been read since the trade before it. */
+type Out = Sent & { levels: LevelsOn | null };
 
 export function usePhonePerp({
   coin,
@@ -191,7 +244,7 @@ export function usePhonePerp({
         stopLossUsd: h.stopLoss,
       };
     }
-    const p = account?.positions.find((one) => one.coin === coin && one.size !== 0);
+    const p = positionIn(account, coin);
     if (!p || !account) return null;
     const mark = positionMark(p, tradeMark);
     const coins = Math.abs(p.size);
@@ -238,14 +291,17 @@ export function usePhonePerp({
   // ── what has to happen before a slide can ──
   const [depositing, setDepositing] = useState(false);
   const [activating, setActivating] = useState(false);
-  const [gateNote, setGateNote] = useState<string | null>(null);
   const activate = useCallback(async () => {
     if (!tester || activating) return;
     setActivating(true);
     const r = await tester.enable();
     setActivating(false);
-    setGateNote(r.ok ? null : words(r.error).replace(/^Not traded/, "Not activated"));
+    if (!r.ok) toast(words(r.error).replace(/^Not traded/, "Not activated"));
   }, [tester, activating]);
+  const resume = useCallback(async () => {
+    const r = await source.resume();
+    if (!r.ok) toast(words(r.error).replace(/^Not traded/, "Not resumed"));
+  }, [source]);
   const listRead = markets.length > 0;
   const gate = useMemo<PerpGate | null>(() => {
     if (practice) return null;
@@ -260,50 +316,35 @@ export function usePhonePerp({
         return { label: "Deposit", act: () => setDepositing(true) };
       case "needs-enable":
       case "expired":
-        return { label: "Activate Trading", act: () => void activate(), notice: gateNote ?? undefined };
+        return { label: "Activate Trading", act: () => void activate(), asks: true };
       case "error":
-        return { label: "Try again", act: source.refresh, notice: "Couldn't load your account" };
+        return { label: "Couldn't load. Try again", act: source.refresh };
       case "enabled":
-        if (state.halted) return { label: "Resume trading", act: () => void source.resume() };
+        if (state.halted) return { label: "Resume trading", act: () => void resume(), asks: true };
         return state.enabled && tradePrice != null ? null : { label: "Loading…" };
       default:
         return { label: "Loading…" };
     }
-  }, [practice, listRead, coin, tester, activating, gateNote, activate, source, state.halted, state.enabled, tradePrice]);
+  }, [practice, listRead, coin, tester, activating, activate, resume, source, state.halted, state.enabled, tradePrice]);
 
   // ── sending ──
-  // The account as it stands, for a send that outlives the render it began in.
-  const now = useRef({ account, readError: state.error });
+  // The account and the price as they stand, for a send that outlives the
+  // render it began in.
+  const now = useRef({ account, tradePrice });
   useEffect(() => {
-    now.current = { account, readError: state.error };
-  }, [account, state.error]);
+    now.current = { account, tradePrice };
+  }, [account, tradePrice]);
   const sending = useRef(false);
-
-  /** The account's new fills in this market since `seen`, looked for until
-   *  they show or it is certain there are none. Null: the account could not
-   *  be read either, so the phone has no connection. */
-  const newFills = useCallback(
-    async (seen: ReadonlySet<number>): Promise<Fill[] | null> => {
-      let read = false;
-      for (let look = 0; look < LOOKS; look++) {
-        source.refresh();
-        await sleep(LOOK_EVERY_MS);
-        const { account: acc, readError } = now.current;
-        if (!acc || acc.fillsKnown === false) continue;
-        if (!readError) read = true;
-        const found = acc.fills.filter((f) => f.coin === coin && f.tid != null && !seen.has(f.tid));
-        if (found.length > 0) return found;
-      }
-      return read ? [] : null;
-    },
-    [coin, source]
-  );
-  const seenFills = () =>
-    new Set((now.current.account?.fills ?? []).filter((f) => f.coin === coin).map((f) => f.tid).filter((id): id is number => id != null));
+  /** The orders told as done: their fills may be listed after the next one. */
+  const told = useRef(new Set<number>());
+  /** What the last trade left open, until an account read after it says so. */
+  const left = useRef<{ held: PerpHeld | null; at: number } | null>(null);
+  /** An order with no answer that the account could not be asked about. */
+  const lost = useRef<Out | null>(null);
 
   /** One send at a time, whatever is tapped meanwhile. */
   const once = async (go: () => Promise<PerpOutcome>): Promise<PerpOutcome> => {
-    if (sending.current) return { status: "refused", message: "Your last trade is still going through" };
+    if (sending.current) return refused("Your last trade is still going through");
     sending.current = true;
     try {
       return await go();
@@ -312,199 +353,317 @@ export function usePhonePerp({
     }
   };
 
-  const doneAs = (usd: number, id: string): TradeDone => ({
-    side: "buy",
-    usd,
-    id,
-    sample: false,
-    // A perp earns on both sides, at a stock's rate (D9).
-    diamonds: tradeDiamonds("buy", usd, "stock"),
-  });
+  /** The account, read since a moment; null when it cannot be. Counted in
+   *  looks and not by the clock: a phone stops the reads as well as this while
+   *  something else is on its screen. */
+  const readSince = async (at: number): Promise<TestnetAccount | null> => {
+    for (let look = 0; look < LOOKS; look++) {
+      const { account: acc } = now.current;
+      if (acc && (acc.readAt ?? 0) >= at) return acc;
+      await sleep(LOOK_EVERY_MS);
+    }
+    return null;
+  };
+
+  /** An order as it goes out, with what is open before it. */
+  const outgoing = (buy: boolean, closes: boolean, levels: { takeProfit?: number; stopLoss?: number } = {}): Out => {
+    const { account: acc } = now.current;
+    const before = left.current;
+    const behind = before !== null && (acc?.readAt ?? 0) < before.at;
+    return {
+      ...levels,
+      buy,
+      closes,
+      leverage,
+      held: behind ? before.held : heldIn(acc, coin),
+      seen: fillsIn(acc, coin),
+      told: told.current,
+      at: 0,
+      levels: behind ? null : levelsIn(acc, coin),
+    };
+  };
+
+  /** What became of an order, read from the account: what it traded, "none"
+   *  when it did not, null when the account cannot be read. */
+  const settle = async (sent: Sent): Promise<Traded | "none" | null> => {
+    let found: Traded | null = null;
+    let from = sent.at;
+    for (let reads = 0; reads < 12; reads++) {
+      const acc = await readSince(from);
+      if (!acc) break;
+      const at = acc.readAt ?? 0;
+      from = at + 1;
+      const { oid } = sent;
+      if (oid !== undefined && acc.orders.some((o) => o.oid === oid)) {
+        await source.cancel(coin, oid).catch(() => undefined);
+        continue;
+      }
+      const shows = tradedSince(sent, coin, acc, now.current.tradePrice);
+      // Its fills can be listed a read after the position shows it.
+      if (shows && (shows.oid > 0 || found)) return shows;
+      if (shows) found = shows;
+      else if (at >= sent.at + SURE_AFTER_MS) return "none";
+    }
+    return found;
+  };
+
+  /** What became of an order: what its answer says or, where that is lost or
+   *  leaves it open, what the account does. */
+  const outcomeOf = async (out: Out, order: FillAnswer | null): Promise<Traded | "none" | null> => {
+    if (order?.status === "filled" && order.avgPx && order.partFilled !== null) {
+      return { coins: Number(order.partFilled ?? order.size), priceUsd: Number(order.avgPx), oid: order.oid };
+    }
+    // Priced to fill at once and it did not: it does not wait.
+    const oid = order?.status === "resting" ? order.oid : undefined;
+    if (oid !== undefined) await source.cancel(coin, oid).catch(() => undefined);
+    const sent: Out = { ...out, at: Date.now(), oid };
+    const is = await settle(sent);
+    lost.current = is === null ? sent : null;
+    return is;
+  };
+
+  /** Puts levels on all of what is open, in place of the ones named. */
+  const stand = async (want: { takeProfit: number | null; stopLoss: number | null }, ids: readonly number[]): Promise<LevelsSet> => {
+    try {
+      const reply = await source.setTpsl(coin, want, ids);
+      if (!reply.ok) return { set: false, says: words(reply.error).replace(/^Not traded/, "Not set") };
+      const answer = reply.tpsl as { set?: { kind: LevelKind; ok: boolean; error?: string }[]; cancelError?: string } | undefined;
+      const missing = (answer?.set ?? []).filter((one) => !one.ok);
+      if (missing.length > 0) {
+        return { set: false, says: `${namesOf(missing.map((one) => one.kind))} not set: ${withoutVenueName(missing[0].error ?? "try again")}` };
+      }
+      return { set: true, says: answer?.cancelError ? `Set. ${withoutVenueName(answer.cancelError)}` : null };
+    } catch {
+      // No answer: the account's own orders say whether they are there.
+    }
+    const sentAt = Date.now();
+    let from = sentAt;
+    for (;;) {
+      const acc = await readSince(from);
+      if (!acc) return { set: false, says: NO_SIGNAL };
+      const at = acc.readAt ?? 0;
+      from = at + 1;
+      const p = positionIn(acc, coin);
+      if (!p) return { set: false, says: "Nothing is open here" };
+      const is = currentTpsl(acc.orders, p);
+      const there = sameLevel(is.tp, want.takeProfit) && sameLevel(is.sl, want.stopLoss);
+      if (there && is.moreTp + is.moreSl === 0) return { set: true, says: null };
+      if (at >= sentAt + SURE_AFTER_MS) {
+        return there ? { set: true, says: "Set. An earlier level is still there: set it again to take that off" } : { set: false, says: "Not set. Try again" };
+      }
+    }
+  };
+
+  /** The levels once an order has traded: which of those wanted do not stand,
+   *  and what is said of them. `order` is its answer; null, and the account that
+   *  told of it is the one there is. */
+  const levelsAfter = async (out: Out, result: PerpResult, order: FillAnswer | null): Promise<{ missing: readonly LevelKind[]; says: string | null }> => {
+    const none = { missing: [], says: null };
+    const answered = order?.status === "filled";
+    if (result.closed || result.turned) {
+      // What they waited on is gone. The venue leaves them resting, where one
+      // would close part of the next trade the same way. The engine sweeps them
+      // when it answers a close (hl/exec.ts); after anything else, this does.
+      const swept = out.closes && answered;
+      if (!swept && (result.turned || !result.held)) for (const oid of out.levels?.loose ?? []) void source.cancel(coin, oid).catch(() => undefined);
+      return none;
+    }
+    if (out.held) {
+      // Added to what is open: they are the whole trade's, as its card has them.
+      const wanted = out.takeProfit !== undefined || out.stopLoss !== undefined;
+      const was = out.levels ?? levelsIn(answered ? await readSince(left.current?.at ?? 0) : now.current.account, coin);
+      if (!wanted && was.loose.length === 0) return none;
+      const want = { takeProfit: out.takeProfit ?? was.tp, stopLoss: out.stopLoss ?? was.sl };
+      const { set, says } = await stand(want, was.ids);
+      if (set) return { missing: [], says };
+      const missing: LevelKind[] = [...(want.takeProfit !== null ? (["tp"] as const) : []), ...(want.stopLoss !== null ? (["sl"] as const) : [])];
+      return { missing, says: notSet(missing) };
+    }
+    // They went out with it.
+    const missing = answered
+      ? (order.attached ?? []).flatMap((one) => (one.ok ? [] : [one.kind]))
+      : levelsMissing(out, coin, now.current.account);
+    return { missing, says: missing.length > 0 ? notSet(missing) : null };
+  };
+
+  /** What the page is told of a trade that was made. */
+  const tell = (
+    out: Pick<Sent, "buy" | "leverage" | "takeProfit">,
+    { coins, priceUsd, oid }: Traded,
+    { closed, openedUsd, turned }: PerpResult,
+    asset: PromptAsset | null,
+    missed: string | null = null
+  ): PerpOutcome => {
+    const spent = Math.round(coins * priceUsd * 1e6) / 1e6;
+    return {
+      status: "done",
+      perp: {
+        // A perp earns on both sides, at a stock's rate (D9).
+        done: { side: "buy", usd: spent, id: practice ? "practice" : String(oid), sample: false, diamonds: tradeDiamonds("buy", spent, "stock") },
+        fill: closed
+          ? null
+          : {
+              venue: "hl-testnet",
+              oid,
+              coin,
+              side: out.buy ? "LONG" : "SHORT",
+              entryUsd: priceUsd,
+              sizeUsd: openedUsd,
+              leverage: out.leverage,
+              takeProfitUsd: out.takeProfit ?? null,
+            },
+        asset: closed || turned ? null : asset,
+        closed,
+        missed,
+      },
+    };
+  };
+
+  /** An order traded: its levels, and what the page is told of it. */
+  const conclude = async (out: Out, traded: Traded, order: FillAnswer | null): Promise<PerpOutcome> => {
+    const result = resultOf(out, traded);
+    left.current = { held: result.held, at: Date.now() };
+    if (traded.oid > 0) told.current.add(traded.oid);
+    const { missing, says } = await levelsAfter(out, result, order);
+    const post = fillPostTrade({
+      ok: true,
+      order: { status: "filled", oid: traded.oid, size: String(traded.coins), avgPx: String(traded.priceUsd) },
+      coin,
+      buy: out.buy,
+      ownAccount: true,
+      priorSize: out.held?.coins ?? 0,
+      leverage: out.leverage,
+    });
+    const takeProfit = result.turned || missing.includes("tp") ? undefined : out.takeProfit;
+    return tell({ ...out, takeProfit }, traded, result, post?.asset ?? null, says);
+  };
+
+  /** What stands before a send: a gate, no connection, or an order nobody has
+   *  heard of yet, which is told first if it traded after all. */
+  const stopped = async (): Promise<PerpOutcome | null> => {
+    if (gate || !tester) return refused(gate?.notice ?? gate?.label ?? "Sign in");
+    if (!navigator.onLine) return refused(NO_SIGNAL);
+    const sent = lost.current;
+    if (!sent) return null;
+    const is = await settle(sent);
+    if (is === null) return refused(NO_SIGNAL);
+    lost.current = null;
+    return is === "none" ? null : conclude(sent, is, null);
+  };
 
   const open = (side: PerpSide, usd: number, exits?: PerpExits): Promise<PerpOutcome> =>
     once(async () => {
-      const prior = position ? signOf(position.side) * position.coins : 0;
+      const buy = side === "long";
       /** The price a gain comes to on this trade, entered now, in the figures
        *  the venue takes. */
       const at = (gain: number | null | undefined, from: number | null) =>
         gain == null || from == null ? undefined : roundPrice(priceAtGain(side, from, gain, leverage), 0);
       if (practice) {
-        if (price == null) return { status: "refused", message: "No price for this market yet" };
+        if (price == null) return refused("No price for this market yet");
         await sleep(700);
+        const coins = usd / price;
+        const result = tradeResult(run.held, { side, coins, price, leverage });
         run.trade(side, usd, leverage);
         const takeProfit = at(exits?.takeProfit, price);
         const stopLoss = at(exits?.stopLoss, price);
         if (takeProfit !== undefined || stopLoss !== undefined) run.setLevels({ takeProfit, stopLoss });
-        const fill: PromptFill = {
-          venue: "hl-testnet",
-          oid: 0,
-          coin,
-          side: side === "long" ? "LONG" : "SHORT",
-          entryUsd: price,
-          sizeUsd: usd,
-          leverage,
-          takeProfitUsd: takeProfit ?? null,
-        };
-        const turned = prior !== 0 && Math.sign(prior) !== signOf(side);
-        const asset = turned ? null : practiceAsset(coin, side);
-        return { status: "done", perp: { done: doneAs(usd, "practice"), fill, asset, closed: null, missed: null } };
+        return tell({ buy, leverage, takeProfit }, { coins, priceUsd: price, oid: 0 }, result, practiceAsset(coin, side));
       }
-      if (gate || !tester) return { status: "refused", message: gate?.notice ?? gate?.label ?? "Sign in" };
+      const first = await stopped();
+      if (first) return first;
       // The leverage first, when it is not what the account has here.
       if ((await source.readLeverage(coin)) !== leverage) {
         const set = await source.setLeverage(coin, leverage);
         const held = set.ok || (set.unknown && (await source.readLeverage(coin)) === leverage);
-        if (!held) return { status: "refused", message: set.unknown ? NO_SIGNAL : words(set.error).replace(/^Not traded/, `x${leverage} not set`) };
+        if (!held) return refused(set.unknown ? NO_SIGNAL : words(set.error).replace(/^Not traded/, `x${leverage} not set`));
       }
-      const seen = seenFills();
-      const buy = side === "long";
-      let reply: PerpsReply;
+      const levels = { takeProfit: at(exits?.takeProfit, tradePrice), stopLoss: at(exits?.stopLoss, tradePrice) };
+      const out = outgoing(buy, false, levels);
+      let order: FillAnswer | null = null;
       try {
-        reply = await source.place({
-          coin,
-          side: buy ? "buy" : "sell",
-          type: "market",
-          price: null,
-          sizeUsd: usd,
-          takeProfit: at(exits?.takeProfit, tradePrice),
-          stopLoss: at(exits?.stopLoss, tradePrice),
-        });
+        // With nothing open its levels go out with it, together or not at all.
+        const reply = await source.place({ coin, side: buy ? "buy" : "sell", type: "market", price: null, sizeUsd: usd, ...(out.held ? {} : levels) });
+        if (!reply.ok || !reply.order) return refused(words(reply.error));
+        order = reply.order as FillAnswer;
       } catch {
-        const found = await newFills(seen);
-        if (found === null) return { status: "refused", message: NO_SIGNAL };
-        if (found.length === 0) return { status: "refused", message: "Not traded. Try again" };
-        reply = { ok: true, order: orderOf(found) };
+        // Its answer is lost: the account has it.
       }
-      const order = reply.order as FillAnswer | undefined;
-      if (!reply.ok || !order) return { status: "refused", message: words(reply.error) };
-      if (order.status !== "filled" || !order.avgPx) {
-        // Priced to fill at once and it did not: it does not wait.
-        await source.cancel(coin, order.oid).catch(() => undefined);
-        return { status: "refused", message: words("could not immediately match") };
-      }
-      const coins = Number(order.partFilled ?? order.size);
-      const entryUsd = Number(order.avgPx);
-      const spent = coins * entryUsd;
-      const post = fillPostTrade({ ok: true, order, coin, buy, ownAccount: true, priorSize: prior, leverage });
-      const fill: PromptFill = post?.fill ?? {
-        venue: "hl-testnet",
-        oid: order.oid,
-        coin,
-        side: buy ? "LONG" : "SHORT",
-        entryUsd,
-        sizeUsd: spent,
-        leverage,
-        takeProfitUsd: null,
-      };
-      const refused = order.attached?.find((one) => !one.ok);
-      const missed = refused ? `${refused.kind === "tp" ? "Take profit" : "Stop loss"} not set. Set it from TP/SL` : null;
-      return { status: "done", perp: { done: doneAs(spent, String(order.oid)), fill, asset: post?.asset ?? null, closed: null, missed } };
+      const is = await outcomeOf(out, order);
+      if (is === null) return refused(NO_SIGNAL);
+      if (is === "none") return refused(order ? NO_TAKER : "Not traded. Try again");
+      return conclude(out, is, order);
     });
 
   const close = (size: { pct: number } | { usd: number }): Promise<PerpOutcome> =>
     once(async () => {
-      if (!position) return { status: "refused", message: "Nothing is open here" };
+      if (!position) return refused("Nothing is open here");
       const share = "pct" in size ? size.pct / 100 : size.usd / position.valueUsd;
       const whole = share >= 0.9995;
-      const { side, marginUsd, entryUsd, coins: open } = position;
-      const closedAs = (sold: number, at: number, id: string, all = sold / open >= 0.9995): PerpOutcome => {
-        const part = Math.min(1, sold / open);
-        const profitUsd = signOf(side) * sold * (at - entryUsd);
-        return {
-          status: "done",
-          perp: {
-            done: doneAs(sold * at, id),
-            fill: null,
-            asset: null,
-            closed: { side, whole: all, profitUsd, backUsd: backToBalance(marginUsd * part, profitUsd, 1) },
-            missed: null,
-          },
-        };
-      };
+      const buy = position.side === "short";
       if (practice) {
-        if (price == null) return { status: "refused", message: "No price for this market yet" };
+        if (price == null || !run.held) return refused("No price for this market yet");
         await sleep(700);
+        const coins = position.coins * (whole ? 1 : share);
+        const closed = closedPart(run.held, coins, price);
         run.close(whole ? 1 : share);
-        return closedAs(open * (whole ? 1 : share), price, "practice");
+        return tell({ buy, leverage }, { coins, priceUsd: price, oid: 0 }, { held: null, closed, openedUsd: 0, turned: false }, null);
       }
-      if (gate || !tester) return { status: "refused", message: gate?.notice ?? gate?.label ?? "Sign in" };
-      const seen = seenFills();
-      /** What the account's own fills say was sold, when the send's answer
-       *  does not. */
-      const closedByFills = async (): Promise<PerpOutcome> => {
-        const found = await newFills(seen);
-        if (found === null) return { status: "refused", message: NO_SIGNAL };
-        if (found.length === 0) return { status: "refused", message: "Not closed. Try again" };
-        const all = orderOf(found);
-        return closedAs(Number(all.size), Number(all.avgPx), String(all.oid));
-      };
-      let reply: PerpsReply;
+      const first = await stopped();
+      if (first) return first;
+      const out = outgoing(buy, true);
+      if (!out.held) return refused("Nothing is open here");
+      const notClosed = (error: unknown) => refused(words(error).replace(/^Not traded/, "Not closed"));
+      let order: FillAnswer | null = null;
       try {
-        reply = whole
-          ? await source.close(coin)
-          : await source.place({
-              coin,
-              side: side === "long" ? "sell" : "buy",
-              type: "market",
-              price: null,
-              sizeUsd: position.valueUsd * share,
-              reduceOnly: true,
-            });
+        if (whole) {
+          const reply = await source.close(coin);
+          const row = (reply.results as CloseResult[] | undefined)?.[0];
+          if (!row?.avgPx) return notClosed(row?.error ?? reply.error);
+          order = { status: "filled", oid: row.oid ?? 0, size: row.size ?? "", avgPx: row.avgPx, ...(row.ok ? {} : { partFilled: row.filled ?? null }) };
+          // The venue closed what was open there, whatever the last read had.
+          if (row.ok) out.held = { ...out.held, coins: Math.sign(out.held.coins) * Number(row.size) };
+        } else {
+          const reply = await source.place({
+            coin,
+            side: buy ? "buy" : "sell",
+            type: "market",
+            price: null,
+            sizeUsd: position.valueUsd * share,
+            reduceOnly: true,
+          });
+          if (!reply.ok || !reply.order) return notClosed(reply.error);
+          order = reply.order as FillAnswer;
+        }
       } catch {
-        return closedByFills();
+        // Its answer is lost: the account has it.
       }
-      if (whole) {
-        const row = (reply.results as { ok: boolean; size?: string; avgPx?: string; error?: string }[] | undefined)?.[0];
-        if (row?.ok) return closedAs(Number(row.size ?? open), Number(row.avgPx ?? tradePrice ?? entryUsd), "", true);
-        // Filled, but not all of it: a refusal by the engine's rule (some is
-        // still open), and what was sold is sold.
-        if (row?.avgPx) return closedByFills();
-        return { status: "refused", message: words(row?.error ?? reply.error).replace(/^Not traded/, "Not closed") };
-      }
-      const order = reply.order as FillAnswer | undefined;
-      if (!reply.ok || !order) return { status: "refused", message: words(reply.error).replace(/^Not traded/, "Not closed") };
-      if (order.status !== "filled" || !order.avgPx) {
-        await source.cancel(coin, order.oid).catch(() => undefined);
-        return { status: "refused", message: words("could not immediately match") };
-      }
-      return closedAs(Number(order.partFilled ?? order.size), Number(order.avgPx), String(order.oid));
+      const is = await outcomeOf(out, order);
+      if (is === null) return refused(NO_SIGNAL);
+      if (is === "none") return refused(order ? NO_TAKER : "Not closed. Try again");
+      return conclude(out, is, order);
     });
 
-  const setLevels = async (levels: { takeProfit?: number | null; stopLoss?: number | null }): Promise<string | null> => {
-    if (!position) return "Nothing is open here";
+  const setLevels = async (levels: { takeProfit?: number | null; stopLoss?: number | null }): Promise<LevelsSet> => {
+    const not = (says: string): LevelsSet => ({ set: false, says });
     if (practice) {
+      if (!position) return not("Nothing is open here");
       await sleep(400);
       run.setLevels(levels);
-      return null;
+      return { set: true, says: null };
     }
-    const p = account?.positions.find((one) => one.coin === coin && one.size !== 0);
-    if (gate || !p || !account) return gate?.notice ?? gate?.label ?? "Couldn't load your account";
-    const was = currentTpsl(account.orders, p);
+    if (gate) return not(gate.notice ?? gate.label);
+    if (!navigator.onLine) return not(NO_SIGNAL);
+    // Just after a trade, what is open is what the account says once it has
+    // been read again.
+    const acc = await readSince(left.current?.at ?? 0);
+    if (!acc) return not(NO_SIGNAL);
+    if (!positionIn(acc, coin)) return not("Nothing is open here");
+    const was = levelsIn(acc, coin);
     const want = {
       takeProfit: levels.takeProfit === undefined ? was.tp : levels.takeProfit,
       stopLoss: levels.stopLoss === undefined ? was.sl : levels.stopLoss,
     };
-    try {
-      const reply = await source.setTpsl(coin, want, was.ids);
-      if (!reply.ok) return words(reply.error).replace(/^Not traded/, "Not set");
-      const answer = reply.tpsl as { set?: { kind: "tp" | "sl"; ok: boolean; error?: string }[]; cancelError?: string } | undefined;
-      const missed = answer?.set?.find((one) => !one.ok);
-      if (missed) return `${missed.kind === "tp" ? "Take profit" : "Stop loss"} not set: ${withoutVenueName(missed.error ?? "try again")}`;
-      return null;
-    } catch {
-      // No answer: the account's own orders say whether they are there.
-      for (let look = 0; look < LOOKS; look++) {
-        source.refresh();
-        await sleep(LOOK_EVERY_MS);
-        const acc = now.current.account;
-        const still = acc?.positions.find((one) => one.coin === coin && one.size !== 0);
-        if (!acc || !still || now.current.readError) continue;
-        const is = currentTpsl(acc.orders, still);
-        if (near(is.tp, want.takeProfit) && near(is.sl, want.stopLoss)) return null;
-        if (look > 3) return "Not set. Try again";
-      }
-      return NO_SIGNAL;
-    }
+    return stand(want, was.ids);
   };
 
   return {
@@ -526,17 +685,6 @@ export function usePhonePerp({
     depositing,
     setDepositing,
   };
-}
-
-/** Two levels are one when they agree to the venue's five figures. */
-const near = (a: number | null, b: number | null): boolean =>
-  a == null || b == null ? a === b : Math.abs(a / b - 1) < 0.0001;
-
-/** Fills of one send, read back as the answer it would have had. */
-function orderOf(fills: readonly Fill[]): FillAnswer {
-  const coins = fills.reduce((sum, f) => sum + f.size, 0);
-  const spent = fills.reduce((sum, f) => sum + f.size * f.price, 0);
-  return { status: "filled", oid: fills[0].oid ?? 0, size: String(coins), avgPx: String(spent / coins) };
 }
 
 /** What a practice trade's thesis is about: the asset a real fill names. */

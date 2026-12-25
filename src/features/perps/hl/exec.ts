@@ -22,7 +22,7 @@
 //
 // Never log a key, an account object, or a raw SDK error (they can carry
 // request bodies). Callers get `message` strings only.
-import { ApiRequestError, type ExchangeClient, type InfoClient } from "@nktkas/hyperliquid";
+import { ApiRequestError, TransportError, type ExchangeClient, type InfoClient } from "@nktkas/hyperliquid";
 import { formatPrice, formatSize } from "@nktkas/hyperliquid/utils";
 import { BUILDER_ADDRESS, BUILDER_FEE_TENTHS_BP } from "../config";
 import { assertTestnetClient } from "./testnetClients";
@@ -460,7 +460,10 @@ export interface CloseResult {
   coin: string;
   ok: boolean;
   status?: "filled";
+  oid?: number;
+  /** The size SENT, in coin; `filled` is what went when that was less. */
   size?: string;
+  filled?: string;
   price?: string;
   avgPx?: string;
   error?: string;
@@ -592,14 +595,16 @@ export async function closeAllPositions(ctx: ExecContext, opts?: { coin?: string
           } catch (e) {
             swept = { triggerCancelError: errorMessage(e) };
           }
-          results.push({ coin, ok: true, status: "filled", size: s, price: p, avgPx: st.filled.avgPx, ...swept });
+          results.push({ coin, ok: true, status: "filled", oid: st.filled.oid, size: s, price: p, avgPx: st.filled.avgPx, ...swept });
         } else {
           // Part of the position is still open (or the venue did not say how
           // much filled): never report that as closed.
           results.push({
             coin,
             ok: false,
+            oid: st.filled.oid,
             size: s,
+            filled: st.filled.totalSz,
             price: p,
             avgPx: st.filled.avgPx,
             error: Number.isFinite(filled)
@@ -618,6 +623,10 @@ export async function closeAllPositions(ctx: ExecContext, opts?: { coin?: string
         });
       }
     } catch (e) {
+      // One market, and no answer came: whether it closed is not known, which
+      // is the caller's to find out (every other send throws this too). In a
+      // Close All it is this market's own line, and the rest go on.
+      if (only != null && e instanceof TransportError) throw e;
       results.push({ coin, ok: false, error: errorMessage(e) });
     }
   }

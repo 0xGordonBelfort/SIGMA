@@ -201,13 +201,13 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       side === "buy"
         ? await trade.buy(usd, armedTotal !== null ? { confirmTotalMicro: armedTotal } : undefined)
         : await trade.sell(share !== null ? { pct: share } : { usd });
-    if (!alive.current) return;
     setBusy(false);
+    // Said even where this screen was closed meanwhile: the trade went on.
     if (out.status === "done") onDone(out.done);
     else if (out.status === "priced") setArmed({ usd, totalMicro: out.totalMicro });
     else if (out.status === "pending") {
       toast(out.message);
-      onClose();
+      if (alive.current) onClose();
     } else if (out.status === "refused") {
       setArmed(null);
       toast(out.message);

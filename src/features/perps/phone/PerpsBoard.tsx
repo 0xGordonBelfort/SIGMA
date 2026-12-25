@@ -87,10 +87,14 @@ export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (m
   );
 }
 
-/** The pairs the reader has starred, at the end of the homepage's Watchlist. */
-export function WatchedPerps() {
+/** The pairs the reader has starred, at the end of the homepage's Watchlist.
+ *  `onPage`: a market's page is open over it, and lives here. With its last star
+ *  taken off on that page this list is empty, and still stays until it closes. */
+export function WatchedPerps({ onPage }: { onPage: (open: boolean) => void }) {
   const { markets, state } = usePerpUniverse();
   const { openPerp, portal } = usePerpPage(markets);
+  const pageOpen = portal !== null;
+  useEffect(() => onPage(pageOpen), [pageOpen, onPage]);
   const saved = usePerpsWatchlist();
   const rows = useMemo(() => watchlistRows(markets, saved), [markets, saved]);
   const open = useCallback((market: UniverseMarket) => openPerp(market.coin), [openPerp]);

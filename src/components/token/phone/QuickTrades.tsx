@@ -25,7 +25,7 @@
 // thesis market's, which has a line for Yes and one for No (MarketBuy), and a
 // perps market's, with one for Long and one for Short (features/perps/phone).
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Settings, Zap } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useQuickBuy } from "@/lib/quickbuy";
@@ -171,14 +171,6 @@ export function QuickTrades({
     return () => window.clearTimeout(t);
   }, [armed, isStock]);
 
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
   const tap = useCallback(
     async (amount: number) => {
       if (busy !== null) return;
@@ -200,8 +192,8 @@ export function QuickTrades({
         slippagePct,
         ...(second && armed?.totalMicro != null ? { confirmTotalMicro: armed.totalMicro } : {}),
       });
-      if (!alive.current) return;
       setBusy(null);
+      // Said even where this drawer was closed meanwhile: the trade went on.
       if (out.status === "priced") {
         setArmed({ amount, totalMicro: out.totalMicro });
         return;

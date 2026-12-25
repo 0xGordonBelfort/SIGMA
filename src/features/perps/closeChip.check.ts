@@ -5,8 +5,9 @@
 // every attempted close is recorded as a failure on its own market), and the
 // chart close chip's two-press decision (closeChip.ts). Run:
 //   NODE_OPTIONS=--conditions=react-server npx tsx src/features/perps/closeChip.check.ts
-import type { ExchangeClient, InfoClient } from "@nktkas/hyperliquid";
+import { TransportError, type ExchangeClient, type InfoClient } from "@nktkas/hyperliquid";
 import { closeAllPositions, parseCloseCoin, positionsToClose, type ExecContext } from "./hl/exec";
+import { testnetTransport } from "./hl/testnetClients";
 import { closeChipKey, closeChipPress, nextChipsFit } from "./closeChip";
 
 let failed = 0;
@@ -48,12 +49,14 @@ eq("zero-size decimal row", coins(positionsToClose(rows, "DOGE")), { coins: [], 
 eq("flat account, all", coins(positionsToClose([])), { coins: [], missing: false });
 
 // ── closeAllPositions with a filter, against a fake context ────────────
-async function runClose(coin?: string | null) {
+async function runClose(coin?: string | null, answer?: (market: number) => unknown) {
   let signs = 0;
   const ctx: ExecContext = {
     exchange: () => {
       signs++;
-      throw new Error("fake: nothing is signed here");
+      if (!answer) throw new Error("fake: nothing is signed here");
+      const order = async ({ orders }: { orders: { a: number }[] }) => ({ response: { data: { statuses: [answer(orders[0].a)] } } });
+      return { config_: { transport: testnetTransport() }, order } as unknown as ExchangeClient;
     },
     info: {
       clearinghouseState: async () => ({
@@ -73,30 +76,43 @@ async function runClose(coin?: string | null) {
     storeUniverse: () => {},
   };
   const results = await closeAllPositions(ctx, coin === undefined ? undefined : { coin });
-  return { results: results.map((r) => ({ coin: r.coin, ok: r.ok, ...(r.ok ? {} : { error: r.error }) })), signs };
+  return { results: results.map((r) => ({ coin: r.coin, ok: r.ok, ...(r.ok ? {} : { error: r.error }) })), signs, rows: results };
 }
 const SIGN_ERR = "fake: nothing is signed here";
+const said = ({ results, signs }: Awaited<ReturnType<typeof runClose>>) => ({ results, signs });
 
 async function main() {
-  eq("close all attempts every open market", await runClose(), {
+  eq("close all attempts every open market", said(await runClose()), {
     results: [
       { coin: "BTC", ok: false, error: SIGN_ERR },
       { coin: "ETH", ok: false, error: SIGN_ERR },
     ],
     signs: 2,
   });
-  eq("close one market attempts only it", await runClose("ETH"), {
+  eq("close one market attempts only it", said(await runClose("ETH")), {
     results: [{ coin: "ETH", ok: false, error: SIGN_ERR }],
     signs: 1,
   });
-  eq("close a flat market: one failure, nothing signed", await runClose("AVAX"), {
+  eq("close a flat market: one failure, nothing signed", said(await runClose("AVAX")), {
     results: [{ coin: "AVAX", ok: false, error: "No open position on this market." }],
     signs: 0,
   });
-  eq("close a zero-size row: one failure, nothing signed", await runClose("SOL"), {
+  eq("close a zero-size row: one failure, nothing signed", said(await runClose("SOL")), {
     results: [{ coin: "SOL", ok: false, error: "No open position on this market." }],
     signs: 0,
   });
+
+  // ── an answer that never comes, and one that is not the whole of it ──
+  const none = () => {
+    throw new TransportError("timed out");
+  };
+  const thrown = await runClose("ETH", none).then(() => null, (e: unknown) => e);
+  eq("one market, no answer: thrown, for the caller to find out", thrown instanceof TransportError, true);
+  const all = await runClose(null, (market) => (market === 0 ? none() : { filled: { oid: 7, avgPx: "3001", totalSz: "1.5" } })).catch(() => null);
+  eq("every market, one with no answer: its own line, and the rest go on", all?.rows.map((r) => r.ok), [false, true]);
+  eq("a close says which order it was", all?.rows[1].oid, 7);
+  const part = await runClose("ETH", () => ({ filled: { oid: 8, avgPx: "3001", totalSz: "0.5" } }));
+  eq("part of it: not closed, and how much went", part.rows.map(({ ok, oid, size, filled }) => ({ ok, oid, size, filled })), [{ ok: false, oid: 8, size: "1.5", filled: "0.5" }]);
 
   // ── closeChipPress ───────────────────────────────────────────────────
   const base = { armed: false, locked: false, canClose: true, detail: 1 };

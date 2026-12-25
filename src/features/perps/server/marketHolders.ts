@@ -42,7 +42,14 @@ const MOST_FILLS = 2_000;
 
 let client: Info | null = null;
 const info = () => (client ??= testnetInfo());
-const states = fallbackCache<State>({ ttlMs: 60_000, staleMs: 10 * 60_000, perMinute: 20, maxKeys: 300, now: Date.now });
+const READS_A_MINUTE = 20;
+const states = fallbackCache<State>({ ttlMs: 60_000, staleMs: 10 * 60_000, perMinute: READS_A_MINUTE, maxKeys: 300, now: Date.now });
+/** Each minute's reads start where the one before stopped, so that with more
+ *  members than a minute can read everybody is still read. */
+function inTurn<T>(list: readonly T[]): T[] {
+  const from = list.length > READS_A_MINUTE ? (Math.floor(Date.now() / 60_000) * READS_A_MINUTE) % list.length : 0;
+  return [...list.slice(from), ...list.slice(0, from)];
+}
 
 let members: { at: number; list: Promise<PerpsMember[]> } | null = null;
 function allMembers(): Promise<PerpsMember[]> {
@@ -77,7 +84,7 @@ const face = (m: PerpsMember) => ({ key: m.userId, handle: m.handle, name: m.nam
 /** Who has a trade open in `coin`, the largest first. Throws when none of the
  *  accounts could be read. */
 export async function openHolders(coin: string, viewerId: string, who: HoldersOf): Promise<PerpHolder[]> {
-  const list = await shownTo(viewerId, who);
+  const list = inTurn(await shownTo(viewerId, who));
   const read = await Promise.allSettled(list.map((m) => states.get(m.owner, () => info().clearinghouseState({ user: m.owner }))));
   const failed = read.find((r): r is PromiseRejectedResult => r.status === "rejected");
   if (failed && !read.some((r) => r.status === "fulfilled")) throw failed.reason;
