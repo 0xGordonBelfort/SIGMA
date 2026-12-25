@@ -27,7 +27,7 @@ export class WhitelistTableMissing extends Error {
 
 /** P2021 (table missing), P2010 (raw query failed) with "does not exist",
  *  or a generated client that predates the model (a running dev server). */
-function isMissingTable(e: unknown): boolean {
+export function isMissingTable(e: unknown): boolean {
   if (e instanceof Prisma.PrismaClientKnownRequestError) {
     if (e.code === "P2021") return true;
     if (e.code === "P2010" && /does not exist/i.test(e.message)) return true;
@@ -97,6 +97,57 @@ export async function embeddedEvmAddress(userId: string): Promise<string | null>
     take: 1,
   });
   return rows[0]?.address.toLowerCase() ?? null;
+}
+
+/** Somebody who trades perps on Sigma, as a list of a market's holders shows
+ *  them, and the account they trade. */
+export interface PerpsMember {
+  userId: string;
+  handle: string;
+  name: string | null;
+  avatarUrl: string | null;
+  isPrivate: boolean;
+  owner: `0x${string}`;
+}
+
+/** Everybody on the active list who has an account to trade with, by the wallet
+ *  Sigma gave them (embeddedEvmAddress's own rule, for all of them in one
+ *  read). Nobody while there is no list. */
+export async function perpsMembers(): Promise<PerpsMember[]> {
+  try {
+    const rows = await guard((t) =>
+      t.findMany({
+        where: { active: true },
+        select: {
+          userId: true,
+          user: {
+            select: {
+              username: true,
+              displayName: true,
+              avatarUrl: true,
+              isPrivate: true,
+              wallets: {
+                where: { chainType: "EVM", provider: "PRIVY_EMBEDDED" },
+                select: { address: true },
+                orderBy: [{ isPrimary: "desc" }, { updatedAt: "desc" }],
+                take: 1,
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: "asc" },
+        take: 500,
+      })
+    );
+    return rows.flatMap(({ userId, user }) => {
+      const owner = user.wallets[0]?.address.toLowerCase() ?? "";
+      if (!/^0x[0-9a-f]{40}$/.test(owner)) return [];
+      return [{ userId, handle: user.username, name: user.displayName, avatarUrl: user.avatarUrl, isPrivate: user.isPrivate, owner: owner as `0x${string}` }];
+    });
+  } catch (e) {
+    if (e instanceof WhitelistTableMissing) return [];
+    throw e;
+  }
 }
 
 export interface HandlePreview {

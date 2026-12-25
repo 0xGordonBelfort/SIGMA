@@ -10,6 +10,7 @@
 // later is handed the last message seen for it instead — see REPLAY_TO_LATE.
 import { HL_ENDPOINTS, HL_MAINNET_WS_URL } from "../config";
 import { readsFromMainnet } from "./readNetwork";
+import type { VenueNet } from "./readBudget";
 
 export type Sub =
   | { type: "candle"; coin: string; interval: string }
@@ -189,16 +190,19 @@ const testnetFeed = createFeed(HL_ENDPOINTS.ws);
 const mainnetFeed = createFeed(HL_MAINNET_WS_URL);
 /** The feed a coin's read-only data comes from (readNetwork.ts), decided at
  *  subscribe time: the unsubscribe always goes back to the same socket. */
-const feedFor = (coin: string | undefined) => (coin && readsFromMainnet(coin) ? mainnetFeed : testnetFeed);
+const feedFor = (coin: string | undefined, net?: VenueNet) =>
+  (net ? net === "mainnet" : !!coin && readsFromMainnet(coin)) ? mainnetFeed : testnetFeed;
 
-export function subscribe(sub: Sub, handler: Handler): () => void {
-  return feedFor(sub.coin).subscribe(sub, handler);
+/** `net` names the network outright, for a reader that shows the real market
+ *  whatever the test network lists (the phone's market page). */
+export function subscribe(sub: Sub, handler: Handler, net?: VenueNet): () => void {
+  return feedFor(sub.coin, net).subscribe(sub, handler);
 }
 
 /** Reports whether the socket `coin`'s data comes over is open: once straight
  *  away, then on every open and close. With no coin, the test network's. It
  *  only listens — it never opens the socket or keeps it alive; subscriptions
  *  do that. */
-export function onConnection(handler: ConnectionHandler, coin?: string): () => void {
-  return feedFor(coin).onConnection(handler);
+export function onConnection(handler: ConnectionHandler, coin?: string, net?: VenueNet): () => void {
+  return feedFor(coin, net).onConnection(handler);
 }

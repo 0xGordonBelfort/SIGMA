@@ -151,6 +151,10 @@ export interface TradeDoneProps {
    *  fill the sheet, and its take profit is the Exit. (The server re-reads all
    *  but the last by its order id; these only draw it before posting.) */
   perp?: PromptFill | null;
+  /** A close on Perps: which way it was, whether all of it went, and what came
+   *  back to the balance. A trade that is over takes no thesis, so `asset` is
+   *  null with it and the screen has its one button. */
+  closed?: { side: "long" | "short"; whole: boolean; backUsd: number } | null;
   /** The seed screen (the page's buy screen in its seed mode): given how to
    *  close it and what a slide does, it draws itself over this one. */
   seedPad?: SeedPad;
@@ -179,6 +183,9 @@ export interface TradeDoneProps {
    *  (useTokenTargets). */
   savedTargets?: readonly TokenTarget[];
   onTarget?: (target: TokenTarget | null, kind: TokenTarget["kind"]) => void;
+  /** Given for a perps trade, whose exit set on the chart is sent to stand on
+   *  the trade itself: true once it does. Null takes it off. */
+  onExit?: (priceUsd: number | null) => Promise<boolean>;
   /** The position's average entry after this trade, as a dollar price at
    *  today's price (the page works it out from the account's recorded trades
    *  and the trade just made: phoneTradeMath.entryAfterTrade). Null prints
@@ -228,6 +235,7 @@ export function TradeDone({
   imageUrl,
   marketMint,
   perp = null,
+  closed = null,
   seedPad,
   seededAs,
   thesesFrom = null,
@@ -237,6 +245,7 @@ export function TradeDone({
   autoSellPreview = false,
   savedTargets,
   onTarget,
+  onExit,
   entryUsd = null,
   practice = false,
   onClose,
@@ -298,6 +307,24 @@ export function TradeDone({
     setAutoSell(auto);
     onTarget?.(price != null ? { priceUsd: price, kind, autoSell: auto } : null, kind);
   };
+  // Set on the chart: kept, or for a perps trade sent, and the chart stays up
+  // until it stands.
+  const [sendingExit, setSendingExit] = useState(false);
+  const setOnChart = (price: number | null, auto: boolean) => {
+    if (!onExit) {
+      keep(price, auto);
+      setPicking(null);
+      return;
+    }
+    if (sendingExit) return;
+    setSendingExit(true);
+    void onExit(price).then((stands) => {
+      setSendingExit(false);
+      if (!stands) return;
+      setTarget(price);
+      setPicking(null);
+    });
+  };
   const seedGems = seeded !== null && !seeded.paper && !seeded.sample ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
 
@@ -309,6 +336,8 @@ export function TradeDone({
     ? bought
       ? "Sample buy"
       : "Sample sell"
+    : closed
+      ? `You closed ${closed.whole ? "your" : "some of your"} ${title} ${closed.side}`
     : perp
       ? `You're ${perp.side === "LONG" ? "long" : "short"} ${title}`
       : `You ${bought ? "bought" : "sold"} ${title}`;
@@ -320,6 +349,8 @@ export function TradeDone({
       : `You seeded ${seeded.side} with ${usdFull(seeded.usd)}.`
     : done.sample
     ? `${title} is a demo token. Nothing was ${bought ? "bought" : "sold"} and nothing was charged.`
+    : closed
+      ? `${usdFull(closed.backUsd)} is back in your balance.`
     : perp
       ? `${usdFull(perp.sizeUsd)}${perp.leverage != null ? ` at ${perp.leverage}\u00d7` : ""}.`
       : done.usd > 0
@@ -614,14 +645,9 @@ export function TradeDone({
             target,
             entry: perp ? perp.entryUsd : entryUsd,
             autoSell: offersAutoSell ? autoSell : undefined,
-            onSet: (price, auto) => {
-              keep(price, auto);
-              setPicking(null);
-            },
-            onClear: () => {
-              keep(null, false);
-              setPicking(null);
-            },
+            blocked: sendingExit ? "Setting\u2026" : null,
+            onSet: setOnChart,
+            onClear: () => setOnChart(null, false),
             onClose: () => setPicking(null),
           })
         : null}

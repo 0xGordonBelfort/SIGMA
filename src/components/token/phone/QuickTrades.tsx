@@ -22,7 +22,8 @@
 // beside $100.03.
 //
 // The drawer (QuickDrawer) and a line of amounts in it (QuickLine) are also a
-// thesis market's, which has a line for Yes and one for No (MarketBuy).
+// thesis market's, which has a line for Yes and one for No (MarketBuy), and a
+// perps market's, with one for Long and one for Short (features/perps/phone).
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Settings, Zap } from "lucide-react";
@@ -47,7 +48,20 @@ const TradeSettingsPanel = settings.Component;
 export const ARM_MS = 5_000;
 
 /** The drawer: the bolt and its gear, the lines it is given, the cash, Close. */
-export function QuickDrawer({ cash, onClose, children }: { cash: number | null; onClose: () => void; children: ReactNode }) {
+export function QuickDrawer({
+  cash,
+  chip,
+  closeWords = "Close",
+  onClose,
+  children,
+}: {
+  cash: number | null;
+  /** Beside its title: a perps market's leverage. */
+  chip?: ReactNode;
+  closeWords?: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   useEffect(() => {
     void settings.warm();
@@ -58,6 +72,7 @@ export function QuickDrawer({ cash, onClose, children }: { cash: number | null; 
         <div className={s.quickHead}>
           <Zap size={16} strokeWidth={0} fill="currentColor" aria-hidden="true" />
           <span className={s.quickTitle}>Quick trades</span>
+          {chip}
           <button type="button" className={s.quickGear} aria-label="Quick Buy settings" aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
             <Settings size={18} strokeWidth={2.2} />
           </button>
@@ -65,7 +80,7 @@ export function QuickDrawer({ cash, onClose, children }: { cash: number | null; 
         {children}
         <div className={s.quickCash}>Cash {cash == null ? "—" : usdFull(cash)}</div>
         <button type="button" className={s.quickClose} onClick={onClose}>
-          Close
+          {closeWords}
         </button>
       </div>
       {settingsOpen ? (
@@ -84,6 +99,7 @@ export function QuickDrawer({ cash, onClose, children }: { cash: number | null; 
 export function QuickLine({
   name,
   of,
+  way,
   armed,
   reads,
   busy,
@@ -94,6 +110,8 @@ export function QuickLine({
   name: string;
   /** The side of a thesis market this line buys, in that side's colour. */
   of?: "Yes" | "No";
+  /** The way a perps trade goes on this line, in its colour. */
+  way?: "long" | "short";
   /** The amount waiting for its second tap, and what it reads meanwhile when
    *  that is not the amount itself (a stock's all-in total). */
   armed: number | null;
@@ -106,9 +124,10 @@ export function QuickLine({
   over?: (amount: number) => boolean;
   onTap: (amount: number) => void;
 }) {
+  const does = way === "long" ? "Long" : way === "short" ? "Short" : "Buy";
   const what = of ? ` of ${of}` : "";
   return (
-    <div className={cn(s.quickRow, of === "Yes" && s.quickYes, of === "No" && s.quickNo)}>
+    <div className={cn(s.quickRow, of === "Yes" && s.quickYes, of === "No" && s.quickNo, way && s.quickWay, way === "short" && s.quickShort)}>
       <span className={s.quickSide}>{name}</span>
       <div className={s.quickChips}>
         {QUICK_AMOUNTS.map((amount) => {
@@ -119,7 +138,7 @@ export function QuickLine({
               type="button"
               className={cn(s.quickChip, on && s.quickChipArmed)}
               aria-pressed={on}
-              aria-label={on ? `Buy ${dollars(amount)}${what}: tap again to confirm` : `Buy ${dollars(amount)}${what}`}
+              aria-label={on ? `${does} ${dollars(amount)}${what}: tap again to confirm` : `${does} ${dollars(amount)}${what}`}
               disabled={locked || (over?.(amount) ?? false)}
               onClick={() => onTap(amount)}
             >

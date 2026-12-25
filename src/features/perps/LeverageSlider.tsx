@@ -110,7 +110,9 @@ export function storedLeverage(coin: string): number | null {
   }
 }
 
-function remember(coin: string, value: number) {
+/** The phone's amount screen keeps its pick here too, so a market opens at
+ *  the same multiple on either. */
+export function rememberLeverage(coin: string, value: number) {
   try {
     let map: Record<string, unknown> = {};
     try {
@@ -210,7 +212,7 @@ export function LeverageSlider({
       if (fromAccount) {
         account.current = v;
         setSure(true);
-        remember(coin, v);
+        rememberLeverage(coin, v);
       }
     },
     [clamp, coin, show]
@@ -312,7 +314,7 @@ export function LeverageSlider({
     }
     if (r.ok) return;
     show(settled.current);
-    remember(coin, settled.current);
+    rememberLeverage(coin, settled.current);
     setSure(account.current != null);
     fail(r.unknown ? "No reply from Sigma" : `Not set: ${withoutVenueName(r.error ?? "no reason given")}`);
     // Even a plain refusal can come from a call whose fate the server could
@@ -352,7 +354,7 @@ export function LeverageSlider({
         debounce.current = null;
       }
       show(v);
-      remember(coin, v);
+      rememberLeverage(coin, v);
     },
     [coin, show]
   );

@@ -4,6 +4,7 @@
 // show, and everything a tab opens over the page. The page keeps the row
 // itself, which tab is open, and the place its sheets go.
 //
+// (A perps market's page brings its own Holders, Activity and About: `bodies`.)
 //   Holders    HoldersTab: who holds it, who has sold out of it, of everybody
 //              or of the people the reader follows
 //   Thesis     ThesisTab: what has been said about it (useTokenTheses)
@@ -62,7 +63,7 @@ import type { TargetPad } from "./TargetField";
 import type { ThesisMade, ThesisStart } from "./ThesisDrawer";
 import type { Seeded } from "./TradeDone";
 import { useMarketBook } from "./useMarketBook";
-import { isSample, useTokenTheses, type TokenFace } from "./useTokenTheses";
+import { isSample, useTokenTheses, type TokenFace, type TokenTheses } from "./useTokenTheses";
 
 export type TokenTab = "holders" | "thesis" | "activity" | "about";
 
@@ -86,6 +87,24 @@ export const MARKET_MAX_USD = 10_000;
 /** The theses, and so the odds under them, are read again this often while the
  *  list or a market is open. */
 const THESES_MS = 30_000;
+
+/** What a page that draws three of the tabs itself is handed to draw them with. */
+export interface TabBodies {
+  now: number;
+  /** When the page opened. */
+  opened: number;
+  /** The viewer's Demo switch. */
+  demo: boolean;
+  following: boolean;
+  onFollowing: (on: boolean) => void;
+  book: HolderBook;
+  onBook: (book: HolderBook) => void;
+  trades: TradeFilter;
+  theses: TokenTheses;
+  on: ThesisActions;
+  /** The money sign beside Open / Closed. */
+  onMarket: () => void;
+}
 
 export interface TokenTabsView {
   /** The open tab. */
@@ -129,6 +148,7 @@ export function useTokenTabs({
   seedPad,
   targetPad,
   renderSeeded,
+  bodies,
 }: {
   tab: TokenTab;
   token: TabToken;
@@ -168,6 +188,9 @@ export function useTokenTabs({
   targetPad: TargetPad;
   /** The screen after a seed. */
   renderSeeded: (seeded: Seeded, close: () => void) => ReactNode;
+  /** The page's own Holders, Activity and About, in place of a token's. The
+   *  Thesis tab is the same for everything. */
+  bodies?: (tools: TabBodies) => Record<Exclude<TokenTab, "thesis">, ReactNode>;
 }): TokenTabsView {
   const launch = useTv2Launch();
   const router = useRouter();
@@ -199,7 +222,8 @@ export function useTokenTabs({
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
   const sample = useMemo<SampleToken | null>(
     () =>
-      priceAtOpen !== null && capAtOpen !== null
+      // A perp's figures are prices: it needs no market cap.
+      priceAtOpen !== null && (capAtOpen !== null || token.kind === "perp")
         ? {
             mint: token.address,
             name: launch.name,
@@ -207,11 +231,12 @@ export function useTokenTabs({
             imageUrl: launch.imageUrl ?? null,
             chain,
             priceUsd: priceAtOpen,
-            capUsd: capAtOpen,
+            capUsd: capAtOpen ?? priceAtOpen,
             stock: token.kind === "stock",
+            perpMax: token.kind === "perp" ? (token.maxLeverage ?? 10) : undefined,
           }
         : null,
-    [token.address, token.kind, launch.name, launch.ticker, launch.imageUrl, chain, priceAtOpen, capAtOpen]
+    [token.address, token.kind, token.maxLeverage, launch.name, launch.ticker, launch.imageUrl, chain, priceAtOpen, capAtOpen]
   );
   const face = useMemo<TokenFace>(
     () => ({ name: launch.name, ticker: launch.ticker.replace(/^\$/, ""), imageUrl: launch.imageUrl ?? null, chain }),
@@ -274,8 +299,23 @@ export function useTokenTabs({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [back]);
 
+  const own = tab === "thesis" ? undefined : bodies?.({
+    now,
+    opened,
+    demo,
+    following,
+    onFollowing: setFollowing,
+    book,
+    onBook: setBook,
+    trades,
+    theses,
+    on,
+    onMarket: () => setSeeding(seedOnAsset(asset)),
+  })[tab];
   const body =
-    tab === "holders" ? (
+    own !== undefined ? (
+      own
+    ) : tab === "holders" ? (
       <HoldersTab
         token={token}
         priceUsd={priceNow}

@@ -587,9 +587,12 @@ export function StocksPanel({
 export function WatchlistPanel({
   selectedKey,
   onOpen,
+  more,
 }: {
   selectedKey: string | null;
   onOpen: (token: BoardToken) => void;
+  /** What else the reader has starred, under these: the page's own rows. */
+  more?: ReactNode;
 }) {
   const { rows, loading, failed, loaded, usingFallback, reload } =
     useWorkspaceTokens();
@@ -611,7 +614,7 @@ export function WatchlistPanel({
 
   // A starred token's row comes from the market feed: until that has answered
   // once, "nothing on your watchlist" is not something this list knows.
-  if (!loaded && loading && stocks.length === 0) {
+  if (!loaded && loading && stocks.length === 0 && !more) {
     return (
       <div className="flex h-full items-center justify-center text-ink-400">
         <Loader2 size={16} className="animate-spin" />
@@ -619,7 +622,7 @@ export function WatchlistPanel({
     );
   }
 
-  if (tokens.length === 0 && stocks.length === 0) {
+  if (tokens.length === 0 && stocks.length === 0 && !more) {
     return (
       <PanelEmpty
         icon={<Star size={18} />}
@@ -661,6 +664,7 @@ export function WatchlistPanel({
           onOpen={onOpen}
         />
       ))}
+      {more}
     </div>
   );
 }

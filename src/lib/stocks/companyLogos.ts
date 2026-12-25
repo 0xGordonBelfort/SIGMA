@@ -1,5 +1,6 @@
 // Where each company's logo comes from, by the tickers of companies.ts. Read by
-// api/stocks/logo alone: a page asks that for the picture.
+// api/stocks/logo, which a page asks for the picture, and by the perps' own
+// table (features/perps/perpLogos.ts).
 //
 // Founder, 2026-12-25: "Make sure all the stocks and equities have graphics as
 // well." Neither the stock registries nor the price feeds have a picture for

@@ -656,7 +656,7 @@ export function useTesterPerps(active: boolean): PerpsSource {
           type: order.type === "limit" ? "limit" : "market",
           price: typeof order.price === "number" ? order.price : null,
           sizeUsd: order.sizeUsd,
-          reduceOnly: false,
+          reduceOnly: order.reduceOnly === true,
           slippagePct: null,
           ...levels,
         }),

@@ -82,7 +82,7 @@ import {
   useUnreadNotifications,
 } from "@/components/notifications/UnreadBadge";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
-import { DEX_HOME_EVENT, DEX_VIEW_EVENT, type DexView } from "@/components/nav/dexView";
+import { DEX_HOME_EVENT, DEX_VIEW_EVENT, askHomeView, type DexView } from "@/components/nav/dexView";
 import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
 import { useThesisCompose, warmPhoneThesis } from "@/components/thesis/ThesisComposeContext";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -114,22 +114,23 @@ type TradeKey = DexView | "market";
 
 // From the base upward, which is the founder's order read from the bottom
 // ("top to bottom is diamond, perps, swap, thesis markets, with [the Sigma] at
-// the base"). Thesis Markets and Perps are two tabs of one page, and that page
-// keeps the tab it is on when it is opened again without one, so each of its
-// doors names its tab. The Marketplace is the side nav's own Marketplace row.
+// the base"). Thesis Markets is a tab of the DEX page, which keeps the tab it is
+// on when it is opened again without one, so its door names its tab. The
+// Marketplace is the side nav's own Marketplace row.
 //
 // THE DEX DOOR IS THE HOMEPAGE (founder 2026-12-22, from his phone: "When I
 // tap the sigma logo button on the bottom left it breaks the layout. That
 // first landing page we have been working on is the Dex page itself."). It
 // was /launchpad?tab=dex, the desktop DEX page, which has no phone layout.
-// The other three /launchpad doors are unchanged: he takes those pages one
-// at a time.
+// AND SO IS THE PERPS DOOR, on the homepage's Perps tab (askHomeView), since
+// that was built (2026-12-25). The other two /launchpad doors are unchanged: he
+// takes those pages one at a time.
 const DEX_HOME = "/feed";
 const TRADE: readonly { key: TradeKey; label: string; href: string }[] = [
   { key: "dex", label: SIGMA_DEX_NAV.label, href: DEX_HOME },
   { key: "thesis", label: "Thesis Markets", href: `${SIGMA_DEX_NAV.href}?tab=thesis` },
   { key: "swap", label: "Swap", href: `${SIGMA_DEX_NAV.href}?tab=dex&swap=1` },
-  { key: "perps", label: "Perps", href: `${SIGMA_DEX_NAV.href}?tab=perps` },
+  { key: "perps", label: "Perps", href: DEX_HOME },
   { key: "market", label: "Marketplace", href: "/diamonds" },
 ];
 const isTradeKey = (v: unknown): v is TradeKey => TRADE.some((t) => t.key === v);
@@ -328,10 +329,12 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
       }
       close();
       // The page that is about to show, when it is already up, hears what was
-      // asked for (dexView.ts). The DEX is the homepage, which may be sitting
-      // on another of its surfaces. Perps, Swap and Thesis Markets are the DEX
-      // page's. The Marketplace is another page and has nothing to tell it.
-      if (key === "dex") {
+      // asked for (dexView.ts). The DEX and Perps are the homepage, which may be
+      // sitting on another of its surfaces or lists. Swap and Thesis Markets are
+      // the DEX page's. The Marketplace is another page and has nothing to tell
+      // it.
+      if (key === "dex" || key === "perps") {
+        askHomeView(key);
         window.dispatchEvent(new Event(DEX_HOME_EVENT));
       } else if (key !== "market") {
         window.dispatchEvent(new CustomEvent<DexView>(DEX_VIEW_EVENT, { detail: key }));

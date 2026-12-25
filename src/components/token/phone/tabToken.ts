@@ -1,11 +1,15 @@
 // Which token the phone token page's tabs are about, and the addresses they
 // read. Pure: no React, no fetch.
 //
-// Four kinds, because four different things are on record:
+// Five kinds, because five different things are on record:
 //   demo     a sample token: nothing is read, everything is made up (tabSamples)
 //   launch   launched on Sigma: its own ledger and its own tape
 //   stock    on the stock registry: the market feed, and buys in dollars
 //   outside  any other token: the market feed
+//   perp     a perps market, its address the coin's own name: only its theses
+//            are read here. Who holds it, its tape and its figures are the
+//            venue's, and its page brings its own three tabs (features/perps/
+//            phone)
 
 import { CHAINS, ROBINHOOD_NETWORK } from "@/lib/wallets/chains";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
@@ -15,10 +19,12 @@ import { thesisSubjectId, type ThesisAssetClass } from "@/lib/thesis/types";
 import type { ThesisOrder, TradeFilter } from "./tabMath";
 
 export interface TabToken {
-  kind: "demo" | "launch" | "stock" | "outside";
+  kind: "demo" | "launch" | "stock" | "outside" | "perp";
   /** The market feed's name for its chain: "bsc", never "bnb". */
   chain: string;
   address: string;
+  /** A perp's highest leverage. */
+  maxLeverage?: number;
 }
 
 const query = (t: TabToken) => new URLSearchParams({ chain: t.chain, address: t.address }).toString();
@@ -29,13 +35,15 @@ const launchPath = (t: TabToken) => `/api/launchpad/${encodeURIComponent(t.addre
  *  from who holds it on the chain. */
 export const hasLedger = (t: TabToken): boolean => t.kind === "launch" && t.chain === "solana";
 
-/** What a sample token has no address for: nothing about it is read. */
-const of = (t: TabToken, url: string): string | null => (t.kind === "demo" ? null : url);
+/** What a sample token has no address for, nor a perp a contract: nothing about
+ *  it is read. */
+const of = (t: TabToken, url: string): string | null => (t.kind === "demo" || t.kind === "perp" ? null : url);
 
-export const thesesUrl = (t: TabToken) => of(t, `/api/theses/by-token?${query(t)}`);
 /** The theses on something with no address: a perp, an NFT collection. */
 export const subjectThesesUrl = (a: { assetClass: ThesisAssetClass; key: string }) =>
   `/api/theses/by-token?${new URLSearchParams({ subject: thesisSubjectId(a.assetClass, a.key) })}`;
+export const thesesUrl = (t: TabToken) =>
+  t.kind === "perp" ? subjectThesesUrl({ assetClass: "PERP", key: t.address }) : of(t, `/api/theses/by-token?${query(t)}`);
 export const membersUrl = (t: TabToken, who: "everyone" | "following") => of(t, `/api/market-tokens/members?${query(t)}&who=${who}`);
 export const holdersUrl = (t: TabToken) => of(t, `${launchPath(t)}/holders`);
 export const closedUrl = (t: TabToken) => of(t, `${launchPath(t)}/holders/closed`);
@@ -52,7 +60,7 @@ export const factsUrl = (t: TabToken) => of(t, `/api/market-tokens/about?${query
  *  A launch is on the network Sigma is set to; any other token is on the real
  *  one, whatever that setting says. */
 export function holdersPage(t: TabToken): string | null {
-  if (t.kind === "demo") return null;
+  if (t.kind === "demo" || t.kind === "perp") return null;
   const own = t.kind === "launch";
   if (t.chain === "solana") {
     return `https://explorer.solana.com/address/${encodeURIComponent(t.address)}/largest${own ? EXPLORER_CLUSTER_PARAM : ""}`;

@@ -25,6 +25,7 @@ import {
   type LiveTick,
 } from "./hl/live";
 import { onConnection, subscribe } from "./hl/ws";
+import type { VenueNet } from "./hl/readBudget";
 
 // A busy market ticks every few ms; React is told at most this often.
 const MIN_UPDATE_MS = 100;
@@ -47,13 +48,17 @@ export interface LivePriceFeed {
   receivedAt: number | null;
 }
 
-export function useLivePrice(coin: string | null): LivePriceFeed {
+/** `net` names the network outright, for a reader that shows the real market
+ *  whatever the test network lists (the phone's market page). `everyMs` is the
+ *  shortest time between two updates: that page draws the whole of itself on
+ *  each one, and a figure that changes ten times a second cannot be read. */
+export function useLivePrice(coin: string | null, net?: VenueNet, everyMs: number = MIN_UPDATE_MS): LivePriceFeed {
   const [snap, setSnap] = useState<Snapshot>(EMPTY);
   const [connected, setConnected] = useState(false);
 
   // The socket THIS market reads over (readNetwork.ts): a market the test
   // network does not list comes over mainnet's public feed.
-  useEffect(() => (coin ? onConnection(setConnected, coin) : onConnection(setConnected)), [coin]);
+  useEffect(() => (coin ? onConnection(setConnected, coin, net) : onConnection(setConnected)), [coin, net]);
 
   useEffect(() => {
     if (!coin) return;
@@ -73,7 +78,7 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
     // timer guarantees the newest value is always the one delivered.
     const schedule = () => {
       if (timer) return;
-      const wait = MIN_UPDATE_MS - (Date.now() - lastFlush);
+      const wait = everyMs - (Date.now() - lastFlush);
       if (wait <= 0) flush();
       else timer = setTimeout(flush, wait);
     };
@@ -91,7 +96,7 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
       // until the book next speaks. Nothing visible changes yet, so no flush.
       onConnection((open) => {
         if (open) live = foldTick(live, { kind: "reset" });
-      }, coin),
+      }, coin, net),
       // Arrives the moment the subscription is acknowledged, so it is the seed
       // for mark, oracle and (until the first bbo) the mid.
       subscribe({ type: "activeAssetCtx", coin }, (data) => {
@@ -100,18 +105,18 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
         ctx = parsed;
         const at = Date.now();
         apply({ kind: "ctx", ctx: parsed, receivedAt: at }, at);
-      }),
+      }, net),
       subscribe({ type: "bbo", coin }, (data) => {
         const bbo = parseBbo(data);
         if (bbo && bbo.coin === coin) apply({ kind: "bbo", bbo }, Date.now());
-      }),
+      }, net),
       // The first message after every (re)subscribe is an unmarked backlog of
       // ~30 recent trades. The fold reads only the newest trade of a message,
       // so the backlog seeds `last` and the rest of it is ignored.
       subscribe({ type: "trades", coin }, (data) => {
         const trades = parseTrades(data).filter((t) => t.coin === coin);
         if (trades.length > 0) apply({ kind: "trades", trades }, Date.now());
-      }),
+      }, net),
     ];
 
     return () => {
@@ -122,7 +127,7 @@ export function useLivePrice(coin: string | null): LivePriceFeed {
       // numbers as current until the new seed arrived.
       setSnap(EMPTY);
     };
-  }, [coin]);
+  }, [coin, net, everyMs]);
 
   // A snapshot belongs to the market it was built for. Checking here as well
   // means the render straight after a market switch already shows nothing

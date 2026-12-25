@@ -24,14 +24,14 @@
 //
 // ── ROW 1: WHICH LIST ──
 //   watchlist   the one favourites store: starred tokens, then starred stocks
-//               (TokensPanel WatchlistPanel).
+//               (TokensPanel WatchlistPanel), then the perps pairs starred on
+//               Perps (features/perps/perpsWatchlist).
 //   tokens      the token lists; row 2 says which. Opens here, as FOMO does.
-//   perps       no list on a phone. Perps is desktop-only on phones and
-//               tablets by the Perps page's own rule (usePerpsDeviceBlocked),
-//               and a list whose every row led to that page's "desktop only"
-//               line would be a wall with many doors. The tab says the page's
-//               own sentence instead.
-// Row 2 belongs to Tokens and shows only there, as FOMO's does.
+//   perps       the perps markets, with a second row of its own (Trending,
+//               Crypto, Stocks) and a page for each market: features/perps/
+//               phone/PerpsBoard, drawn first and approved 2026-12-24. Where
+//               Perps is switched off, the Perps page's own sentence.
+// Row 2 below belongs to Tokens and shows only there, as FOMO's does.
 //
 // ── ROW 2: WHICH TOKENS ── (nothing here is a new data source)
 //   trending    the market board, by 24h volume — the homepage's list as it
@@ -66,6 +66,10 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ListFilter, Star } from "lucide-react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
+import { HOME_VIEW_EVENT, HOME_VIEW_KEY } from "@/components/nav/dexView";
+import { PERPS_ON_PHONE } from "@/features/perps/config";
+import { usePerpsWatchlist } from "@/features/perps/perpsWatchlist";
 import { DEX_BOARD_TAB } from "@/lib/filters/fields";
 import { filterButtonStatus } from "@/lib/filters/predicate";
 import { useSigmaFilters } from "@/lib/filters/sigmaFilters";
@@ -85,6 +89,19 @@ import { HomeFiltersSheet } from "./HomeFiltersSheet";
 import { LaunchRows } from "./LaunchRows";
 import { useMouseDragScroll } from "./useMouseDragScroll";
 import { useOwnSwipes } from "./useOwnSwipes";
+
+// Perps comes in with the first look at it, or shortly after the page is up.
+const perps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), { listId?: string }>(
+  () => import("@/features/perps/phone/PerpsBoard"),
+  (m) => m.PerpsBoard
+);
+const watchedPerps = warmableLazy<typeof import("@/features/perps/phone/PerpsBoard"), object>(
+  () => import("@/features/perps/phone/PerpsBoard"),
+  (m) => m.WatchedPerps
+);
+const PerpsBoard = perps.Component;
+const WatchedPerps = watchedPerps.Component;
+const WARM_AFTER_MS = 4_000;
 
 const VIEWS = [
   ["watchlist", "Watchlist"],
@@ -108,8 +125,7 @@ type CategoryKey = (typeof CATEGORIES)[number][0];
 
 const DEFAULT_VIEW: ViewKey = "tokens";
 const DEFAULT_CATEGORY: CategoryKey = "trending";
-/** `sigma:` so the sign-out sweep (clearUserLocalState) takes them with the rest. */
-const VIEW_KEY = "sigma:home:view";
+/** `sigma:` so the sign-out sweep (clearUserLocalState) takes it with the rest. */
 const CATEGORY_KEY = "sigma:home:category";
 /** Room kept between the pill in use and the row's faded edges. */
 const EDGE_ROOM_PX = 26;
@@ -137,6 +153,12 @@ export function HomeBoard() {
   const { openToken, portal } = useCenterDockOpen();
   const { ref: pillsRef, handlers: dragHandlers } = useMouseDragScroll<HTMLDivElement>();
   const tokens = view === "tokens";
+  const starredPerps = usePerpsWatchlist().length > 0;
+  useEffect(() => {
+    if (!PERPS_ON_PHONE) return;
+    const later = window.setTimeout(() => void perps.warm(), WARM_AFTER_MS);
+    return () => window.clearTimeout(later);
+  }, []);
 
   // Sigma Filters and the sheet's sort, for the two market lists.
   const filters = useSigmaFilters();
@@ -167,7 +189,7 @@ export function HomeBoard() {
 
   useEffect(() => {
     try {
-      const storedView = window.localStorage.getItem(VIEW_KEY);
+      const storedView = window.localStorage.getItem(HOME_VIEW_KEY);
       if (isView(storedView)) setView(storedView);
       const storedCategory = window.localStorage.getItem(CATEGORY_KEY);
       if (isCategory(storedCategory)) setCategory(storedCategory);
@@ -178,7 +200,16 @@ export function HomeBoard() {
 
   const pickView = useCallback((key: ViewKey) => {
     setView(key);
-    remember(VIEW_KEY, key);
+    remember(HOME_VIEW_KEY, key);
+  }, []);
+  // The bottom bar's DEX and Perps doors, while this page is already up.
+  useEffect(() => {
+    const onAsk = (e: Event) => {
+      const asked = (e as CustomEvent<string>).detail;
+      if (isView(asked)) setView(asked);
+    };
+    window.addEventListener(HOME_VIEW_EVENT, onAsk);
+    return () => window.removeEventListener(HOME_VIEW_EVENT, onAsk);
   }, []);
   const pickCategory = useCallback((key: CategoryKey) => {
     setCategory(key);
@@ -288,41 +319,45 @@ export function HomeBoard() {
         </div>
       ) : null}
 
-      <div
-        id="home-list"
-        role="tabpanel"
-        aria-labelledby={tokens ? `home-tab-${category}` : `home-view-${view}`}
-        className={s.list}
-      >
-        {view === "watchlist" ? (
-          <WatchlistPanel selectedKey={null} onOpen={openToken} />
-        ) : view === "perps" ? (
-          // The Perps page's own line on a phone (LaunchpadPageLayout).
-          <PanelEmpty title="Perps is on desktop only for now." />
-        ) : category === "stocks" ? (
-          <StocksPanel chip="all" selectedKey={null} onOpen={openToken} />
-        ) : category === "nfts" ? (
-          <NftsPanel chip="all" />
-        ) : category === "graduated" || category === "bonding" ? (
-          <LaunchRows view={category} />
-        ) : (
-          // trending, gainers, and the two pills with no source (crypto,
-          // mostheld): the market board, which answers each in its own words.
-          <MemesPanel
-            chip={category}
-            selectedKey={null}
-            onOpen={openToken}
-            listFor={listFor}
-            moveOf={moveOf}
-            filteredEmpty={
-              <PanelEmpty
-                title="Nothing matches your filters"
-                action={{ label: "Filters", onClick: () => setSheetOpen(true) }}
-              />
-            }
-          />
-        )}
-      </div>
+      {view === "perps" && PERPS_ON_PHONE ? (
+        <PerpsBoard listId="home-list" />
+      ) : (
+        <div
+          id="home-list"
+          role="tabpanel"
+          aria-labelledby={tokens ? `home-tab-${category}` : `home-view-${view}`}
+          className={s.list}
+        >
+          {view === "watchlist" ? (
+            <WatchlistPanel selectedKey={null} onOpen={openToken} more={PERPS_ON_PHONE && starredPerps ? <WatchedPerps /> : null} />
+          ) : view === "perps" ? (
+            // The Perps page's own line where Perps is switched off.
+            <PanelEmpty title="Perps — perpetual futures coming soon" />
+          ) : category === "stocks" ? (
+            <StocksPanel chip="all" selectedKey={null} onOpen={openToken} />
+          ) : category === "nfts" ? (
+            <NftsPanel chip="all" />
+          ) : category === "graduated" || category === "bonding" ? (
+            <LaunchRows view={category} />
+          ) : (
+            // trending, gainers, and the two pills with no source (crypto,
+            // mostheld): the market board, which answers each in its own words.
+            <MemesPanel
+              chip={category}
+              selectedKey={null}
+              onOpen={openToken}
+              listFor={listFor}
+              moveOf={moveOf}
+              filteredEmpty={
+                <PanelEmpty
+                  title="Nothing matches your filters"
+                  action={{ label: "Filters", onClick: () => setSheetOpen(true) }}
+                />
+              }
+            />
+          )}
+        </div>
+      )}
 
       {sheetOpen ? (
         <HomeFiltersSheet

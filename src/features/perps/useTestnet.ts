@@ -166,6 +166,9 @@ export interface PlaceInput {
    *  same size. Left out, none is attached. */
   takeProfit?: number;
   stopLoss?: number;
+  /** Only ever shrinks an open position: closing part of one (the phone's
+   *  Close screen). It takes no Take Profit or Stop Loss. */
+  reduceOnly?: boolean;
 }
 
 /** A position's Take Profit and Stop Loss as the card's editor saves them. */

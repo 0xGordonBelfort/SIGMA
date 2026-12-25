@@ -191,6 +191,7 @@ import { useTraderClusters } from "./useTraderClusters";
 import { CHART_RIGHT_GAP_PX } from "@/features/max-ai/standalone/chartGap";
 import { MARKET_BLOCK_MAX_CSS } from "./marketRows";
 import { tickerOf } from "./marketNames";
+import { takeLinkedPerp } from "./marketLink";
 import { OrderBook } from "./OrderBook";
 import {
   EMPTY_TICKET,
@@ -1219,7 +1220,8 @@ export function PerpsTab({
   // arrow (which opens and shuts the card: SeamArrow's `card`).
   const [accountOpen, setAccountOpen] = usePersistedOpen(ACCOUNT_OPEN_KEY, false);
 
-  // Default to the remembered market, else BTC, else the most traded. Waits
+  // The market a shared link names, else the remembered one, else BTC, else
+  // the most traded. Waits
   // for the test network's list (it decides where a market is read from) and
   // for the universe's first answer (a remembered stock lives only there).
   useEffect(() => {
@@ -1230,7 +1232,9 @@ export function PerpsTab({
     } catch {
       /* storage blocked */
     }
+    const linked = takeLinkedPerp();
     const pick =
+      listMarkets.find((m) => m.coin === linked) ??
       listMarkets.find((m) => m.coin === saved) ??
       markets.find((m) => m.coin === "BTC") ??
       markets[0];

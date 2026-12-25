@@ -49,7 +49,8 @@ void (async () => {
   check("a drawing is drawn as large", vector.width === 256 && vector.height === 256, vector);
 
   answer = () => new Response("<html>", { headers: { "content-type": "text/html" } });
-  check("a page is no picture", (await get("TSLA")).status === 502);
+  const page = await get("TSLA");
+  check("a page is no picture", page.status === 404 && page.headers.get("cache-control") === "public, max-age=3600, s-maxage=3600", page.status);
 
   console.log(failed ? `\n${failed} failed` : "\nall good");
   process.exit(failed ? 1 : 0);

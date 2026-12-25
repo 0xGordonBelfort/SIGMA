@@ -33,6 +33,7 @@ import {
   stepWords,
   withOrder,
   type ExitKind,
+  type GainTerms,
   type LimitKind,
   type TokenOrder,
 } from "./orderMath";
@@ -299,6 +300,27 @@ check("a holding that is not known does not size the sell", limitSize("limit-sel
   const drawn = drawnOrders([{ ...buy, id: "c" }, ...many]);
   const laid = noteLines(drawn);
   check("every order is on one line, once, and no line is over full", laid.length === 3 && laid.every((l) => l.length > 0 && l.length <= NOTES_MOST) && laid.flat().length === drawn.length && new Set(laid.flat()).size === drawn.length, laid.map((l) => l.map((x) => x.id).join(",")).join(" / "));
+}
+
+// ── A leveraged trade: its gain is on its margin, long or short ──
+{
+  const near = (a: number, b: number, within: number) => Math.abs(a - b) <= within;
+  const long: GainTerms = { side: 1, leverage: 10, liqUsd: 37_555 };
+  const short: GainTerms = { side: -1, leverage: 10, liqUsd: 60_787 };
+  check("x10 long: +100% is a tenth over the entry, -50% a twentieth under", near(gainLevel(49_133, 100, long), 54_046.3, 0.1) && near(gainLevel(49_133, -50, long), 46_676.35, 0.1));
+  check("x10 short: the same gains the other way", near(gainLevel(49_133, 100, short), 44_219.7, 0.1) && near(gainLevel(49_133, -50, short), 51_589.65, 0.1));
+  check("there and back", [long, short].every((t) => [-50, -5, 0, 12.5, 100, 300].every((g) => near(gainOf(49_133, gainLevel(49_133, g, t), t), g, 1e-6))));
+  check("a token held is one up at one times", gainLevel(100, 50) === 150 && near(gainOf(100, 80), -20, 1e-9));
+
+  const at = (kind: ExitKind, t: GainTerms, now: number, base = 49_133) => gainPlaces(kind, base, now, t).map((g) => gainLevel(base, g, t));
+  check("a long's take profits stand over today's price, its stops under", at("take-profit", long, 49_316).every((p) => p > 49_316) && at("stop-loss", long, 49_316).every((p) => p < 49_316));
+  check("a short's stand the other way", at("take-profit", short, 49_316).every((p) => p < 49_316) && at("stop-loss", short, 49_316).every((p) => p > 49_316));
+  check("each bar has places to choose", [long, short].every((t) => at("take-profit", t, 49_316).length > 5 && at("stop-loss", t, 49_316).length > 5));
+  check("no stop past the price the trade is closed at", at("stop-loss", { ...long, liqUsd: 47_000 }, 49_316).every((p) => p > 47_000) && at("stop-loss", { ...short, liqUsd: 51_000 }, 49_316).every((p) => p < 51_000));
+  check("...and with none known, down to -90%", Math.min(...gainPlaces("stop-loss", 49_133, 49_316, { ...long, liqUsd: null })) === -90);
+  check("no level further than the exchange takes: a short's profit never reaches nothing", at("take-profit", { side: -1, leverage: 1 }, 49_316).every((p) => p >= 49_316 * 0.1 - 1e-6 && p > 0));
+  check("a stop may lock in a gain once there is one", gainPlaces("stop-loss", 49_133, 54_000, long).some((g) => g > 0));
+  check("no price, no places", gainPlaces("take-profit", 0, 49_316, long).length === 0 && gainPlaces("stop-loss", 49_133, 0, long).length === 0);
 }
 
 console.log(`orderMath: ${pass} passed, ${fail} failed`);

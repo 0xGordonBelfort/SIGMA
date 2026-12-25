@@ -7,6 +7,10 @@ import { parseRegionGate, type PerpsRegionGate } from "./eligibility";
 
 export const SIGMA_PERPS = process.env.NEXT_PUBLIC_SIGMA_PERPS === "1";
 
+/** The phone's Perps (features/perps/phone): wherever Perps is switched on, and
+ *  in any development build, where its practice run is walked without it. */
+export const PERPS_ON_PHONE = SIGMA_PERPS || process.env.NODE_ENV === "development";
+
 export type PerpsNetwork = "testnet" | "mainnet";
 
 /** What the environment asked for. Defaults to testnet. */

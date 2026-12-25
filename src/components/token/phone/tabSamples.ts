@@ -42,6 +42,21 @@ export interface SampleToken {
   capUsd: number;
   /** On the stock registry. */
   stock?: boolean;
+  /** A perps market, by its highest leverage: its samples are trades on it,
+   *  long and short, and its figures are prices. */
+  perpMax?: number;
+}
+
+/** Sample holder `i`'s trade on a perps market: most are long, none at more
+ *  than the market allows, and none past what would have closed it. Their
+ *  value and gain are worked out from the price on the page as it moves. */
+export function samplePerp(coin: string, i: number, priceUsd: number, max: number): { side: "long" | "short"; leverage: number; coins: number; entryUsd: number } {
+  const u = (k: string) => unitOf(`${coin}:perp:${k}${i}`);
+  const long = i === 0 || u("s") < 0.68;
+  const leverage = Math.min(max, [10, 5, 20, 3, 10, 2][Math.floor(u("l") * 6)]);
+  const gain = -44 + 176 * u("g");
+  const entryUsd = priceUsd / (1 + ((long ? 1 : -1) * gain) / (100 * leverage));
+  return { side: long ? "long" : "short", leverage, coins: sampleHolding(coin, i, priceUsd).valueUsd / priceUsd, entryUsd };
 }
 
 /** A thesis with nothing in it but who wrote it and when. */
@@ -273,7 +288,13 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
 /** The sample theses: one of each kind the card can be. */
 export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
   const { mint, priceUsd: price, capUsd: cap } = token;
-  const spot = (i: number): Pick<TokenThesis, "held" | "entryUsd" | "entryCapUsd"> => {
+  const priced = token.stock || token.perpMax !== undefined;
+  const spot = (i: number): Partial<TokenThesis> => {
+    if (token.perpMax !== undefined) {
+      const { side, leverage, coins, entryUsd } = samplePerp(mint, i, price, token.perpMax);
+      const way = side === "long" ? 1 : -1;
+      return { stance: way > 0 ? "LONG" : "SHORT", leverage, entryUsd, perp: { positionUsd: coins * price, profitUsd: way * coins * (price - entryUsd) } };
+    }
     const h = sampleHolding(mint, i, cap);
     const ratio = h.entryCapUsd !== null ? h.entryCapUsd / cap : 1;
     return {
@@ -284,19 +305,19 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
   };
   const row = (id: string, handle: string, ago: number, over: Partial<TokenThesis>): TokenThesis => ({
     ...blank(`demo-thesis-${mint}-${id}`, handle, now - ago),
-    assetClass: token.stock ? "STOCK" : "MEME",
+    assetClass: token.perpMax !== undefined ? "PERP" : token.stock ? "STOCK" : "MEME",
     name: token.name,
-    ticker: token.ticker,
+    ticker: token.perpMax !== undefined ? `${token.ticker}-PERP` : token.ticker,
     imageUrl: token.imageUrl,
     chain: token.chain,
-    marketMint: mint,
+    marketMint: token.perpMax !== undefined ? `perp:${mint}` : mint,
     ...over,
   });
   /** A round level so many times today's. */
   const goal = (times: number): Goal => {
-    const level = round((token.stock ? price : cap) * times);
+    const level = round((priced ? price : cap) * times);
     const ask = `Will ${token.ticker} trade above`;
-    return token.stock
+    return priced
       ? { usd: level, ask: `${ask} ${usdPrice(level).replace(/\.00$/, "")}` }
       : { usd: price * (level / cap), ask: `${ask} a ${usdCompact(level, 1)} market cap` };
   };
@@ -330,7 +351,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       assetClass: "PERP",
       ticker: `${token.ticker}-PERP`,
       chain: null,
-      leverage: 10,
+      leverage: Math.min(10, token.perpMax ?? 10),
       entryUsd: perpEntry,
       targetUsd: up.usd,
       perp: { positionUsd: 1_412, profitUsd: 1_412 * (price / perpEntry - 1) },
@@ -349,11 +370,15 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
     }),
     row("e", "rook", 4 * DAY + 11 * HOUR, {
       text: "Took it off here. Will look again lower.",
-      stance: "SHORT",
-      targetUsd: price * 0.78,
-      entryUsd: price * 0.96,
-      entryCapUsd: cap * 0.96,
-      sold: { tokens: 2_180 / (price * 0.96), entryRatio: 0.691, exitRatio: 0.96, at: now - 4 * DAY - 11 * HOUR },
+      ...(token.perpMax !== undefined
+        ? { stance: "LONG", leverage: Math.min(5, token.perpMax), entryUsd: price * 0.92, perp: { exitUsd: price * 0.96, sizeUsd: 2_180, profitUsd: 2_180 * (0.96 / 0.92 - 1) } }
+        : {
+            stance: "SHORT",
+            targetUsd: price * 0.78,
+            entryUsd: price * 0.96,
+            entryCapUsd: cap * 0.96,
+            sold: { tokens: 2_180 / (price * 0.96), entryRatio: 0.691, exitRatio: 0.96, at: now - 4 * DAY - 11 * HOUR },
+          }),
       hearts: 22,
       comments: 4,
       reposts: 1,
@@ -365,7 +390,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       ticker: `${token.ticker}-PERP`,
       chain: null,
       stance: "SHORT",
-      leverage: 5,
+      leverage: Math.min(5, token.perpMax ?? 5),
       entryUsd: shortEntry,
       targetUsd: price * 0.94,
       perp: { exitUsd: price * 1.012, sizeUsd: 860, profitUsd: 860 * (1 - 1.012 / 1.142) },
@@ -421,14 +446,16 @@ export function sampleTrades(mint: string, capUsd: number, now: number, count = 
 
 const CLOSED_HANDLES = ["rook", "zunoxbt", "briefcalm", "wpr272", "halfmoon", "dumb_money", "theunnamed", "tapeworm", "onelastbuy", "redcandle", "sable", "greenlight"] as const;
 
-/** The sample closed book: who sold out, biggest gain first. */
-export function sampleClosed(mint: string, priceUsd: number, now: number): ClosedHolder[] {
+/** The sample closed book: who sold out, biggest gain first. `ran` is how far
+ *  the price went for them, at the least and over that: a token's runs are
+ *  far longer than a perp's. */
+export function sampleClosed(mint: string, priceUsd: number, now: number, ran: readonly [number, number] = [1.35, 6.2]): ClosedHolder[] {
   let at = now - 2 * HOUR;
   return CLOSED_HANDLES.map((handle, i) => {
     const u = (k: string) => unitOf(`${mint}:closed:${k}${i}`);
     const gain = 5_614.28 * Math.pow(0.66, i) * (0.92 + 0.16 * u("g"));
     // How far the price ran for them: a wide spread, as a real book has.
-    const times = 1.35 + 6.2 * u("x") * u("y");
+    const times = ran[0] + ran[1] * u("x") * u("y");
     const exitRatio = 0.72 + 0.26 * u("e");
     const entryRatio = exitRatio / times;
     at -= Math.round((4 + 34 * u("t")) * MIN);

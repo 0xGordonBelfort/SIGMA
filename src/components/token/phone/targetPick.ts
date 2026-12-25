@@ -190,6 +190,12 @@ export function targetUsdText(priceUsd: number): string {
   return fmtUsd(priceUsd).replace(/\.00$/, "");
 }
 
+/** A perps price in small print: whole dollars from $10,000 up, the most its
+ *  exchange takes there ("$49,563"), and as every price is under it. */
+export function perpUsdText(priceUsd: number): string {
+  return targetUsdText(priceUsd >= 10_000 ? Math.round(priceUsd) : Number(priceUsd.toPrecision(5)));
+}
+
 /** A target as a market cap, written the same way everywhere: four figures
  *  of its letter at the most, with no trailing zeros ("$3.9B", "$3.275B",
  *  "$791.6M", "$807M"). The line's steps never need more (a step is at least
