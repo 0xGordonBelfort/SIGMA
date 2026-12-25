@@ -56,6 +56,8 @@ jobs:
         run: npm run verify:connected-apps
       - name: Robinhood equities (the consent sheet's third row, its record and status)
         run: npm run verify:equities-link
+      - name: Spot orders (no signer, moves, watcher rules, additive SQL)
+        run: npm run verify:orders
       # The whole app does not type-check inside Node's default ~2 GB heap.
       - name: type check (app)
         run: npx tsc --noEmit -p tsconfig.json --incremental false
