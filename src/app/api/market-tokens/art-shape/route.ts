@@ -78,7 +78,8 @@ export async function GET(req: Request) {
   if (hit !== undefined) return NextResponse.json({ cover: hit }, KEEP);
 
   const bytes = await fetchPicture(url, accept);
-  if (bytes === null) return NextResponse.json({ cover: null }, { headers: RETRY });
+  // The host gave no answer: the page asks again in a moment (ui/ArtImg).
+  if (bytes === null) return NextResponse.json({ error: "NO_ANSWER" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   let cover: ArtCover | null = null;
   try {
     // Without a picture there is nothing to fill a tile with.

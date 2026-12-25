@@ -11,7 +11,7 @@
 // FAILS CLOSED — a missing or non-finite value prints an em dash, never
 // $0 and never a fabricated number.
 
-import { ArtImg } from "@/components/ui/ArtImg";
+import { ArtImg, useArtBack } from "@/components/ui/ArtImg";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { chainSign } from "@/lib/marketTokens/chainSign";
 import { cn } from "@/lib/utils";
@@ -86,12 +86,13 @@ export function pct(n: number | null | undefined): string {
  *  or fails we show the symbol's first characters rather than a broken
  *  image or someone else's logo. */
 function TokenArt({ token }: { token: BoardToken }) {
+  const art = useArtBack(token.imageUrl || null);
   // Whatever the picture is, it fills the tile's rounded square: never a
   // circle inside one (ui/ArtImg; the tile clips). On the phone no line is
   // drawn round it: "there shouldn't be a border around any tokens".
   return (
     <span className="relative shrink-0">
-      {token.imageUrl ? (
+      {token.imageUrl && art.shown ? (
         <span className="block h-[42.5px] w-[42.5px] shrink-0 overflow-hidden rounded-xl bg-[#1b1e1b] ring-inset ring-ink-700 lg:ring-1">
           <ArtImg
             src={token.imageUrl}
@@ -100,6 +101,7 @@ function TokenArt({ token }: { token: BoardToken }) {
             width={36}
             height={36}
             className="h-full w-full object-cover"
+            onError={art.onError}
           />
         </span>
       ) : (

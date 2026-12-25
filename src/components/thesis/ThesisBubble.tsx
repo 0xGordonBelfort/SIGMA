@@ -25,7 +25,7 @@
 // never overflows. The phone layout gets its own pass later.
 
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArtImg } from "@/components/ui/ArtImg";
+import { ArtImg, useArtBack } from "@/components/ui/ArtImg";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
@@ -79,11 +79,10 @@ export function ThesisAssetArt({
   plate: number;
   radius: number;
 }) {
-  const [broken, setBroken] = useState(false);
-  const showImage = !!imageUrl && !broken;
+  const art = useArtBack(imageUrl || null);
   return (
     <span className="relative inline-block flex-none" style={{ width: size, height: size }}>
-      {showImage ? (
+      {art.shown ? (
         // The tile clips the picture to its own rounded square. A round coin
         // logo is enlarged until its disc covers the tile (ArtImg), so the
         // picture is a rounded square too, never a circle on a tile. A logo
@@ -93,7 +92,7 @@ export function ThesisAssetArt({
           className="absolute inset-0 overflow-hidden"
           style={{ borderRadius: radius, background: "#1b1e1b", boxShadow: "inset 0 0 0 1px rgba(255,255,255,0.1)" }}
         >
-          <ArtImg src={imageUrl!} onError={() => setBroken(true)} className="h-full w-full object-cover" />
+          <ArtImg src={imageUrl!} onError={art.onError} className="h-full w-full object-cover" />
         </span>
       ) : (
         <span
