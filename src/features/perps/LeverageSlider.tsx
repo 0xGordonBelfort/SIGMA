@@ -97,7 +97,9 @@ function wireFor(coin: string) {
 const withoutVenueName = (text: string) =>
   text.replace(/\bHyperliquid\s+testnet\b/gi, "the test network").replace(/\bHyperliquid\b/gi, "the venue");
 
-function readStored(coin: string): number | null {
+/** The multiple the ticket shows for a market: every one it takes from the
+ *  account, or from the trader's hand, is remembered as it is shown. */
+export function storedLeverage(coin: string): number | null {
   try {
     const map = JSON.parse(window.localStorage.getItem(LEVERAGE_KEY) ?? "{}") as Record<string, unknown>;
     const v = map?.[coin];
@@ -216,7 +218,7 @@ export function LeverageSlider({
 
   useEffect(() => {
     alive.current = true;
-    const stored = readStored(coin);
+    const stored = storedLeverage(coin);
     if (stored != null) adopt(stored, false);
     return () => {
       alive.current = false;

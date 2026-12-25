@@ -212,7 +212,7 @@ export function SeedMarketPane({
   const wants = target?.wants ?? null;
   const ready = draft.ok && !busy && wants === null;
   return (
-    <section className={t.glass} style={{ animation: "none" }} aria-label="Post a thesis market">
+    <section className={t.glass} data-part="drawer" aria-label="Post a thesis market">
       <div className={t.glassHandle} aria-hidden="true" />
       <div className="flex h-12 items-center gap-2">
         <button

@@ -127,7 +127,7 @@ export function LinkTokenSheet({
     <>
       <div className={x.linkScrim} onClick={onClose} aria-hidden="true" />
       <div className={x.linkSheet} role="dialog" aria-modal="true" aria-label="Link a token">
-        <section className={cn(t.glass, x.linkGlass)} style={{ animation: "none" }}>
+        <section className={cn(t.glass, x.linkGlass)}>
           <div className={t.glassHandle} aria-hidden="true" />
           <div className="flex flex-none items-center gap-2 pb-2 pt-3">
             <button

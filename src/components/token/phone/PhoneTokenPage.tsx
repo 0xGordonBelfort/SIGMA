@@ -167,7 +167,7 @@ import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
-import { holdPostTradePrompt, type PromptAsset } from "@/lib/thesis/postTradePrompt";
+import { holdPostTradePrompt, type PromptAsset, type PromptFill } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
@@ -229,7 +229,7 @@ import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
 import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { Found } from "./linkable";
 import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
-import type { PerpTrade, TradeDoneProps } from "./TradeDone";
+import type { TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
@@ -256,8 +256,8 @@ const TradeDoneScreen = tradeDone.Component;
 const SEEDED_PREVIEW = { usd: SEED_MIN_USD, side: "YES", paper: false } as const;
 
 /** Development only: `?buyPad=buy|sell`, `?quick=1` and `?tradeDone=sell|
- *  sample|perp|seeded` open that part of the buy flow as the page mounts, so
- *  each can be looked at without placing an order. With `?tradeDone`, a token
+ *  sample|long|short|seeded` open that part of the buy flow as the page
+ *  mounts, so each can be looked at without placing an order. With `?tradeDone`, a token
  *  that has no thesis asset (a demo token) borrows a stand-in, so both of the
  *  after-trade actions can be looked at too. Nothing in a production build
  *  reads them. (`?tradeDone=buy` no longer opens anything: see practiceOn.) */
@@ -715,8 +715,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     if (side === "buy" || side === "sell") setPad(side);
     if (devPreview("quick")) setQuickOpen(true);
     const shown = devPreview("tradeDone");
-    if (shown === "sell" || shown === "sample" || shown === "perp" || shown === "seeded") {
-      const usd = shown === "perp" ? 500 : 100;
+    const perp = shown === "long" || shown === "short";
+    if (shown === "sell" || shown === "sample" || perp || shown === "seeded") {
+      const usd = perp ? 500 : 100;
       setDone({
         side: shown === "sell" ? "sell" : "buy",
         usd,
@@ -808,27 +809,27 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       practice || devPreview("tradeDone") ? launchBuyTrade({ mint, ticker: launch.ticker, chain: "solana", id: "phone" }).asset : null,
     [practice, mint, launch.ticker]
   );
-  // Development only: `?tradeDone=perp` draws the sheet as a perps fill
-  // fills it (the perps page is where a real one will come from).
-  const perpPreview = useMemo<PerpTrade | null>(
-    () =>
-      devPreview("tradeDone") === "perp"
-        ? {
-            fill: {
-              venue: "hl-testnet",
-              oid: 0,
-              coin: title.toUpperCase(),
-              side: "LONG",
-              entryUsd: launch.priceUsd > 0 ? launch.priceUsd : 1,
-              sizeUsd: 500,
-            },
-            leverage: 5,
-          }
-        : null,
-    [title, launch.priceUsd]
-  );
+  // Development only: `?tradeDone=long` and `=short` draw the sheet as a perps
+  // fill fills it (the perps page is where a real one will come from): its
+  // side, its leverage, and the take profit the order went out with.
+  const perpPreview = useMemo<PromptFill | null>(() => {
+    const shown = devPreview("tradeDone");
+    if (shown !== "long" && shown !== "short") return null;
+    const long = shown === "long";
+    const entryUsd = priceAtOpen ?? 1;
+    return {
+      venue: "hl-testnet",
+      oid: 0,
+      coin: title.toUpperCase(),
+      side: long ? "LONG" : "SHORT",
+      entryUsd,
+      sizeUsd: 500,
+      leverage: long ? 10 : 5,
+      takeProfitUsd: entryUsd * (long ? 1.2 : 0.85),
+    };
+  }, [title, priceAtOpen]);
   const doneAsset: PromptAsset | null = perpPreview
-    ? { assetClass: "PERP", key: perpPreview.fill.coin, name: launch.name, ticker: perpPreview.fill.coin, imageUrl: launch.imageUrl ?? null, chain: null }
+    ? { assetClass: "PERP", key: perpPreview.coin, name: launch.name, ticker: `${perpPreview.coin}-PERP`, imageUrl: launch.imageUrl ?? null, chain: null }
     : (thesisAsset ?? previewAsset);
   const holderCount = launch.holders > 0 ? ` (${countCompact(launch.holders)})` : "";
   const tabs: { key: TokenTab; label: string }[] = [

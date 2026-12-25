@@ -103,7 +103,9 @@
 // side lit and the other greyed out, the leverage as text beside the side's
 // word, the entry on the grey line above the bubble, and the Exit to fill in
 // (founder, 2026-12-23: "you get to fill in your exit along with your
-// thesis"). An earlier draft of this sheet drew three tiles (Entry, Leverage,
+// thesis"). An order that went out with a take profit has it filled in already
+// (2026-12-24: "that's when they would have the exit set if they set their
+// TP/SL"). An earlier draft of this sheet drew three tiles (Entry, Leverage,
 // Side) in their place; he sent it back: "check and see how the perps thesis
 // looked. And get those correct".
 //   Skip          closes the screen. Nothing is posted.
@@ -141,7 +143,10 @@
 // then at the end they have the option to extend a binary market around
 // their said thesis." So the screen opens as the celebration alone with one
 // button, Create Thesis; the drawer rises on that press; and the drawer's $
-// square turns it to the market.
+// square turns it to the market. Each of those is one movement (2026-12-24:
+// "The transition needs to be seamless"): the drawer comes up from the foot of
+// the screen over the buttons, and the celebration goes up ahead of it, growing
+// smaller as it does (glide.ts).
 //
 // SEEDING THE MARKET (founder: "it is 100 dollars minimum to seed a market
 // ... they can click seed market. And then it should be just like the buy
@@ -197,10 +202,11 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { inter } from "@/lib/fonts/inter";
 import { fmtUsd } from "@/lib/thesis/math";
-import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
-import type { ThesisFill, ThesisStance } from "@/lib/thesis/types";
+import type { PromptAsset, PromptFill } from "@/lib/thesis/postTradePrompt";
+import type { ThesisStance } from "@/lib/thesis/types";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import { glide } from "./glide";
 import { marketQuestion } from "./marketQuestion";
 import { usdCompact, usdFull } from "./phoneTokenMath";
 import { CHIP, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedPad } from "./SeedMarket";
@@ -245,9 +251,10 @@ export interface TradeDoneProps {
   imageUrl: string | null;
   /** The key a market on it is filed under; null where it can have none. */
   marketMint: string | null;
-  /** A perps fill, when the trade was one: its side, entry and size fill the
-   *  sheet, with the position's leverage. */
-  perp?: PerpTrade | null;
+  /** A perps fill, when the trade was one: its side, entry, size and leverage
+   *  fill the sheet, and its take profit is the Exit. (The server re-reads all
+   *  but the last by its order id; these only draw it before posting.) */
+  perp?: PromptFill | null;
   /** The seed screen (the page's buy screen in its seed mode): given how to
    *  close it and what a slide does, it draws itself over this one. */
   seedPad?: SeedPad;
@@ -299,14 +306,6 @@ export interface Seeded {
   paper: boolean;
   /** On a sample thesis: no market was opened at all. */
   sample?: boolean;
-}
-
-/** A perps trade as the sheet draws it. The fill is the shape Create Thesis
- *  takes from the perps ticket (the server re-reads price, size, side and
- *  leverage by order id; these only draw the sheet before posting). */
-export interface PerpTrade {
-  fill: ThesisFill;
-  leverage: number | null;
 }
 
 /** "+0" up to the amount, ease-out cubic. Reduced motion: at once. */
@@ -381,7 +380,7 @@ export function TradeDone({
   const kind: TokenTarget["kind"] = perp ? "exit" : bought ? "target" : "re-entry";
   const targetLabel = kind === "exit" ? "Exit" : kind === "target" ? "Target" : "Re-entry";
   const kept = savedTargets?.find((t) => t.kind === kind) ?? null;
-  const [target, setTarget] = useState<number | null>(kept ? kept.priceUsd : null);
+  const [target, setTarget] = useState<number | null>(perp?.takeProfitUsd ?? kept?.priceUsd ?? null);
   // "Auto sell" as the chart's switch left it (a spot buy's target only:
   // there is something held to sell). Nothing acts on it yet.
   const [autoSell, setAutoSell] = useState(kept ? kept.autoSell : false);
@@ -415,7 +414,7 @@ export function TradeDone({
       ? "Sample buy"
       : "Sample sell"
     : perp
-      ? `You're ${perp.fill.side === "LONG" ? "long" : "short"} ${title}`
+      ? `You're ${perp.side === "LONG" ? "long" : "short"} ${title}`
       : `You ${bought ? "bought" : "sold"} ${title}`;
   const line = seeded !== null
     ? seeded.sample
@@ -426,7 +425,7 @@ export function TradeDone({
     : done.sample
     ? `${title} is a demo token. Nothing was ${bought ? "bought" : "sold"} and nothing was charged.`
     : perp
-      ? `${usdFull(perp.fill.sizeUsd)}${perp.leverage != null ? ` at ${perp.leverage}\u00d7` : ""}.`
+      ? `${usdFull(perp.sizeUsd)}${perp.leverage != null ? ` at ${perp.leverage}\u00d7` : ""}.`
       : done.usd > 0
       ? bought
         ? `${usdFull(done.usd)} of ${title} is in your wallet.`
@@ -450,12 +449,16 @@ export function TradeDone({
       aria-label={heading}
     >
       <style>{AWARD_CSS}</style>
-      {canThesis && !composing && seeded === null ? (
+      {canThesis && seeded === null ? (
         <button
           type="button"
           aria-label="Close"
+          inert={composing}
           onClick={onClose}
-          className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8b94]"
+          className={cn(
+            "absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8b94]",
+            composing && t.gone,
+          )}
         >
           <X size={22} strokeWidth={2.2} aria-hidden />
         </button>
@@ -481,6 +484,7 @@ export function TradeDone({
             >
               <div
                 aria-hidden="true"
+                data-part="grid"
                 className="pointer-events-none absolute left-1/2 -z-10"
                 style={{
                   // The grid's centre on the mark's centre.
@@ -497,6 +501,8 @@ export function TradeDone({
               </div>
               <span
                 aria-hidden="true"
+                data-part="halo"
+                data-size={heroH + 80}
                 className="absolute -inset-10"
                 style={{
                   background:
@@ -526,6 +532,8 @@ export function TradeDone({
               <span
                 role="img"
                 aria-label="Sigma"
+                data-part="mark"
+                data-size={mark}
                 className="aw-gem relative flex items-center justify-center"
                 style={{ filter: "drop-shadow(0 0 16px rgba(0,212,243,0.32))" }}
               >
@@ -538,6 +546,8 @@ export function TradeDone({
                 <>
                   <div
                     aria-hidden="true"
+                    data-part="amount"
+                    data-size={composing ? 40 : 56}
                     className={cn(
                       "aw-amt flex items-center justify-center gap-[0.16em] font-extrabold leading-none tracking-[-0.02em] tabular-nums text-[#4ade80]",
                       composing
@@ -566,6 +576,8 @@ export function TradeDone({
                   </div>
                   <span className="sr-only">{`Plus ${shown.toLocaleString("en-US")} diamond points`}</span>
                   <div
+                    data-part="points"
+                    data-size={composing ? 11 : 13}
                     className={cn(
                       "font-bold uppercase leading-[normal] tracking-[0.14em] text-[#c4c4cc]",
                       composing
@@ -578,6 +590,8 @@ export function TradeDone({
                 </>
               ) : null}
               <h1
+                data-part="heading"
+                data-size={composing ? 20 : 26}
                 className={cn(
                   "text-balance font-bold leading-[1.2] tracking-[-0.015em] text-white",
                   composing ? "mt-[9px] text-[20px]" : "mt-[26px] text-[26px]",
@@ -587,6 +601,8 @@ export function TradeDone({
               </h1>
               {line ? (
                 <p
+                  data-part="line"
+                  data-size={composing ? 14 : 16}
                   className={cn(
                     "max-w-[320px] text-balance font-normal text-[#c4c4cc]",
                     composing
@@ -608,39 +624,22 @@ export function TradeDone({
                 : "pb-[calc(12px+env(safe-area-inset-bottom))] pt-3",
             )}
           >
-            {composing && asset ? (
-              <ThesisSheet
-                asset={asset}
-                bought={bought}
-                usd={done.usd}
-                perp={perp}
-                imageUrl={imageUrl}
-                marketMint={marketMint}
-                thesesFrom={thesesFrom}
-                seedPad={seedPad}
-                priceNow={priceNow}
-                capNow={capNow}
-                target={target}
-                autoSold={autoSold}
-                unit={unit}
-                onUnit={setUnit}
-                chartable={chartable}
-                onTarget={(price) => keep(price, autoSell)}
-                onPickTarget={(up, label) => setPicking({ up, label })}
-                entryPrice={entryUsd}
-                practice={practice}
-                onSeeded={setSeeded}
-                onClose={onClose}
-              />
-            ) : canThesis && seeded === null ? (
-              // The celebration's two buttons. The drawer rises on the first;
-              // the second is the other door to the target chart, for a
-              // target (and its auto sell) with no thesis written.
-              <div className="flex flex-col gap-3 px-3 pb-5">
+            {canThesis && seeded === null ? (
+              // The celebration's two buttons. The drawer rises on the first,
+              // over them both; the second is the other door to the target
+              // chart, for a target (and its auto sell) with no thesis written.
+              <div
+                inert={composing}
+                className={cn(
+                  "flex flex-col gap-3 px-3 pb-5",
+                  composing &&
+                    cn(t.gone, "absolute bottom-[calc(12px+env(safe-area-inset-bottom))] left-1/2 w-[min(440px,calc(100vw-48px))] -translate-x-1/2"),
+                )}
+              >
                 <button
                   type="button"
                   className={PRIMARY_CLASS}
-                  onClick={() => setDrawer(true)}
+                  onClick={() => glide(root.current, () => setDrawer(true))}
                 >
                   Create Thesis
                 </button>
@@ -650,7 +649,7 @@ export function TradeDone({
                     aria-haspopup="dialog"
                     aria-label={target != null ? `${targetLabel}: ${targetText}${inCap ? " market cap" : ""}. Change it on the chart.` : `Set the ${targetLabel.toLowerCase()} on the chart`}
                     className={SECOND_CLASS}
-                    onClick={() => setPicking({ up: perp ? perp.fill.side === "LONG" : bought, label: targetLabel })}
+                    onClick={() => setPicking({ up: perp ? perp.side === "LONG" : bought, label: targetLabel })}
                   >
                     {target != null ? (
                       <>
@@ -675,6 +674,32 @@ export function TradeDone({
                 </button>
               </div>
             )}
+            {composing && asset ? (
+              <ThesisSheet
+                asset={asset}
+                bought={bought}
+                usd={done.usd}
+                perp={perp}
+                imageUrl={imageUrl}
+                marketMint={marketMint}
+                thesesFrom={thesesFrom}
+                seedPad={seedPad}
+                priceNow={priceNow}
+                capNow={capNow}
+                target={target}
+                autoSold={autoSold}
+                unit={unit}
+                onUnit={setUnit}
+                chartable={chartable}
+                onTarget={(price) => keep(price, autoSell)}
+                onPickTarget={(up, label) => setPicking({ up, label })}
+                entryPrice={entryUsd}
+                practice={practice}
+                turn={(change) => glide(root.current, change)}
+                onSeeded={setSeeded}
+                onClose={onClose}
+              />
+            ) : null}
           </div>
         </div>
       </main>
@@ -691,7 +716,7 @@ export function TradeDone({
             capNow,
             up: picking.up,
             target,
-            entry: perp ? perp.fill.entryUsd : entryUsd,
+            entry: perp ? perp.entryUsd : entryUsd,
             autoSell: offersAutoSell ? autoSell : undefined,
             onSet: (price, auto) => {
               keep(price, auto);
@@ -740,6 +765,7 @@ function ThesisSheet({
   onTarget,
   onPickTarget,
   practice,
+  turn,
   onSeeded,
   onClose,
 }: {
@@ -747,7 +773,7 @@ function ThesisSheet({
   bought: boolean;
   /** The trade's dollars, for the bubble's Position (a sale's Exit). */
   usd: number;
-  perp: PerpTrade | null;
+  perp: PromptFill | null;
   imageUrl: string | null;
   marketMint: string | null;
   thesesFrom: string | null;
@@ -770,6 +796,8 @@ function ThesisSheet({
    *  level is called where it was opened from. */
   onPickTarget: (up: boolean, label: string) => void;
   practice: boolean;
+  /** Turns the drawer to its market, or back, as one movement. */
+  turn: (change: () => void) => void;
   /** A market was seeded. */
   onSeeded: (seeded: Seeded) => void;
   onClose: () => void;
@@ -781,7 +809,7 @@ function ThesisSheet({
   // auto populate based on what your trade was"). A perp's side is its
   // fill's and is not a choice here; a buy is Bullish and a sell Bearish,
   // and the trader may still turn that round.
-  const [stance, setStance] = useState<ThesisStance>(perp ? perp.fill.side : bought ? "LONG" : "SHORT");
+  const [stance, setStance] = useState<ThesisStance>(perp ? perp.side : bought ? "LONG" : "SHORT");
   const [busy, setBusy] = useState(false);
   const targetBox = useRef<HTMLInputElement>(null);
   // The thesis that went out, and its words: a retry after a failed market
@@ -819,7 +847,7 @@ function ThesisSheet({
   // (lib/portfolio/positionEntry; a launch's is in today's dollars, see
   // there). A perp's is its fill's price: the venue keeps a perp position's
   // own average, and nothing on the phone reads that yet.
-  const entryUsd = perp ? perp.fill.entryUsd : entryPrice;
+  const entryUsd = perp ? perp.entryUsd : entryPrice;
   const entryCap = entryUsd != null && entryUsd > 0 ? priceTargetToCap(entryUsd, priceNow, capNow) : null;
   const entryLine =
     entryUsd != null && entryUsd > 0
@@ -830,7 +858,7 @@ function ThesisSheet({
   const draft = useMarketDraft(
     (days) =>
       marketQuestion({
-        name: asset.ticker.trim() || asset.name.trim(),
+        name: asset.ticker.replace(/-PERP$/, "").trim() || asset.name.trim(),
         stance,
         days,
         targetUsd: goal.priceUsd,
@@ -853,7 +881,7 @@ function ThesisSheet({
             // The route keeps one price for a thesis (its "Target"); a perp's
             // Exit and a sale's Re-entry are that price.
             targetPriceUsd: aim.priceUsd,
-            fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
+            fill: perp ? { venue: perp.venue, oid: perp.oid } : null,
           },
           thesesFrom
         );
@@ -890,8 +918,10 @@ function ThesisSheet({
 
   function openMarket() {
     if (!marketMint) return;
-    setAsks(goal.priceUsd === null);
-    setView("market");
+    turn(() => {
+      setAsks(goal.priceUsd === null);
+      setView("market");
+    });
   }
 
   /** Seed the market with `usd` dollars (the seed screen's slide). True when
@@ -954,7 +984,7 @@ function ThesisSheet({
               }
             : undefined
         }
-        onBack={() => setView("thesis")}
+        onBack={() => turn(() => setView("thesis"))}
         onSeed={() => setSeedOpen(true)}
       />
       {/* The seed screen stands outside the glass: the glass's blur would
@@ -966,7 +996,7 @@ function ThesisSheet({
 
   return (
     <>
-    <section className={t.glass} style={{ animationDelay: "0s" }} aria-label="Create Thesis">
+    <section className={t.glass} data-part="drawer" aria-label="Create Thesis">
       <div className={t.glassHandle} aria-hidden="true" />
       <div className="flex h-12 items-center justify-between">
         <h2 className="m-0 text-[15px] font-extrabold leading-5 tracking-[-0.025em] text-white">Create Thesis</h2>
@@ -978,7 +1008,7 @@ function ThesisSheet({
         <div className="flex flex-col gap-1">
           <WordsField
             label="Thesis"
-            suggestion={exampleThesis(asset.ticker.trim() || asset.name.trim(), stance)}
+            suggestion={exampleThesis(asset.ticker.replace(/-PERP$/, "").trim() || asset.name.trim(), stance)}
             value={text}
             maxLength={MAX_TEXT}
             rows={3}
@@ -1011,7 +1041,7 @@ function ThesisSheet({
               imageUrl={imageUrl ?? asset.imageUrl}
               chain={asset.chain as DexChain | null}
               positionLabel={sold ? "Exit" : undefined}
-              positionUsd={perp ? perp.fill.sizeUsd : usd > 0 ? usd : null}
+              positionUsd={perp ? perp.sizeUsd : usd > 0 ? usd : null}
               profitUsd={perp ? 0 : sold ? saleProfit(usd, entryUsd, priceNow) : usd > 0 ? 0 : null}
             />
           </FitWidth>
