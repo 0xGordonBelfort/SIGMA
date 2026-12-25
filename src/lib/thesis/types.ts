@@ -17,7 +17,8 @@ export type ThesisStance = "LONG" | "SHORT";
 export interface ThesisAsset {
   assetClass: ThesisAssetClass;
   /** The asset's key within its class:
-   *  - MEME: the Sigma launch's mint
+   *  - MEME: the Sigma launch's mint, or `${chain}:${address}` for any
+   *    other token on the board (the market feed's name for the chain: "bsc")
    *  - STOCK: `${chain}:${address}` (chain is solana, base or robinhood)
    *  - PERP: the venue coin, e.g. "BTC"
    *  - NFT: the collection id */
@@ -61,6 +62,8 @@ export interface ShapedThesis {
   /** "live" once somebody has seeded a market on it, and the money sign is
    *  green; "none" draws it blue. */
   market: "none" | "live";
+  /** Dollars traded in that market so far. Null with none open. */
+  marketVolumeUsd: number | null;
 }
 
 /** A filled perps order the ticket hands to Create Thesis. */

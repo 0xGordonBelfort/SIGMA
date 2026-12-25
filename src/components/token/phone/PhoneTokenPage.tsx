@@ -117,6 +117,9 @@
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
 //                   market square, Skip).
+//   the money sign  left of Open / Closed on the Holders tab: a thesis
+//                   market on this token, with its chart on screen
+//                   (HoldersParts has the founder's words, SeedMarket the drawer).
 //   an open tab, tapped again
 //                   how the theses are ordered, or which trades are shown (the
 //                   small mark beside Thesis and Activity).
@@ -765,12 +768,18 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   }, [mint]);
 
   const title = launch.ticker.replace(/^\$/, "");
-  // What Create Thesis can open about this token: a registry stock, or a
-  // Sigma launch (its own rule: a token that did not launch here has no
-  // thesis asset, and a demo token has nothing real to post about).
-  const thesisAsset = useMemo<PromptAsset | null>(() => {
+  // What a thesis on this token is about: a registry stock, a Sigma launch, or
+  // any other token there is (founder, 2026-12-24: "You can put a thesis
+  // market on any trade or any token on any chain we service"), by the key the
+  // server finds it under (lib/thesis/assets). A demo token's is only drawn:
+  // nothing about one is ever sent.
+  const tokenAsset = useMemo<PromptAsset>(() => {
     if (stock) return stockBuyTrade(stock, "phone").asset;
-    if (!d.isSigma || trade.kind === "demo") return null;
+    const named = { assetClass: "MEME", name: launch.name || title, ticker: `$${title}`, imageUrl: launch.imageUrl ?? null, chain } as const;
+    if (token.kind === "demo") return { ...named, key: mint };
+    if (token.kind === "outside") {
+      return { ...named, key: `${token.chain}:${token.address}` };
+    }
     const asset = launchBuyTrade({
       mint,
       ticker: launch.ticker,
@@ -778,7 +787,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       id: "phone",
     }).asset;
     return { ...asset, imageUrl: launch.imageUrl ?? null };
-  }, [stock, d.isSigma, trade.kind, mint, launch.ticker, launch.chain, launch.imageUrl]);
+  }, [stock, token, title, chain, mint, launch.name, launch.ticker, launch.chain, launch.imageUrl]);
+  // Null for a demo token: there is nothing real to post about after a trade.
+  const thesisAsset = token.kind === "demo" ? null : tokenAsset;
   const previewAsset = useMemo<PromptAsset | null>(
     () =>
       practice || devPreview("tradeDone") ? launchBuyTrade({ mint, ticker: launch.ticker, chain: "solana", id: "phone" }).asset : null,
@@ -1030,6 +1041,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const tokenTabs = useTokenTabs({
     tab,
     token,
+    asset: tokenAsset,
     priceNow,
     capNow: cap,
     priceAtOpen,
@@ -1046,6 +1058,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setHolderShow(null);
       setHolder({ who, at: Date.now(), cap });
     },
+    onTheses: () => showTab("thesis", true),
     onClose,
     renderBuy: ({ market, confirm }, close) => (
       <BuyKeypad
@@ -1211,9 +1224,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           title={title}
           asset={done.sample ? null : doneAsset}
           imageUrl={launch.imageUrl ?? null}
-          // Every thesis can have a market: a launch or a board token under its
-          // mint, a stock under its `chain:address`, a perp under `perp:<COIN>`
-          // (the keys /api/launchpad/[mint]/thesis-markets takes).
+          // Every thesis can have a market: a launch under its mint, a stock
+          // and any other token under its `chain:address`, a perp under
+          // `perp:<COIN>` (the keys /api/launchpad/[mint]/thesis-markets takes).
           marketMint={!done.sample && doneAsset ? (doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key) : null}
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.

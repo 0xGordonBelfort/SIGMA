@@ -75,8 +75,9 @@
 //                 play money. (The house's PAPER badge stood beside the
 //                 drawer's title until the founder took it off, 2026-12-23:
 //                 "get rid of the paper trade badge"; the seeded screen's
-//                 own line still says a seed was paper.) A thesis already
-//                 written and ready is posted with it. EVERY thesis has
+//                 own line still says a seed was paper.) The thesis written
+//                 here is posted with it or, with nothing written, the
+//                 market's question is (SeedMarket.tsx says why). EVERY thesis has
 //                 the square, a stock's and a perp's too (founder,
 //                 2026-12-23: "You should always be able to add a market to
 //                 any thesis"; his 2026-12-07 list, item 1: "Anyone can
@@ -160,8 +161,9 @@
 // app places a real order yet. This screen is built to his flow;
 // the seed is still marked PAPER because that is what happens. Told to him.
 //
-// A token Create Thesis cannot find (one that did not launch on Sigma and is
-// not a stock) gets no composer, and a demo token's sample fill gets none: a
+// ANY TOKEN takes a thesis and a market, wherever it launched (founder,
+// 2026-12-24: "You can put a thesis market on any trade or any token on any
+// chain we service"). Only a demo token's sample fill gets no composer: a
 // sample is said to be a sample, in words.
 
 import {
@@ -173,7 +175,6 @@ import {
 } from "react";
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import type { PostCardData } from "@/components/post/PostCard";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { DotRipple, type RippleSpec } from "@/components/rewards/DotRipple";
 import {
@@ -195,14 +196,13 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { inter } from "@/lib/fonts/inter";
 import { fmtUsd } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
-import type { TokenThesesAnswer, TokenThesis } from "@/lib/thesis/tokenTheses";
-import type { CreateThesisBody, ThesisFill, ThesisStance } from "@/lib/thesis/types";
-import { apiErrorMessage, toast, type ApiErrorBody } from "@/lib/ui/toast";
+import type { ThesisFill, ThesisStance } from "@/lib/thesis/types";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import { NO_CONNECTION, lookUp } from "./lookUp";
 import { marketQuestion } from "./marketQuestion";
 import { usdCompact, usdFull } from "./phoneTokenMath";
 import { CHIP, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedPad } from "./SeedMarket";
+import { handToFeed, sendThesis, type SentThesis } from "./sendThesis";
 import { SlideToConfirm } from "./SlideToConfirm";
 import { PANE, TargetField, type TargetPad } from "./TargetField";
 import type { TokenTarget } from "./useTokenTarget";
@@ -230,25 +230,17 @@ const TRADE_RIPPLE: RippleSpec = {
 const SLOWER = 0.78;
 const COUNT_MS = 2000;
 const MAX_TEXT = 280;
-/** The codes of POST /api/theses that come without a sentence of their own
- *  (Create Thesis's own table). */
-const ERROR_COPY: Record<string, string> = {
-  UNAUTHORIZED: "Sign in to post a thesis.",
-  RATE_LIMITED: "You're posting quickly. Try again in a moment.",
-};
-const POST_FAILED = "The thesis was not posted. Try again.";
 
 export interface TradeDoneProps {
   done: Done;
   /** The token's name as the page titles it ("Monkey"). */
   title: string;
   /** The asset a thesis is posted about; null where there is none to post
-   *  about (a token that did not launch on Sigma and is not a stock). */
+   *  about (a demo token). */
   asset: PromptAsset | null;
   /** The token's art, for the bubble. */
   imageUrl: string | null;
-  /** The mint whose market composer "Add market" posts to; null where the
-   *  token has none (anything but a Sigma launch). */
+  /** The key a market on it is filed under; null where it can have none. */
   marketMint: string | null;
   /** A perps fill, when the trade was one: its side, entry and size fill the
    *  sheet, with the position's leverage. */
@@ -329,23 +321,6 @@ function Count({ to, reduced }: { to: number; reduced: boolean }) {
     return () => cancelAnimationFrame(raf);
   }, [to]);
   return <>{`+${(reduced ? to : n).toLocaleString("en-US")}`}</>;
-}
-
-/** The created post as the feed's "sigma:post-created" listener takes it,
- *  with the list fields defaulted the way Create Thesis defaults them. */
-function toFeedPost(raw: PostCardData): PostCardData {
-  return {
-    ...raw,
-    media: raw.media ?? [],
-    counts: raw.counts ?? { likes: 0, comments: 0, bookmarks: 0, reposts: 0 },
-    viewer: raw.viewer ?? {
-      liked: false,
-      bookmarked: false,
-      reposted: false,
-      reactionEmoji: null,
-    },
-    reactions: raw.reactions ?? [],
-  };
 }
 
 export function TradeDone({
@@ -795,9 +770,9 @@ function ThesisSheet({
   // an asset with no chart to set it on has it typed here, in dollars.
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
-  // The thesis went out: a retry after a failed market opens only the market,
-  // and the market names it.
-  const posted = useRef<{ id: string | null } | null>(null);
+  // The thesis that went out, and its words: a retry after a failed market
+  // opens only the market, and the market names it.
+  const posted = useRef<(Pick<SentThesis, "id" | "post"> & { words: string }) | null>(null);
   const postRef = useRef<HTMLDivElement | null>(null);
 
   const [seedOpen, setSeedOpen] = useState(false);
@@ -850,74 +825,53 @@ function ThesisSheet({
     goal.priceUsd
   );
 
-  /** POST /api/theses. True when the thesis is on the feed. */
-  async function postThesis(): Promise<boolean> {
-    if (posted.current) return true;
-    if (practice) {
-      // A practice run sends nothing: the screens only.
-      posted.current = { id: null };
-      toast("Posted");
-      return true;
-    }
-    const payload: CreateThesisBody = {
-      text: body,
-      asset: { assetClass: asset.assetClass, key: asset.key },
-      stance,
-      // The route keeps one price for a thesis (its "Target"); a perp's Exit
-      // and a sale's Re-entry are that price.
-      targetPriceUsd: aim.priceUsd,
-      fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
-    };
-    const sentAt = Date.now();
-    const res = await fetch("/api/theses", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    }).catch(() => null);
-    if (!res && thesesFrom) {
-      // The answer was lost: the thesis is looked for on the token's own list.
-      let found: TokenThesis | undefined;
-      const there = await lookUp<TokenThesesAnswer>(thesesFrom, (answer) => {
-        found = answer.theses.find((o) => o.mine && o.text === body && o.at > sentAt - 60_000);
-        return found !== undefined;
-      });
-      if (there) {
-        posted.current = { id: found?.id ?? null };
-        toast("Posted");
-        return true;
-      }
-      toast(there === null ? NO_CONNECTION : POST_FAILED);
+  /** Posts `words` as the thesis. True when they are posted. */
+  async function postThesis(words: string): Promise<boolean> {
+    if (posted.current?.words === words) return true;
+    // A practice run sends nothing: the screens only.
+    const sent = practice
+      ? ({ ok: true, id: null, post: null, diamonds: 0 } as const)
+      : await sendThesis(
+          {
+            text: words,
+            asset: { assetClass: asset.assetClass, key: asset.key },
+            stance,
+            // The route keeps one price for a thesis (its "Target"); a perp's
+            // Exit and a sale's Re-entry are that price.
+            targetPriceUsd: aim.priceUsd,
+            fill: perp ? { venue: perp.fill.venue, oid: perp.fill.oid } : null,
+          },
+          thesesFrom
+        );
+    if (!sent.ok) {
+      toast(sent.message);
       return false;
     }
-    if (!res) {
-      toast(NO_CONNECTION);
-      return false;
-    }
-    const data = (await res.json().catch(() => null)) as
-      | (ApiErrorBody & { post?: PostCardData | null; diamonds?: unknown })
-      | null;
-    if (!res.ok) {
-      toast(apiErrorMessage(data, ERROR_COPY, POST_FAILED));
-      return false;
-    }
-    posted.current = { id: data?.post?.id ?? null };
-    const post = data?.post?.id ? toFeedPost(data.post) : null;
-    const earned = typeof data?.diamonds === "number" && Number.isFinite(data.diamonds) ? data.diamonds : 0;
+    posted.current = { id: sent.id, post: sent.post, words };
     const from = postRef.current?.getBoundingClientRect() ?? null;
     // The server's own figure for the post: recorded points, so the counter
     // may move for it (D10).
-    if (from && earned > 0) rewards?.rewardFromHeart({ heartRect: from, amount: earned, glyph: "none" });
-    if (post) window.dispatchEvent(new CustomEvent<PostCardData>("sigma:post-created", { detail: post }));
-    toast("Posted");
+    if (from && sent.diamonds > 0) rewards?.rewardFromHeart({ heartRect: from, amount: sent.diamonds, glyph: "none" });
+    // A market's question that went out as its thesis is told by the market.
+    if (words === body) toast("Posted");
     return true;
+  }
+
+  /** The thesis's card to the feed, once, with the market opened on it. */
+  function showOnFeed(seededUsd: number | null) {
+    if (!posted.current?.post) return;
+    handToFeed(posted.current.post, seededUsd);
+    posted.current = { ...posted.current, post: null };
   }
 
   async function send() {
     if (busy || !thesisReady) return;
     setBusy(true);
-    const ok = await postThesis();
+    const ok = await postThesis(body);
     setBusy(false);
-    if (ok) onClose();
+    if (!ok) return;
+    showOnFeed(null);
+    onClose();
   }
 
   function openMarket() {
@@ -941,11 +895,10 @@ function ThesisSheet({
     if (busy || !draft.ok || !marketMint || targetUsd === null) return false;
     setBusy(true);
     try {
-      // A thesis already written goes out with its market.
-      if (thesisReady) {
-        if (!(await postThesis())) return false;
-        setSaid(targetUsd);
-      }
+      // The thesis goes out with its market: the one written here or, with
+      // nothing written, the market's own question.
+      if (!posted.current && !(await postThesis(body || draft.question.trim()))) return false;
+      setSaid(targetUsd);
       if (practice) {
         // A practice run sends nothing, and shows the seed as a real-money
         // one reads: the dollars and the diamonds they come to.
@@ -953,6 +906,7 @@ function ThesisSheet({
         return true;
       }
       const out = await seedThesisMarket({ mint: marketMint, thesis: posted.current?.id ?? null, draft, targetUsd, usd });
+      showOnFeed(out.ok ? usd : null);
       if (!out.ok) {
         toast(out.message);
         return false;

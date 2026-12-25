@@ -2,14 +2,25 @@
 
 // Posting a thesis market: the question, the poster's side, how long it stays
 // open, and "Seed market", which opens the buy screen in its seed mode ("Slide
-// to seed", a hundred dollars at the least). Two places open it:
+// to seed", a hundred dollars at the least). Three places open it:
 //   after a trade      the drawer's $ square (TradeDone), with the thesis just
 //                      written
 //   on any thesis      the blue money sign, or "Seed a market" in its "..."
 //                      (TokenTabs). Founder, 2026-12-07: "Anyone can click a
 //                      blue add-market icon on any thesis later".
+//   on the token       the grey money sign beside Open / Closed (HoldersParts),
+//                      while its chart is on screen (2026-12-24: "create a
+//                      market straight from looking at said chart").
 // It is the one drawer, by his design of 2026-12-23; TradeDone.tsx has his
 // words for each part of it.
+//
+// EVERY MARKET STANDS ON A THESIS: that is what puts it on the timeline and in
+// the token's Thesis tab, and what its 5% pays an author for. Opened from the
+// token there is none yet, so the market's question is posted as one, by
+// whoever is opening it, and the market opens on that. They are its author and
+// its opener, so both of those shares are theirs (the founder's rule of
+// 2026-12-11: lib/thesis/fee). Such a market leans the way its target does:
+// over today's price it is a bullish thesis, under it a bearish one.
 //
 // ITS TARGET (founder, 2026-12-24, of an open market whose card read "Target
 // —": "Users have to see the target market cap so they understand when the
@@ -25,16 +36,20 @@
 // market seeded on a thesis names it, which is what turns that thesis's money
 // sign green.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft } from "lucide-react";
 import { thesisMarketsEndpoint } from "@/components/thesis/useThesisMarkets";
 import { baseSymbol } from "@/features/perps/marketNames";
+import { thesisMarketMint } from "@/lib/thesis/market";
+import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
+import { thesisSubjectId, type ThesisStance } from "@/lib/thesis/types";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
 import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords } from "./phoneTradeMath";
+import { handToFeed, sendThesis, type SentThesis } from "./sendThesis";
 import { SlideBar } from "./SlideBar";
 import { LABEL, PANE, TargetField, type TargetPad } from "./TargetField";
 import { readTarget, targetWanted, type TargetUnit } from "./targetPick";
@@ -283,40 +298,79 @@ export interface SeedMade {
   question: string;
   days: number;
   targetUsd: number;
+  stance: ThesisStance;
 }
 
-/** The drawer over the thesis list, for a thesis somebody has already posted. */
+/** What a market is opened on: a thesis somebody has posted (a row of the
+ *  token page's list) or, while there is none, the asset alone. */
+export interface SeedOn extends Pick<TokenThesis, "assetClass" | "name" | "ticker" | "targetUsd" | "marketMint"> {
+  /** Null: no thesis yet. The question is posted as one. */
+  id: string | null;
+  /** Null: the way the target leans. */
+  stance: ThesisStance | null;
+  /** What POST /api/theses knows the asset by, for the thesis still to post. */
+  key?: string;
+}
+
+export const seedOnAsset = (asset: PromptAsset): SeedOn => ({
+  id: null,
+  key: asset.key,
+  assetClass: asset.assetClass,
+  name: asset.name,
+  ticker: asset.ticker,
+  stance: null,
+  targetUsd: null,
+  marketMint: thesisMarketMint(thesisSubjectId(asset.assetClass, asset.key)),
+});
+
+/** The drawer over the token's page: for a thesis somebody has already posted,
+ *  or for the token itself. */
 export function SeedMarketSheet({
   thesis,
   priceUsd,
   capUsd,
   pretends,
+  thesesFrom,
   seedPad,
   targetPad,
   onSeeded,
+  onPosted,
   onTaken,
   onClose,
 }: {
-  thesis: TokenThesis;
+  thesis: SeedOn;
   priceUsd: number | null;
   capUsd: number | null;
-  /** A sample thesis, or a practice run: nothing is sent. */
+  /** A sample, or a practice run: nothing is sent. */
   pretends: boolean;
+  /** The token's theses, as the page reads them: where one whose answer was
+   *  lost is looked for. */
+  thesesFrom: string | null;
   seedPad: SeedPad;
   targetPad: TargetPad;
   onSeeded: (made: SeedMade) => void;
+  /** The question went out as a thesis, and its market did not open: the
+   *  thesis is on the list without one. */
+  onPosted: () => void;
   /** Somebody seeded one first. */
   onTaken: () => void;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [padOpen, setPadOpen] = useState(false);
+  // The thesis posted here, and the target it went out with: when its market
+  // does not open, the next try opens the market alone, on that target.
+  const posted = useRef<SentThesis | null>(null);
+  const [said, setSaid] = useState<number | null>(null);
 
   // What it is decided on: the thesis's own target or, where it has none, the
   // one picked here by whoever is seeding it.
-  const asks = thesis.targetUsd === null;
+  const own = thesis.targetUsd ?? said;
+  const asks = own === null;
   const [picking, setPicking] = useState(false);
-  const [picked, setPicked] = useState<number | null>(null);
+  // `under`: it was under the price as it stood then.
+  const [picked, setPicked] = useState<{ priceUsd: number; under: boolean } | null>(null);
+  const stance: ThesisStance = thesis.stance ?? (picked?.under ? "SHORT" : "LONG");
   const [typed, setTyped] = useState("");
   const [unit, setUnit] = useState<TargetUnit>("mc");
   const chartable = priceUsd !== null && priceUsd > 0;
@@ -324,7 +378,7 @@ export function SeedMarketSheet({
   // the token on this page does.
   const per = thesis.assetClass === "PERP" ? baseSymbol((thesis.marketMint ?? "").slice(5)).unit : 1;
   const target = readTarget({
-    set: asks ? picked : thesis.targetUsd,
+    set: own ?? picked?.priceUsd ?? null,
     typed,
     chartable: chartable || !asks,
     unit,
@@ -337,7 +391,7 @@ export function SeedMarketSheet({
     (days) =>
       marketQuestion({
         name: thesis.ticker.replace(/^\$|-PERP$/g, "").trim() || thesis.name.trim(),
-        stance: thesis.stance,
+        stance,
         days,
         targetUsd: target.priceUsd,
         targetCap: target.capUsd,
@@ -361,22 +415,41 @@ export function SeedMarketSheet({
   const seed = async (usd: number): Promise<boolean> => {
     const targetUsd = target.priceUsd;
     if (busy || !draft.ok || !thesis.marketMint || targetUsd === null) return false;
-    const made: SeedMade = { usd, side: draft.side, question: draft.question.trim(), days: draft.days, targetUsd };
+    const made: SeedMade = { usd, side: draft.side, question: draft.question.trim(), days: draft.days, targetUsd, stance };
     if (pretends) {
       onSeeded(made);
       return true;
     }
     setBusy(true);
-    const out = await seedThesisMarket({ mint: thesis.marketMint, thesis: thesis.id, draft, targetUsd, usd });
-    setBusy(false);
-    if (out.ok) {
-      onSeeded(made);
+    try {
+      if (thesis.id === null && posted.current === null) {
+        const asset = { assetClass: thesis.assetClass, key: thesis.key ?? thesis.marketMint };
+        const sent = await sendThesis({ text: made.question, asset, stance, targetPriceUsd: targetUsd, fill: null }, thesesFrom);
+        if (!sent.ok) {
+          toast(sent.message);
+          return false;
+        }
+        posted.current = sent;
+        setSaid(targetUsd);
+      }
+      const out = await seedThesisMarket({ mint: thesis.marketMint, thesis: thesis.id ?? posted.current?.id ?? null, draft, targetUsd, usd });
+      // The thesis's card goes to the feed once, with its market when it opened.
+      if (posted.current?.post) {
+        handToFeed(posted.current.post, out.ok ? usd : null);
+        posted.current = { ...posted.current, post: null };
+      }
+      if (out.ok) {
+        onSeeded(made);
+        return true;
+      }
+      if (posted.current) onPosted();
+      toast(out.message);
+      if (!out.taken) return false;
+      onTaken();
       return true;
+    } finally {
+      setBusy(false);
     }
-    toast(out.message);
-    if (!out.taken) return false;
-    onTaken();
-    return true;
   };
 
   return (
@@ -386,7 +459,7 @@ export function SeedMarketSheet({
         <SeedMarketPane
           draft={draft}
           busy={busy}
-          backLabel="Back to the theses"
+          backLabel={thesis.id === null ? "Close" : "Back to the theses"}
           target={
             asks
               ? {
@@ -420,11 +493,11 @@ export function SeedMarketSheet({
             unit: target.inCap ? "mc" : "usd",
             priceNow: priceUsd,
             capNow: capUsd,
-            up: thesis.stance === "LONG",
-            target: picked !== null ? picked / per : null,
+            up: stance === "LONG",
+            target: picked !== null ? picked.priceUsd / per : null,
             entry: null,
             onSet: (price) => {
-              setPicked(price * per);
+              setPicked({ priceUsd: price * per, under: price < priceUsd });
               setPicking(false);
             },
             onClear: () => {

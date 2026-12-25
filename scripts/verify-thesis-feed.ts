@@ -161,6 +161,18 @@ section("§B  POST /api/theses");
       (assets.match(/entryUsd: null,/g) ?? []).length === 1 &&
       !/: 0,/.test(assets.replace(/calledAtMarketCapUsd[^\n]*/g, ""))
   );
+  const markets = read("src/app/api/launchpad/[mint]/thesis-markets/route.ts");
+  const page = read("src/components/token/phone/PhoneTokenPage.tsx");
+  check(
+    "a thesis, and a market on it, can be about any token on the board, on all six chains, and not only a Sigma launch or a stock (founder 2026-12-24: \"You can put a thesis market on any trade or any token on any chain we service\")",
+    /if \(stockTokenFor\(chain, address\)\) return resolveThesisAsset\("STOCK", k\);/.test(assets) &&
+      /prisma\.marketToken\.findFirst\(\{\s*where: \{\s*\.\.\.\(chain \? \{ chain \} : \{\}\),/.test(assets) &&
+      /subjectId: thesisSubjectId\(assetClass, `\$\{listed\.chain\}:\$\{listed\.tokenAddress\}`\),/.test(assets) &&
+      /`meme:\$\{chain\}:\$\{a\}`/.test(read("src/lib/thesis/byToken.ts")) &&
+      /if \(token\.kind === "outside"\)/.test(page) &&
+      /key: `\$\{token\.chain\}:\$\{token\.address\}`/.test(page) &&
+      (markets.match(/const mint = filedUnder\(safeDecodeURIComponent\(raw\)\);/g) ?? []).length === 2
+  );
   const fill = read("src/lib/thesis/perpsFill.ts");
   check(
     "the fill check runs on the test network, on the author's own account, and refuses a close",
@@ -218,6 +230,17 @@ section("§C  The feed shaper");
       /targetUsd: markets\.get\(r\.id\)\?\.targetUsd \?\? num\(r\.targetPriceUsd\),/.test(shape) &&
       /const goal = t\.market\?\.targetUsd \?\? t\.targetUsd;/.test(read("src/lib/thesis/tokenTheses.ts")) &&
       /const way = stance === "SHORT" \? "below" : "above";/.test(read("src/components/token/phone/marketQuestion.ts"))
+  );
+  const send = read("src/components/token/phone/sendThesis.ts");
+  const tabs = read("src/components/token/phone/TokenTabs.tsx");
+  check(
+    "a market can be opened from the token's own chart, by the money sign left of Open / Closed (founder 2026-12-24), and every market stands on a thesis: with none written, its question is posted as one, by whoever opens it",
+    /aria-label="Post a thesis market" onClick=\{onMarket\}>[\s\S]{0,120}?<\/button>\s*\) : null\}\s*<span className=\{p\.seg\}/.test(read("src/components/token/phone/HoldersParts.tsx")) &&
+      /onMarket=\{\(\) => setSeeding\(seedOnAsset\(asset\)\)\}/.test(tabs) &&
+      /if \(thesis\.id === null && posted\.current === null\) \{[\s\S]{0,200}?await sendThesis\(\{ text: made\.question,/.test(drawer) &&
+      /thesis: thesis\.id \?\? posted\.current\?\.id \?\? null,/.test(drawer) &&
+      /if \(!posted\.current && !\(await postThesis\(body \|\| draft\.question\.trim\(\)\)\)\) return false;/.test(after) &&
+      /fetch\("\/api\/theses", \{\s*method: "POST",/.test(send)
   );
   const step = read("src/lib/prediction-markets/paperBet.ts");
   const legs = feeLegs(feeOf(105).fee, false);

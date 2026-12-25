@@ -48,8 +48,9 @@ export function readMarketNote(description: string | null | undefined): { thesis
 
 /** The key a thesis's markets are filed under (PredictionMarket.tokenMint),
  *  from the subject the thesis is stored under: a launch by its mint, a stock
- *  by `chain:address`, a perp by `perp:<COIN>`, a call on a board token by the
- *  key it already has. An NFT collection has no price to settle on: null. */
+ *  and any other token by `chain:address`, a perp by `perp:<COIN>`, a call on a
+ *  board token by the key it already has. An NFT collection has no price to
+ *  settle on: null. */
 export function thesisMarketMint(subjectId: string): string | null {
   if (subjectId.startsWith("nft:")) return null;
   if (subjectId.startsWith("meme:")) return subjectId.slice(5) || null;

@@ -79,7 +79,10 @@ export interface TokenTheses {
   repost: (t: TokenThesis) => void;
   /** Stands a market on a thesis here and nowhere else: one seeded on a sample
    *  or on a practice run. */
-  stand: (t: TokenThesis, market: LiveThesisMarket) => void;
+  stand: (t: Pick<TokenThesis, "id">, market: LiveThesisMarket) => void;
+  /** Puts a thesis at the top of the list, here and nowhere else: the reader's
+   *  own, made on a sample or on a practice run (tabSamples.ownThesis). */
+  add: (t: TokenThesis) => void;
 }
 
 /** What a thesis's card names its asset by. */
@@ -117,6 +120,7 @@ export function useTokenTheses({
 }): TokenTheses {
   const read = useRead<TokenThesesAnswer>(thesesUrl(token), every);
   const [own, setOwn] = useState<Record<string, Own>>({});
+  const [added, setAdded] = useState<readonly TokenThesis[]>([]);
   const busy = useRef(new Set<string>());
   const rewards = useDiamondRewards();
 
@@ -124,7 +128,7 @@ export function useTokenTheses({
   const sample = token.kind === "demo" || (demo && !read.loading && !read.failed && (real?.length ?? 0) === 0);
   const made = useMemo(() => (sample && like ? sampleTheses(like, opened) : []), [sample, like, opened]);
   const base = sample ? made : real;
-  const theses = useMemo(() => (base ?? []).map((t) => laid(t, own[t.id])), [base, own]);
+  const theses = useMemo(() => [...added, ...(base ?? [])].map((t) => laid(t, own[t.id])), [added, base, own]);
   const layOver = useCallback((t: TokenThesis) => laid(t, own[t.id]), [own]);
   const mark = useCallback((id: string, next: Own) => setOwn((all) => ({ ...all, [id]: { ...all[id], ...next } })), []);
 
@@ -210,7 +214,8 @@ export function useTokenTheses({
     [mark]
   );
 
-  const stand = useCallback((t: TokenThesis, market: LiveThesisMarket) => mark(t.id, { market }), [mark]);
+  const stand = useCallback((t: Pick<TokenThesis, "id">, market: LiveThesisMarket) => mark(t.id, { market }), [mark]);
+  const add = useCallback((t: TokenThesis) => setAdded((all) => [t, ...all]), []);
 
-  return { theses, sample, loading: !sample && read.loading, failed: !sample && read.failed, reload: read.reload, laid: layOver, heart, repost, stand };
+  return { theses, sample, loading: !sample && read.loading, failed: !sample && read.failed, reload: read.reload, laid: layOver, heart, repost, stand, add };
 }

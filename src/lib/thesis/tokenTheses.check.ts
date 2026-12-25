@@ -139,7 +139,7 @@ const C = 2_000_000;
   );
   check(
     "a market is filed under the key its token's page reads",
-    thesisMarketMint("meme:abc") === "abc" && thesisMarketMint("stock:base:0x1") === "base:0x1" && thesisMarketMint("perp:BTC") === "perp:BTC" && thesisMarketMint("abc") === "abc" && thesisMarketMint("solana:abc") === "solana:abc"
+    thesisMarketMint("meme:abc") === "abc" && thesisMarketMint("meme:base:0x1") === "base:0x1" && thesisMarketMint("stock:base:0x1") === "base:0x1" && thesisMarketMint("perp:BTC") === "perp:BTC" && thesisMarketMint("abc") === "abc" && thesisMarketMint("solana:abc") === "solana:abc"
   );
   check("an NFT collection has no price to settle on", thesisMarketMint("nft:abc") === null);
 }

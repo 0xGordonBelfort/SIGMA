@@ -93,6 +93,33 @@ button.segShut {
   color: #fff;
 }
 
+/* The money sign left of Open / Closed (HoldersParts has the founder's words):
+   that toggle's height, corners and border, the mark as grey as its half that
+   is not picked, and a very low blue light under it. */
+.marketSign {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 8px;
+  margin-left: auto;
+  border: 1px solid #262a26;
+  border-radius: 9px;
+  background: radial-gradient(90% 60% at 50% 100%, rgba(96, 165, 250, 0.2), rgba(96, 165, 250, 0) 100%);
+  box-shadow: 0 5px 14px -4px rgba(96, 165, 250, 0.38);
+  color: #6b6c76;
+}
+
+/* A thumb's width of it, up to the toggle and no further. */
+.marketSign::after {
+  position: absolute;
+  inset: -8px;
+  content: "";
+}
+
 .closedList {
   margin-top: 29px;
   padding: 0 16px;

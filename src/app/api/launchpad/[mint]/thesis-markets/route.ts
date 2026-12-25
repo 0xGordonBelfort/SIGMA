@@ -91,9 +91,9 @@ function slugFor(question: string): string {
  *      (lib/thesis/postTradeAssets) — the registry's own tokens only;
  *    • a perp, under `perp:<COIN>` — a coin the main venue lists, asked of
  *      the same resolver Create Thesis asks (lib/thesis/assets).
- *  The phone's Create Thesis drawer posts those two. Neither has a token
- *  page that lists its markets yet; like every thesis market they are on
- *  /api/thesis-markets and on their own /prediction-markets/<slug> page. */
+ *  And since 2026-12-24 a thesis can be about any token on the board, on any
+ *  of the six chains (lib/thesis/assets), so a market on one is too: an
+ *  indexed pair, above. */
 async function knownToken(mint: string): Promise<boolean> {
   const launch = await prisma.tokenLaunch.findUnique({ where: { mint }, select: { id: true } });
   if (launch) return true;
@@ -103,12 +103,22 @@ async function knownToken(mint: string): Promise<boolean> {
   return chain !== null && stockTokenFor(chain, address) !== null;
 }
 
+/** The key the token's markets are filed under. A stock's theses are filed
+ *  under its lower-case address on Base and Robinhood (lib/thesis/assets), and
+ *  the registry the pages read has some in mixed case: any case is the one
+ *  stock. Everything else is filed as it is asked for. */
+function filedUnder(mint: string): string {
+  const { chain, address } = splitMint(mint);
+  const stock = stockTokenFor(chain, address);
+  return !stock || stock.chain === "solana" ? mint : mint.toLowerCase();
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ mint: string }> }
 ) {
   const { mint: raw } = await params;
-  const mint = safeDecodeURIComponent(raw);
+  const mint = filedUnder(safeDecodeURIComponent(raw));
   const markets = await getThesisMarketCards({ mint, demo: await getDemoMode() });
   return NextResponse.json({ markets });
 }
@@ -152,7 +162,7 @@ export async function POST(
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;
-  const mint = safeDecodeURIComponent(raw);
+  const mint = filedUnder(safeDecodeURIComponent(raw));
   if (!mint || mint.length > 128) {
     return NextResponse.json({ error: "INVALID_MINT" }, { status: 400 });
   }

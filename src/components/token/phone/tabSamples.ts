@@ -77,6 +77,19 @@ const blank = (id: string, handle: string, at: number): TokenThesis => ({
   marketMint: null,
 });
 
+/** A thesis of the reader's own, made on a sample token or on a practice run
+ *  and sent nowhere. They are "you" in it, as they are in the market they
+ *  seeded (sampleBook). */
+export function ownThesis(
+  o: Pick<
+    TokenThesis,
+    "text" | "assetClass" | "name" | "ticker" | "imageUrl" | "chain" | "stance" | "targetUsd" | "entryUsd" | "entryCapUsd" | "market" | "marketMint"
+  >,
+  now: number
+): TokenThesis {
+  return { ...blank(`demo-own-${now}`, "you", now), ...o, mine: true };
+}
+
 /** What sample holder `i` has said, when the thesis list has nothing by them:
  *  a line about no token in particular (phoneTokenMath.sampleThesis). About
  *  half of them have said something. */

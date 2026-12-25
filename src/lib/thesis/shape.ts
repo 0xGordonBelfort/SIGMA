@@ -106,6 +106,7 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         profitUsd,
         diamonds: r.rewards.reduce((s, x) => s + x.amount, 0),
         market: markets.has(r.id) ? "live" : "none",
+        marketVolumeUsd: markets.get(r.id)?.volumeUsd ?? null,
       });
     }
   } catch (e) {
