@@ -30,6 +30,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { thesisShares } from "@/lib/thesis/fee";
 import { cn } from "@/lib/utils";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
@@ -67,6 +68,9 @@ export interface PredictionBuyFormProps {
   marketId: string;
   outcome: BuyFormOutcome;
   onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** A thesis market: its five percent comes out of the stake before the
+   *  rest buys shares (lib/thesis/fee), as the ledger will take it. */
+  thesis?: boolean;
   /** Tightens spacing + drops the giant glow display for inline use. */
   compact?: boolean;
   /** Round 18 (Terminal embed): suppress the paper CHIP and the explainer
@@ -91,6 +95,7 @@ export function PredictionBuyForm({
   marketId,
   outcome,
   onSuccess,
+  thesis = false,
   compact = false,
   hidePaper = false,
 }: PredictionBuyFormProps) {
@@ -113,8 +118,8 @@ export function PredictionBuyForm({
     return Number.isFinite(n) && n > 0 ? n : 0.5;
   }, [outcome.currentPrice]);
   const estimatedShares = useMemo(
-    () => (priceNum > 0 ? stake / priceNum : 0),
-    [stake, priceNum]
+    () => (thesis ? thesisShares(stake, priceNum) : priceNum > 0 ? stake / priceNum : 0),
+    [stake, priceNum, thesis]
   );
   const maxPayout = estimatedShares;
 

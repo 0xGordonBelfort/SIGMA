@@ -125,12 +125,12 @@ ok("what a share costs, and what a buy pays", () => {
   assert.equal(cents(0.36), "36\u00a2");
   assert.equal(cents(0.625), "62.5\u00a2");
   assert.equal(cents(0.999), "99\u00a2");
-  assert.equal(shareWords(25, 0.64), "39.06 shares at 64\u00a2, $1 each");
+  // The five percent comes out of the dollars first (lib/thesis/fee).
+  assert.equal(shareWords(25, 0.64), "37.2 shares at 64\u00a2 + 5% fee, $1 each");
   assert.equal(shareWords(25, 1), "");
-  assert.equal(payout(25, 0.5), 50);
+  assert.ok(Math.abs((payout(52.5, 0.5) ?? 0) - 100) < 1e-9);
   assert.equal(payout(0, 0.5), null);
-  // His reference: $5 to win $32.37 is a side at 15.4%.
-  assert.equal(Math.round((payout(5, 0.15446) ?? 0) * 100) / 100, 32.37);
+  assert.equal(Math.round((payout(100, 0.5) ?? 0) * 100) / 100, 190.48);
 });
 
 ok("how long a market is open", () => {
@@ -321,19 +321,18 @@ ok("links in a thesis", () => {
 
 ok("the question a thesis's market asks", () => {
   const ask = (over: Partial<Parameters<typeof marketQuestion>[0]>) =>
-    marketQuestion({ name: "PONS", stance: "LONG", days: 7, targetUsd: null, targetCap: null, priceNow: 0.138, ...over });
+    marketQuestion({ name: "PONS", stance: "LONG", days: 7, targetUsd: null, targetCap: null, ...over });
   assert.equal(ask({}), "Will PONS trade higher in 7 days?");
   assert.equal(ask({ stance: "SHORT", days: 1 }), "Will PONS trade lower in 24 hours?");
   assert.equal(ask({ targetUsd: 0.225, targetCap: 150_000_000 }), "Will PONS trade above a $150M market cap in 7 days?");
-  assert.equal(ask({ targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
-  assert.equal(ask({ name: "NVDAc", targetUsd: 250, priceNow: 190 }), "Will NVDAc trade above $250 in 7 days?");
-  // With no price today, the side of it is the thesis's own.
-  assert.equal(ask({ stance: "SHORT", targetUsd: 250, priceNow: null }), "Will PONS trade below $250 in 7 days?");
+  assert.equal(ask({ stance: "SHORT", targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
+  assert.equal(ask({ name: "NVDAc", targetUsd: 250 }), "Will NVDAc trade above $250 in 7 days?");
+  assert.equal(ask({ stance: "SHORT", targetUsd: 250 }), "Will PONS trade below $250 in 7 days?");
 });
 
 ok("every question it writes is one the route takes", () => {
-  const long = marketQuestion({ name: "W".repeat(40), stance: "SHORT", days: 30, targetUsd: 0.0000001234, targetCap: 987_654_321, priceNow: null });
-  const short = marketQuestion({ name: "O", stance: "LONG", days: 1, targetUsd: null, targetCap: null, priceNow: null });
+  const long = marketQuestion({ name: "W".repeat(40), stance: "SHORT", days: 30, targetUsd: 0.0000001234, targetCap: 987_654_321 });
+  const short = marketQuestion({ name: "O", stance: "LONG", days: 1, targetUsd: null, targetCap: null });
   assert.ok(long.length <= QUESTION_MAX, String(long.length));
   assert.ok(short.length >= QUESTION_MIN, String(short.length));
 });

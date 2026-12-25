@@ -1,6 +1,7 @@
 // Runs every rule of marketBook.ts: npx tsx src/lib/thesis/marketBook.check.ts
 
 import assert from "node:assert/strict";
+import { thesisShares } from "./fee";
 import { historyOf, holdsOf, tradesOf, type BetRow } from "./marketBook";
 
 let n = 0;
@@ -16,7 +17,7 @@ const bet = (id: string, handle: string, side: "Yes" | "No", usd: number, price:
   side,
   usd,
   price,
-  shares: usd / price,
+  shares: thesisShares(usd, price),
   at,
 });
 
@@ -26,10 +27,16 @@ ok("every bet is a buy at the price it was made at", () => {
 });
 
 ok("two buys of a side are one holding at what they cost on average", () => {
-  const [h] = holdsOf([bet("b1", "rook", "Yes", 50, 0.5), bet("b2", "rook", "Yes", 60, 0.6)]);
-  assert.equal(h.shares, 200);
+  const [h] = holdsOf([bet("b1", "rook", "Yes", 52.5, 0.5), bet("b2", "rook", "Yes", 63, 0.6)]);
+  assert.ok(Math.abs(h.shares - 200) < 1e-9);
   assert.ok(Math.abs(h.entry - 0.55) < 1e-12);
   assert.equal(h.sold, null);
+});
+
+ok("a holding stands level the moment it is bought: the fee is not a fall in its price", () => {
+  const [h] = holdsOf([bet("b1", "rook", "No", 100, 0.4)]);
+  assert.ok(Math.abs(h.entry - 0.4) < 1e-12);
+  assert.equal(Math.round(h.shares * 100) / 100, 238.1);
 });
 
 ok("a person on both sides holds two things", () => {

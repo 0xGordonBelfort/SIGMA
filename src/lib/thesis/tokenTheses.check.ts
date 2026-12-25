@@ -3,7 +3,7 @@
 // and how a market names the thesis it was seeded on.
 
 import { perpExit, stanceLabel, type VenueFill } from "./math";
-import { thesisMarketMint, thesisMarketNote, thesisOfNote, type LiveThesisMarket } from "./market";
+import { readMarketNote, thesisMarketMint, thesisMarketNote, type LiveThesisMarket } from "./market";
 import { thesisFigures, type TokenThesis } from "./tokenTheses";
 
 let failed = 0;
@@ -45,7 +45,7 @@ const base: TokenThesis = {
   market: null,
   marketMint: "mint",
 };
-const market: LiveThesisMarket = { id: "m", slug: "m", question: "?", closesAt: AT, volumeUsd: 100, traders: 1, sides: [] };
+const market: LiveThesisMarket = { id: "m", slug: "m", question: "?", targetUsd: 0.003, closesAt: AT, volumeUsd: 100, traders: 1, sides: [] };
 
 // A meme at $0.002 with a $2M market cap: a price is one billionth of a cap.
 const P = 0.002;
@@ -60,6 +60,17 @@ const C = 2_000_000;
     return g.row && g.unit === "cap" && near(g.target, 5_000_000) && g.targetLabel === "Target";
   })());
   check("the cap it was posted at is its entry while nothing is on record", near(thesisFigures({ ...base, entryCapUsd: 1_500_000 }, P, C).entry, 1_500_000));
+}
+{
+  // Founder, 2026-12-24: "Users have to see the target market cap so they
+  // understand when the market concludes".
+  const open = thesisFigures({ ...base, market }, P, C);
+  check("an open market's card shows its target as a market cap, on a thesis that has none", open.unit === "cap" && open.targetLabel === "Target" && near(open.target, 3_000_000));
+  check("...in dollars for a perp", near(thesisFigures({ ...base, assetClass: "PERP", market: { ...market, targetUsd: 100_000 } }, 1, 1).target, 100_000));
+  check("...and in dollars a share for a stock", near(thesisFigures({ ...base, assetClass: "STOCK", market: { ...market, targetUsd: 250 } }, 210, 5_000_000_000_000).target, 250));
+  const sold = { tokens: 100_000, entryRatio: 0.5, exitRatio: 0.9, at: AT };
+  check("a target picked for the market is not the author's re-entry", thesisFigures({ ...base, sold, market }, P, C).targetLabel === "Target");
+  check("a market opened before it kept one falls back to the thesis's", near(thesisFigures({ ...base, targetUsd: 0.005, market: { ...market, targetUsd: null } }, P, C).target, 5_000_000));
 }
 {
   const f = thesisFigures({ ...base, held: { tokens: 100_000, entryRatio: 0.5, entryUsd: null }, entryCapUsd: 1_500_000 }, P, C);
@@ -118,11 +129,17 @@ const C = 2_000_000;
 }
 {
   const id = "cm0000000000000000000001";
-  check("a market names its thesis and gives it back", thesisOfNote(thesisMarketNote(id)) === id);
-  check("any other description names none", thesisOfNote("Yes if it closes above $1") === null && thesisOfNote(null) === null && thesisOfNote("thesis:") === null && thesisOfNote("thesis:a b") === null);
+  const back = (usd: number) => readMarketNote(thesisMarketNote(id, usd));
+  check("a market names its thesis and what it is decided on, and gives both back", [0.0000001234, 0.225, 250, 99_999_999].every((usd) => back(usd)?.thesis === id && back(usd)?.targetUsd === usd));
+  check("every market on a thesis is found by how its note starts", thesisMarketNote(id, 0.225).startsWith(thesisMarketNote(id)));
+  check("one opened before a market kept its target still names its thesis", readMarketNote(thesisMarketNote(id))?.thesis === id && readMarketNote(thesisMarketNote(id))?.targetUsd === null);
+  check(
+    "any other description names none",
+    ["Yes if it closes above $1", null, "", "thesis:", "thesis:a b", `thesis:${id}@`, `thesis:${id}@-1`, `thesis:${id}@1 or so`].every((said) => readMarketNote(said) === null)
+  );
   check(
     "a market is filed under the key its token's page reads",
-    thesisMarketMint("meme:abc") === "abc" && thesisMarketMint("stock:base:0x1") === "base:0x1" && thesisMarketMint("perp:BTC") === "perp:BTC" && thesisMarketMint("abc") === "abc" && thesisMarketMint("solana:abc") === "solana:abc"
+    thesisMarketMint("meme:abc") === "abc" && thesisMarketMint("meme:base:0x1") === "base:0x1" && thesisMarketMint("stock:base:0x1") === "base:0x1" && thesisMarketMint("perp:BTC") === "perp:BTC" && thesisMarketMint("abc") === "abc" && thesisMarketMint("solana:abc") === "solana:abc"
   );
   check("an NFT collection has no price to settle on", thesisMarketMint("nft:abc") === null);
 }

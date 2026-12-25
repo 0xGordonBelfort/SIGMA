@@ -94,6 +94,7 @@ export function HoldersTab({
   theses,
   on,
   onOpen,
+  onMarket,
 }: {
   token: TabToken;
   priceUsd: number | null;
@@ -114,6 +115,8 @@ export function HoldersTab({
   on: ThesisActions;
   /** A row was tapped: the drawer about that holder. */
   onOpen: (who: HolderSubject) => void;
+  /** The money sign beside Open / Closed: a thesis market on this token. */
+  onMarket: () => void;
 }) {
   const ledger = hasLedger(token);
   const url = following ? membersUrl(token, "following") : !ledger ? membersUrl(token, "everyone") : book === "open" ? holdersUrl(token) : closedUrl(token);
@@ -269,7 +272,7 @@ export function HoldersTab({
 
   return (
     <>
-      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} />
+      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} onMarket={onMarket} />
       {list}
     </>
   );

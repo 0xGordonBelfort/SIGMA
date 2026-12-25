@@ -6,12 +6,14 @@ import "server-only";
 //
 // Entry for a thesis posted without a fill is the server's own price at
 // posting, or null (the row draws "—"), never a guess and never a zero:
-//   MEME   the launch's last-trade price (TokenLaunch.lastPriceUsd)
+//   MEME   the launch's last-trade price (TokenLaunch.lastPriceUsd); for a
+//          token that did not launch here, the board's (MarketToken.priceUsd)
 //   PERP   mainnet's mid, the figure the search rows show
 //   STOCK  what a share trades at (src/lib/stocks/stockPrices.ts)
 //   NFT    null: no reliable floor is recorded.
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import { splitMint } from "@/lib/communities/externalCommunity";
 import { CRYPTO_NAMES, baseSymbol, describeCoin, tickerOf, venueIconUrl } from "@/features/perps/marketNames";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { prisma } from "@/lib/prisma";
@@ -28,7 +30,7 @@ export interface ResolvedThesisAsset {
   imageUrl: string | null;
   chain: DexChain | null;
   entryUsd: number | null;
-  /** A Sigma launch's market cap at posting, when known (Callout's baseline column). */
+  /** A MEME's market cap at posting, when known (Callout's baseline column). */
   marketCapUsd: number | null;
   /** PERP only: the venue coin. */
   coin: string | null;
@@ -47,24 +49,57 @@ export async function resolveThesisAsset(assetClass: ThesisAssetClass, key: stri
   if (!k || k.length > 120) return null;
 
   if (assetClass === "MEME") {
+    const { chain, address } = splitMint(k);
+    // A registry stock is a stock however it was sent: its price is per share.
+    if (stockTokenFor(chain, address)) return resolveThesisAsset("STOCK", k);
     const row = await prisma.tokenLaunch.findFirst({
       where: {
-        mint: k,
+        // A Robinhood launch is stored under its lower-case address.
+        mint: { in: [address, address.toLowerCase()] },
+        ...(chain ? { chain } : {}),
         status: { in: ["LIVE", "GRADUATED"] },
         OR: [...ROBINHOOD_NETWORK_FILTER.OR],
       },
       select: { mint: true, ticker: true, name: true, imageUrl: true, chain: true, lastPriceUsd: true, marketCapUsd: true },
     });
-    if (!row) return null;
+    if (row) {
+      return {
+        assetClass,
+        subjectId: thesisSubjectId(assetClass, row.mint),
+        name: row.name,
+        ticker: `$${row.ticker}`,
+        imageUrl: row.imageUrl ?? null,
+        chain: row.chain === "robinhood" ? "robinhood" : "solana",
+        entryUsd: num(row.lastPriceUsd),
+        marketCapUsd: num(row.marketCapUsd),
+        coin: null,
+      };
+    }
+    // ANY OTHER TOKEN ON THE BOARD, on any of the six chains (founder,
+    // 2026-12-24: "You can put a thesis market on any trade or any token on
+    // any chain we service"). It is filed under `chain:address`, in the
+    // board's own spelling of both, which is what a market on it goes by too.
+    // An address on several chains, sent with none, is its deepest pool's.
+    const listed = await prisma.marketToken.findFirst({
+      where: {
+        ...(chain ? { chain } : {}),
+        // The board keeps an EVM address in mixed case, and any case is the
+        // same address. A Solana mint's case is part of it.
+        tokenAddress: address.startsWith("0x") ? { equals: address, mode: "insensitive" } : address,
+      },
+      orderBy: { liquidityUsd: { sort: "desc", nulls: "last" } },
+      select: { chain: true, tokenAddress: true, symbol: true, name: true, imageUrl: true, priceUsd: true, marketCapUsd: true },
+    });
+    if (!listed) return null;
     return {
       assetClass,
-      subjectId: thesisSubjectId(assetClass, row.mint),
-      name: row.name,
-      ticker: `$${row.ticker}`,
-      imageUrl: row.imageUrl ?? null,
-      chain: row.chain === "robinhood" ? "robinhood" : "solana",
-      entryUsd: num(row.lastPriceUsd),
-      marketCapUsd: num(row.marketCapUsd),
+      subjectId: thesisSubjectId(assetClass, `${listed.chain}:${listed.tokenAddress}`),
+      name: listed.name,
+      ticker: `$${listed.symbol.replace(/^\$+/, "")}`,
+      imageUrl: listed.imageUrl ?? null,
+      chain: listed.chain === "bsc" ? "bnb" : (listed.chain as DexChain),
+      entryUsd: num(listed.priceUsd),
+      marketCapUsd: num(listed.marketCapUsd),
       coin: null,
     };
   }

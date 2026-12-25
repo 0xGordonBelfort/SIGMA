@@ -24,7 +24,9 @@
 // the sliding bar at the bottom to confirm"). With `seed` given, the amount
 // starts at the market's floor, the four chips are dollar amounts from that
 // floor up, the bar reads "Slide to seed", and the slide hands the amount to
-// the caller instead of placing a trade.
+// the caller instead of placing a trade. Under the floor the figure stays in
+// the grey of an empty one, as the bar does (2026-12-24: "Anything below 100$
+// when it comes to seeding a market should be greyed out").
 //
 // SIZING A LIMIT ORDER uses it too (founder, 2026-12-24, of the drawer's "Set
 // limit order" with the bolt off: it "take[s] them to the screen where they
@@ -132,6 +134,8 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
   const choice = market ? (market.sides.find((o) => o.label === sidePicked) ?? market.sides[0]) : null;
 
   const usd = amountOf(text);
+  // Less than a market is seeded with: no seed yet.
+  const short = seed !== undefined && usd < seed.min;
   const balance = side === "buy" ? trade.availableUsd : trade.heldUsd;
   // A seed, a limit order's size and a share of a market are none of them a
   // trade made now on this token: the trade's own gates do not apply.
@@ -234,7 +238,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       ? "Seeding…"
       : usd <= 0
         ? "Enter an amount"
-        : usd < seed.min
+        : short
           ? `${dollars(seed.min)} minimum`
           : "Slide to seed"
     : limit
@@ -310,7 +314,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       ) : null}
 
       <div className={s.padAmountArea}>
-        <div className={cn(s.padAmount, usd > 0 || text !== "" ? s.padAmountOn : null, figure.length > 9 && s.padAmountLong)} aria-live="polite">
+        <div className={cn(s.padAmount, (usd > 0 || text !== "") && !short ? s.padAmountOn : null, figure.length > 9 && s.padAmountLong)} aria-live="polite">
           {figure}
         </div>
         {choice ? (
@@ -395,7 +399,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
             label={label}
             side={choice?.label === "No" ? "sell" : side}
             blue={choice?.label === "Yes"}
-            ready={seed ? usd >= seed.min : market ? usd >= market.min : !gate && usd > 0}
+            ready={seed ? !short : market ? usd >= market.min : !gate && usd > 0}
             busy={busy}
             onConfirm={() => void confirm()}
             onBlockedTap={gate?.notice ? () => toast(gate.notice as string) : undefined}

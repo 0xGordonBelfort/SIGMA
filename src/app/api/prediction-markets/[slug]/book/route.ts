@@ -19,7 +19,7 @@ import { blockedAuthorIdsFor } from "@/lib/posts";
 import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
-import type { MarketBookAnswer, MarketSide } from "@/lib/thesis/market";
+import { readMarketNote, type MarketBookAnswer, type MarketSide } from "@/lib/thesis/market";
 import { historyOf, holdsOf, tradesOf, type BetRow } from "@/lib/thesis/marketBook";
 
 export const dynamic = "force-dynamic";
@@ -50,6 +50,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         id: true,
         slug: true,
         question: true,
+        description: true,
         status: true,
         tokenMint: true,
         createdAt: true,
@@ -117,6 +118,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ slug: st
         id: row.id,
         slug: row.slug,
         question: row.question,
+        targetUsd: readMarketNote(row.description)?.targetUsd ?? null,
         closesAt: row.closesAt.getTime(),
         volumeUsd: Number(row.volumeUsdc),
         traders: people.length,

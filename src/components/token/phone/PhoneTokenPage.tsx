@@ -117,6 +117,9 @@
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
 //                   market square, Skip).
+//   the money sign  left of Open / Closed on the Holders tab: a thesis
+//                   market on this token, with its chart on screen
+//                   (HoldersParts has the founder's words, SeedMarket the drawer).
 //   an open tab, tapped again
 //                   how the theses are ordered, or which trades are shown (the
 //                   small mark beside Thesis and Activity).
@@ -227,6 +230,7 @@ import type { PerpTrade, TradeDoneProps } from "./TradeDone";
 import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
+import type { TargetPad } from "./TargetField";
 import { chartLevelName, targetUsdText } from "./targetPick";
 import { useStockMark } from "./useStockMark";
 import { useLineUnit, useOrderLines, useOrderUnit, useTokenOrders } from "./useTokenOrders";
@@ -764,12 +768,18 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   }, [mint]);
 
   const title = launch.ticker.replace(/^\$/, "");
-  // What Create Thesis can open about this token: a registry stock, or a
-  // Sigma launch (its own rule: a token that did not launch here has no
-  // thesis asset, and a demo token has nothing real to post about).
-  const thesisAsset = useMemo<PromptAsset | null>(() => {
+  // What a thesis on this token is about: a registry stock, a Sigma launch, or
+  // any other token there is (founder, 2026-12-24: "You can put a thesis
+  // market on any trade or any token on any chain we service"), by the key the
+  // server finds it under (lib/thesis/assets). A demo token's is only drawn:
+  // nothing about one is ever sent.
+  const tokenAsset = useMemo<PromptAsset>(() => {
     if (stock) return stockBuyTrade(stock, "phone").asset;
-    if (!d.isSigma || trade.kind === "demo") return null;
+    const named = { assetClass: "MEME", name: launch.name || title, ticker: `$${title}`, imageUrl: launch.imageUrl ?? null, chain } as const;
+    if (token.kind === "demo") return { ...named, key: mint };
+    if (token.kind === "outside") {
+      return { ...named, key: `${token.chain}:${token.address}` };
+    }
     const asset = launchBuyTrade({
       mint,
       ticker: launch.ticker,
@@ -777,7 +787,9 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       id: "phone",
     }).asset;
     return { ...asset, imageUrl: launch.imageUrl ?? null };
-  }, [stock, d.isSigma, trade.kind, mint, launch.ticker, launch.chain, launch.imageUrl]);
+  }, [stock, token, title, chain, mint, launch.name, launch.ticker, launch.chain, launch.imageUrl]);
+  // Null for a demo token: there is nothing real to post about after a trade.
+  const thesisAsset = token.kind === "demo" ? null : tokenAsset;
   const previewAsset = useMemo<PromptAsset | null>(
     () =>
       practice || devPreview("tradeDone") ? launchBuyTrade({ mint, ticker: launch.ticker, chain: "solana", id: "phone" }).asset : null,
@@ -989,6 +1001,18 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
     rangeBefore.current = null;
     if (was !== null) setRange(was);
   };
+  // A target is set on this page's own chart screen, with a line to slide laid
+  // over it: after a trade, and for a market on a thesis that has none.
+  const targetPad: TargetPad = (ask) => (
+    <TargetChart
+      {...ask}
+      head={chartHead(ask.onClose, "Close")}
+      ranges={targetRanges}
+      chart={chartProps}
+      onOpened={targetOpened}
+      onGone={targetGone}
+    />
+  );
   const padLogo = launch.imageUrl ? (
     // A round coin logo is enlarged to cover its rounded-square tile: token
     // art is never a circle inside a square (ui/ArtImg).
@@ -1017,6 +1041,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
   const tokenTabs = useTokenTabs({
     tab,
     token,
+    asset: tokenAsset,
     priceNow,
     capNow: cap,
     priceAtOpen,
@@ -1033,6 +1058,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       setHolderShow(null);
       setHolder({ who, at: Date.now(), cap });
     },
+    onTheses: () => showTab("thesis", true),
     onClose,
     renderBuy: ({ market, confirm }, close) => (
       <BuyKeypad
@@ -1050,6 +1076,7 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
       />
     ),
     seedPad,
+    targetPad,
     renderSeeded: (seeded, close) => (
       <TradeDoneScreen
         done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
@@ -1197,28 +1224,17 @@ function Page({ favoriteKey, onClose }: { favoriteKey?: string; onClose: () => v
           title={title}
           asset={done.sample ? null : doneAsset}
           imageUrl={launch.imageUrl ?? null}
-          // Every thesis can have a market: a launch or a board token under its
-          // mint, a stock under its `chain:address`, a perp under `perp:<COIN>`
-          // (the keys /api/launchpad/[mint]/thesis-markets takes).
+          // Every thesis can have a market: a launch under its mint, a stock
+          // and any other token under its `chain:address`, a perp under
+          // `perp:<COIN>` (the keys /api/launchpad/[mint]/thesis-markets takes).
           marketMint={!done.sample && doneAsset ? (doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key) : null}
           perp={done.sample ? null : perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
           seededAs={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
           thesesFrom={thesesUrl(token)}
-          // The target is set on this page's own chart screen, with a line
-          // to slide laid over it.
           priceNow={priceNow}
           capNow={cap}
-          targetPad={(ask) => (
-            <TargetChart
-              {...ask}
-              head={chartHead(ask.onClose, "Close")}
-              ranges={targetRanges}
-              chart={chartProps}
-              onOpened={targetOpened}
-              onGone={targetGone}
-            />
-          )}
+          targetPad={targetPad}
           // The "Auto sell" switch has nothing behind it yet: shown while it
           // is being designed, never in a production build (TargetChart.tsx).
           autoSellPreview={process.env.NODE_ENV === "development"}

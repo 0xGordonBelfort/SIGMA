@@ -5,7 +5,8 @@ import "server-only";
 // tokenTheses.ts has the row and the figures drawn from it.
 //
 // WHICH THESES. The app has stored a thesis under more than one key: Create
-// Thesis files it under its class ("meme:<mint>", "stock:<chain>:<address>"),
+// Thesis files it under its class ("meme:<mint>" for a Sigma launch,
+// "meme:<chain>:<address>" for any other token, "stock:<chain>:<address>"),
 // the older calls and a holder's thesis under the bare mint or
 // "chain:address". A token's page shows them all, and for a coin the perps
 // venue lists (PERP_OF, by the token's own address and never by its ticker)
@@ -58,7 +59,7 @@ const num = (v: unknown): number | null => {
 
 function keysOf(chain: string, address: string, stock: StockToken | null): string[] {
   const forms = chain === "solana" ? [address] : [...new Set([address, address.toLowerCase()])];
-  const keys = forms.flatMap((a) => [a, `${chain}:${a}`, `meme:${a}`]);
+  const keys = forms.flatMap((a) => [a, `${chain}:${a}`, `meme:${a}`, `meme:${chain}:${a}`]);
   if (stock) for (const a of new Set([...forms, stock.address])) keys.push(`stock:${stock.chain}:${a}`);
   const coin = PERP_OF[`${chain}:${chain === "solana" ? address : address.toLowerCase()}`];
   if (coin) keys.push(`perp:${coin}`);

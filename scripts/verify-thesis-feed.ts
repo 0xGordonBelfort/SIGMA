@@ -32,6 +32,7 @@ import {
   stanceLabel,
   vwap,
 } from "../src/lib/thesis/math";
+import { THESIS_FEE_PCT, THESIS_FEE_ROW, feeLegs, feeOf, thesisShares } from "../src/lib/thesis/fee";
 import { THESIS_SUBJECT_PREFIXES, thesisSubjectId, thesisTradeRef } from "../src/lib/thesis/types";
 
 const ROOT = join(__dirname, "..");
@@ -160,6 +161,18 @@ section("§B  POST /api/theses");
       (assets.match(/entryUsd: null,/g) ?? []).length === 1 &&
       !/: 0,/.test(assets.replace(/calledAtMarketCapUsd[^\n]*/g, ""))
   );
+  const markets = read("src/app/api/launchpad/[mint]/thesis-markets/route.ts");
+  const page = read("src/components/token/phone/PhoneTokenPage.tsx");
+  check(
+    "a thesis, and a market on it, can be about any token on the board, on all six chains, and not only a Sigma launch or a stock (founder 2026-12-24: \"You can put a thesis market on any trade or any token on any chain we service\")",
+    /if \(stockTokenFor\(chain, address\)\) return resolveThesisAsset\("STOCK", k\);/.test(assets) &&
+      /prisma\.marketToken\.findFirst\(\{\s*where: \{\s*\.\.\.\(chain \? \{ chain \} : \{\}\),/.test(assets) &&
+      /subjectId: thesisSubjectId\(assetClass, `\$\{listed\.chain\}:\$\{listed\.tokenAddress\}`\),/.test(assets) &&
+      /`meme:\$\{chain\}:\$\{a\}`/.test(read("src/lib/thesis/byToken.ts")) &&
+      /if \(token\.kind === "outside"\)/.test(page) &&
+      /key: `\$\{token\.chain\}:\$\{token\.address\}`/.test(page) &&
+      (markets.match(/const mint = filedUnder\(safeDecodeURIComponent\(raw\)\);/g) ?? []).length === 2
+  );
   const fill = read("src/lib/thesis/perpsFill.ts");
   check(
     "the fill check runs on the test network, on the author's own account, and refuses a close",
@@ -201,9 +214,61 @@ section("§C  The feed shaper");
   check(
     "a market seeded on a thesis names it, the thesis must be about that token, and a thesis has one open market at most",
     /thesisMarketMint\(thesis\.subjectId\) !== mint/.test(seed) &&
-      /note = thesisMarketNote\(thesis\.id\);/.test(seed) &&
+      /on = \{ thesis: thesis\.id, targetUsd \};/.test(seed) &&
+      /description: \{ startsWith: thesisMarketNote\(on\.thesis\) \}/.test(seed) &&
       /if \(already\) throw new ThesisHasMarket\(already\.id\);/.test(seed) &&
-      /description: note,/.test(seed)
+      /description: on \? thesisMarketNote\(on\.thesis, on\.targetUsd\) : null,/.test(seed)
+  );
+  const drawer = read("src/components/token/phone/SeedMarket.tsx");
+  const after = read("src/components/token/phone/TradeDone.tsx");
+  check(
+    "every open market has a target and shows it (founder 2026-12-24: \"Users have to see the target market cap so they understand when the market concludes\"): the thesis's own, else its seeder's; without one the route refuses and neither drawer seeds; the feed's card and the token page's both read the market's",
+    /const targetUsd = Number\(thesis\.targetPriceUsd\) \|\| body\.targetUsd;\s*if \(!targetUsd\) \{\s*return NextResponse\.json\(\{ error: "TARGET_NEEDED" \}, \{ status: 400 \}\);/.test(seed) &&
+      /const ready = draft\.ok && !busy && wants === null;/.test(drawer) &&
+      /!thesis\.marketMint \|\| targetUsd === null\) return false;/.test(drawer) &&
+      /!marketMint \|\| targetUsd === null\) return false;/.test(after) &&
+      /targetUsd: markets\.get\(r\.id\)\?\.targetUsd \?\? num\(r\.targetPriceUsd\),/.test(shape) &&
+      /const goal = t\.market\?\.targetUsd \?\? t\.targetUsd;/.test(read("src/lib/thesis/tokenTheses.ts")) &&
+      /const way = stance === "SHORT" \? "below" : "above";/.test(read("src/components/token/phone/marketQuestion.ts"))
+  );
+  const send = read("src/components/token/phone/sendThesis.ts");
+  const tabs = read("src/components/token/phone/TokenTabs.tsx");
+  check(
+    "a market can be opened from the token's own chart, by the money sign left of Open / Closed (founder 2026-12-24), and every market stands on a thesis: with none written, its question is posted as one, by whoever opens it",
+    /aria-label="Post a thesis market" onClick=\{onMarket\}>[\s\S]{0,120}?<\/button>\s*\) : null\}\s*<span className=\{p\.seg\}/.test(read("src/components/token/phone/HoldersParts.tsx")) &&
+      /onMarket=\{\(\) => setSeeding\(seedOnAsset\(asset\)\)\}/.test(tabs) &&
+      /if \(thesis\.id === null && posted\.current === null\) \{[\s\S]{0,200}?await sendThesis\(\{ text: made\.question,/.test(drawer) &&
+      /thesis: thesis\.id \?\? posted\.current\?\.id \?\? null,/.test(drawer) &&
+      /if \(!posted\.current && !\(await postThesis\(body \|\| draft\.question\.trim\(\)\)\)\) return false;/.test(after) &&
+      /fetch\("\/api\/theses", \{\s*method: "POST",/.test(send)
+  );
+  const step = read("src/lib/prediction-markets/paperBet.ts");
+  const legs = feeLegs(feeOf(105).fee, false);
+  check(
+    "the founder's five percent is taken from every buy in a thesis market, its seed too, and from no other market here: three to Sigma, one to the author, one to whoever opened it, both ones to somebody who is both (2026-12-11; 2026-12-24: \"Make sure the fee split is piped in\")",
+    THESIS_FEE_PCT === 5 &&
+      THESIS_FEE_ROW.platformFeeBps === 300 &&
+      THESIS_FEE_ROW.creatorFeeBps === 200 &&
+      legs.sigma === 3_000_000n &&
+      legs.author === 1_000_000n &&
+      legs.creator === 1_000_000n &&
+      feeLegs(feeOf(105).fee, true).author === 2_000_000n &&
+      Math.abs(thesisShares(105, 0.5) - 200) < 1e-9 &&
+      /import \{ split \} from "\.\/book\/math";/.test(read("src/lib/thesis/fee.ts")) &&
+      /const cut = market\.tokenMint !== null \? feeOf\(stake\) : null;/.test(step) &&
+      /const shares = cut \? thesisShares\(stake, priceNum\) : stake \/ priceNum;/.test(step) &&
+      /feePlatformRaw: \(market\.feePlatformRaw \?\? 0n\) \+ legs\.sigma,/.test(step) &&
+      /feeCreatorRaw: \(market\.feeCreatorRaw \?\? 0n\) \+ legs\.author \+ legs\.creator,/.test(step) &&
+      /tokenMint: mint,\s*\.\.\.THESIS_FEE_ROW,/.test(seed)
+  );
+  check(
+    "…and every screen that says what a buy pays says it with the fee out",
+    /export const payout = \(usd: number, price: number\): number \| null => thesisShares\(usd, price\) \|\| null;/.test(read("src/components/token/phone/tabMath.ts")) &&
+      /thesis \? thesisShares\(stake, priceNum\)/.test(read("src/components/prediction-markets/PredictionBuyForm.tsx")) &&
+      (read("src/components/prediction-markets/LivePredictionCard.tsx").match(/thesis=\{!!market\.thesis\}/g) ?? []).length === 2 &&
+      /thesis=\{!!market\?\.thesis\}/.test(read("src/components/prediction-markets/PredictionPageRightRail.tsx")) &&
+      /thesis=\{!!market\.thesis\}/.test(read("src/components/launchpad/LaunchModalPresaleDrawer.tsx")) &&
+      /<DockOutcomePair yes=\{yes\} no=\{no\} thesis=\{!!m\.thesis\} \/>/.test(read("src/components/dock/DockSemiExpanded.tsx"))
   );
 }
 

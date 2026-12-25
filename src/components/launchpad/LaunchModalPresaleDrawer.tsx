@@ -359,6 +359,7 @@ function DrawerBetView({
               label: outcome.label,
               currentPrice: outcome.currentPrice,
             }}
+            thesis={!!market.thesis}
             onSuccess={onBack}
           />
         </div>

@@ -14,6 +14,7 @@
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { ClosedHolder } from "@/lib/holders/types";
+import { thesisShares } from "@/lib/thesis/fee";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { SAMPLE_HANDLES, sampleHolding, sampleThesis, unitOf, usdCompact, usdPrice } from "./phoneTokenMath";
@@ -76,6 +77,19 @@ const blank = (id: string, handle: string, at: number): TokenThesis => ({
   marketMint: null,
 });
 
+/** A thesis of the reader's own, made on a sample token or on a practice run
+ *  and sent nowhere. They are "you" in it, as they are in the market they
+ *  seeded (sampleBook). */
+export function ownThesis(
+  o: Pick<
+    TokenThesis,
+    "text" | "assetClass" | "name" | "ticker" | "imageUrl" | "chain" | "stance" | "targetUsd" | "entryUsd" | "entryCapUsd" | "market" | "marketMint"
+  >,
+  now: number
+): TokenThesis {
+  return { ...blank(`demo-own-${now}`, "you", now), ...o, mine: true };
+}
+
 /** What sample holder `i` has said, when the thesis list has nothing by them:
  *  a line about no token in particular (phoneTokenMath.sampleThesis). About
  *  half of them have said something. */
@@ -102,11 +116,18 @@ function round(n: number): number {
  *  posted, so it is the thesis's age too. */
 const OPEN_FOR = { yes: 20 * HOUR, no: 3 * DAY + 5 * HOUR } as const;
 
-function market(seed: keyof typeof OPEN_FOR, ask: string, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
+/** A level to reach: its price, and how a question says it. */
+interface Goal {
+  usd: number;
+  ask: string;
+}
+
+function market(seed: keyof typeof OPEN_FOR, goal: Goal, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
   return {
     id: `demo-market-${seed}`,
     slug: `demo-market-${seed}`,
-    question: `${ask} in ${days} days?`,
+    question: `${goal.ask} in ${days} days?`,
+    targetUsd: goal.usd,
     closesAt: now - OPEN_FOR[seed] + days * DAY,
     volumeUsd,
     traders,
@@ -120,12 +141,13 @@ function market(seed: keyof typeof OPEN_FOR, ask: string, yes: number, days: num
 /** A market the reader has just seeded on a sample thesis, or on a practice
  *  run: level, as the book has it (a seed rests at 50¢ until somebody trades
  *  with it), with their own seed alone in it. */
-export function sampleSeed(o: { question: string; side: MarketSide; usd: number; days: number }, now: number): LiveThesisMarket {
+export function sampleSeed(o: { question: string; side: MarketSide; usd: number; days: number; targetUsd: number }, now: number): LiveThesisMarket {
   const id = `demo-seed-${now}-${o.side}`;
   return {
     id,
     slug: id,
     question: o.question,
+    targetUsd: o.targetUsd,
     closesAt: now + o.days * DAY,
     volumeUsd: o.usd,
     traders: 1,
@@ -210,7 +232,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
     const who = { key: `${m.id}-seed`, handle: "you", avatarUrl: null, side: own.side };
     return {
       trades: [{ ...who, act: "buy", usd: m.volumeUsd, price: 0.5, at: own.at }],
-      holds: [{ ...who, shares: m.volumeUsd / 0.5, entry: 0.5, sold: null }],
+      holds: [{ ...who, shares: thesisShares(m.volumeUsd, 0.5), entry: 0.5, sold: null }],
     };
   }
   const opened = history[0]?.t ?? now;
@@ -228,7 +250,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
     return { handle, side, at, size, price: i === 0 ? 0.5 : costAt(side, at), soldAt, out: soldAt === null ? null : costAt(side, soldAt) };
   });
   const seed = 100;
-  const rest = people.slice(1).reduce((sum, o) => sum + o.size * (1 + (o.out === null ? 0 : o.out / o.price)), 0);
+  const rest = people.slice(1).reduce((sum, o) => sum + o.size * (1 + (o.out === null ? 0 : thesisShares(1, o.price) * o.out)), 0);
   const each = rest > 0 ? (m.volumeUsd - seed) / rest : 0;
   const neat = (usd: number, i: number) => {
     if (u("cents", i) < 0.2) return Math.max(1, Math.round(usd * 100) / 100);
@@ -239,7 +261,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
   const holds: MarketHold[] = [];
   people.forEach((o, i) => {
     const usd = i === 0 ? seed : neat(o.size * each, i);
-    const shares = usd / o.price;
+    const shares = thesisShares(usd, o.price);
     const who = { handle: o.handle, avatarUrl: null, side: o.side };
     trades.push({ key: `demo-buy-${m.id}-${i}`, ...who, act: "buy", usd, price: o.price, at: o.at });
     if (o.soldAt !== null && o.out !== null) trades.push({ key: `demo-sell-${m.id}-${i}`, ...who, act: "sell", usd: shares * o.out, price: o.out, at: o.soldAt });
@@ -270,8 +292,8 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
     marketMint: mint,
     ...over,
   });
-  /** A round level so many times today's: its price, and how a question says it. */
-  const goal = (times: number): { usd: number; ask: string } => {
+  /** A round level so many times today's. */
+  const goal = (times: number): Goal => {
     const level = round((token.stock ? price : cap) * times);
     const ask = `Will ${token.ticker} trade above`;
     return token.stock
@@ -291,7 +313,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       comments: 12,
       reposts: 5,
       diamonds: 348,
-      market: market("yes", up.ask, 0.64, 7, 4_210, 38, now),
+      market: market("yes", up, 0.64, 7, 4_210, 38, now),
     }),
     row("b", SAMPLE_HANDLES[1], OPEN_FOR.no, {
       ...spot(1),
@@ -301,7 +323,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       comments: 9,
       reposts: 2,
       diamonds: 126,
-      market: market("no", far.ask, 0.42, 30, 1_860, 21, now),
+      market: market("no", far, 0.42, 30, 1_860, 21, now),
     }),
     row("c", "dexter", 3 * DAY + 9 * HOUR, {
       text: "Funding just flipped and nobody is paying attention.",

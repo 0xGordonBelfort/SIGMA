@@ -108,6 +108,7 @@ function Card({ t, priceUsd, capUsd, on }: { t: TokenThesis; priceUsd: number | 
             positionUsd={f.firstUsd}
             profitUsd={f.profitUsd}
             positionLabel={f.label}
+            volumeUsd={t.market?.volumeUsd ?? null}
             narrow
           />
           {f.row ? (

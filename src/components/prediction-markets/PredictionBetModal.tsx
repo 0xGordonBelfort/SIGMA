@@ -42,6 +42,8 @@ export interface PredictionBetModalProps {
   /** Fires AFTER a successful 200 from /bet. Modal auto-closes
    *  after this fires. */
   onSuccess: (result: BuyFormSuccessPayload) => void;
+  /** A thesis market, whose buys pay a fee (PredictionBuyForm). */
+  thesis?: boolean;
   /** Round 18 (Terminal embed): suppress the paper chip + the form's
    *  paper copy. Default false — standalone surfaces unchanged. */
   hidePaper?: boolean;
@@ -54,6 +56,7 @@ export function PredictionBetModal({
   outcome,
   onClose,
   onSuccess,
+  thesis = false,
   hidePaper = false,
 }: PredictionBetModalProps) {
   const [mounted, setMounted] = useState(false);
@@ -159,6 +162,7 @@ export function PredictionBetModal({
           <PredictionBuyForm
             marketId={marketId}
             outcome={outcome}
+            thesis={thesis}
             hidePaper={hidePaper}
             onSuccess={(result) => {
               onSuccess(result);

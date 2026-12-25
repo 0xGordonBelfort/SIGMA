@@ -10,6 +10,11 @@
 // A plain thesis is the bubble alone. The row is there once it has something
 // to say: a perp, a target, or a market.
 //
+// WITH A MARKET OPEN the Target is what the market is decided on, and never a
+// dash (2026-12-24: "Users have to see the target market cap so they understand
+// when the market concludes"): the thesis's own, or, where it has none, the one
+// picked by whoever seeded the market.
+//
 // WHERE THE AUTHOR GOT OUT. "ppl can show their exits with thier theses"
 // (2026-12-24). It is read from their real trades and never typed in. Once
 // they have sold out, the bubble's first figure is what they sold for, under
@@ -97,6 +102,7 @@ const pos = (n: number | null | undefined): n is number => n != null && Number.i
 /** The figures of one thesis at today's price and market cap. */
 export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: number | null): ThesisFigures {
   const market = t.market !== null;
+  const goal = t.market?.targetUsd ?? t.targetUsd;
   if (t.assetClass === "PERP") {
     const p = t.perp;
     const out = p !== null && "exitUsd" in p;
@@ -105,7 +111,7 @@ export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: n
       firstUsd: p === null ? null : out ? p.sizeUsd : (p as { positionUsd: number }).positionUsd,
       profitUsd: p?.profitUsd ?? null,
       entry: t.entryUsd,
-      target: t.targetUsd,
+      target: goal,
       targetLabel: "Target",
       unit: "usd",
       row: true,
@@ -131,7 +137,7 @@ export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: n
     : sold
       ? at(sold.entryRatio)
       : posted;
-  const target = show(t.targetUsd);
+  const target = show(goal);
   return {
     label: sold ? "Exit" : "Position",
     firstUsd: price === null ? null : held ? held.tokens * price : sold ? sold.tokens * price * sold.exitRatio : null,
@@ -148,7 +154,7 @@ export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: n
     entry,
     target,
     // Posted off a sale: the price to reach is where they would buy back.
-    targetLabel: sold !== null && sold.at <= t.at + SAME_MOMENT_MS ? "Re-entry" : "Target",
+    targetLabel: t.targetUsd !== null && sold !== null && sold.at <= t.at + SAME_MOMENT_MS ? "Re-entry" : "Target",
     unit: cap !== null ? "cap" : "usd",
     row: market || target !== null,
   };

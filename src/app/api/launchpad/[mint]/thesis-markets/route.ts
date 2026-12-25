@@ -10,7 +10,11 @@
 //          position — the same paper-bet step POST /api/prediction-markets/
 //          bet runs, inside the create's own serializable transaction. A
 //          market seeded on one thesis names it (`thesis`), one open market a
-//          thesis: that is what turns the thesis's money sign green. Any
+//          thesis: that is what turns the thesis's money sign green. It keeps
+//          the price it is decided on (the thesis's own target, or the one
+//          sent with it), and with neither it does not open. Its row
+//          carries the founder's rates (lib/thesis/fee) and every buy pays
+//          them, the seed first. Any
 //          signed-in user may post (a regular thesis is text; a thesis
 //          MARKET is money behind it, open to everyone).
 //
@@ -41,7 +45,6 @@ import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import {
   BET_LIMIT_PER_HOUR,
   MAX_STAKE_USDC,
-  MIN_STAKE_USDC,
   placePaperBet,
   recentPaperBetCount,
   serializableTransaction,
@@ -51,7 +54,9 @@ import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { resolveThesisAsset } from "@/lib/thesis/assets";
 import { safeDecodeURIComponent } from "@/lib/safeDecode";
 import { getThesisMarketCards } from "@/lib/predictions/getOpenMarkets";
-import { thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
+import { THESIS_FEE_ROW } from "@/lib/thesis/fee";
+import { THESIS_SEED_MIN_USD, thesisMarketMint, thesisMarketNote } from "@/lib/thesis/market";
+import { MAX_TARGET_USD } from "@/lib/thesis/math";
 import { getDemoMode } from "@/lib/demoModeServer";
 
 export const dynamic = "force-dynamic";
@@ -86,9 +91,9 @@ function slugFor(question: string): string {
  *      (lib/thesis/postTradeAssets) — the registry's own tokens only;
  *    • a perp, under `perp:<COIN>` — a coin the main venue lists, asked of
  *      the same resolver Create Thesis asks (lib/thesis/assets).
- *  The phone's Create Thesis drawer posts those two. Neither has a token
- *  page that lists its markets yet; like every thesis market they are on
- *  /api/thesis-markets and on their own /prediction-markets/<slug> page. */
+ *  And since 2026-12-24 a thesis can be about any token on the board, on any
+ *  of the six chains (lib/thesis/assets), so a market on one is too: an
+ *  indexed pair, above. */
 async function knownToken(mint: string): Promise<boolean> {
   const launch = await prisma.tokenLaunch.findUnique({ where: { mint }, select: { id: true } });
   if (launch) return true;
@@ -98,12 +103,22 @@ async function knownToken(mint: string): Promise<boolean> {
   return chain !== null && stockTokenFor(chain, address) !== null;
 }
 
+/** The key the token's markets are filed under. A stock's theses are filed
+ *  under its lower-case address on Base and Robinhood (lib/thesis/assets), and
+ *  the registry the pages read has some in mixed case: any case is the one
+ *  stock. Everything else is filed as it is asked for. */
+function filedUnder(mint: string): string {
+  const { chain, address } = splitMint(mint);
+  const stock = stockTokenFor(chain, address);
+  return !stock || stock.chain === "solana" ? mint : mint.toLowerCase();
+}
+
 export async function GET(
   _req: Request,
   { params }: { params: Promise<{ mint: string }> }
 ) {
   const { mint: raw } = await params;
-  const mint = safeDecodeURIComponent(raw);
+  const mint = filedUnder(safeDecodeURIComponent(raw));
   const markets = await getThesisMarketCards({ mint, demo: await getDemoMode() });
   return NextResponse.json({ markets });
 }
@@ -111,7 +126,8 @@ export async function GET(
 const CreateSchema = z.object({
   question: z.string().trim().min(QUESTION_MIN).max(QUESTION_MAX),
   side: z.enum(["YES", "NO"]),
-  stakeUsdc: z.number().min(MIN_STAKE_USDC).max(MAX_STAKE_USDC),
+  /** The seed: $100 at the least, whatever screen or script sends it. */
+  stakeUsdc: z.number().min(THESIS_SEED_MIN_USD).max(MAX_STAKE_USDC),
   /** How long the market stays open: 1 hour to 30 days, default 3 days. */
   closesInHours: z.number().min(1).max(720).default(72),
   /** The thesis it is seeded on (its own id, or its post's): what turns that
@@ -120,6 +136,9 @@ const CreateSchema = z.object({
     .string()
     .regex(/^[a-z0-9]{8,40}$/i)
     .optional(),
+  /** The price it is decided on, for a thesis with no target of its own: picked
+   *  by whoever seeds the market. A thesis's own target always stands. */
+  targetUsd: z.number().positive().max(MAX_TARGET_USD).optional(),
 });
 
 /** Thrown inside the create when the thesis already has an open market. */
@@ -143,7 +162,7 @@ export async function POST(
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
   const { mint: raw } = await params;
-  const mint = safeDecodeURIComponent(raw);
+  const mint = filedUnder(safeDecodeURIComponent(raw));
   if (!mint || mint.length > 128) {
     return NextResponse.json({ error: "INVALID_MINT" }, { status: 400 });
   }
@@ -157,16 +176,22 @@ export async function POST(
     return NextResponse.json({ error: "TOKEN_NOT_FOUND" }, { status: 404 });
   }
   // A market on a thesis: the thesis must be there, and be about this token.
-  let note: string | null = null;
+  let on: { thesis: string; targetUsd: number } | null = null;
   if (body.thesis) {
     const thesis = await prisma.callout.findFirst({
       where: { OR: [{ id: body.thesis }, { postId: body.thesis }] },
-      select: { id: true, subjectId: true },
+      select: { id: true, subjectId: true, targetPriceUsd: true },
     });
     if (!thesis || thesisMarketMint(thesis.subjectId) !== mint) {
       return NextResponse.json({ error: "THESIS_NOT_FOUND" }, { status: 404 });
     }
-    note = thesisMarketNote(thesis.id);
+    // What it is decided on: nobody in a market without one could know what
+    // they are betting on.
+    const targetUsd = Number(thesis.targetPriceUsd) || body.targetUsd;
+    if (!targetUsd) {
+      return NextResponse.json({ error: "TARGET_NEEDED" }, { status: 400 });
+    }
+    on = { thesis: thesis.id, targetUsd };
   }
   // The opening position is a paper bet: it counts against the bet route's
   // hourly allowance like any other.
@@ -190,9 +215,9 @@ export async function POST(
     serializableTransaction(async (tx) => {
       // One open market a thesis. Asked inside the transaction, so of two
       // people seeding at once only one opens it.
-      const already = note
+      const already = on
         ? await tx.predictionMarket.findFirst({
-            where: { tokenMint: mint, status: "OPEN", closesAt: { gt: new Date(now) }, description: note },
+            where: { tokenMint: mint, status: "OPEN", closesAt: { gt: new Date(now) }, description: { startsWith: thesisMarketNote(on.thesis) } },
             select: { id: true },
           })
         : null;
@@ -201,8 +226,9 @@ export async function POST(
         data: {
           slug: slugFor(body.question),
           question: body.question,
-          // Which thesis it is about, by id (lib/thesis/market.ts).
-          description: note,
+          // Which thesis it is about, by id, and what it is decided on
+          // (lib/thesis/market.ts).
+          description: on ? thesisMarketNote(on.thesis, on.targetUsd) : null,
           category: "CRYPTO",
           status: "OPEN",
           engine: "AMM",
@@ -210,6 +236,7 @@ export async function POST(
           resolvesAt,
           createdById: user.id,
           tokenMint: mint,
+          ...THESIS_FEE_ROW,
           outcomes: {
             create: [
               { label: "Yes", order: 0, currentPrice: new Prisma.Decimal(0.5) },

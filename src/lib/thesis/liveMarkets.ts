@@ -5,7 +5,7 @@ import "server-only";
 
 import { simBetExclusion } from "@/lib/predictions/getOpenMarkets";
 import { prisma } from "@/lib/prisma";
-import { thesisMarketMint, thesisMarketNote, thesisOfNote, type LiveThesisMarket } from "./market";
+import { readMarketNote, thesisMarketMint, thesisMarketNote, type LiveThesisMarket } from "./market";
 
 export async function liveThesisMarkets(
   theses: readonly { id: string; subjectId: string }[],
@@ -22,7 +22,7 @@ export async function liveThesisMarkets(
       tokenMint: { in: mints },
       status: "OPEN",
       closesAt: { gt: new Date() },
-      description: { in: theses.map((t) => thesisMarketNote(t.id)) },
+      OR: theses.map((t) => ({ description: { startsWith: thesisMarketNote(t.id) } })),
     },
     select: {
       id: true,
@@ -44,12 +44,13 @@ export async function liveThesisMarkets(
   const traders = new Map<string, number>();
   for (const b of bets) traders.set(b.marketId, (traders.get(b.marketId) ?? 0) + 1);
   for (const r of rows) {
-    const thesis = thesisOfNote(r.description);
-    if (!thesis || out.has(thesis)) continue;
-    out.set(thesis, {
+    const note = readMarketNote(r.description);
+    if (!note || out.has(note.thesis)) continue;
+    out.set(note.thesis, {
       id: r.id,
       slug: r.slug,
       question: r.question,
+      targetUsd: note.targetUsd,
       closesAt: r.closesAt.getTime(),
       volumeUsd: Number(r.volumeUsdc),
       traders: traders.get(r.id) ?? 0,

@@ -6,6 +6,7 @@
 //   ┌ bubble, 136 px ───────────────────────────────────────────────┐
 //   │ [art 88]  Name             Position      Profit               │
 //   │           TICKER           $972.50       +$127.00             │
+//   │                                      Volume $4.2K  (a market) │
 //   └───────────────────────────────────────────────────────────────┘
 //    5 px
 //   [ Entry $… Target $… Exit —           x3 LONG ]  12 px  [ $ ]
@@ -28,6 +29,7 @@ import { ArtImg } from "@/components/ui/ArtImg";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import { usdCompact } from "@/components/token/phone/phoneTokenMath";
 import { fmtSignedUsd, fmtUsd, stanceLabel } from "@/lib/thesis/math";
 import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "@/lib/thesis/types";
 import { cn } from "@/lib/utils";
@@ -121,7 +123,8 @@ export function ThesisAssetArt({
   );
 }
 
-/** The pure bubble: art, name over ticker, then Position and Profit. 136 px. */
+/** The pure bubble: art, name over ticker, then Position and Profit, and under
+ *  them the volume of a market that is open on it. 136 px. */
 export function ThesisAssetBubble({
   name,
   ticker,
@@ -130,6 +133,7 @@ export function ThesisAssetBubble({
   positionUsd,
   profitUsd,
   positionLabel = "Position",
+  volumeUsd = null,
   narrow = false,
 }: {
   name: string;
@@ -143,6 +147,11 @@ export function ThesisAssetBubble({
    *  what was sold: "Exit" (founder, 2026-12-23: "on a plain spot sell, the
    *  position metric should read exit"). */
   positionLabel?: string;
+  /** What the market on the thesis has traded so far (founder, 2026-12-24:
+   *  "below the [profit] and position metrics we should see small volume greyed
+   *  out ... the [volume] that market has produced thus far"). Null with no
+   *  market open: there is no line. */
+  volumeUsd?: number | null;
   /** The phone's shorter card: the figures stand closer, for the name's sake. */
   narrow?: boolean;
 }) {
@@ -159,27 +168,34 @@ export function ThesisAssetBubble({
           {ticker}
         </span>
       </span>
-      <dl className={cn("m-0 flex flex-none items-start gap-8", narrow && "gap-5")}>
-        <div className="flex flex-col items-end">
-          <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
-            {positionLabel}
-          </dt>
-          <dd className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white">
-            {fmtUsd(positionUsd)}
-          </dd>
-        </div>
-        <div className="flex flex-col items-end">
-          <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
-            Profit
-          </dt>
-          <dd
-            className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums"
-            style={{ color: profitColour }}
-          >
-            {fmtSignedUsd(profitUsd)}
-          </dd>
-        </div>
-      </dl>
+      <div className="flex flex-none flex-col items-end justify-between self-stretch">
+        <dl className={cn("m-0 flex items-start gap-8", narrow && "gap-5")}>
+          <div className="flex flex-col items-end">
+            <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
+              {positionLabel}
+            </dt>
+            <dd className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white">
+              {fmtUsd(positionUsd)}
+            </dd>
+          </div>
+          <div className="flex flex-col items-end">
+            <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
+              Profit
+            </dt>
+            <dd
+              className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums"
+              style={{ color: profitColour }}
+            >
+              {fmtSignedUsd(profitUsd)}
+            </dd>
+          </div>
+        </dl>
+        {volumeUsd !== null ? (
+          <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>
+            Volume {usdCompact(volumeUsd)}
+          </span>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -329,6 +345,7 @@ export function ThesisPair({ thesis }: { thesis: ShapedThesis }) {
         positionUsd={thesis.positionUsd}
         profitUsd={thesis.profitUsd}
         positionLabel={thesis.exitUsd != null ? "Exit" : undefined}
+        volumeUsd={thesis.marketVolumeUsd}
       />
       <div className="flex items-center gap-3">
         <ThesisMetricsCard
