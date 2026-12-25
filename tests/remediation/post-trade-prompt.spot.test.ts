@@ -62,9 +62,12 @@ test("useEvmTrade: a Robinhood launch buy prompts once its receipt is in, never 
 
 test("useStockBuy: a stock order prompts when it FILLED, in the window or late, never when it failed or is pending", () => {
   const s = code("src/lib/stocks/useStockBuy.ts");
-  assert.match(s, /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);\s*return \{ ok: true, state: "filled", txId \};/);
+  assert.match(s, /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);\s*return \{ ok: true, state: "filled", txId: settledTx \};/);
   assert.match(s, /announceFill\(\);\s*if \(late\.phase === "filled"\)\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);/);
   assert.equal((s.match(/promptAfterTrade\(/g) ?? []).length, 2);
-  const terminal = s.slice(s.indexOf("if (final?.terminal) {"), s.indexOf("watchLate(intentId, stock, opts?.onLate);", s.indexOf("if (final?.terminal) {")));
-  assert.doesNotMatch(terminal, /promptAfterTrade/);
+  // One that ended any other way, and one never signed: neither says a word of it.
+  const after = s.indexOf("if (!final?.terminal)");
+  const last = s.lastIndexOf("watchLate(intentId, stock, opts?.onLate);");
+  assert.ok(after > 0 && last > after);
+  assert.doesNotMatch(s.slice(after, last), /promptAfterTrade/);
 });

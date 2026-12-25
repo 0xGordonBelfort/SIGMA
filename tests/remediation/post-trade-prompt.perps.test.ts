@@ -9,7 +9,7 @@ import * as ts from "typescript";
 import { fillPostTrade } from "../../src/features/perps/fillPostTrade";
 
 const filled = { status: "filled", oid: 77, size: "0.01", avgPx: "100000" };
-const base = { ok: true, order: filled, coin: "BTC", buy: true, ownAccount: true, priorSize: 0 };
+const base = { ok: true, order: filled, coin: "BTC", buy: true, ownAccount: true, priorSize: 0, leverage: 10 };
 
 test("a filled order that opened a position prompts with its fill", () => {
   const p = fillPostTrade(base);
@@ -21,7 +21,19 @@ test("a filled order that opened a position prompts with its fill", () => {
     { key: p.asset.key, cls: p.asset.assetClass, ticker: p.asset.ticker },
     { key: "BTC", cls: "PERP", ticker: "BTC-PERP" }
   );
-  assert.deepEqual(p.fill, { venue: "hl-testnet", oid: 77, coin: "BTC", side: "LONG", entryUsd: 100000, sizeUsd: 1000 });
+  assert.deepEqual(p.fill, {
+    venue: "hl-testnet",
+    oid: 77,
+    coin: "BTC",
+    side: "LONG",
+    entryUsd: 100000,
+    sizeUsd: 1000,
+    leverage: 10,
+    takeProfitUsd: null,
+  });
+  // The Take Profit that went in with the order is the exit it is posted with.
+  const attached = [{ kind: "tp" as const, ok: true, triggerPx: "112000" }];
+  assert.equal(fillPostTrade({ ...base, order: { ...filled, attached } })?.fill?.takeProfitUsd, 112000);
   // Adding to a short with a sell is a SHORT fill.
   assert.equal(fillPostTrade({ ...base, buy: false, priorSize: -0.5 })?.side, "SHORT");
   // A part fill counts what filled.
@@ -53,7 +65,7 @@ test("the ticket's send prompts through the shared function, from the venue's an
   assert.ok(at > 0);
   const tryEnd = s.indexOf("} catch {", at);
   const sendPath = s.slice(at, tryEnd);
-  assert.match(sendPath, /const post = fillPostTrade\(\{\s*ok: r\.ok,\s*order: r\.order,\s*coin: market\.coin,\s*buy,\s*ownAccount: testnet\.tester != null,\s*priorSize,?\s*\}\);/);
+  assert.match(sendPath, /const post = fillPostTrade\(\{\s*ok: r\.ok,\s*order: r\.order,\s*coin: market\.coin,\s*buy,\s*ownAccount: testnet\.tester != null,\s*priorSize,\s*leverage,?\s*\}\);/);
   assert.match(sendPath, /if \(post\)\s*promptAfterTrade\(post\);/);
   // After the result line, so the trade's own message still shows.
   assert.ok(sendPath.indexOf("setResult(") < sendPath.indexOf("promptAfterTrade("));
