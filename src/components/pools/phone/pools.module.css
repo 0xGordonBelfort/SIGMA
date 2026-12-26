@@ -1,0 +1,634 @@
+/* Swap and Liquidity pools on a phone (the drawing: app/pools-preview). The
+   ground, the tabs, the rows and the keypad are the DEX page's, the token page's
+   and the buy screen's own; only what those have no piece for is here. */
+
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The front page's first row (home.module.css .head), three equal tabs. */
+.head {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 6px 0 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 16px 112px;
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.up {
+  color: #4ade80;
+}
+
+/* ── pictures ── */
+.tile {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  overflow: hidden;
+  background: #1b1e1b;
+}
+
+.cashTile {
+  display: inline-grid;
+  place-items: center;
+  background: #12361f;
+  color: #4ade80;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pair {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+
+.pairBack,
+.pairFront {
+  position: absolute;
+  top: 0;
+  display: inline-flex;
+}
+
+.pairBack {
+  left: 0;
+}
+
+/* The gap between the two is the page showing through. */
+.pairFront {
+  right: 0;
+  box-shadow: 0 0 0 2.5px var(--behind, #000);
+}
+
+/* ── two coins side by side ── */
+.duo {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 16px 0;
+}
+
+.side {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 12px 14px 12px;
+  border: 1px solid #1f231f;
+  border-radius: 16px;
+  background: #0d0f0d;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The right one clears the sign between the two. */
+.side + .side {
+  padding-left: 24px;
+}
+
+.sideSays {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.sideCoin {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.sideName {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideUnder {
+  margin-top: 9px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+}
+
+.sideUnder b {
+  color: #fff;
+  font-weight: 600;
+}
+
+/* What joins them: the arrow that turns a swap round, or a pool's plus. */
+.join {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 3px solid #000;
+  border-radius: 13px;
+  background: #1b1e1b;
+  color: #fff;
+  transform: translate(-50%, -50%);
+}
+
+.joinDown {
+  position: relative;
+  top: auto;
+  left: auto;
+  z-index: 1;
+  margin: -15px auto;
+  transform: none;
+}
+
+/* ── the keypad on a page that keeps the bottom bar ── */
+.padIn {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  padding-bottom: calc(max(26px, env(safe-area-inset-bottom) + 12px) + 59px + 14px);
+}
+
+.padIn [data-keys] > button {
+  height: clamp(38px, 6.4dvh, 52px);
+}
+
+.padIn [data-foot] {
+  padding: 11px 16px 0;
+}
+
+/* ── the stacked look ── */
+.leg {
+  margin: 0 16px;
+  padding: 14px;
+  border: 1px solid #1f231f;
+  border-radius: 18px;
+  background: #0d0f0d;
+}
+
+.legTop,
+.legRow,
+.legUnder {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.legTop,
+.legUnder {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #6b6c76;
+}
+
+.legRow {
+  margin-top: 7px;
+}
+
+.legFigure {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 42px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.legCoin {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  padding: 0 11px 0 7px;
+  border-radius: 14px;
+  background: #1b1e1b;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.legCoin svg {
+  color: #6b6c76;
+}
+
+.legUnder {
+  margin-top: 4px;
+  color: #9899a3;
+}
+
+.legBar {
+  margin-top: 13px;
+}
+
+.rate {
+  flex: none;
+  margin: 14px 16px 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  color: #85868f;
+}
+
+.yours {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: hidden;
+  padding-bottom: 6px;
+}
+
+.yours > p {
+  margin: 0 18px 9px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.yours > div {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 0 16px;
+  scrollbar-width: none;
+}
+
+.yours > div::-webkit-scrollbar {
+  display: none;
+}
+
+.yourCoin {
+  display: flex;
+  flex: none;
+  min-width: 82px;
+  flex-direction: column;
+  align-items: center;
+  padding: 11px 9px 9px;
+  border: 1px solid #1f231f;
+  border-radius: 14px;
+  background: #0d0f0d;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.yourCoin > span:nth-child(2) {
+  margin-top: 8px;
+}
+
+.yourCoin small {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #85868f;
+}
+
+.yourCoinOn {
+  border-color: #3a3f3a;
+  background: #1b1e1b;
+}
+
+/* ── one bubble of figures ── */
+.facts {
+  display: grid;
+  flex: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  padding: 11px 4px 12px;
+  border: 1px solid #1f231f;
+  border-radius: 14px;
+  background: #0d0f0d;
+  text-align: center;
+}
+
+.facts > div + div {
+  border-left: 1px solid #1f231f;
+}
+
+.facts dt {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.facts dd {
+  margin: 3px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+}
+
+/* ── the list ── */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px -8px 0;
+}
+
+.row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 8px;
+  border-radius: 8px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rowWords {
+  flex: 1;
+  min-width: 0;
+}
+
+.rowName,
+.rowFigure {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.rowName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rowName i {
+  color: #6b6c76;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.rowUnder {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #85868f;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowRight {
+  flex: none;
+  text-align: right;
+}
+
+/* ── the list as cards ── */
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.card {
+  --behind: #0d0f0d;
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid #1f231f;
+  border-radius: 18px;
+  background: #0d0f0d;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 14px;
+}
+
+.cardTop .rowName {
+  font-size: 17px;
+  line-height: 21px;
+}
+
+.cardTop .rowUnder {
+  font-size: 14px;
+  line-height: 17px;
+}
+
+.cardApr {
+  display: block;
+  font-size: 23px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 25px;
+  color: #4ade80;
+}
+
+.card .facts {
+  border-width: 1px 0 0;
+  border-radius: 0;
+  background: #0a0b0a;
+}
+
+/* ── the reader's own ── */
+.sum {
+  margin: 20px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.sumFigure {
+  margin: 3px 0 6px;
+  font-size: 37px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 40px;
+}
+
+.sumFigure span {
+  color: #52525b;
+}
+
+/* ── a pool's own page ── */
+.poolNames {
+  flex: 1;
+  min-width: 0;
+  margin-left: 13px;
+}
+
+.poolBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 16px 0;
+}
+
+.mine {
+  --behind: #0d0f0d;
+  padding: 14px;
+  border: 1px solid #1f231f;
+  border-radius: 16px;
+  background: #0d0f0d;
+}
+
+.mineTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.mineFigure {
+  margin: 2px 0 0;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 32px;
+}
+
+.halves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.half {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.half b,
+.half small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.half b {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 19px;
+}
+
+.half small {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #85868f;
+}
+
+.half > span:last-child {
+  min-width: 0;
+}
+
+.lines {
+  margin: 0;
+}
+
+.lines > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 11px 2px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.lines > div + div {
+  border-top: 1px solid #161916;
+}
+
+.lines dt {
+  color: #85868f;
+}
+
+.lines dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ── taking some out ── */
+.outFigure {
+  font-size: 44px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 52px;
+  text-align: center;
+}
+
+.outShares {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.outShare {
+  height: 36px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.outShareOn {
+  background: rgba(255, 255, 255, 0.18);
+}
