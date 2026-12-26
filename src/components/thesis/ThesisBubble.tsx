@@ -152,9 +152,12 @@ export function ThesisAssetBubble({
   /** In the place of Position and Profit, for a token that is nobody's post: the
    *  phone timeline's "Discover" (feed/PhoneDiscover). */
   figures?: readonly { label: string; text: string; colour?: string }[];
-  /** The phone's shorter card: the figures stand closer, for the name's sake. */
+  /** The phone's shorter card: the figures stand closer, for the name's sake,
+   *  and are a little larger (founder, 2026-12-26: "make the metrics that we do
+   *  see just a tiny bit bigger. Not much"). */
   narrow?: boolean;
 }) {
+  const under16 = narrow ? "text-[17px] leading-[21px]" : "text-[16px] leading-[20px]";
   const profitColour = profitUsd == null ? "#ffffff" : profitUsd < 0 && fmtSignedUsd(profitUsd) !== "$0.00" ? ROSE : GREEN;
   return (
     <div
@@ -169,7 +172,7 @@ export function ThesisAssetBubble({
         </span>
       </span>
       <div className="flex flex-none flex-col items-end justify-between self-stretch">
-        <dl className={cn("m-0 flex items-start gap-8", narrow && "gap-5")}>
+        <dl className={cn("m-0 flex items-start gap-8", narrow && "gap-4")}>
           {(
             figures ?? [
               { label: positionLabel, text: fmtUsd(positionUsd) },
@@ -177,11 +180,11 @@ export function ThesisAssetBubble({
             ]
           ).map((f) => (
             <div key={f.label} className="flex flex-col items-end">
-              <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
+              <dt className={cn("font-medium", narrow ? "text-[19px] leading-[25px]" : "text-[18px] leading-[24px]")} style={{ color: MUTED }}>
                 {f.label}
               </dt>
               <dd
-                className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white"
+                className={cn("m-0 whitespace-nowrap font-bold tabular-nums text-white", narrow ? "text-[21px]" : "text-[20px]", "leading-[28px]")}
                 style={f.colour ? { color: f.colour } : undefined}
               >
                 {f.text}
@@ -190,11 +193,11 @@ export function ThesisAssetBubble({
           ))}
         </dl>
         {volumeUsd !== null ? (
-          <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>
+          <span className={cn("whitespace-nowrap font-medium tabular-nums", under16)} style={{ color: MUTED }}>
             Volume {usdCompact(volumeUsd)}
           </span>
         ) : under ? (
-          <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>
+          <span className={cn("whitespace-nowrap font-medium tabular-nums", under16)} style={{ color: MUTED }}>
             {under}
           </span>
         ) : null}
@@ -203,13 +206,13 @@ export function ThesisAssetBubble({
   );
 }
 
-function MetricPair({ k, v }: { k: string; v: string }) {
+function MetricPair({ k, v, narrow }: { k: string; v: string; narrow: boolean }) {
   return (
     <span className="inline-flex items-baseline gap-1.5">
-      <span className="text-[13px] font-semibold leading-5" style={{ color: MUTED }}>
+      <span className={cn(narrow ? "text-[15px]" : "text-[13px]", "font-semibold leading-5")} style={{ color: MUTED }}>
         {k}
       </span>
-      <span className="text-[14px] font-bold leading-5 tabular-nums text-white">{v}</span>
+      <span className={cn(narrow ? "text-[16px]" : "text-[14px]", "font-bold leading-5 tabular-nums text-white")}>{v}</span>
     </span>
   );
 }
@@ -220,7 +223,9 @@ function MetricPair({ k, v }: { k: string; v: string }) {
  *  The phone's token page gives it three more things (phone/ThesisTab.tsx): its
  *  own way of writing the figures (a meme's are market caps there), the
  *  target's other name after a sale, and the odds of the market on the thesis.
- *  And it leaves one out: with no `exitUsd` given at all there is no Exit. */
+ *  And it leaves one out: with no `exitUsd` given at all there is no Exit. The
+ *  phone's is 51 px (founder, 2026-12-26: "Increase that bottom bubble height by
+ *  15% give or take"), its words and figures larger by as much. */
 export function ThesisMetricsCard({
   entryUsd,
   targetUsd,
@@ -249,13 +254,13 @@ export function ThesisMetricsCard({
   const line = (
     <>
       <span className={cn("flex items-center gap-6", narrow && "gap-[15px]")}>
-        <MetricPair k="Entry" v={say(entryUsd)} />
-        <MetricPair k={targetLabel} v={say(targetUsd)} />
-        {exitUsd !== undefined ? <MetricPair k="Exit" v={say(exitUsd)} /> : null}
+        <MetricPair k="Entry" v={say(entryUsd)} narrow={narrow} />
+        <MetricPair k={targetLabel} v={say(targetUsd)} narrow={narrow} />
+        {exitUsd !== undefined ? <MetricPair k="Exit" v={say(exitUsd)} narrow={narrow} /> : null}
       </span>
       <span className={cn("flex items-center gap-3", narrow && "gap-[9px]")}>
         {stance && (
-          <span className="text-[13px] font-extrabold leading-[18px] tracking-[0.04em]" style={{ color: tint }}>
+          <span className={cn(narrow ? "text-[15px]" : "text-[13px]", "font-extrabold leading-[18px] tracking-[0.04em]")} style={{ color: tint }}>
             {stanceLabel({ assetClass, stance, leverage })}
           </span>
         )}
@@ -267,7 +272,7 @@ export function ThesisMetricsCard({
     <div
       className={cn(
         "box-border flex h-11 min-w-0 flex-1 items-center justify-between gap-6 whitespace-nowrap rounded-[10px] border border-[#232723] bg-[#151815] px-[23px] font-sans",
-        narrow && "gap-0 px-[15px]"
+        narrow && "h-[51px] gap-0 px-[15px]"
       )}
       data-testid="thesis-metrics"
     >
@@ -310,8 +315,8 @@ function FitLine({ children }: { children: ReactNode }) {
 }
 
 /** The money sign's two looks. Founder, 2026-12-24: it "is supposed to be
- *  blue ... until someone seeds a market". The phone's token page draws its
- *  own size of it, as a button, from these. */
+ *  blue ... until someone seeds a market". The phone's own (phone/MarketSign.tsx)
+ *  is dark until then, and this green after. */
 export const MARKET_SIGN = {
   live: { border: "1px solid #328550", background: "#1a2c20", color: GREEN },
   none: { border: "1px solid #3e6693", background: "#1c262c", color: "#60a5fa" },
@@ -319,7 +324,7 @@ export const MARKET_SIGN = {
 
 /** The market icon: the hollow dollar in a tinted 44 px square. Blue until a
  *  market is seeded on the thesis, then green. In the feed it is an indicator;
- *  the phone's token page has the control (phone/ThesisTab.tsx). */
+ *  the phone has the control (phone/MarketSign.tsx). */
 export function ThesisMarketIcon({ live }: { live: boolean }) {
   const look = live ? MARKET_SIGN.live : MARKET_SIGN.none;
   return (
@@ -370,8 +375,11 @@ export function ThesisPair({ thesis }: { thesis: ShapedThesis }) {
  *  draw the feed in a 680 px column, and the app's feed column is wider (about
  *  1,100 px on a desktop), where a stretched bubble would no longer be the
  *  designed one. When the column is narrower than `base`, the block is drawn
- *  at `base` and scaled down by one factor (and reserves the scaled height). */
-export function FitWidth({ base = THESIS_ROW_WIDTH, children }: { base?: number; children: ReactNode }) {
+ *  at `base` and scaled down by one factor (and reserves the scaled height).
+ *
+ *  `bleed`: how far past its right and bottom edges, in the screen's own
+ *  pixels, a glow in it may be seen. Nothing round it moves for that. */
+export function FitWidth({ base = THESIS_ROW_WIDTH, bleed = 0, children }: { base?: number; bleed?: number; children: ReactNode }) {
   const outer = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
   const [fit, setFit] = useState<{ k: number; h: number } | null>(null);
@@ -381,7 +389,7 @@ export function FitWidth({ base = THESIS_ROW_WIDTH, children }: { base?: number;
     const i = inner.current;
     if (!o || !i) return;
     const measure = () => {
-      const w = o.clientWidth;
+      const w = o.clientWidth - bleed;
       if (w > 0 && w < base) setFit({ k: w / base, h: i.offsetHeight * (w / base) });
       else setFit(null);
     };
@@ -390,10 +398,15 @@ export function FitWidth({ base = THESIS_ROW_WIDTH, children }: { base?: number;
     ro.observe(o);
     ro.observe(i);
     return () => ro.disconnect();
-  }, [base]);
+  }, [base, bleed]);
 
+  const past = bleed > 0 ? { margin: `0 ${-bleed}px ${-bleed}px 0`, padding: `0 ${bleed}px ${bleed}px 0` } : undefined;
   return (
-    <div ref={outer} className="min-w-0 overflow-hidden" style={fit ? { maxWidth: base, height: fit.h } : { maxWidth: base }}>
+    <div
+      ref={outer}
+      className="min-w-0 overflow-hidden"
+      style={fit ? { maxWidth: base + bleed, height: fit.h + bleed, ...past } : { maxWidth: base + bleed, ...past }}
+    >
       <div
         ref={inner}
         style={fit ? { width: base, transform: `scale(${fit.k})`, transformOrigin: "top left" } : undefined}

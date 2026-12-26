@@ -10,8 +10,9 @@
 // the drawer while looking at the chart page ... to the left of the open and
 // closed toggle"). Its look is from the same day: "a thesis symbol greyed out
 // ... Square rounded corner boarder with the money symbol inside. With a very
-// low blue glow under the greyed out icon." A market's own page has the same
-// row without it.
+// low blue glow under the greyed out icon." It has since become every money
+// sign's look until a market is seeded (MarketSign). A market's own page has
+// the same row without it.
 
 import type { ReactNode } from "react";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";

@@ -407,9 +407,19 @@ export function MarketPage({
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
               {orders ? (
-                <button type="button" className={p.headTool} aria-label="Limit order" onClick={() => toast("Limit order opens here")}>
-                  <AlarmClock size={20} strokeWidth={2.2} />
-                </button>
+                <>
+                  <button type="button" className={p.headTool} aria-label="Limit order" onClick={() => toast("Limit order opens here")}>
+                    <AlarmClock size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(p.headTool, p.headWords)}
+                    aria-label="TP/SL, take profit and stop loss"
+                    onClick={() => toast("TP / SL opens here")}
+                  >
+                    TP/SL
+                  </button>
+                </>
               ) : null}
             </div>
             <div className={p.barRight}>
@@ -475,12 +485,7 @@ export function MarketPage({
         </section>
 
         <div className={p.bar2}>
-          <div className={cn(p.ranges, orders && p.rangesLed)}>
-            {orders ? (
-              <button type="button" className={p.range} aria-label="TP/SL, take profit and stop loss" onClick={() => toast("TP / SL opens here")}>
-                TP/SL
-              </button>
-            ) : null}
+          <div className={p.ranges}>
             {rangeButtons}
             <span className={p.divider} aria-hidden="true" />
             {typeButton}

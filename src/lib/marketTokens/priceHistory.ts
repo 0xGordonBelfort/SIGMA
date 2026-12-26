@@ -38,6 +38,17 @@
 //   • it still stops at the pool's LAST trade, not at this moment. upToNow
 //     carries the candles on from there.
 //
+// ── CANDLE SIZES (founder, 2026-12-26: the chart's candle button) ──
+// Checked against its documents and the live API on 2026-12-26:
+//   • its candles are 1 / 15 / 30 seconds, 1 / 5 / 15 minutes, 1 / 4 / 12 hours
+//     and 1 day. A half hour is two of its quarters and a week seven of its
+//     days (joinCandles);
+//   • one answer is at most half a year, so a week's candles take two of them;
+//   • ⚠️ SECONDS ARE FOR ITS PAID PLANS. Any other key is told so with a 401.
+//     Its list of a pool's trades, the last three hundred of a day, is on every
+//     plan, and the seconds are then cut from those (secondsFromTrades). On a
+//     busy pool that list is minutes long: the chart then starts where it does.
+//
 // ── WHAT IS SERVED, AND TO WHOM ──
 // Only tokens in MarketToken (the route looks the pool up there; it is not an
 // open proxy to the vendor) and the registry's stocks (the pool their price
@@ -47,9 +58,11 @@
 // people are looking at costs one upstream call per window per interval, not
 // one per viewer.
 //
-// The pure parts are run by priceHistory.check.ts.
+// The pure parts are run by token/phone/chartTools.check.ts.
 
+import { CANDLE_MS, candleCount, cutCandles, drawnSize, isSeconds, joinCandles, type CandleSize } from "./candleSizes";
 import type { Chain } from "./dexscreener";
+import type { FeedTrade } from "./tokenFeed";
 
 /** Our MarketToken.chain → the vendor's network id. Verified 2026-12-23
  *  against GET /networks (224 listed). */
@@ -80,39 +93,60 @@ export const isHistoryRange = (v: unknown): v is HistoryRange =>
 export const HISTORY_RUNUP = 200;
 /** The vendor's ceiling on one answer. */
 export const HISTORY_MAX = 1000;
+/** And its other one: the days of about half a year. An answer that long may
+ *  have more before it. (183 came for a thousand asked, 2026-12-26.) */
+export const HALF_YEAR_DAYS = 180;
 
-export interface HistoryWindow {
-  timeframe: "minute" | "hour" | "day";
-  /** Candle size in `timeframe` units. The vendor takes 1 / 5 / 15 minutes,
-   *  1 / 4 / 12 hours, 1 day. */
+/** One of the feed's own candles, and how many of them make one of ours. */
+interface FeedCandle {
+  timeframe: "second" | "minute" | "hour" | "day";
+  /** Its length in `timeframe` units. */
   aggregate: number;
-  /** How many candles the WINDOW is. The call asks for these plus the
-   *  run-up (historyLimit). */
-  limit: number;
+  join: number;
   /** How long one answer serves everyone, in seconds. */
   ttlS: number;
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const UNIT_MS: Record<HistoryWindow["timeframe"], number> = { minute: 60_000, hour: 60 * 60_000, day: DAY_MS };
-
-/** The candles to ask for. LIVE, 1H and 4H are fixed. ALL has no fixed
- *  window (the token's whole life), so its candle size follows the pool's
- *  age: an hours-old pool in hourly candles, a years-old one in daily. An
- *  unknown age is treated as old. */
-export function historyWindow(range: HistoryRange, pairAgeMs: number | null): HistoryWindow {
-  if (range === "live") return { timeframe: "minute", aggregate: 1, limit: 30, ttlS: 15 };
-  if (range === "1h") return { timeframe: "minute", aggregate: 1, limit: 60, ttlS: 45 };
-  if (range === "4h") return { timeframe: "minute", aggregate: 5, limit: 48, ttlS: 120 };
-  const age = pairAgeMs != null && pairAgeMs >= 0 ? pairAgeMs : Infinity;
-  if (age < 4 * DAY_MS) return { timeframe: "hour", aggregate: 1, limit: 96, ttlS: 300 };
-  if (age < 40 * DAY_MS) return { timeframe: "hour", aggregate: 4, limit: 240, ttlS: 900 };
-  if (age < 120 * DAY_MS) return { timeframe: "hour", aggregate: 12, limit: 240, ttlS: 900 };
-  return { timeframe: "day", aggregate: 1, limit: 365, ttlS: 1800 };
+export interface HistoryWindow extends FeedCandle {
+  /** The candle drawn. */
+  size: CandleSize;
+  /** How many of them the WINDOW is. The call asks for these plus the run-up
+   *  (historyLimit). */
+  limit: number;
 }
 
-/** How many candles one call asks for: the window and its run-up. */
-export const historyLimit = (w: HistoryWindow): number => Math.min(HISTORY_MAX, w.limit + HISTORY_RUNUP);
+const FEED: Record<CandleSize, FeedCandle> = {
+  "1s": { timeframe: "second", aggregate: 1, join: 1, ttlS: 5 },
+  "15s": { timeframe: "second", aggregate: 15, join: 1, ttlS: 10 },
+  "30s": { timeframe: "second", aggregate: 30, join: 1, ttlS: 15 },
+  "1m": { timeframe: "minute", aggregate: 1, join: 1, ttlS: 45 },
+  "5m": { timeframe: "minute", aggregate: 5, join: 1, ttlS: 120 },
+  "15m": { timeframe: "minute", aggregate: 15, join: 1, ttlS: 300 },
+  "30m": { timeframe: "minute", aggregate: 15, join: 2, ttlS: 300 },
+  "1h": { timeframe: "hour", aggregate: 1, join: 1, ttlS: 300 },
+  "4h": { timeframe: "hour", aggregate: 4, join: 1, ttlS: 900 },
+  "12h": { timeframe: "hour", aggregate: 12, join: 1, ttlS: 900 },
+  "1d": { timeframe: "day", aggregate: 1, join: 1, ttlS: 1800 },
+  "1w": { timeframe: "day", aggregate: 1, join: 7, ttlS: 1800 },
+};
+/** LIVE's candles are read again this often, whatever their size. */
+const LIVE_TTL_S = 15;
+
+const UNIT_MS: Record<FeedCandle["timeframe"], number> = { second: 1_000, minute: 60_000, hour: 60 * 60_000, day: 24 * 60 * 60_000 };
+
+/** The candles to ask for: the reader's pick of a size where the window can
+ *  hold it, the window's own otherwise (candleSizes has both). ALL's own goes
+ *  by the pool's age; an unknown age is treated as old. */
+export function historyWindow(range: HistoryRange, pairAgeMs: number | null, picked: CandleSize | null = null): HistoryWindow {
+  const age = pairAgeMs !== null && pairAgeMs >= 0 ? pairAgeMs : null;
+  const size = drawnSize(range, picked, age, false);
+  const feed = FEED[size];
+  return { ...feed, size, limit: candleCount(range, size, age) ?? 60, ttlS: range === "live" ? Math.min(LIVE_TTL_S, feed.ttlS) : feed.ttlS };
+}
+
+/** How many of the feed's candles one call asks for: the window and its
+ *  run-up. */
+export const historyLimit = (w: HistoryWindow): number => Math.min(HISTORY_MAX, (w.limit + HISTORY_RUNUP) * w.join);
 
 /** One candle, in dollars. `t` is ISO, the launch chart route's own field
  *  names, so one reader takes both. */
@@ -166,17 +200,56 @@ export function upToNow(points: HistoryPoint[], w: HistoryWindow, nowMs: number)
   return [...points, ...level].slice(-most);
 }
 
-/** The path and query for one pool's candles (the same under either base). */
-export function ohlcvPath(network: string, pool: string, token: string, w: HistoryWindow): string {
+/** The path and query for one pool's candles (the same under either base).
+ *  `before`: the ones that came before that moment, for a second page. */
+export function ohlcvPath(network: string, pool: string, token: string, w: HistoryWindow, before?: number): string {
   const q = new URLSearchParams({
     aggregate: String(w.aggregate),
     limit: String(historyLimit(w)),
     currency: "usd",
     token,
     include_empty_intervals: "true",
+    ...(before !== undefined ? { before_timestamp: String(Math.floor(before / 1000)) } : {}),
   });
   return `/networks/${encodeURIComponent(network)}/pools/${encodeURIComponent(pool)}/ohlcv/${w.timeframe}?${q.toString()}`;
 }
+
+const point = (t: number, c: Omit<HistoryPoint, "t">): HistoryPoint => ({ t: new Date(t).toISOString(), o: c.o, h: c.h, l: c.l, c: c.c, v: c.v });
+
+/** The feed's candles as the size drawn: themselves, or joined (a half hour, a
+ *  week). */
+export function toSize(points: HistoryPoint[], w: HistoryWindow): HistoryPoint[] {
+  if (w.join === 1) return points;
+  return joinCandles(points.map((p) => ({ ...p, t: Date.parse(p.t) })), w.size).map((c) => point(c.t, c));
+}
+
+/** The most trades the feed lists for a pool: a shorter list is all of the last
+ *  day's. */
+export const TRADES_LISTED = 300;
+/** A trade under a dollar does not set the price: its amounts are rounded, and
+ *  what is left of them can be a price nobody paid. */
+const LEAST_USD = 1;
+
+/** A POOL'S SECONDS, CUT FROM ITS OWN LAST TRADES, for a feed whose plan has no
+ *  candles under a minute. `held` is its one-minute candles, for the price as
+ *  the first trade came. They are needed only where the list is the whole of a
+ *  quiet day (`quietBefore` says when). */
+export function secondsFromTrades(trades: readonly FeedTrade[], w: HistoryWindow, nowMs: number, held: readonly HistoryPoint[] = []): HistoryPoint[] {
+  const priced = trades.flatMap((one) => (one.priceUsd !== null ? [{ t: one.at, p: one.priceUsd, v: one.usd }] : []));
+  const real = priced.filter((one) => one.v >= LEAST_USD);
+  const ticks = (real.length > 0 ? real : priced).sort((a, b) => a.t - b.t);
+  const from = nowMs - (w.limit + HISTORY_RUNUP) * CANDLE_MS[w.size];
+  const earlier = ticks.filter((one) => one.t < from);
+  const first = ticks.find((one) => one.t >= from)?.t ?? nowMs;
+  const minutes = held.filter((p) => Date.parse(p.t) + 60_000 <= first);
+  const before = earlier[earlier.length - 1]?.p ?? (minutes[minutes.length - 1] ?? held[0])?.c ?? null;
+  return cutCandles(ticks, w.size, from, nowMs, before).map((c) => point(c.t, c));
+}
+
+/** The list is the whole of the last day, and nothing in it is as old as the
+ *  window: what the price was before it comes from the minute candles. */
+export const quietBefore = (trades: readonly FeedTrade[], w: HistoryWindow, nowMs: number): boolean =>
+  isSeconds(w.size) && trades.length < TRADES_LISTED && !trades.some((one) => one.at < nowMs - w.limit * CANDLE_MS[w.size]);
 
 /** An EVM address or a Solana mint, by shape. What the route accepts before
  *  it touches the database. */

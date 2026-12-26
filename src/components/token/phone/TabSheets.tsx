@@ -9,7 +9,6 @@
 import type { ReactNode } from "react";
 import { Check, MessageCircle, Share } from "lucide-react";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
-import { MARKET_SIGN } from "@/components/thesis/ThesisBubble";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { cn } from "@/lib/utils";
 import { ChartSheet } from "./ChartSheets";
@@ -87,15 +86,7 @@ export function ThesisSheet({
   return (
     <ChartSheet title={`@${thesis.author.handle.replace(/^@/, "")}'s thesis`} onClose={onClose}>
       {onSeed ? (
-        <Act
-          icon={
-            <span style={{ color: MARKET_SIGN.none.color }}>
-              <HollowDollarIcon size={22} />
-            </span>
-          }
-          label="Seed a market"
-          onClick={then(onSeed)}
-        />
+        <Act icon={<HollowDollarIcon size={22} />} label="Seed a market" onClick={then(onSeed)} />
       ) : null}
       {onPost ? <Act icon={<MessageCircle size={19} strokeWidth={2} />} label="View post" onClick={then(onPost)} /> : null}
       <Act icon={<Share size={18} strokeWidth={2} />} label="Share" onClick={then(onShare)} />

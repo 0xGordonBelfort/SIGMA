@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 import { Tri, tone } from "./pageParts";
 import { pctAbs, usdFull } from "./phoneTokenMath";
 import p from "./phoneToken.module.css";
-import { age } from "./tabMath";
+import { age, signedFull } from "./tabMath";
 import type { ThesisActions } from "./ThesisTab";
 import x from "./tokenTabs.module.css";
 
@@ -22,7 +22,8 @@ export function HolderRow({
   chip,
   entry,
   valueUsd,
-  movePct,
+  movePct = null,
+  gainUsd,
   onOpen,
   children,
 }: {
@@ -36,7 +37,10 @@ export function HolderRow({
   /** What they came in at, written out; null while nobody knows. */
   entry: string | null;
   valueUsd: number | null;
-  movePct: number | null;
+  movePct?: number | null;
+  /** In the place of the percent, on a perps market: the dollars they are up or
+   *  down. The percent would be on their margin, which is theirs to see. */
+  gainUsd?: number;
   /** The row opens the drawer about them. */
   onOpen?: () => void;
   /** What they have said about it. */
@@ -61,10 +65,14 @@ export function HolderRow({
         </div>
         <div className={p.holderRight}>
           <div className={p.holderValue}>{usdFull(valueUsd)}</div>
-          <div className={cn(p.holderMove, tone(movePct))}>
-            <Tri n={movePct} />
-            {pctAbs(movePct)}
-          </div>
+          {gainUsd !== undefined ? (
+            <div className={cn(p.holderMove, tone(gainUsd))}>{signedFull(gainUsd)}</div>
+          ) : (
+            <div className={cn(p.holderMove, tone(movePct))}>
+              <Tri n={movePct} />
+              {pctAbs(movePct)}
+            </div>
+          )}
         </div>
       </div>
       {children}

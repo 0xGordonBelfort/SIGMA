@@ -44,6 +44,7 @@ import {
   Pencil,
   Share,
   Star,
+  Target,
   Trash2,
   X,
   Zap,
@@ -53,6 +54,7 @@ import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { Tv2TokenProvider } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
+import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
@@ -80,6 +82,7 @@ import { useChartPrefs } from "@/components/token/phone/useChartPrefs";
 import { practiceTrade, usePhoneTrade } from "@/components/token/phone/usePhoneTrade";
 import { useOrderLines } from "@/components/token/phone/useTokenOrders";
 import { ChainCorner } from "@/components/ui/ChainCorner";
+import { windowOf, type CandleSize } from "@/lib/marketTokens/candleSizes";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { holdPostTradePrompt, type PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { toast } from "@/lib/ui/toast";
@@ -204,7 +207,8 @@ function Page({
   const interest = live.ctx?.openInterest != null ? live.ctx.openInterest * priceNow : market.openInterest;
   const [priceAtOpen] = useState(priceNow);
   const [practice] = useState(practiceOn);
-  const chart = usePhonePerpChart(coin, priceNow);
+  const prefs = useChartPrefs(`perp:${coin}`);
+  const chart = usePhonePerpChart(coin, priceNow, prefs.sizes);
   const { range, setRange } = chart;
   const perp = usePhonePerp({ coin, price: priceNow, marketMax: market.maxLeverage, practice });
   const { position } = perp;
@@ -217,14 +221,13 @@ function Page({
   const [stat, setStat] = useState(0);
   const [pinned, setPinned] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
+  const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | "candles" | null>(null);
   const [tool, setTool] = useState<DrawingKind | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [pad, setPad] = useState<PerpSide | "close" | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
   const [levelsOpen, setLevelsOpen] = useState(false);
   const [done, setDone] = useState<PerpDone | null>(null);
-  const prefs = useChartPrefs(`perp:${coin}`);
   const [orderLines, setOrderLine] = useOrderLines();
   const starred = usePerpsWatchlist().includes(coin);
   const scroller = useRef<HTMLDivElement>(null);
@@ -277,10 +280,15 @@ function Page({
   }, []);
   const share = useCallback(() => shareLink(`${title} on Sigma`, perpLink(coin)), [title, coin]);
 
-  const shownSpec = RANGES.find((r) => r.key === chart.shown) ?? RANGES[1];
   const chartMove = chart.points && chart.points.length > 0 ? movePct(chart.points) : null;
   const move = chartMove ?? market.change24h;
-  const moveWindow = chartMove !== null ? shownSpec.label.toLowerCase() : "24h";
+  const moveWindow = chartMove !== null ? chart.named : "24h";
+  const pickCandle = (size: CandleSize) => {
+    const to = windowOf(size, range, null);
+    if (to === null) return;
+    prefs.pickSize(to, size);
+    if (to !== range) setRange(to);
+  };
 
   // ── the open trade's levels, over the chart and in the line along its top ──
   const levels = [
@@ -306,7 +314,7 @@ function Page({
     points: chart.points,
     history: chart.history,
     candles: prefs.candles,
-    spanMs: shownSpec.ms,
+    spanMs: chart.spanMs,
     live: range === "live" && chart.shown === "live",
     emptyText: "No price history yet",
     show: prefs.show,
@@ -409,20 +417,26 @@ function Page({
     </button>
   );
   const levelsSet = position !== null && (position.takeProfitUsd !== null || position.stopLossUsd !== null);
+  // Where a token's page has it: the top row, and the expanded chart (founder,
+  // 2026-12-26; PhoneTokenPage orderButtons has the words).
+  const levelsButton = (onChart: boolean) => (
+    <button
+      type="button"
+      className={cn(onChart ? s.expTool : cn(s.headTool, s.headWords), levelsSet && s.headToolOn)}
+      aria-label={levelsSet ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
+      aria-haspopup="dialog"
+      onClick={() => {
+        if (position) setLevelsOpen(true);
+        else toast("Open a long or a short first");
+      }}
+    >
+      {onChart ? <Target size={22} strokeWidth={2.2} /> : "TP/SL"}
+    </button>
+  );
+  const candleButton = <CandleButton size={chart.candle} onOpen={() => setSheet("candles")} />;
   const pageRanges = (
     <div className={cn(s.ranges, s.rangesLed)}>
-      <button
-        type="button"
-        className={cn(s.range, levelsSet && s.rangeSet)}
-        aria-label={levelsSet ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
-        aria-haspopup="dialog"
-        onClick={() => {
-          if (position) setLevelsOpen(true);
-          else toast("Open a long or a short first");
-        }}
-      >
-        TP/SL
-      </button>
+      {candleButton}
       {rangeButtons}
       <span className={s.divider} aria-hidden="true" />
       {chartTypeButton}
@@ -516,7 +530,7 @@ function Page({
     bodies: (tools) => ({
       holders: (
         <>
-          {position ? <PerpTradeCard title={title} name={name} picture={picture} position={position} /> : null}
+          {position ? <PerpTradeCard title={title} name={name} picture={picture} position={position} tools={tools} /> : null}
           <PerpHolders coin={coin} priceNow={priceNow} priceAtOpen={priceAtOpen} maxLeverage={market.maxLeverage} tools={tools} />
         </>
       ),
@@ -555,6 +569,15 @@ function Page({
     <>
       {sheet === "displays" ? <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} /> : null}
       {sheet === "indicators" ? <IndicatorsSheet picked={prefs.indicators} onToggle={prefs.pickIndicator} onClose={() => setSheet(null)} /> : null}
+      {sheet === "candles" ? (
+        <CandleSheet
+          size={chart.candle}
+          can={(size) => windowOf(size, range, null) !== null}
+          seconds={false}
+          onPick={pickCandle}
+          onClose={() => setSheet(null)}
+        />
+      ) : null}
       {sheet === "drawings" ? (
         <DrawingsSheet
           onPick={(kind) => {
@@ -693,7 +716,8 @@ function Page({
             <TokenChart {...chartProps} tool={tool} editable />
             {notesLine}
           </div>
-          <div className={cn(s.ranges, s.expRanges)}>
+          <div className={cn(s.ranges, s.rangesLed, s.expRanges)}>
+            {candleButton}
             {rangeButtons}
             <span className={s.divider} aria-hidden="true" />
             {chartTypeButton}
@@ -703,6 +727,7 @@ function Page({
           </div>
           <div className={s.expRule} aria-hidden="true" />
           <div className={s.expTools}>
+            {levelsButton(true)}
             <button type="button" className={s.expTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
               <MarksIcon />
             </button>
@@ -713,10 +738,10 @@ function Page({
               aria-haspopup="dialog"
               onClick={() => setSheet("drawings")}
             >
-              <Pencil size={20} strokeWidth={2} fill="currentColor" />
+              <Pencil size={20} strokeWidth={2.2} />
             </button>
             <button type="button" className={s.expTool} aria-label="Indicators" aria-haspopup="dialog" onClick={() => setSheet("indicators")}>
-              <ChartLine size={22} strokeWidth={2} />
+              <ChartLine size={21} strokeWidth={2.2} />
             </button>
           </div>
           <div className={s.expFoot}>{bar}</div>
@@ -744,6 +769,7 @@ function Page({
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
+              {levelsButton(false)}
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>

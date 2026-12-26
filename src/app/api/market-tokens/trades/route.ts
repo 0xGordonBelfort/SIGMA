@@ -20,7 +20,7 @@ import { resolveWalletIdentities } from "@/lib/launchpad/resolveWallets";
 import { cgConfig } from "@/lib/marketTokens/coingecko7d";
 import { CHAINS, type Chain } from "@/lib/marketTokens/dexscreener";
 import { GT_NETWORK, isTokenAddress } from "@/lib/marketTokens/priceHistory";
-import { parseTrades } from "@/lib/marketTokens/tokenFeed";
+import { TRADES_TTL_S, parseTrades, tradesPath } from "@/lib/marketTokens/tokenFeed";
 import { feedGet, poolOf } from "@/lib/marketTokens/tokenPool";
 import { prisma } from "@/lib/prisma";
 
@@ -29,7 +29,6 @@ export const runtime = "nodejs";
 export const maxDuration = 20;
 
 const SHOWN = 60;
-const TTL_S = 20;
 const PRIVATE = { "cache-control": "private, max-age=10" };
 
 type Who = { handle: string; name: string | null; avatarUrl: string | null };
@@ -78,10 +77,7 @@ export async function GET(req: Request) {
     if (!pool) return empty("unknown-token");
     if (!pool.pool) return empty("no-pool");
     if (!cgConfig()) return empty("no-key");
-    const { status, json } = await feedGet(
-      `/networks/${GT_NETWORK[chain as Chain]}/pools/${encodeURIComponent(pool.pool)}/trades?token=${encodeURIComponent(pool.token)}`,
-      TTL_S
-    );
+    const { status, json } = await feedGet(tradesPath(GT_NETWORK[chain as Chain], pool.pool, pool.token), TRADES_TTL_S);
     if (status === 404) return empty("no-history");
     if (!json) return NextResponse.json({ error: "UPSTREAM", status }, { status: 503 });
     const rows = parseTrades(json, pool.token, pool.per).slice(0, SHOWN);

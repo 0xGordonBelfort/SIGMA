@@ -16,7 +16,7 @@
 //                                (Thesis and Activity: the mark beside them)
 //   a thesis's market            the market's page (MarketPage), and from it the
 //                                app's own buy screen with Yes and No on it
-//   the blue money sign          the drawer that posts a market (SeedMarket),
+//   the dark money sign          the drawer that posts a market (SeedMarket),
 //                                its seed screen, and the screen after
 //   the grey one, beside Open / Closed
 //                                the same drawer, for a market on the token
@@ -76,7 +76,7 @@ export type PageOpen =
   /** Tapped in a list of markets: that market alone is drawn, and back is the
    *  list. */
   | { kind: "page"; thesis: TokenThesis }
-  /** A thesis's blue money sign, tapped in the timeline: the drawer that posts
+  /** A thesis's dark money sign, tapped in the timeline: the drawer that posts
    *  a market on it alone, over the timeline, which is there again once it is
    *  done or closed. */
   | { kind: "seed"; thesis: TokenThesis }

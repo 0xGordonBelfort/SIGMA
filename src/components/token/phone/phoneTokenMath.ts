@@ -351,13 +351,48 @@ export function liveTick(prev: number, base: number, rand: number): number {
   return next > 0 ? next : base;
 }
 
-/** Sample candles have their own clock (the fixture library spaces them over
- *  a day or more). Spread the same shape evenly over the window the reader
- *  picked, ending now, so the time axis matches the range button. */
-export function respread(points: readonly ChartPoint[], spanMs: number, now: number): ChartPoint[] {
-  if (points.length < 2) return points.map((p) => ({ ...p, t: now }));
-  const step = spanMs / (points.length - 1);
-  return points.map((p, i) => ({ ...p, t: now - spanMs + i * step }));
+/** SAMPLE CANDLES OF ANY SIZE (the viewer's Demo switch only). The fixture
+ *  library has one shape for a token. `count` candles of `stepMs` are cut along
+ *  its path, the newest starting at `last`. They open where the shape opens and
+ *  close where it closes, so the window's move is the same in every size; what
+ *  happens between the shape's own points is made up, and is the same every
+ *  time (`seed`). */
+export function sampleCandles(shape: readonly ChartPoint[], count: number, stepMs: number, last: number, seed: string): ChartPoint[] {
+  if (shape.length === 0 || count < 1) return [];
+  const path = [shape[0].o > 0 ? shape[0].o : shape[0].c, ...shape.map((p) => p.c)];
+  const legs = path.length - 1;
+  // Looks at the path inside one candle: enough that no point of it is missed.
+  const looks = Math.max(6, Math.ceil((2 * legs) / count));
+  const total = count * looks;
+  // The made-up detail is measured by how far the shape's own candles reach,
+  // and is finer the more candles it is spread over.
+  const reach = shape.reduce((sum, p) => sum + (p.h - p.l) / p.c, 0) / shape.length;
+  const grain = Math.min(1, Math.sqrt(legs / count));
+  const drift = (x: number) => {
+    const i = Math.floor(x);
+    const f = x - i;
+    const from = unitOf(`${seed}~${i}`) - 0.5;
+    return from + (unitOf(`${seed}~${i + 1}`) - 0.5 - from) * f * f * (3 - 2 * f);
+  };
+  const at = (j: number) => {
+    const x = (j / total) * legs;
+    const i = Math.min(legs - 1, Math.floor(x));
+    // None at either end: the first open and the last close are the shape's.
+    const ends = Math.min(1, j / (2 * looks), (total - j) / (2 * looks));
+    const own = (drift(x * 2.3) + (unitOf(`${seed}|${j}`) - 0.5) * grain) * reach * ends;
+    return (path[i] + (path[i + 1] - path[i]) * (x - i)) * (1 + own);
+  };
+  const out: ChartPoint[] = [];
+  let o = at(0);
+  for (let n = 0; n < count; n += 1) {
+    const seen = [o];
+    for (let k = 1; k <= looks; k += 1) seen.push(at(n * looks + k));
+    const c = seen[looks];
+    const from = shape[Math.min(shape.length - 1, Math.floor(((n + 0.5) / count) * shape.length))];
+    out.push({ t: last - (count - 1 - n) * stepMs, o, h: Math.max(...seen), l: Math.min(...seen), c, v: from.v * (0.5 + unitOf(`${seed}v${n}`)) });
+    o = c;
+  }
+  return out;
 }
 
 // ── SAMPLE HOLDERS (the viewer's Demo switch only) ──────────────────────────

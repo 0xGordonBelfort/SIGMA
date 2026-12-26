@@ -5,10 +5,14 @@
 // "x5 SHORT" beside the name, and of those who have closed one. The switch, the
 // money sign and Open / Closed are the page's own.
 //
+// THE ROW IS THE FOUNDER'S REFERENCE (2026-12-26, FOMO's own perps holders:
+// "Let's use this for our reference"): what the trade is worth, the dollars it
+// is up or down under that, and what they have said about it hanging from their
+// picture. NOBODY'S MARGIN is in it, nor the percent that is counted on it
+// ("What I don't want is for others to see ppls margin metrics").
+//
 // A holder's figures are their account's as it was read, carried to now by how
-// far the market has moved since. Their gain is counted on the margin they put
-// up, as it is on the open trade's card; a closed trade's leverage is on record
-// nowhere, so its gain is of the trade's whole size.
+// far the market has moved since. A closed trade's gain is of its whole size.
 //
 // SAMPLES, with the viewer's Demo switch on and nobody real in the list: the
 // page's own rule, and with no badge.
@@ -28,7 +32,7 @@ import type { ClosedHolder } from "@/lib/holders/types";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import type { PerpHoldersAnswer, PerpWay } from "../holders";
 import { SideChip } from "./PerpParts";
-import { gainOnMargin } from "./perpMath";
+import { profitAt, signOf } from "./perpMath";
 
 const EVERY_MS = 60_000;
 const SAMPLE_ROWS = 20;
@@ -148,7 +152,7 @@ export function PerpHolders({
           chip={<SideChip side={r.side} leverage={r.leverage} />}
           entry={usdPrice(r.entryUsd)}
           valueUsd={r.coins * r.priceUsd}
-          movePct={gainOnMargin(r.side, r.entryUsd, r.priceUsd, r.leverage)}
+          gainUsd={profitAt(signOf(r.side) * r.coins, r.entryUsd, r.priceUsd)}
         >
           {r.words ? <ThesisBlock t={r.words} now={now} on={on} /> : null}
         </HolderRow>

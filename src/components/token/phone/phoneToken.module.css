@@ -80,7 +80,8 @@
 
 .back,
 .tools,
-.headTool {
+.headTool,
+.expTool {
   background: #090a09;
   border: 1px solid rgba(255, 255, 255, 0.11);
 }
@@ -104,16 +105,18 @@
   border-radius: 18px;
 }
 
-/* The back arrow, then the Limit order clock: one of the tools' icons (their
-   size, their weight, white) in the tools' ground and border, round as the
-   back arrow is, with the gap the tools keep from the orb. */
+/* The back arrow, then the Limit order clock and the words TP/SL: the clock is
+   one of the tools' icons (their size, their weight, white) in the tools'
+   ground and border, round as the back arrow is, with the gap the tools keep
+   from the orb; the words stand in the same ground, as wide as they are. */
 .barLeft {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.headTool {
+.headTool,
+.expTool {
   display: grid;
   place-items: center;
   width: 36px;
@@ -122,9 +125,32 @@
   color: #fff;
 }
 
-/* A limit order is kept for this token. */
+.headWords {
+  width: auto;
+  padding: 0 12px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+/* A limit order is kept for this token; a take profit or a stop is. */
 .headToolOn {
   color: #4de6fb;
+}
+
+/* The smallest phones: the two groups of buttons close up. */
+@media (max-width: 350px) {
+  .barLeft {
+    gap: 5px;
+  }
+
+  .headWords {
+    padding: 0 8px;
+  }
+
+  .tools {
+    width: 108px;
+  }
 }
 
 /* The tools, then the Max AI orb in the corner. The tools stand where they
@@ -463,36 +489,80 @@
   margin-left: 12.3px;
 }
 
-/* With "TP/SL" at its head (PhoneTokenPage ORDERS_PREVIEW) the row has nine
-   pieces: the words stand a window's gap left of LIVE, and every piece after
-   them keeps the distance it had, one place along. */
-.rangesLed > :nth-child(2),
+/* With the candle button at its head (CandleSheet) the row runs from side to
+   side, as its reference does: the button and a hairline at the left; the
+   windows, a hairline and the tools at the right, at the distances measured
+   there. They are the reference's on its own 393-point screen, and close up
+   together on a narrower one (--g is one of its points). */
+.rangesLed {
+  --g: min(1px, calc((100vw - 226px - var(--longer, 0px)) / 167.5));
+
+  justify-content: flex-start;
+  padding: 0 18px;
+}
+
+/* A size of three characters ("15m") takes its room from every gap alike. */
+.rangesLed:has(.candleLong) {
+  --longer: 8px;
+}
+
+.rangesLed > :nth-child(2) {
+  margin-left: calc(var(--g) * 11.3);
+}
+
 .rangesLed > :nth-child(3) {
-  margin-left: 26.5px;
+  margin-left: auto;
 }
 
 .rangesLed > :nth-child(4) {
-  margin-left: 26.6px;
+  margin-left: calc(var(--g) * 30);
 }
 
 .rangesLed > :nth-child(5) {
-  margin-left: 25.3px;
+  margin-left: calc(var(--g) * 31);
 }
 
 .rangesLed > :nth-child(6) {
-  margin-left: 14.7px;
+  margin-left: calc(var(--g) * 29.7);
 }
 
 .rangesLed > :nth-child(7) {
-  margin-left: 11px;
+  margin-left: calc(var(--g) * 15);
 }
 
 .rangesLed > :nth-child(8) {
-  margin-left: 14px;
+  margin-left: calc(var(--g) * 11.5);
 }
 
 .rangesLed > :nth-child(9) {
-  margin-left: 12.3px;
+  margin-left: calc(var(--g) * 14.3);
+}
+
+.rangesLed > :nth-child(10) {
+  margin-left: calc(var(--g) * 13);
+}
+
+.candle {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  color: #6b6c76;
+}
+
+.candleSize {
+  margin: 0 8px 0 6.3px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.candle::after {
+  content: "";
+  position: absolute;
+  inset: -12px -9px -12px -18px;
 }
 
 .range {
@@ -516,12 +586,6 @@
 }
 
 .rangeOn {
-  color: #fff;
-}
-
-/* "TP/SL" while a take profit or a stop is kept: lit, with no pill (the pill
-   is the chosen window's). */
-.rangeSet {
   color: #fff;
 }
 
@@ -970,19 +1034,17 @@
   display: flex;
   flex: none;
   justify-content: center;
-  gap: 16px;
+  gap: min(16px, 4vw);
   margin-top: 25px;
 }
 
+/* The top row's own buttons, a little larger for the thumb. Founder, 2026-12-26,
+   with that row for reference: "I don't like the buttons ... below the expanded
+   chart ... let's make them like this". */
 .expTool {
-  display: grid;
-  place-items: center;
   width: 44px;
   height: 44px;
   border-radius: 22px;
-  /* As light as the reference's discs (#414052 there, on Sigma's neutral). */
-  background: #434643;
-  color: #fff;
 }
 
 .expToolOn {
@@ -1101,6 +1163,56 @@
   flex-direction: column;
   gap: 12px;
   margin-top: 15px;
+}
+
+/* ── Candle intervals ── Its reference's distances: a group's name 15px and
+   white, its sizes 32.5px tall 19px under it, and the next group 19px on. */
+.intervals {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 12px;
+}
+
+/* Close, 23px under the last of them. */
+.intervals > button {
+  margin-top: 7px;
+}
+
+.intervalName {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #fff;
+}
+
+.intervalRow {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+  margin-top: 15px;
+}
+
+.interval {
+  height: 32.5px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: 13px;
+  font-weight: 600;
+  color: #9899a3;
+}
+
+.intervalOn {
+  border-color: #4de6fb;
+  background: rgba(77, 230, 251, 0.1);
+  color: #fff;
+}
+
+.interval:disabled {
+  opacity: 0.35;
 }
 
 .cardRow {
@@ -1562,16 +1674,9 @@
   padding-left: 16px;
 }
 
-/* On a phone narrower than 375 the row of windows, and the marks under a
-   thesis, close up so that neither runs off the screen. */
+/* On a phone narrower than 375 the marks under a thesis close up so that they
+   do not run off the screen. */
 @media (max-width: 374px) {
-  .rangesLed > :nth-child(2),
-  .rangesLed > :nth-child(3),
-  .rangesLed > :nth-child(4),
-  .rangesLed > :nth-child(5) {
-    margin-left: 21.5px;
-  }
-
   .action:not(.actionEnd) {
     min-width: 60px;
   }

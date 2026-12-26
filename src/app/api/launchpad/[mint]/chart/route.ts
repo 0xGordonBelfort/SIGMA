@@ -7,6 +7,9 @@
 // Query params:
 //   • ?range=5m|15m|30m|1h|6h|24h|7d  — time window (default 24h)
 //   • ?points=N            — max returned data points (default 48)
+//   • ?window=live|1h|4h|all&candle=30s|5m|…|auto, instead of both: the
+//     phone's chart, drawn in the candle size its reader picked. Answers
+//     { mint, window, candle, shown, points } (lib/launchpad/launchCandles.ts)
 //
 // Response shape mirrors the FakeSigmaLaunch.chartSeries the UI
 // expects, but with USD pricing so the line tracks what users
@@ -19,6 +22,9 @@ import { NextResponse } from "next/server";
 import { isValidMintParam, isEvmMintParam } from "@/lib/launchpad/mintParam";
 import { prisma } from "@/lib/prisma";
 import { isFixtureMint } from "@/lib/launchpad/fixtureMint";
+import { launchCandles } from "@/lib/launchpad/launchCandles";
+import { isCandleSize } from "@/lib/marketTokens/candleSizes";
+import { isHistoryRange } from "@/lib/marketTokens/priceHistory";
 
 export const dynamic = "force-dynamic";
 
@@ -107,6 +113,14 @@ export async function GET(
     );
   }
   const { searchParams } = new URL(req.url);
+  const window = searchParams.get("window");
+  if (window !== null) {
+    if (!isHistoryRange(window)) {
+      return NextResponse.json({ error: "BAD_WINDOW", message: "window must be one of live, 1h, 4h, all" }, { status: 400 });
+    }
+    const candle = searchParams.get("candle");
+    return NextResponse.json({ mint, window, ...(await launchCandles(mint, window, isCandleSize(candle) ? candle : null)) });
+  }
   const range = searchParams.get("range") ?? "24h";
   if (!VALID_RANGES[range]) {
     return NextResponse.json(

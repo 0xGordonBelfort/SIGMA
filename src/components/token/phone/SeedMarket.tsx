@@ -5,7 +5,7 @@
 // to seed", a hundred dollars at the least). Three places open it:
 //   on a new thesis    the $ square of Create Thesis (ThesisDrawer), after a
 //                      trade or from the "+", with the thesis just written
-//   on any thesis      the blue money sign, or "Seed a market" in its "..."
+//   on any thesis      the dark money sign, or "Seed a market" in its "..."
 //                      (TokenTabs). Founder, 2026-12-07: "Anyone can click a
 //                      blue add-market icon on any thesis later".
 //   on the token       the grey money sign beside Open / Closed (HoldersParts),
