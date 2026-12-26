@@ -646,10 +646,10 @@ async function handleZeroCapEvent(ev: ZeroCapEvent, txHash: string): Promise<voi
   // of TradeEvent deltas (handleTrade), and the grant never passed through a
   // trade: the mint-to filled the sigma_zerocap vault and the claim's hooked
   // transfer emits no TradeEvent. Yet selling the grant into the curve is the
-  // designed path, and each such sell DECREMENTS tokens the sum never added —
-  // marketCapUsd (aggregateSweep: circulatingRaw × price) then understates by
-  // up to the grant, and once circulatingRaw goes negative the sweep's
-  // `marketCap >= 0` gate freezes the figure. The claim is the moment the
+  // designed path, and each such sell DECREMENTS tokens the sum never added, so
+  // the sum would run low by up to the grant and could go negative. (The market
+  // cap no longer reads it: that is the mint's whole supply × price.) The claim
+  // is the moment the
   // grant becomes tokens in a wallet, so it is the moment they circulate; the
   // `zeroCapClaimedAt: null` filter makes the increment exactly-once for the
   // same reason the stamp is.

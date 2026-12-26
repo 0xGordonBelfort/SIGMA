@@ -81,6 +81,14 @@ function fakeConnection(data: Buffer, extra: Record<string, Buffer | null> = {})
   } as never;
 }
 
+/** A mint account with `supply` base units: mint_authority COption[36], then the
+ *  u64 (dexPoolDecode.decodeMintSupply). */
+function mintAccount(supply: bigint): Buffer {
+  const data = Buffer.alloc(82);
+  data.writeBigUInt64LE(supply, 36);
+  return data;
+}
+
 /** The quote probe's address for MINT, so a case can plant an account there. */
 const quoteConfigAddress = () => deriveSigmaQuoteConfig(new PublicKey(MINT))[0].toBase58();
 
@@ -90,7 +98,6 @@ const baseRow = {
   kind: "FAIR_LAUNCH" as const,
   status: "LIVE" as never,
   graduatedAt: null,
-  circulatingRaw: 0n,
   raisedLamports: 0n,
   virtualSolLamports: 30_000_000_000n,
   virtualTokenRaw: 1_073_000_000_000_000n,
@@ -133,6 +140,29 @@ async function main() {
     check(
       patch.lastPriceUsd !== undefined,
       "and the curve price IS written, because the curve is still the venue"
+    );
+  }
+
+  console.log("\n── 2a. The market cap is the whole coin ──");
+  {
+    // 1B on the curve plus a 5% pre-launch, minted on top: 1.05B tokens, whoever
+    // holds them. The cap used to count only the ones somebody had bought.
+    const acc = marketAccount({ graduated: false, virtualSol: 40_000_000_000n, virtualToken: 900_000_000_000_000n });
+    const conn = fakeConnection(acc, { [MINT]: mintAccount(1_050_000_000_000_000n) });
+    const patch = await computePatch(baseRow, 150, new Date(0), fakePrisma, conn);
+    const price = Number(patch.lastPriceUsd);
+    const cap = Number(patch.marketCapUsd);
+    check(
+      price > 0 && Math.abs(cap / price / 1_050_000_000 - 1) < 1e-6,
+      "cap ÷ price is every token the mint has, the pre-launch's included",
+      `price ${price}, cap ${cap}, ratio ${cap / price}`
+    );
+    // The price can be known while the supply isn't. The last cap then stands.
+    const noMint = await computePatch(baseRow, 150, new Date(0), fakePrisma, fakeConnection(acc));
+    check(
+      noMint.lastPriceUsd !== undefined && noMint.marketCapUsd === undefined,
+      "a mint that can't be read leaves the last cap alone, and the price is still written",
+      `price ${String(noMint.lastPriceUsd)}, cap ${String(noMint.marketCapUsd)}`
     );
   }
 

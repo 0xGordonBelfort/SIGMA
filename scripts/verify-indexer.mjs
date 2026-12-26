@@ -695,9 +695,16 @@ console.log("\n── 5f. A migrated market's pool is confirmed against PoolCrea
   );
   {
     const core = strip(read("src/lib/evm/evmTradeCore.ts"));
+    // One exception since 2026-12-24: walletTrades looks for the one trade this
+    // wallet just sent. It names the venue and the trader, and spans the blocks
+    // between the send and the trade's own deadline, so no chunk is needed.
+    const own = core.slice(core.indexOf("async function walletTrades("), core.indexOf("async function walletTrades(") + 900);
     check(
-      !/client\.getLogs\(/.test(core) && !/export async function readPool(Created|Swaps)\b/.test(core),
-      "the trade core has no unchunked, launchpad-blind log reader (ranged reads go through poolEvents)"
+      (core.match(/client\.getLogs\(/g) ?? []).length === 2 &&
+        (own.match(/client\.getLogs\(\{ \.\.\.range, event: \w+, args: \{[^}]*\btrader: ctx\.account \} \}\)/g) ?? []).length === 2 &&
+        /const range = \{ address: t\.venue\.address, fromBlock: t\.since \+ 1n, toBlock: upTo, strict: true \} as const;/.test(own) &&
+        !/export async function readPool(Created|Swaps)\b/.test(core),
+      "the trade core reads no logs but this wallet's own trade at one venue since its send (ranged reads go through poolEvents)"
     );
   }
   // The factory comes from the CURVE, never a constant.
@@ -783,53 +790,36 @@ console.log("\n── 5f. A migrated market's pool is confirmed against PoolCrea
   );
 }
 
-console.log("\n── 5b. Market cap does not jump at graduation ──");
+console.log("\n── 5b. The market cap is the whole coin, on both chains ──");
 {
-  // migrate() seeds the pool at the SAME price the curve ended on, by
-  // construction, so lastPriceUsd does not move across graduation. The
-  // circulating term did: it dropped the LP allocation back into circulation
-  // the moment `migrated` flipped, for a +26.09% marketCapUsd jump with zero
-  // trades — and the /dex board sorts on that column.
+  // Founder 2026-12-25: a coin's market cap is its price × every token it has.
+  // It used to leave out what the curve and the pool hold. A new coin read $0,
+  // one at its $30K unlock read about $22K, and the Robinhood half had to be
+  // guarded against a +26.09% jump at graduation and against a stranger's
+  // liquidity moving the /dex board. The whole supply moves with nothing but the
+  // price, so neither can come back.
   check(
-    /const notCirculating = graduated && knownPool \? poolLocked : m\[5\] \+ m\[6\];/.test(evmIndex),
-    "the locked supply post-graduation is the pool's LOCKED balance, pre-graduation the curve's"
-  );
-  // ⚠️ AND IT IS CLAMPED, BECAUSE THE POOL'S BALANCE IS NOT A SUPPLY FACT.
-  // addLiquidity and removeLiquidity are permissionless, so a third party could
-  // raise tokenReserve, cut reported circulating, and move the token up the
-  // /dex board — which sorts on that column — for the price of a liquidity
-  // round trip. Above lpReservedTokens the excess is someone else's liquidity,
-  // not the launch's.
-  check(
-    /const poolLocked = tokenReserve < lpAllocation \? tokenReserve : lpAllocation;/.test(evmIndex),
-    "and CLAMPED to lpReservedTokens, so an outsider's liquidity cannot move the market cap"
+    /const marketCapUsd = priceUsd \* Number\(TOTAL_SUPPLY_WHOLE\);/.test(evmIndex) &&
+      /const TOTAL_SUPPLY_WHOLE = 1_000_000_000n;/.test(evmIndex),
+    "Robinhood: the price times all 1,000,000,000 tokens"
   );
   check(
-    /const lpAllocation = m\[6\];/.test(evmIndex),
-    "with the allocation read from the market, fixed at creation"
+    !/circulatingWhole|notCirculating|poolLocked|lpAllocation/.test(evmIndex),
+    "  and nothing the curve or the pool holds is taken off it"
   );
-  // The no-jump property still holds by construction: at the instant of seeding
-  // tokenReserve == lpReservedTokens, so poolLocked == m[6], and just before
-  // graduation the curve's own reserve is exhausted so m[5] + m[6] == m[6].
-  // Same value either side.
+  // The figure is only right while the token can neither be minted again nor
+  // burned: the supply is fixed in the constructor.
+  const evmToken = strip(read("contracts/evm/SigmaLaunchToken.sol"));
   check(
-    !/m\[5\] \+ \(m\[14\] \? 0n : m\[6\]\)/.test(evmIndex),
-    "and the `migrated ? 0 : lpReservedTokens` form is gone"
-  );
-  // Arithmetic: the two sides of graduation must agree.
-  const TOTAL = 1_000_000_000n;
-  const CURVE = 793_100_000n;
-  const LP = TOTAL - CURVE;
-  const preCirc = TOTAL - (0n + LP);
-  const postCirc = TOTAL - LP; // the pool holds exactly LP at the instant of seeding
-  check(
-    preCirc === postCirc,
-    `circulating is continuous across graduation (${preCirc} -> ${postCirc})`
+    /_mint\(launchpad_, totalSupply_\);/.test(evmToken) && (evmToken.match(/_mint\(/g) ?? []).length === 1 && !/_burn\(/.test(evmToken),
+    "  and that supply is minted once and never burned"
   );
   check(
-    TOTAL - 0n !== preCirc,
-    `and the old form was not (${preCirc} -> ${TOTAL}, +${Number((TOTAL * 10000n) / preCirc - 10000n) / 100}%)`
+    /const supply = await fetchMintSupply\(launch\.mint, connection\);/.test(sweep) &&
+      /if \(supply !== null\) \{\s*const marketCap = \(Number\(supply\) \/ 10 \*\* TOKEN_DECIMALS\) \* priceUsd;/.test(sweep),
+    "Solana: the price times the mint's own supply, and nothing is written when it can't be read"
   );
+  check(!/Number\(launch\.circulatingRaw\)/.test(sweep), "  and not the running total of tokens bought");
 }
 
 console.log("\n── 6. Bonding progress is measured against the launch's OWN chain ──");

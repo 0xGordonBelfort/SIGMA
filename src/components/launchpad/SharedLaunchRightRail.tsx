@@ -601,8 +601,8 @@ function resolveAth(launch: FakeSigmaLaunch): number | null {
 }
 
 /** Convert an ATH PRICE to an approximate ATH MARKET CAP using
- *  the current market cap ÷ current price ratio (== circulating
- *  supply, assumed constant since ATH). Lets the header show
+ *  the current market cap ÷ current price ratio (== the coin's whole
+ *  supply, the same then as now). Lets the header show
  *  "$X ATH" in market-cap terms — matches Pump.fun reference. */
 function athToMcap(launch: FakeSigmaLaunch, ath: number): number {
   if (launch.priceUsd <= 0) return launch.marketCapUsd;

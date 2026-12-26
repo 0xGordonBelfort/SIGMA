@@ -169,7 +169,7 @@ export default function Tv2Chart({
   const { chartType, showVolume, showGrid, crosshair, indicators, showBubbles, priceMode, scaleMode } = ui;
   const CLOSE = series.close;
   // Axis formatter follows the Price/MCap toggle (same data, relabelled units).
-  // Real circulating supply (indexer cap/price), not the 1e9 fixture constant.
+  // The coin's real supply (indexer cap/price), not the 1e9 fixture constant.
   const supply =
     TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0
       ? TOKEN.marketCapUsd / TOKEN.priceUsd
@@ -782,7 +782,7 @@ export default function Tv2Chart({
           callout={selected}
           token={{
             ticker: TOKEN.ticker.replace(/^\$/, ""),
-            // Real circulating supply (the local `supply` above), not the
+            // The coin's real supply (the local `supply` above), not the
             // deprecated 1e9 fixture constant — the popover's token-amount
             // line (positionUsd / priceUsd) was off by supply/1e9 for every
             // token whose supply isn't exactly 1e9.
