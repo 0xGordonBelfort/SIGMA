@@ -1014,6 +1014,13 @@
   font-weight: 600;
 }
 
+/* A drawer opened from the buy screen (z 150) stands over it. */
+.overPad {
+  position: fixed;
+  inset: 0;
+  z-index: 152;
+}
+
 /* ── The chart's sheets: Toggle displays, Indicators, Drawings ──
    A floating card (8px from the sides, 5px from the foot, 38px corners) with
    a handle 18px down, the title centred 47px down and the first row 73px

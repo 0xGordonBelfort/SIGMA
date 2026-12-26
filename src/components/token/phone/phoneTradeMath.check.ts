@@ -31,8 +31,10 @@ import {
   slideProgress,
   textOf,
   tradeDiamonds,
+  typeKey,
   usdToWei,
   type Key,
+  type Typed,
 } from "./phoneTradeMath";
 
 let failed = 0;
@@ -55,6 +57,13 @@ check("backspace takes one off, and nothing off nothing", type("12<") === "1" &&
 check("nothing past the order ceiling", type("15000") === "15000" && type("15001") === "1500" && type("99999") === "9999", [type("15000"), type("15001"), type("99999")]);
 check("the ceiling is the ticket's", MAX_ORDER_USD === 15_000, MAX_ORDER_USD);
 check("an unfinished amount is its dollars so far", amountOf("") === 0 && amountOf("0.") === 0 && amountOf("12.") === 12 && amountOf("0.05") === 0.05, [amountOf("0."), amountOf("12.")]);
+
+{
+  const typed = (text: string, how: Partial<Typed>, key: Key) => typeKey({ text, picked: false, given: false, ...how }, key).text;
+  check("a tapped amount is replaced by the next key, and cleared by the arrow", typed("5", { picked: true }, "2") === "2" && typed("5", { picked: true }, ".") === "0." && typed("5.06", { picked: true }, "back") === "", [typed("5", { picked: true }, "2"), typed("5.06", { picked: true }, "back")]);
+  check("a share's amount gives way to a figure, and the arrow edits it", typed("5.06", { given: true }, "1") === "1" && typed("5.06", { given: true }, "back") === "5.0", [typed("5.06", { given: true }, "1"), typed("5.06", { given: true }, "back")]);
+  check("a typed amount goes on", typed("5", {}, "2") === "52" && !typeKey({ text: "5", picked: true, given: true }, "2").picked && !typeKey({ text: "5", picked: true, given: true }, "2").given, typed("5", {}, "2"));
+}
 
 // ── The big figure ──────────────────────────────────────────────────────────
 check("empty reads $0, as the reference", amountLabel("") === "$0", amountLabel(""));

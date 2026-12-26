@@ -1,0 +1,61 @@
+/* The border is a shadow: it takes no room, so nothing beside the picture moves
+   when somebody goes live. A hair of the page's black is between the two. */
+.face {
+  --corner: 5px;
+  --gap: 1.5px;
+  --line: 1.5px;
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  border-radius: var(--corner);
+}
+
+/* The picture itself, and no line of text's height around it. */
+.face > :first-child {
+  display: block;
+}
+
+.big {
+  --corner: 12px;
+  --gap: 2px;
+  --line: 2px;
+}
+
+.inside {
+  box-shadow:
+    0 0 0 var(--gap) #000,
+    0 0 0 calc(var(--gap) + var(--line)) #4ade80,
+    0 0 9px calc(var(--gap) + var(--line)) rgba(74, 222, 128, 0.55);
+}
+
+.hosting {
+  box-shadow:
+    0 0 0 var(--gap) #000,
+    0 0 0 calc(var(--gap) + var(--line)) #ef2b3a;
+}
+
+.badge {
+  position: absolute;
+  right: -7px;
+  bottom: -6px;
+  padding: 0 2.5px;
+  border: 1.5px solid #000;
+  border-radius: 4.5px;
+  background: #ef2b3a;
+  color: #fff;
+  font-size: 7px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 9px;
+  pointer-events: none;
+}
+
+.big .badge {
+  right: -9px;
+  bottom: -7px;
+  padding: 0 4.5px;
+  border-width: 2px;
+  border-radius: 7px;
+  font-size: 10px;
+  line-height: 14px;
+}

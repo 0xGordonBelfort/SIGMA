@@ -23,7 +23,9 @@ import type { PostCardData } from "@/components/post/PostCard";
 import { Words } from "@/components/token/phone/ThesisTab";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import { Avatar } from "@/components/ui/Avatar";
+import { LiveFace } from "@/components/ui/LiveFace";
 import { RelativeTime } from "@/components/ui/RelativeTime";
+import { useLiveAt } from "@/lib/streams/useLiveAt";
 import { cn } from "@/lib/utils";
 import s from "./phonePost.module.css";
 
@@ -69,10 +71,13 @@ export function PhonePost({
   // The reader's own reply to a sample is by "you" (sampleReplies).
   const page = post.author.id === "you" ? null : `/profile/${username}`;
   const name = displayName || `@${username}`;
+  const live = useLiveAt(post.author.id);
   return (
     <article ref={rowRef} className={cn(x.post, s.row)} data-post={post.id} onClick={onOpen ? (e) => onThePost(e) && onOpen() : undefined}>
       <span className={x.postPic} data-author="" style={again || pinned ? { marginTop: 22 } : undefined}>
-        <Avatar src={avatarUrl} alt={displayName ?? username} size={28} profileHandle={page ? username : undefined} />
+        <LiveFace at={live}>
+          <Avatar src={avatarUrl} alt={displayName ?? username} size={28} profileHandle={page ? username : undefined} />
+        </LiveFace>
       </span>
       <div className={x.postBody}>
         {again ? (

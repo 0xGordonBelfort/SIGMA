@@ -11,6 +11,7 @@ import {
   ORDER_NAME,
   ORDER_TONE,
   drawnOrders,
+  exitWords,
   fillWords,
   gainBase,
   gainLevel,
@@ -222,6 +223,7 @@ check("a holding that is not known does not size the sell", limitSize("limit-sel
     words.join(" ") === "+50% \u221220% 0% +7.5% +1,500% +48% 0% \u22127.5%",
     words.join(" ")
   );
+  check("a pair on the buy screen, one of the two, and neither", exitWords(50, -20) === "TP +50% \u00b7 SL \u221220%" && exitWords(null, -5) === "SL \u22125%" && exitWords(100, null) === "TP +100%" && exitWords(null, null) === null, String(exitWords(50, -20)));
   check("the place nearest a kept gain", nearestPlace(tp, 48) === tp.indexOf(50) && nearestPlace(tp, 1) === 0 && nearestPlace(tp, 99999) === tp.length - 1 && nearestPlace(sl, -22) === sl.indexOf(-20));
   check("no places, no nearest", nearestPlace([], 5) === null && nearestPlace(tp, Number.NaN) === null);
 }

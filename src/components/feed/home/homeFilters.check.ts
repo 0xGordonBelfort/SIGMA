@@ -3,6 +3,7 @@
 //   npx tsx src/components/feed/home/homeFilters.check.ts
 // Pure: fetches nothing, stores nothing. It builds rows by hand and runs them
 // through the same functions the list uses.
+import { CHAIN_SCOPES } from "@/lib/filters/fields";
 import { baselineConfig, baselineState, type SigmaFiltersState } from "@/lib/filters/model";
 import type { BoardToken } from "../creators/useWorkspaceTokens";
 import {
@@ -10,6 +11,7 @@ import {
   DEFAULT_SORT,
   LAUNCHPADS,
   LAUNCHPAD_LOGO,
+  NETWORKS,
   NOT_A_LAUNCHPAD,
   ageLabel,
   fromBoardToken,
@@ -169,6 +171,7 @@ check("no bound reads as All", rangeLabel({ min: "", max: "" }) === "All", range
 check("every age preset reads back as itself", AGE_PRESETS.every((p) => ageLabel(p.range) === p.label), AGE_PRESETS.map((p) => ageLabel(p.range)));
 check("an age set elsewhere reads as its range", ageLabel({ min: "5", max: "2", minUnit: "m", maxUnit: "h" }) === "5m – 2h", ageLabel({ min: "5", max: "2", minUnit: "m", maxUnit: "h" }));
 check("Launchpad: All, one by name, several by count", launchpadLabel("all") === "All" && launchpadLabel(["pump"]) === "Pump" && launchpadLabel(["pump", "moonshot"]) === "2 selected", [launchpadLabel("all"), launchpadLabel(["pump"]), launchpadLabel(["pump", "moonshot"])]);
+check("the networks: Robinhood first, then Solana, and every one the desktop lists", NETWORKS.map((n) => n.key).join() === "all,robinhood,solana,bnb,hyperevm,base,ethereum" && NETWORKS.length === CHAIN_SCOPES.length, NETWORKS.map((n) => n.label));
 check("every launchpad company on offer has its logo", LAUNCHPADS.every((l) => NOT_A_LAUNCHPAD.includes(l.key) !== (LAUNCHPAD_LOGO[l.key] !== undefined)), LAUNCHPADS.filter((l) => LAUNCHPAD_LOGO[l.key] === undefined).map((l) => l.key));
 check("the launchpads on offer are the ones a market row can be told to be", LAUNCHPADS.map((l) => l.key).join() === "sigma,pump,moonshot,fourmeme,meteoradbc,otherDex,unknownVenue", LAUNCHPADS.map((l) => l.key));
 {
