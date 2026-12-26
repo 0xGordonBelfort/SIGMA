@@ -3,8 +3,9 @@
 // The signed-out front door, at /, /login and /signup.
 //
 // Any of the four buttons opens the consent sheet first. Agree sets the
-// consent cookie (see consentCookie.ts) and carries on with the button that
-// opened it:
+// consent cookie, and a second one when the sheet's optional third row is
+// ticked (see consentCookie.ts), and carries on with the button that opened
+// it:
 //   · Continue with email → /signin (the email and code steps);
 //   · Apple, Google or X → the provider's own sign-in through Supabase, back
 //     to /auth/callback, which records the consent and lands on `next`.
@@ -62,7 +63,11 @@ export function FrontScreen({
   const [sheetOpen, setSheetOpen] = useState(false);
   const [pending, setPending] = useState<Pending | null>(null);
   // Kept when the sheet is closed, as in the design.
-  const [ticks, setTicks] = useState<ConsentTicks>({ trading: false, terms: false });
+  const [ticks, setTicks] = useState<ConsentTicks>({
+    trading: false,
+    terms: false,
+    equities: false,
+  });
   // The provider whose switch is being checked (a tap waits on it only if the
   // check started on mount has not come back yet).
   const [checking, setChecking] = useState<SocialProvider | null>(null);
@@ -146,7 +151,8 @@ export function FrontScreen({
 
   async function agree() {
     if (!pending || leaving) return;
-    const agreement = agreeInThisTab();
+    // The optional third row rides with the agreement (consentCookie.ts).
+    const agreement = agreeInThisTab({ equities: ticks.equities });
     setLeaving(true);
 
     if (pending.kind === "email") {

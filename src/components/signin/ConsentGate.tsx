@@ -18,7 +18,11 @@ import { ConsentSheet, type ConsentTicks } from "./ConsentSheet";
 import { carryQuery } from "./signinParams";
 
 export function ConsentGate({ next }: { next: string }) {
-  const [ticks, setTicks] = useState<ConsentTicks>({ trading: false, terms: false });
+  const [ticks, setTicks] = useState<ConsentTicks>({
+    trading: false,
+    terms: false,
+    equities: false,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,7 +34,8 @@ export function ConsentGate({ next }: { next: string }) {
       const res = await fetch("/api/me/consent", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ via: "gate" }),
+        // With the optional third row (Robinhood equities) when ticked.
+        body: JSON.stringify(ticks.equities ? { via: "gate", equities: true } : { via: "gate" }),
         credentials: "same-origin",
       });
       if (res.status === 401) {

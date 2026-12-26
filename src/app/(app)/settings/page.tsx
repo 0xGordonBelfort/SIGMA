@@ -4,6 +4,8 @@
 //   1. Header — large circular PFP, display name, @handle, email
 //   2. Sigma Wallet — hero section with SOL + USDC balance cards,
 //      Fund Wallet + View Address buttons (the most-used surface)
+//   2b. Robinhood equities — where the link to the member's own Robinhood
+//      account stands, and Connect (RobinhoodEquitiesCard)
 //   3. Membership — subscription, owned org affiliate programs,
 //      worn affiliate badges (existing SubscriptionsPanel)
 //   4. Founder Badge — only fully expanded for the founder; everyone
@@ -35,7 +37,7 @@ import {
   Shield,
   Share2,
 } from "lucide-react";
-import { getCurrentUser } from "@/lib/auth";
+import { getAuthUser, getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { referralLink } from "@/lib/appOrigin";
 import { Avatar } from "@/components/ui/Avatar";
@@ -57,6 +59,8 @@ import { MatrixReturnBanner } from "./MatrixReturnBanner";
 import { CreatorSubsCard } from "./CreatorSubsCard";
 import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
+import { RobinhoodEquitiesCard } from "./RobinhoodEquitiesCard";
+import { equitiesLinkState } from "@/lib/equities/linkState";
 import { FounderBadgeCard } from "./FounderBadgeCard";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsModalCard } from "./SettingsModalCard";
@@ -66,6 +70,11 @@ export const dynamic = "force-dynamic";
 export default async function SettingsPage() {
   const user = await getCurrentUser();
   if (!user) return null;
+
+  // Where the Robinhood equities link stands for this account (2b below),
+  // decided here on the server from the live Supabase account: the same Auth
+  // read the layout already made for this request (getAuthUser is cached).
+  const equitiesLink = equitiesLinkState((await getAuthUser())?.app_metadata);
 
   // FOUNDER_EMAIL only — matches badges.ts, the one place the founder badge
   // renders. isAdminUser here gave every admin an upload that showed nowhere.
@@ -224,6 +233,17 @@ export default async function SettingsPage() {
         }
         userId={user.id}
       />
+
+      {/* ── 2b. ROBINHOOD EQUITIES — the link to the member's own
+          Robinhood account for stock trading: where it stands for an
+          account that holds the authorization (the consent sheet's
+          third row, ticked at a sign-in or on /consent), and Connect
+          for whoever never ticked it (founder, 2026-12-21: "connect
+          later from settings"). Free, like linking a wallet,
+          so it sits under the wallet. The state is the server's
+          (equitiesLink, above); the card only draws it and owns its
+          own chrome. */}
+      <RobinhoodEquitiesCard initial={equitiesLink} />
 
       {/* ── 3. MEMBERSHIP ──────────────────────────────────────────
           Rendered inline (no SettingsSection wrapper) because the

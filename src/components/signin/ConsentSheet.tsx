@@ -1,8 +1,9 @@
 "use client";
 
-// The one consent, as drawn: "What you are agreeing to", two boxes (the
-// trading authorization and the Terms of Service), the Privacy Policy, and
-// Agree, which stays grey until both boxes are ticked. Founder, 2026-12-20:
+// The one consent, as drawn: "What you are agreeing to", two required boxes
+// (the trading authorization and the Terms of Service), the Privacy Policy,
+// and Agree, which stays grey until both of those are ticked (a third,
+// optional row came later: below). Founder, 2026-12-20:
 // Privy's confirmation windows stay for now, so the design's line "After
 // this, nothing asks you to sign to start trading." is left out; the rest of
 // the copy is the design's.
@@ -13,10 +14,20 @@
 //   · "gate", the one-time page for accounts that predate it: it can't be
 //     dismissed.
 // Its links open in a new tab, so a half-finished sign-in is not lost.
+//
+// A third row, optional and unticked by default (founder, 2026-12-21 and
+// 2026-12-22): Robinhood equities, the link to the member's own Robinhood
+// account for stock trading. The box is the consent, as the first row's is:
+// its tick is kept with the other two and recorded with the agreement
+// (consentCookie.ts, src/lib/equities/robinhoodLink.ts). Nothing else
+// happens here: no redirect, no second window, no error. Agree never waits
+// for it, and left unticked the link is made later from Settings. Its
+// sentence is this build's, not the design board's.
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { EQUITIES_LINK_NAME } from "@/lib/equities/robinhoodLink";
 import { PRIMARY_CLASS, PRIMARY_DISABLED_CLASS } from "./tokens";
 import { CheckGlyph } from "./icons";
 import s from "./consent.module.css";
@@ -24,6 +35,8 @@ import s from "./consent.module.css";
 export interface ConsentTicks {
   trading: boolean;
   terms: boolean;
+  /** The optional third row: Robinhood equities. Agree never waits for it. */
+  equities: boolean;
 }
 
 interface ConsentSheetProps {
@@ -126,6 +139,7 @@ export function ConsentSheet({
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const rowsId = useId();
+  // Agree waits for the two required boxes only; the third row is optional.
   const both = ticks.trading && ticks.terms;
   // A click on the dim counts only if the press also started there (a drag
   // out of the sheet must not close it).
@@ -217,6 +231,16 @@ export function ConsentSheet({
             onToggle={() => onTicksChange({ ...ticks, terms: !ticks.terms })}
           >
             I agree to the <NewTabLink href="/terms">Terms of Service</NewTabLink>.
+          </ConsentRow>
+          <ConsentRow
+            id={`${rowsId}-equities`}
+            title={EQUITIES_LINK_NAME}
+            checked={ticks.equities}
+            disabled={busy}
+            onToggle={() => onTicksChange({ ...ticks, equities: !ticks.equities })}
+          >
+            I authorize Sigma to connect to my Robinhood account, read all my Robinhood accounts
+            and trade stocks in a separate agentic trading account there.
           </ConsentRow>
         </div>
         <div className="flex text-[14px] font-semibold">

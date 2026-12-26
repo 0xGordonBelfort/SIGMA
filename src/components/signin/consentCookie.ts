@@ -3,7 +3,8 @@
 // Every Agree is ONE agreement with its own random id. The id is in three
 // places: a short-lived cookie ("<version>.<id>"), this tab's mark
 // (sessionStorage: one tab, gone with it) and the address a sign-in returns
-// to. Whoever finishes the sign-in records the agreement only when the ids
+// to (and in a second cookie when the sheet's third row was ticked: further
+// down). Whoever finishes the sign-in records the agreement only when the ids
 // match, so an agreement is recorded for the sign-in it was given for and for
 // nobody else on this browser. Once a code has gone out, the agreement is
 // also stamped with a binding token (cookie and mark alike), so a copy of the
@@ -19,9 +20,21 @@
 // the one-time /consent page asks instead, so the account never holds a
 // consent nobody gave. Every miss fails safe in that way.
 //
+// The sheet's optional third row (Robinhood equities) rides with the
+// agreement in a second cookie that holds the agreement's id, written only
+// when the row was ticked. It is recorded with that agreement and no other,
+// lives exactly as long as the first cookie, and is cleared with it. A tick
+// that goes missing fails safe too: the consent is recorded without it, and
+// the link is made later from Settings.
+//
 // Browser-only (document.cookie, sessionStorage). Not httpOnly on purpose:
 // the code step has to read it.
-import { CONSENT_COOKIE, agreementFrom, consentCookieValue } from "@/lib/consent-shared";
+import {
+  CONSENT_COOKIE,
+  CONSENT_EQUITIES_COOKIE,
+  agreementFrom,
+  consentCookieValue,
+} from "@/lib/consent-shared";
 
 /** 30 minutes: long enough to fetch an emailed code. */
 const MAX_AGE_S = 1800;
@@ -53,14 +66,14 @@ function randomToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-/** The agreement the cookie holds (current version), or null. */
-function cookieAgreement(): Agreement | null {
+/** A cookie's value, decoded, or null. */
+function cookieValue(name: string): string | null {
   if (typeof document === "undefined") return null;
   for (const part of document.cookie.split(";")) {
     const eq = part.indexOf("=");
-    if (eq < 0 || part.slice(0, eq).trim() !== CONSENT_COOKIE) continue;
+    if (eq < 0 || part.slice(0, eq).trim() !== name) continue;
     try {
-      return agreementFrom(decodeURIComponent(part.slice(eq + 1).trim()));
+      return decodeURIComponent(part.slice(eq + 1).trim());
     } catch {
       return null;
     }
@@ -68,13 +81,34 @@ function cookieAgreement(): Agreement | null {
   return null;
 }
 
+/** The agreement the cookie holds (current version), or null. */
+function cookieAgreement(): Agreement | null {
+  return agreementFrom(cookieValue(CONSENT_COOKIE));
+}
+
 function writeCookie(agreement: Agreement): void {
   const value = consentCookieValue(agreement.id, agreement.binding);
   document.cookie = `${CONSENT_COOKIE}=${encodeURIComponent(value)}; Max-Age=${MAX_AGE_S}; Path=/; SameSite=Lax${secureFlag()}`;
 }
 
+/** The third row's tick for the agreement `id` (an id is hex: nothing to
+ *  encode), or none (null). Written whenever the first cookie is, so the two
+ *  expire together. */
+function writeEquitiesTick(id: string | null): void {
+  document.cookie = id
+    ? `${CONSENT_EQUITIES_COOKIE}=${id}; Max-Age=${MAX_AGE_S}; Path=/; SameSite=Lax${secureFlag()}`
+    : `${CONSENT_EQUITIES_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag()}`;
+}
+
+/** True when the third row was ticked for the agreement `id`. */
+function equitiesTickedFor(id: string): boolean {
+  return cookieValue(CONSENT_EQUITIES_COOKIE) === id;
+}
+
+/** Both cookies: the tick never outlives its agreement. */
 function clearConsentCookie(): void {
   document.cookie = `${CONSENT_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag()}`;
+  writeEquitiesTick(null);
 }
 
 function readMark(): Mark | null {
@@ -114,11 +148,14 @@ function liveMark(): Mark | null {
 }
 
 /** Agree was pressed in this tab: a new agreement (the cookie and this
- *  tab's mark), to the current version. Returns its id, for the address a
- *  sign-in comes back to. */
-export function agreeInThisTab(): string {
+ *  tab's mark), to the current version, with the optional third row
+ *  (Robinhood equities) as it stood: ticked sets the second cookie for this
+ *  agreement, unticked clears whatever an earlier Agree left. Returns the
+ *  agreement's id, for the address a sign-in comes back to. */
+export function agreeInThisTab(options: { equities?: boolean } = {}): string {
   const id = randomToken();
   writeCookie({ id });
+  writeEquitiesTick(options.equities === true ? id : null);
   writeMark({ id });
   return id;
 }
@@ -148,7 +185,11 @@ export function bindAgreementToEmail(address: string): void {
   if (!mark) return;
   if (mark.email === undefined) {
     const binding = randomToken();
+    // Read before the rewrite, then written again with it: the tick keeps
+    // the same 30 minutes as the cookie it rides with.
+    const equities = equitiesTickedFor(mark.id);
     writeCookie({ id: mark.id, binding });
+    if (equities) writeEquitiesTick(mark.id);
     writeMark({ id: mark.id, binding, email: address });
   } else if (mark.email !== address) {
     clearConsentCookie();
@@ -156,12 +197,15 @@ export function bindAgreementToEmail(address: string): void {
   }
 }
 
-/** The code step signs in `address`: true when this tab's agreement belongs
- *  to it. The agreement is used up either way (the cookie only when it is
- *  this tab's). Call it before anything sweeps this tab's `sigma:` keys. */
-export function takeAgreementForEmail(address: string): boolean {
+/** The code step signs in `address`: this tab's agreement when it belongs to
+ *  that address (with whether its third row, Robinhood equities, was
+ *  ticked), or null. The agreement is used up either way (the cookies only
+ *  when they are this tab's). Call it before anything sweeps this tab's
+ *  `sigma:` keys. */
+export function takeAgreementForEmail(address: string): { equities: boolean } | null {
   const mark = liveMark();
+  const equities = mark !== null && equitiesTickedFor(mark.id);
   if (mark) clearConsentCookie();
   writeMark(null);
-  return mark !== null && mark.email === address;
+  return mark !== null && mark.email === address ? { equities } : null;
 }

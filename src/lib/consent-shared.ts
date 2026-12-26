@@ -4,7 +4,9 @@
 // Founder, 2026-12-20: record the agreement on the account (no database
 // change) and ask every account once, existing ones included. Privy's
 // confirmation windows stay as they are for now, so the consent authorizes the
-// trading agent and the terms, and nothing is signed silently yet.
+// trading agent and the terms, and nothing is signed silently yet. The sheet's
+// optional third row (Robinhood equities, 2026-12-22) is its own record
+// beside this one: src/lib/equities/robinhoodLink.ts.
 
 /** Bump to ask everyone again (new terms, perps mainnet, server signers…). */
 export const CONSENT_VERSION = "2026-12-20";
@@ -13,6 +15,14 @@ export const CONSENT_VERSION = "2026-12-20";
  *  recorded (src/components/signin/consentCookie.ts). Value:
  *  "<version>.<agreement id>", plus ".<binding>" once a code has gone out. */
 export const CONSENT_COOKIE = "sigma_consent";
+
+/** A second short-lived cookie, set only when the sheet's optional third row
+ *  (Robinhood equities, src/lib/equities/robinhoodLink.ts) was ticked. Its
+ *  value is the id of the agreement the tick was given with, so the tick is
+ *  recorded with that agreement and no other. It is its own cookie because
+ *  the first one's format is closed (agreementFrom refuses a fourth part) and
+ *  nothing may be added to the return address (AGREEMENT_PARAM). */
+export const CONSENT_EQUITIES_COOKIE = "sigma_consent_equities";
 
 /** The query parameter a sign-in comes back to /auth/callback with: the id of
  *  the agreement given for that sign-in. Kept short on purpose: Supabase
