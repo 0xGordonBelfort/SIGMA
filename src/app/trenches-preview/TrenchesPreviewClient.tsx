@@ -227,7 +227,7 @@ export function TrenchesPreviewClient({
                 // Round 19: exercise the conveyor FLIP — a mock item
                 // slides into the active cue grid every ~8–15s.
                 simulateLiveInserts
-                creatorsHub={PREVIEW_CREATORS_HUB}
+                creatorsHubFixture={PREVIEW_CREATORS_HUB}
               />
             </Suspense>
           </PreviewShell>

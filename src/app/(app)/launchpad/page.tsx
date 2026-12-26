@@ -52,7 +52,7 @@ export const dynamic = "force-dynamic";
 export default async function LaunchpadPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; market?: string }>;
+  searchParams: Promise<{ tab?: string; market?: string; v2?: string; token?: string }>;
 }) {
   const sp = await searchParams;
   // Coerce the URL param to our tab union. The Sigma Terminal defaults
@@ -81,14 +81,19 @@ export default async function LaunchpadPage({
   const demo = await getDemoMode();
 
   // The Creators tab IS the communities hub (founder 2026-11-23) — the
-  // directory /communities used to load. Only a ?tab=creator request reads
-  // it: every Terminal tab switch is a router.replace onto this force-dynamic
-  // page, so a click on Creators re-runs this with tab=creator and brings the
-  // directory with it, while the other tabs never pay for it. Started here
-  // and awaited at the end so it overlaps the reads below; it answers
-  // { ok: false } rather than throwing.
+  // directory /communities used to load. A CLICK onto the tab no longer
+  // comes here (2026-11-24): it paints from the hub's client store and reads
+  // GET /api/communities/hub (lib/communities/useCreatorsHub). A ?tab=creator
+  // REQUEST still does — a load, a reload, an arrival from another route —
+  // and carries the directory, so those paint it with the first payload; no
+  // other tab's request reads it. Not when a token view covers the tab
+  // (?v2= / ?token=, opened over the hub): the hub is not on screen, the
+  // client keeps its copy, and the view's own round trip no longer waits on
+  // the directory's reads. Started here and awaited at the end so it
+  // overlaps the reads below; it answers { ok: false } rather than throwing.
+  const hubCovered = Boolean(sp?.v2 || sp?.token);
   const creatorsHubRead =
-    initialTab === "creator" ? loadCreatorsHub(demo) : null;
+    initialTab === "creator" && !hubCovered ? loadCreatorsHub(demo) : null;
 
   let fairLaunches: ReturnType<typeof liveFairLaunches> = [];
   let presales: ReturnType<typeof activePresales> = [];

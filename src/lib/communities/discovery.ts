@@ -131,7 +131,19 @@ const CARD_SELECT = {
       // user owns the launch (see the creator mapping below).
       creatorAddress: true,
       createdBy: {
-        select: { username: true, avatarUrl: true },
+        select: {
+          username: true,
+          avatarUrl: true,
+          // Creator-is-live, IN THIS READ: how many REAL spaces the creator
+          // hosts LIVE right now. A filtered relation count is part of the
+          // creator's own statement, so it replaced a separate scan of every
+          // LIVE stream (one statement fewer per directory, and per by-mint
+          // read — 2026-11-24, docs/creators-tab-load-2026-11-24.md cause 2).
+          // Same rule as the scan: status LIVE, real spaces only.
+          _count: {
+            select: { ownedStreams: { where: { status: "LIVE", ...REAL_SPACE_ONLY } } },
+          },
+        },
       },
     },
   },
@@ -147,7 +159,7 @@ type CardRow = Prisma.CommunityGetPayload<{ select: typeof CARD_SELECT }>;
 // 2026-10-17: "Every token gets a communities-page entry by default") — the
 // two flags change what a click OPENS, never whether the entry exists.
 export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> {
-  const [rows, liveStreams, externalRows] = await Promise.all([
+  const [rows, externalRows] = await Promise.all([
     prisma.community.findMany({
       // ⚠️ THE ROBINHOOD NETWORK FILTER, THROUGH THE LAUNCH RELATION. One
       // database serves both Robinhood networks (src/lib/launchpad/
@@ -167,11 +179,6 @@ export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> 
       select: CARD_SELECT,
       orderBy: { createdAt: "desc" },
       take: 200,
-    }),
-    // Creator-is-live: one cheap scan of LIVE streams → set of creator ids.
-    prisma.stream.findMany({
-      where: { status: "LIVE", ...REAL_SPACE_ONLY },
-      select: { creatorId: true },
     }),
     // Rooms for tokens that did not launch on Sigma (POST
     // /api/communities/[mint]/create from the trading view). They were only
@@ -195,7 +202,7 @@ export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> 
       .catch(() => []),
   ]);
 
-  const cards = await toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+  const cards = await toCards(rows);
   cards.push(...externalCards(externalRows));
 
   // REAL ROWS ALWAYS WIN. Only when the query came back completely empty
@@ -246,17 +253,7 @@ export async function getCommunityCardsByMint(mints: readonly string[]): Promise
     },
     select: CARD_SELECT,
   });
-  const creatorIds = [
-    ...new Set(rows.map((r) => r.launch.createdById).filter((id): id is string => id != null)),
-  ];
-  const liveStreams =
-    creatorIds.length > 0
-      ? await prisma.stream.findMany({
-          where: { status: "LIVE", creatorId: { in: creatorIds }, ...REAL_SPACE_ONLY },
-          select: { creatorId: true },
-        })
-      : [];
-  return toCards(rows, new Set(liveStreams.map((s) => s.creatorId)));
+  return toCards(rows);
 }
 
 /** Cards for external-token rooms: honest zeros where no launch row exists
@@ -295,7 +292,7 @@ function externalCards(
 }
 
 /** The one mapping from a Community row to its card (both readers above). */
-async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Promise<CommunityCardVM[]> {
+async function toCards(rows: CardRow[]): Promise<CommunityCardVM[]> {
   // Real, batched badge source (founder gold check / org / Δ) for every
   // resolvable creator — same pipeline the streams cards use.
   const creatorIds = [
@@ -352,11 +349,11 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
           // to show. Empty handle → the card renders "Creator unknown" as
           // plain text instead of a fake @mention.
           : { handle: "", avatarUrl: null, isReal: false },
-      // Only a creator who hosts a REAL space is live. A launch with no
-      // Sigma creator never is — a real ticker that collides with a demo
-      // one (GRIND/CANDL/FROG/PIT) must never be badged LIVE.
-      live:
-        r.launch.createdById != null && liveCreatorIds.has(r.launch.createdById),
+      // Only a creator who hosts a REAL space is live (the count in
+      // CARD_SELECT). A launch with no Sigma creator never is — a real
+      // ticker that collides with a demo one (GRIND/CANDL/FROG/PIT) must
+      // never be badged LIVE.
+      live: (realCreator?._count.ownedStreams ?? 0) > 0,
       badges: realCreator ? (badgeMap.get(r.launch.createdById!) ?? []) : [],
       // Seeded engagement baselines belong to the demo directory alone
       // (matching the token cards' convention) — real communities start at
