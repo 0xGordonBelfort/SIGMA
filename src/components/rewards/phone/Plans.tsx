@@ -1,59 +1,180 @@
 "use client";
 
-// Page four's plan: the team's Delta badges, and an older plan for as long as an
-// account pays for one. MAXX AI itself is the offer the homepage's orb opens
-// (feed/home/MaxSubscribeDrawer.tsx).
+// Page four's plans. Founder, 2026-12-25:
 //
-// Founder, 2026-12-25: "we simplified the subscription and badge tiers to 1) …
-// a month MAXX AI subscription and then the ability to get affiliate delta
-// badges at 20$ a team member first 3 are free", at $49. So the older tiers are
-// sold nowhere here; one that is being paid is shown to whoever pays it.
+//   Matrix, $18 a month. "Users can have their own personal subscriptions that's
+//     something that would fall under the 18$ subscription category. So I guess
+//     we can bring that back and they can have the green checkmark with that."
+//   MAXX AI, $49 a month. "There is no other subscription now other than 49$
+//     maxx ai and the abilities that come with that and the 20$ a month per
+//     extra (after 3) delta badges. They would still need that spot to manage
+//     their subscription and who receives a delta badge."
+//   Delta badges, greyed out "unless they have the maxx ai access".
+//
+// They stand on the page in that order, and whichever an account has is managed
+// here. The Matrix drawer pays, and is in its own file (Matrix.tsx).
 //
 // ⚠️ MAXX AI has no checkout yet (docs/maxx-ai-one-subscription.md), so no
-// account holds it and no badge can be given under it: a team is drawn under the
-// Demo switch alone, where a save sends nothing. Everybody else gets the way to
-// the plan.
+// account holds it and no badge can be given under it: the plan and its team are
+// drawn under the Demo switch alone, where a save sends nothing. Everybody else
+// gets the way to it, the offer the homepage's orb opens
+// (feed/home/MaxSubscribeDrawer.tsx).
 
-import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { EmptyList } from "@/components/token/phone/TabParts";
 import { Avatar } from "@/components/ui/Avatar";
-import type { MembershipSummary } from "@/components/wallet/PanelMembershipTab";
-import { MAXX_DELTA, MAXX_PRICE } from "@/lib/maxx-plan";
+import { MAXX_DELTA, MAXX_USD } from "@/lib/maxx-plan";
+import { priceUsd } from "@/lib/pricing";
 import { dayShort, localDay } from "@/lib/rewards/types";
 import { cn } from "@/lib/utils";
-import { Foot, Lead, Pane, Pips, useAdding, type Back, type Said, type Slide } from "./DrawerParts";
+import { ActsFoot, Foot, Lead, Pane, Pips, useAdding, type Back, type Said, type Slide } from "./DrawerParts";
 import { ASK_HANDLE, PersonSearch, PersonSheet, type Picked } from "./PersonSheet";
 import { SheetRow } from "./parts";
 import c from "./controls.module.css";
 import s from "./rewards.module.css";
 
 const { free: FREE, eachUsd: EACH } = MAXX_DELTA;
-export const DELTA_WORDS = `${FREE} free, then $${EACH} each`;
+export const MATRIX_PRICE = `$${priceUsd("membershipMonthly", "web")} a month`;
 
 /** How long a sample's save takes to come back. It sends nothing. */
 export const SAMPLE_MS = 900;
 
-/** What the plan opens, for an account without it. */
-export function WithMaxx({ figure, words, onOffer }: { figure: string; words: string; onOffer: () => void }) {
+/** "Jan 14": a month is paid at a time, so the year goes without saying. */
+export const planDay = (iso: string) => dayShort(localDay(Date.parse(iso), new Date().getTimezoneOffset()));
+
+/** The badges past the free ones, and the plan with them. */
+export const extraBadges = (given: number) => Math.max(0, given - FREE);
+export const maxxUsd = (given: number) => MAXX_USD + extraBadges(given) * EACH;
+
+/** What Matrix opens, for an account without it. */
+export function WithMatrix({ figure, words, onGet }: { figure: string; words: string; onGet: () => void }) {
   return (
     <>
-      <Lead name="With MAXX AI" figure={figure}>
+      <Lead name="With Matrix" figure={figure}>
         <p className={c.sub}>{words}</p>
       </Lead>
-      <button type="button" className={cn(s.go, "mt-2")} aria-haspopup="dialog" onClick={onOffer}>
-        Get MAXX AI · {MAXX_PRICE}
+      <button type="button" className={cn(s.go, "mt-2")} aria-haspopup="dialog" onClick={onGet}>
+        Get Matrix · {MATRIX_PRICE}
       </button>
     </>
   );
 }
 
-interface Mate {
+/* ── the plan an account has ── */
+
+export interface HeldPlan {
+  usd: number;
+  /** The day it is paid to. */
+  until: string;
+  /** A card renews by itself; a balance never does. */
+  card: boolean;
+  ends: boolean;
+  late?: boolean;
+}
+
+/** What it costs, until when, and the way out of it: a button that brings out
+ *  the slide, as the X of a waiting order does. */
+export function YourPlan({
+  plan,
+  sub,
+  cancel,
+  renew = null,
+  said = null,
+  children,
+}: {
+  plan: HeldPlan;
+  sub?: string;
+  /** False when it could not. */
+  cancel: () => Promise<boolean>;
+  renew?: Slide | null;
+  said?: Said | null;
+  children?: ReactNode;
+}) {
+  const [state, setState] = useState<"asked" | "busy" | "done" | "failed">("asked");
+  const ends = plan.ends || state === "done";
+  // The server's own rule (api/subscriptions/[id]/cancel): what is paid for is
+  // kept to its end, and one that is overdue has nothing left to keep.
+  const keeps = !plan.late && Date.parse(plan.until) > Date.now();
+  const busy = state === "busy";
+  const go = async () => {
+    setState("busy");
+    setState((await cancel()) ? "done" : "failed");
+  };
+  const mine: Said | null =
+    state === "failed"
+      ? { kind: "err", text: "Couldn't cancel it. Try again" }
+      : state === "done"
+        ? { kind: "ok", text: keeps ? `Cancelled. It runs until ${planDay(plan.until)}` : "Cancelled" }
+        : null;
+  return (
+    <>
+      <Lead name="Your plan" figure={`$${plan.usd}`} of="/month" note={plan.late && !ends ? <span className={c.warn}>Payment overdue</span> : null}>
+        {sub ? <p className={c.sub}>{sub}</p> : null}
+      </Lead>
+      <div className={c.panes}>
+        <Pane name={ends ? "Ends" : plan.card ? "Renews" : "Paid until"} figure={planDay(plan.until)} />
+        <Pane name="Paid with" figure={plan.card ? "Card" : "Balance"} />
+      </div>
+      {children}
+      <ActsFoot
+        acts={ends ? [] : [{ name: "Cancel plan", slide: { id: "cancel", tone: "rose", label: busy ? "Cancelling…" : "Slide to cancel", ready: !busy, busy, go: () => void go() } }]}
+        slide={ends ? null : renew}
+        said={mine ?? said}
+        sent={state === "done"}
+      />
+    </>
+  );
+}
+
+/** MAXX AI, for the sample that has it. */
+export function MaxxDrawer({
+  given,
+  until,
+  ends,
+  onTeam,
+  onEnds,
+  onClose,
+}: {
+  /** Delta badges given. */
+  given: number;
+  until: string;
+  ends: boolean;
+  onTeam: () => void;
+  onEnds: () => void;
+  onClose: () => void;
+}) {
+  const extra = extraBadges(given);
+  return (
+    <ChartSheet title="MAXX AI" onClose={onClose} wide>
+      <YourPlan
+        plan={{ usd: maxxUsd(given), until, card: true, ends }}
+        sub={extra > 0 ? `$${MAXX_USD} plan · ${extra} extra ${extra === 1 ? "badge" : "badges"} at $${EACH}` : `${FREE} Delta badges included`}
+        cancel={() =>
+          new Promise((done) =>
+            window.setTimeout(() => {
+              onEnds();
+              done(true);
+            }, SAMPLE_MS)
+          )
+        }
+      >
+        <SheetRow mark={<DeltaGlyph size={20} title="Delta badge" />} name="Delta badges" under={`${given} given`} onClick={onTeam} />
+      </YourPlan>
+    </ChartSheet>
+  );
+}
+
+/* ── who has a Delta badge ── */
+
+export interface Teammate {
   username: string;
   avatarUrl: string | null;
+}
+
+interface Mate extends Teammate {
   /** Has a badge now. */
   has: boolean;
   /** Has one once this is saved. */
@@ -62,15 +183,15 @@ interface Mate {
 
 const nobodysWallet = () => false;
 
-function Team({ people, back }: { people: readonly Pick<Mate, "username" | "avatarUrl">[]; back: Back }) {
+function Team({ people, onSaved, back }: { people: readonly Teammate[]; onSaved: (now: readonly Teammate[]) => void; back: Back }) {
   const [team, setTeam] = useState<readonly Mate[]>(() => people.map((p) => ({ ...p, has: true, keeps: true })));
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState<Said | null>(null);
   const [adding, setAdding] = useAdding(back);
 
   const given = team.filter((m) => m.keeps);
-  const paid = Math.max(0, given.length - FREE);
-  const more = paid - Math.max(0, team.filter((m) => m.has).length - FREE);
+  const paid = extraBadges(given.length);
+  const more = paid - extraBadges(team.filter((m) => m.has).length);
   const added = team.filter((m) => m.keeps && !m.has).length;
   const removed = team.filter((m) => m.has && !m.keeps).length;
 
@@ -89,9 +210,10 @@ function Team({ people, back }: { people: readonly Pick<Mate, "username" | "avat
   const save = () => {
     setSaving(true);
     window.setTimeout(() => {
-      setTeam((now) => now.filter((m) => m.keeps).map((m) => ({ ...m, has: true })));
+      setTeam(given.map((m) => ({ ...m, has: true })));
       setSaving(false);
       setSaid({ kind: "ok", text: "Saved" });
+      onSaved(given.map(({ username, avatarUrl }) => ({ username, avatarUrl })));
     }, SAMPLE_MS);
   };
 
@@ -99,13 +221,13 @@ function Team({ people, back }: { people: readonly Pick<Mate, "username" | "avat
   const slide: Slide | null =
     added + removed === 0
       ? null
-      : { id: "save", label: saving ? "Saving…" : `Slide to ${what}${more > 0 ? ` for $${more * EACH}` : ""}`, ready: !saving, busy: saving, go: save };
+      : { id: "save", label: saving ? "Saving…" : `Slide to ${what}${more > 0 ? ` for $${more * EACH}/mo` : ""}`, ready: !saving, busy: saving, go: save };
 
   return (
     <>
       <Lead name="Badges given" figure={given.length}>
         <Pips n={given.length} of={Math.max(FREE, given.length)} met={false} />
-        <p className={c.sub}>{paid > 0 ? `${FREE} free · ${paid} at $${EACH}` : given.length < FREE ? `${FREE - given.length} more free, then $${EACH} each` : DELTA_WORDS}</p>
+        <p className={c.sub}>{paid > 0 ? `${FREE} free · ${paid} at $${EACH} a month` : given.length < FREE ? `${FREE - given.length} more free, then $${EACH} a month each` : `${FREE} free, then $${EACH} a month each`}</p>
       </Lead>
       <PersonSearch ready={!saving} ask={ASK_HANDLE} onOpen={() => setAdding(true)} />
       <div className={c.listHead}>
@@ -124,7 +246,7 @@ function Team({ people, back }: { people: readonly Pick<Mate, "username" | "avat
                 <span className={cn(c.personName, "block")}>@{m.username}</span>
                 <span className={c.personUnder}>
                   {m.has === m.keeps ? null : <i className={c.unsaved} aria-hidden="true" />}
-                  <span className="truncate">{[m.keeps ? (given.indexOf(m) < FREE ? "Free" : `$${EACH}`) : "Badge comes off", m.has === m.keeps ? null : "not saved"].filter(Boolean).join(" · ")}</span>
+                  <span className="truncate">{[m.keeps ? (given.indexOf(m) < FREE ? "Free" : `$${EACH} a month`) : "Badge comes off", m.has === m.keeps ? null : "not saved"].filter(Boolean).join(" · ")}</span>
                 </span>
               </span>
               {m.keeps ? (
@@ -161,90 +283,18 @@ function Team({ people, back }: { people: readonly Pick<Mate, "username" | "avat
 
 export function DeltaDrawer({
   team,
-  from,
-  onOffer,
+  onSaved,
   onClose,
 }: {
   /** The sample's, under the Demo switch. */
-  team: readonly Pick<Mate, "username" | "avatarUrl">[] | null;
-  /** The team whose badge the reader wears. */
-  from: string | null;
-  onOffer: () => void;
+  team: readonly Teammate[];
+  onSaved: (now: readonly Teammate[]) => void;
   onClose: () => void;
 }) {
   const back = useRef<(() => boolean) | null>(null);
   return (
     <ChartSheet title="Delta badges" onClose={() => (back.current?.() ? undefined : onClose())} wide>
-      {team ? <Team people={team} back={back} /> : <WithMaxx figure={`${FREE} free`} words={`Then $${EACH} for each teammate`} onOffer={onOffer} />}
-      {from ? <SheetRow mark={<DeltaGlyph size={20} title="Delta badge" />} name="You wear one" under={`From ${from}`} right={<></>} /> : null}
-    </ChartSheet>
-  );
-}
-
-/* ── a plan of before, while it is still being paid ── */
-
-type Matrix = NonNullable<MembershipSummary["matrix"]>;
-type Org = NonNullable<MembershipSummary["goldOrg"]>;
-
-const byCard = (plan: Matrix | Org) => plan.method === "STRIPE" || plan.method === "stripe";
-
-/** "Jan 14": a month is paid at a time, so the year goes without saying. */
-const day = (iso: string) => dayShort(localDay(Date.parse(iso), new Date().getTimezoneOffset()));
-
-/** Until when, and how it is paid. A card renews by itself; USDC never does. */
-function Paid({ plan, ends }: { plan: Matrix | Org; ends: boolean }) {
-  const card = byCard(plan);
-  return (
-    <div className={c.panes}>
-      <Pane name={ends ? "Ends" : card ? "Renews" : "Paid until"} figure={plan.currentPeriodEnd ? day(plan.currentPeriodEnd) : "—"} />
-      <Pane name="Paid with" figure={card ? "Card" : "USDC"} />
-    </div>
-  );
-}
-
-const late = <span className={c.warn}>Payment overdue</span>;
-
-export function MatrixDrawer({ plan, onChanged, onClose }: { plan: Matrix; onChanged: () => void; onClose: () => void }) {
-  const router = useRouter();
-  const [state, setState] = useState<"asked" | "busy" | "done" | "failed">("asked");
-  const ends = plan.cancelPending || state === "done";
-  // The server's own rule (api/subscriptions/[id]/cancel): what is paid for is
-  // kept to its end, and one that is overdue has nothing left to keep.
-  const keeps = plan.status === "ACTIVE" && Date.parse(plan.currentPeriodEnd) > Date.now();
-  const cancel = async () => {
-    setState("busy");
-    const ok = await fetch(`/api/subscriptions/${plan.id}/cancel`, { method: "POST" }).then(
-      (r) => r.ok,
-      () => false
-    );
-    setState(ok ? "done" : "failed");
-    if (ok) onChanged();
-  };
-  const said: Said | null =
-    state === "failed" ? { kind: "err", text: "Couldn't cancel it. Try again" } : state === "done" ? { kind: "ok", text: keeps ? `Cancelled. It runs until ${day(plan.currentPeriodEnd)}` : "Cancelled" } : null;
-  return (
-    <ChartSheet title="Matrix" onClose={onClose} wide>
-      <Lead name="Your plan" figure={`$${plan.priceUsd}`} of="/month" note={plan.status === "GRACE_PERIOD" && !ends ? late : null} />
-      <Paid plan={plan} ends={ends} />
-      {plan.renewalDue && !ends ? (
-        <button type="button" className={cn(s.go, "mt-0")} onClick={() => router.push("/renew")}>
-          Renew
-        </button>
-      ) : null}
-      <Foot said={said} slide={ends ? null : { id: "cancel", tone: "rose", label: state === "busy" ? "Cancelling…" : "Slide to cancel", ready: state !== "busy", busy: state === "busy", go: () => void cancel() }} />
-    </ChartSheet>
-  );
-}
-
-export function OrgDrawer({ plan, onClose }: { plan: Org; onClose: () => void }) {
-  const router = useRouter();
-  return (
-    <ChartSheet title={plan.name} onClose={onClose} wide>
-      <Lead name={`Your plan · ${plan.seats} ${plan.seats === 1 ? "teammate" : "teammates"}`} figure={`$${plan.monthlyUsd}`} of="/month" note={plan.status === "PAST_DUE" ? late : null} />
-      <Paid plan={plan} ends={false} />
-      <button type="button" className={cn(s.go, "mt-0")} onClick={() => router.push(`/orgs/${plan.slug}/dashboard`)}>
-        {plan.renewalDue ? "Renew" : "Manage your team"}
-      </button>
+      <Team people={team} onSaved={onSaved} back={back} />
     </ChartSheet>
   );
 }

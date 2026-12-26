@@ -431,8 +431,8 @@ function TileIcon({ children }: { children: ReactNode }) {
 
 /** The tour slide's five benefits, in the founder's list: the harness, the
  *  signals, the live-room copilot, the organizational gold checkmark, and
- *  three free Delta badges with more at $20 each from the dashboard. Never
- *  name a data source here. */
+ *  three free Delta badges with more at $20 a month each from the dashboard.
+ *  Never name a data source here. */
 const MAXX_BENEFITS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: (

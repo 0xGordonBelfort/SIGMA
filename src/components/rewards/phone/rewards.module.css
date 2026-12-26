@@ -573,6 +573,24 @@
   white-space: nowrap;
 }
 
+/* Not this account's yet. */
+.rowOff .rowMark {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+
+.rowOff .rowName {
+  color: #6b6c76;
+}
+
+.rowOff .rowUnder {
+  color: #565861;
+}
+
+.rowOff .sheetChevron {
+  opacity: 0.55;
+}
+
 .rowRight {
   flex: none;
   margin-left: 12px;

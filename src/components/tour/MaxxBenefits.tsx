@@ -11,14 +11,15 @@
 // GOLD_CHECK, DELTA_GLYPH): the ChatGPT or Grok harness; MAXX AI signals on
 // perpetuals with proprietary confidence scores from real-time market data (no
 // data source is ever named); the live room copilot; the organizational gold
-// checkmark; three free Delta badges for team members, more at $20 each from
-// the dashboard. Subscribe opens /subscribe?plan=maxx&from=tour, whose
+// checkmark; three free Delta badges for team members, more at $20 a month each
+// from the dashboard. Subscribe opens /subscribe?plan=maxx&from=tour, whose
 // coming-soon state takes the waitlist until Stripe checkout goes live.
 //
 // BACKEND CONSOLIDATION NOTE (founder, 2026-12-20, attached to this slide;
 // recorded in docs/maxx-ai-one-subscription.md):
-//   - the Matrix badge is retired;
-//   - the old $18 and $99 tiers are replaced by this one $49 plan;
+//   - the old $99 organization tier is replaced by this $49 plan;
+//   - the $18 Matrix plan, retired that day, is back since 2026-12-25 with the
+//     green checkmark and a creator's own subscription;
 //   - the vault scan discount is retargeted to the gold checkmark;
 //   - 482 surfaces are flagged for the migration pass.
 // Checkout flips live on /subscribe when that migration lands; nothing on this

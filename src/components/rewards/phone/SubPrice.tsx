@@ -17,7 +17,7 @@ import { CREATOR_SUB_MAX_USD, CREATOR_SUB_MIN_USD, creatorSubSplit } from "@/lib
 import { money } from "@/lib/rewards/types";
 import { cn } from "@/lib/utils";
 import { Amount, Foot, Lead, type Said, type Slide } from "./DrawerParts";
-import { SAMPLE_MS, WithMaxx } from "./Plans";
+import { SAMPLE_MS, WithMatrix } from "./Plans";
 import c from "./controls.module.css";
 
 const READ = "/api/creator-subs/settings";
@@ -39,7 +39,7 @@ async function send(enabled: boolean, cents: number): Promise<string | null> {
   const res = await fetch(READ, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ enabled, priceUsd: cents / 100 }) }).catch(() => null);
   if (res?.ok) return null;
   const { error } = ((await res?.json().catch(() => null)) ?? {}) as { error?: string };
-  return error === "NOT_ENTITLED" ? "This comes with MAXX AI" : "Couldn't save it. Try again";
+  return error === "NOT_ENTITLED" ? "This comes with Matrix" : "Couldn't save it. Try again";
 }
 
 function Price({ state, sample, onSaved }: { state: Saved & Pick<CreatorSubsState, "payoutWalletMissing">; sample: boolean; onSaved: () => void }) {
@@ -137,7 +137,7 @@ function Price({ state, sample, onSaved }: { state: Saved & Pick<CreatorSubsStat
   );
 }
 
-export function PriceDrawer({ sampleUsd, onOffer, onClose }: { sampleUsd: number | undefined; onOffer: () => void; onClose: () => void }) {
+export function PriceDrawer({ sampleUsd, onPlan, onClose }: { sampleUsd: number | undefined; /** To the plan it comes with. */ onPlan: () => void; onClose: () => void }) {
   const { data, failed, reload } = useRead<CreatorSubsState>(READ);
   return (
     <ChartSheet title="Subscription price" onClose={onClose} wide>
@@ -152,7 +152,7 @@ export function PriceDrawer({ sampleUsd, onOffer, onClose }: { sampleUsd: number
       ) : sampleUsd !== undefined ? (
         <Price state={{ enabled: true, priceUsd: sampleUsd }} sample onSaved={() => undefined} />
       ) : (
-        <WithMaxx figure="Your own price" words={`Charge $${CREATOR_SUB_MIN_USD} to $${CREATOR_SUB_MAX_USD} a month on your profile`} onOffer={onOffer} />
+        <WithMatrix figure="Your own price" words={`Charge $${CREATOR_SUB_MIN_USD} to $${CREATOR_SUB_MAX_USD} a month on your profile`} onGet={onPlan} />
       )}
     </ChartSheet>
   );

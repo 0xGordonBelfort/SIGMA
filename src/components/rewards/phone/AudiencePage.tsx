@@ -2,48 +2,89 @@
 
 // Page four: the people behind the numbers, the reader's plan, and a creator's
 // other tools. Who pays them every month, who follows them, who holds what they
-// launched; then MAXX AI and its Delta badges (Plans.tsx), and the links.
+// launched; then the two plans and the Delta badges (Plans.tsx, Matrix.tsx), and
+// the links.
 
-import { useRouter } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { useEffect, useState, type ReactNode } from "react";
 import { BadgeDollarSign, Radio } from "lucide-react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
 import { MaxSubscribeDrawer } from "@/components/feed/home/MaxSubscribeDrawer";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
+import { keptPayment } from "@/components/org/matrixPayment";
 import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
 import { cardDate } from "@/components/token/phone/holderPosition";
 import { countCompact } from "@/components/token/phone/phoneTokenMath";
 import { useRead } from "@/components/token/phone/useRead";
 import { Avatar } from "@/components/ui/Avatar";
-import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import type { MembershipSummary } from "@/components/wallet/PanelMembershipTab";
 import { sampleEngagement } from "@/lib/dashboard/engagement";
 import type { DashboardData } from "@/lib/dashboard/types";
-import { MAXX_PRICE } from "@/lib/maxx-plan";
+import { MAXX_DELTA, MAXX_PRICE } from "@/lib/maxx-plan";
 import { money, type AudienceAnswer } from "@/lib/rewards/types";
 import { cn } from "@/lib/utils";
-import { DELTA_WORDS, DeltaDrawer, MatrixDrawer, OrgDrawer } from "./Plans";
+import { DeltaDrawer, MATRIX_PRICE, MaxxDrawer, extraBadges, maxxUsd, planDay, type Teammate } from "./Plans";
 import { PriceDrawer } from "./SubPrice";
 import { Box, DoorRow } from "./parts";
 import s from "./rewards.module.css";
 
 const FIRST = 10;
 
+// It pays, so it carries a wallet's libraries: its own piece, fetched behind the
+// page.
+const Matrix = warmableLazy(
+  () => import("./Matrix"),
+  (m) => m.MatrixDrawer
+);
+
 export function AudiencePage({ creator, founderTools }: { creator: DashboardData; founderTools: ReactNode }) {
   const router = useRouter();
   const { data, failed, reload } = useRead<AudienceAnswer>("/api/rewards/audience");
-  // What the reader pays for today: the plans of before, until they move over.
+  // What the reader pays for today.
   const paying = useRead<MembershipSummary>("/api/me/subscriptions");
-  const [drawer, setDrawer] = useState<"offer" | "delta" | "price" | "matrix" | "org" | null>(null);
+  const [drawer, setDrawer] = useState<"offer" | "maxx" | "delta" | "price" | "matrix" | null>(null);
   const close = () => setDrawer(null);
-  const toOffer = () => setDrawer("offer");
+  const [onItsWay, setOnItsWay] = useState(false);
+  // One that a closed page left behind is finished by the drawer, unseen.
+  const [left, setLeft] = useState(false);
+  const back = useSearchParams().get("matrix");
+  const [paidByCard, setPaidByCard] = useState(false);
+  useEffect(() => {
+    if (keptPayment()) setLeft(true);
+    if (back === "success" || back === "cancel") {
+      setPaidByCard(back === "success");
+      setDrawer("matrix");
+      // Said once: a reload of the page is not another payment.
+      const url = new URL(window.location.href);
+      url.searchParams.delete("matrix");
+      window.history.replaceState(null, "", url);
+    }
+    const id = window.setTimeout(() => void Matrix.warm(), 1_200);
+    return () => window.clearTimeout(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- what the page was opened with.
+  }, []);
   const [all, setAll] = useState(false);
   const { launches, demo } = creator;
   const people = data?.subscribers ?? [];
   const matrix = paying.data?.matrix ?? null;
-  const org = paying.data?.goldOrg ?? null;
+  // Stripe tells the server a moment after it sends the reader back.
+  const adding = paidByCard && !matrix;
+  const askAgain = paying.reload;
+  useEffect(() => {
+    if (!adding) return;
+    const id = window.setInterval(askAgain, 3_000);
+    return () => window.clearInterval(id);
+  }, [adding, askAgain]);
+  // Nobody can have MAXX AI yet (Plans.tsx), so the plan that is managed here is
+  // the Demo switch's, for an account that pays for no real one. What is saved
+  // in its drawers stays for as long as the page does.
+  const [saved, setSaved] = useState<readonly Teammate[] | null>(null);
+  const [ends, setEnds] = useState(false);
+  const [until] = useState(() => new Date(Date.now() + 23 * 86_400_000).toISOString());
+  const team = matrix || (!paying.data && !paying.failed) ? null : (saved ?? data?.sampleTeam ?? null);
   // No launch counts its own hearts yet, so these stand under the Demo switch
   // alone, as they do on the desktop's dashboard.
   const social = demo ? launches.map(sampleEngagement) : [];
@@ -84,12 +125,28 @@ export function AudiencePage({ creator, founderTools }: { creator: DashboardData
         <h2 className={s.listTitle}>Plan</h2>
       </div>
       <div className={s.rows}>
-        <DoorRow mark={<MaxOrb size={26} frozen />} name="MAXX AI" under={MAXX_PRICE} onClick={toOffer} dialog />
-        <DoorRow mark={<DeltaGlyph size={20} title="Delta badge" />} name="Delta badges" under={DELTA_WORDS} onClick={() => setDrawer("delta")} dialog />
-        {matrix ? (
-          <DoorRow mark={<HollowCheckSeal size={21} strokeWidth={2.2} className="text-[#4ade80]" />} name="Matrix" under={`$${matrix.priceUsd} a month`} onClick={() => setDrawer("matrix")} dialog />
-        ) : null}
-        {org ? <DoorRow mark={<VerifiedCheck size={21} />} name={org.name} under={`$${org.monthlyUsd} a month`} onClick={() => setDrawer("org")} dialog /> : null}
+        <DoorRow
+          mark={<HollowCheckSeal size={21} strokeWidth={2.2} className="text-[#4ade80]" />}
+          name="Matrix"
+          under={team ? "Included with MAXX AI" : !matrix ? MATRIX_PRICE : matrix.cancelPending ? `Ends ${planDay(matrix.currentPeriodEnd)}` : `Your plan · $${matrix.priceUsd} a month`}
+          onClick={team ? undefined : () => setDrawer("matrix")}
+          dialog
+        />
+        <DoorRow
+          mark={<MaxOrb size={26} frozen />}
+          name="MAXX AI"
+          under={!team ? MAXX_PRICE : ends ? `Ends ${planDay(until)}` : `Your plan · $${maxxUsd(team.length)} a month`}
+          onClick={() => setDrawer(team ? "maxx" : "offer")}
+          dialog
+        />
+        <DoorRow
+          mark={<DeltaGlyph size={20} title="Delta badge" />}
+          name="Delta badges"
+          under={team ? `${team.length} given${extraBadges(team.length) > 0 ? ` · ${extraBadges(team.length)} at $${MAXX_DELTA.eachUsd} a month` : ""}` : `${MAXX_DELTA.free} free with MAXX AI`}
+          off={!team}
+          onClick={() => setDrawer(team ? "delta" : "offer")}
+          dialog
+        />
       </div>
 
       <div className={s.listHead}>
@@ -134,10 +191,12 @@ export function AudiencePage({ creator, founderTools }: { creator: DashboardData
       {founderTools ? <div className={s.founder}>{founderTools}</div> : null}
 
       {drawer === "offer" ? <MaxSubscribeDrawer from="dashboard" onClose={close} /> : null}
-      {drawer === "delta" ? <DeltaDrawer team={data?.sampleTeam ?? null} from={paying.data?.deltaSeat?.name ?? null} onOffer={toOffer} onClose={close} /> : null}
-      {drawer === "price" ? <PriceDrawer sampleUsd={data?.samplePriceUsd} onOffer={toOffer} onClose={close} /> : null}
-      {drawer === "matrix" && matrix ? <MatrixDrawer plan={matrix} onChanged={paying.reload} onClose={close} /> : null}
-      {drawer === "org" && org ? <OrgDrawer plan={org} onClose={close} /> : null}
+      {drawer === "maxx" && team ? <MaxxDrawer given={team.length} until={until} ends={ends} onTeam={() => setDrawer("delta")} onEnds={() => setEnds(true)} onClose={close} /> : null}
+      {drawer === "delta" && team ? <DeltaDrawer team={team} onSaved={setSaved} onClose={close} /> : null}
+      {drawer === "price" ? <PriceDrawer sampleUsd={data?.samplePriceUsd} onPlan={() => setDrawer("matrix")} onClose={close} /> : null}
+      {drawer === "matrix" || onItsWay || left ? (
+        <Matrix.Component open={drawer === "matrix"} plan={matrix} paidByCard={paidByCard} onPaying={setOnItsWay} onChanged={askAgain} onClose={close} />
+      ) : null}
     </>
   );
 }

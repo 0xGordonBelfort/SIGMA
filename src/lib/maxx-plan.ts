@@ -7,11 +7,12 @@
 // the dashboard. Price reads forty-nine a month." No data source is named.
 // Icons stay with each screen; the words live here.
 
-export const MAXX_PRICE = "$49 a month";
+export const MAXX_USD = 49;
+export const MAXX_PRICE = `$${MAXX_USD} a month`;
 
 /** The team's Delta badges: how many come with the plan, and what each one
- *  after them costs (founder, 2026-12-25: "affiliate delta badges at 20$ a team
- *  member first 3 are free"). Nothing bills them yet: MAXX AI has no checkout
+ *  after them costs a month (founder, 2026-12-25: "the 20$ a month per extra
+ *  (after 3) delta badges"). Nothing bills them yet: MAXX AI has no checkout
  *  (docs/maxx-ai-one-subscription.md). */
 export const MAXX_DELTA = { free: 3, eachUsd: 20 } as const;
 
@@ -34,6 +35,6 @@ export const MAXX_BENEFITS = {
   },
   delta: {
     title: "Three Delta badges, free",
-    body: "Give three team members a Delta badge. Add more for $20 each from your dashboard.",
+    body: "Give three team members a Delta badge. Add more for $20 a month each from your dashboard.",
   },
 } as const;

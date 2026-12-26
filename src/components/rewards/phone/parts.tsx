@@ -67,9 +67,25 @@ export function Box({ name, figure, under }: { name: string; figure: ReactNode; 
 
 /** A row of a page that opens something: an icon in its tile, a name over a
  *  grey line, and an arrow. */
-export function DoorRow({ mark, name, under, onClick, dialog = false }: { mark: ReactNode; name: string; under?: ReactNode; onClick: () => void; dialog?: boolean }) {
-  return (
-    <button type="button" className={s.row} onClick={onClick} aria-haspopup={dialog ? "dialog" : undefined}>
+export function DoorRow({
+  mark,
+  name,
+  under,
+  onClick,
+  dialog = false,
+  off = false,
+}: {
+  mark: ReactNode;
+  name: string;
+  under?: ReactNode;
+  /** A row without it opens nothing, and has no arrow. */
+  onClick?: () => void;
+  dialog?: boolean;
+  /** Greyed out: not this account's yet. It still opens what it comes with. */
+  off?: boolean;
+}) {
+  const inside = (
+    <>
       <span className={s.rowMark} aria-hidden="true">
         {mark}
       </span>
@@ -77,7 +93,13 @@ export function DoorRow({ mark, name, under, onClick, dialog = false }: { mark: 
         <span className={cn(s.rowName, "block")}>{name}</span>
         {under ? <span className={cn(s.rowUnder, "block")}>{under}</span> : null}
       </span>
-      <ChevronRight className={s.sheetChevron} size={18} aria-hidden="true" />
+      {onClick ? <ChevronRight className={s.sheetChevron} size={18} aria-hidden="true" /> : null}
+    </>
+  );
+  if (!onClick) return <div className={cn(s.row, off && s.rowOff)}>{inside}</div>;
+  return (
+    <button type="button" className={cn(s.row, off && s.rowOff)} onClick={onClick} aria-haspopup={dialog ? "dialog" : undefined}>
+      {inside}
     </button>
   );
 }
