@@ -6,8 +6,10 @@ import {
   backToBalance,
   closedPart,
   gainOnMargin,
+  liqAhead,
   liqPrice,
   marginOf,
+  marginWaiting,
   priceAtGain,
   profitAt,
   sideOfSize,
@@ -116,6 +118,23 @@ assert.ok(round.turned && round.closed === null && round.held?.leverage === 5, "
 near(round.openedUsd, 220, 1e-9, "and only what is over is the new trade");
 near(round.held?.coins ?? null, -2, 1e-9, "the other way");
 assert.ok(tradeResult(null, { side: "short", coins: 1, price: 50, leverage: 2 }).openedUsd === 50, "with nothing open it is a trade of its size");
+
+// ── a limit order: the trade it will be once its price is reached ──────────
+const ahead = { side: "long" as const, price: 100, usd: 1_000, open: null, mark: 110, accountValue: 500, maxLeverage: 10 };
+const at100 = (coins: number, accountValue: number) => liqPrice({ side: "long", price: 100, coins, accountValue, maxLeverage: 10 }) ?? NaN;
+near(liqAhead(ahead), at100(10, 500), 1e-9, "with nothing open it is a trade made at its own price");
+near(liqAhead({ ...ahead, open: { side: "long", coins: 5 } }), at100(15, 450), 1e-9, "one that adds: the whole trade, on what the account has left there");
+near(
+  liqAhead({ ...ahead, side: "short", price: 120, usd: 1_200, open: { side: "long", coins: 5 } }),
+  liqPrice({ side: "short", price: 120, coins: 5, accountValue: 550, maxLeverage: 10 }) ?? NaN,
+  1e-9,
+  "one against it: what is left over of it, on what the account has gained by there"
+);
+assert.equal(liqAhead({ ...ahead, side: "short", price: 120, usd: 360, open: { side: "long", coins: 5 } }), null, "one that only takes from what is open has none");
+assert.equal(liqAhead({ ...ahead, accountValue: null }), null, "nor one on an account not known");
+assert.equal(marginWaiting({ side: "long", usd: 5_000, leverage: 10 }, null), 500, "its margin is kept back while it waits");
+assert.equal(marginWaiting({ side: "long", usd: 5_000, leverage: 10 }, { side: "long" }), 500);
+assert.equal(marginWaiting({ side: "short", usd: 5_000, leverage: 10 }, { side: "long" }), 0, "not for one against what is open");
 
 // ── the chart's own price scale ────────────────────────────────────────────
 assert.equal(axisPrice(49_400, 200), "$49,400", "whole dollars where the steps are");

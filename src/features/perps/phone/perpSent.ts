@@ -13,12 +13,17 @@
 //   • A FILL COUNTS ONCE. One on the other side is not this order's, and nor is
 //     one of an order already told as done, which the list may show late.
 //
+// A LIMIT ORDER is found by its own marks: the way it goes and its price, among
+// the orders that were not there before it. The levels it carries are listed twice,
+// under it and beside it (withoutCarried).
+//
 // Pure: no React, no clock, nothing sent. perpSent.check.ts runs it.
 
 import type { TestnetAccount } from "../useTestnet";
 import { closedPart, sideOfSize, tradeResult, type PerpHeld, type PerpResult, type PerpSide } from "./perpMath";
 
 type Position = TestnetAccount["positions"][number];
+type Resting = TestnetAccount["orders"][number];
 export type LevelKind = "tp" | "sl";
 
 /** What is open in a market, on an account. */
@@ -114,9 +119,16 @@ export function resultOf(sent: Sent, { coins, priceUsd }: Pick<Traded, "coins" |
   return { held: closed.whole ? null : { ...was, coins: rest }, closed, openedUsd: 0, turned: false };
 }
 
+/** The orders but for the levels that a waiting one carries. The venue lists each of
+ *  those beside it as well, under the same id: they are no levels of what is open. */
+export function withoutCarried<T extends Pick<Resting, "oid" | "attached">>(orders: readonly T[]): T[] {
+  const carried = new Set(orders.flatMap((o) => (o.attached ?? []).map((one) => one.oid)));
+  return orders.filter((o) => !carried.has(o.oid));
+}
+
 /** The levels waiting on a trade of a side: what closes it, at a price. */
 const levelsOf = (account: Pick<TestnetAccount, "orders">, coin: string, side: PerpSide) =>
-  account.orders.filter((o) => o.coin === coin && o.trigger && o.reduceOnly === true && o.side === (side === "long" ? "sell" : "buy"));
+  withoutCarried(account.orders).filter((o) => o.coin === coin && o.trigger && o.reduceOnly === true && o.side === (side === "long" ? "sell" : "buy"));
 
 /** Those that came with an order. They are of that order's size: an amount
  *  added later is not theirs, and they wait on when the trade is gone. */
@@ -136,4 +148,71 @@ export function levelsMissing(sent: Pick<Sent, "buy" | "takeProfit" | "stopLoss"
     ...(stands("tp", sent.takeProfit) ? [] : (["tp"] as const)),
     ...(stands("sl", sent.stopLoss) ? [] : (["sl"] as const)),
   ];
+}
+
+// ── A limit order ───────────────────────────────────────────────────────────
+
+/** A limit order that waits for its price. */
+export interface PerpLimit {
+  oid: number;
+  side: PerpSide;
+  priceUsd: number;
+  coins: number;
+  /** What it comes to at its own price. */
+  usd: number;
+  /** What it would be opened at: the account has one for each market. */
+  leverage: number;
+  /** The levels it carries. They wait with it and start once it has filled. */
+  takeProfitUsd: number | null;
+  stopLossUsd: number | null;
+  at: number;
+}
+
+/** The limit orders that wait in a market, the newest first: the levels of what is
+ *  open are none, and nor is one that only takes from it. */
+export const waitingIn = (account: Pick<TestnetAccount, "orders"> | null, coin: string): Resting[] =>
+  (account?.orders ?? []).filter((o) => o.coin === coin && !o.trigger && o.reduceOnly !== true).sort((a, b) => b.at - a.at);
+
+export function limitOf(order: Resting, leverage: number): PerpLimit {
+  const level = (kind: LevelKind) => order.attached?.find((one) => one.kind === kind)?.price ?? null;
+  return {
+    oid: order.oid,
+    side: order.side === "buy" ? "long" : "short",
+    priceUsd: order.price,
+    coins: order.size,
+    usd: order.price * order.size,
+    leverage,
+    takeProfitUsd: level("tp"),
+    stopLossUsd: level("sl"),
+    at: order.at,
+  };
+}
+
+/** A limit order as it went out. */
+export interface LimitSent extends Sent {
+  /** Its price, in the figures the venue takes. */
+  priceUsd: number;
+  /** The orders that waited there before it. */
+  resting: ReadonlySet<number>;
+}
+
+/** That order, where an account read after it shows it waiting. */
+export const restingSince = (sent: LimitSent, coin: string, account: Pick<TestnetAccount, "orders">): Resting | null =>
+  waitingIn(account, coin).find((o) => (o.side === "buy") === sent.buy && !sent.resting.has(o.oid) && sameLevel(o.price, sent.priceUsd)) ?? null;
+
+/** What an account lists of one order's fills. */
+export function fillsOf(account: Pick<TestnetAccount, "fills">, coin: string, oid: number): Traded | null {
+  const fills = account.fills.filter((f) => f.coin === coin && f.oid === oid);
+  const coins = fills.reduce((sum, f) => sum + f.size, 0);
+  return coins > 0 ? { coins, priceUsd: fills.reduce((sum, f) => sum + f.size * f.price, 0) / coins, oid } : null;
+}
+
+/** A limit order that is off the list because it filled, as it filled; null while the
+ *  account lists no fill of it. */
+export function filledAs(order: PerpLimit, coin: string, account: Pick<TestnetAccount, "fills">): PerpLimit | null {
+  const got = fillsOf(account, coin, order.oid);
+  if (!got) return null;
+  // The account lists its newest few fills: where they are all this one's, it had more.
+  const coins = got.coins < order.coins && account.fills.every((f) => f.oid === order.oid) ? order.coins : got.coins;
+  return { ...order, coins, priceUsd: got.priceUsd, usd: coins * got.priceUsd };
 }

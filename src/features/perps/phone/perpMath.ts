@@ -30,6 +30,11 @@ const usable = (n: number | null | undefined): n is number => typeof n === "numb
 /** What an amount puts up as margin at a leverage. */
 export const marginOf = (sizeUsd: number, leverage: number): number => (leverage > 0 ? sizeUsd / leverage : sizeUsd);
 
+/** What the account keeps back for a limit order that waits: its margin, unless it
+ *  goes against what is open. */
+export const marginWaiting = (order: { side: PerpSide; usd: number; leverage: number }, open: { side: PerpSide } | null): number =>
+  open !== null && open.side !== order.side ? 0 : marginOf(order.usd, order.leverage);
+
 /** The share of a trade's value the venue keeps it open on. */
 export const maintenanceRate = (maxLeverage: number): number => (maxLeverage > 0 ? 1 / (2 * maxLeverage) : 0);
 
@@ -83,6 +88,37 @@ export interface PerpHeld {
 
 /** Anything under this many coins is nothing left. */
 const DUST = 1e-9;
+
+/** Where a trade of `usd` that waits for its price would be liquidated: on the
+ *  account as it will be worth there, and with what is open. Against what is open
+ *  only what is left over of it opens anything: null where nothing is. */
+export function liqAhead(o: {
+  side: PerpSide;
+  /** The price it waits for. */
+  price: number;
+  usd: number;
+  /** What is open in the market, its size unsigned. */
+  open: { side: PerpSide; coins: number } | null;
+  /** The price the account's value was read at. */
+  mark: number | null;
+  accountValue: number | null;
+  maxLeverage: number;
+  otherMaintenance?: number;
+}): number | null {
+  if (o.accountValue === null || !usable(o.price) || !usable(o.usd)) return null;
+  const { open } = o;
+  const against = open !== null && open.side !== o.side;
+  const fresh = o.usd / o.price - (against ? open.coins : 0);
+  if (!(fresh > DUST)) return null;
+  return liqPrice({
+    side: o.side,
+    price: o.price,
+    coins: fresh + (open && !against ? open.coins : 0),
+    accountValue: o.accountValue + (open && usable(o.mark) ? profitAt(signOf(open.side) * open.coins, o.mark, o.price) : 0),
+    maxLeverage: o.maxLeverage,
+    otherMaintenance: o.otherMaintenance,
+  });
+}
 
 /** What a trade of `usd` at `price` makes of what is open: the same side adds
  *  (its entry the average of the two), the other side takes away, and what is

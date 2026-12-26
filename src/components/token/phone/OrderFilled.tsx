@@ -14,10 +14,11 @@
 // it stands, with no confetti.
 //
 // It is told what filled and knows nothing else, so whatever learns of a fill
-// can show it. Today that is a practice run or a sample token (PhoneTokenPage):
-// nothing fills a real order yet (orderMath.ts).
+// can show it: a perps order that the venue has filled (PhonePerpPage) and, on a
+// token's page, a practice run or a sample token (nothing fills a real order
+// there yet: orderMath.ts).
 
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { cn } from "@/lib/utils";
 import s from "./phoneTrade.module.css";
@@ -48,7 +49,7 @@ export function OrderFilled({
   onGone,
 }: {
   /** What was bought or sold, and at what: "Bought $100.00 of GOAT at $0.666". */
-  words: string;
+  words: ReactNode;
   /** It has left the screen. */
   onGone: () => void;
 }) {

@@ -1,11 +1,12 @@
 "use client";
 // What the phone's market page knows about the account that trades it, and
 // everything it can do: open a long or a short, close some or all of what is
-// open, and set its take profit and stop loss.
+// open, set its take profit and stop loss, and set, change or cancel a limit
+// order.
 //
 // THE ENGINES ARE THE DESKTOP'S (useActivePerps, hl/exec.ts): a signed-in
 // tester trades their own account, on the network PERPS_NETWORK names. This
-// file only says what the page needs in its own words, and holds three rules:
+// file only says what the page needs in its own words, and holds these rules:
 //
 //   • THE PAGE'S PRICE IS THE REAL MARKET'S, THE TRADE'S IS ITS NETWORK'S.
 //     Everything about a trade (what it is worth, its profit, where it would
@@ -19,6 +20,11 @@
 //   • THE LEVELS ON A TRADE'S CARD ARE THE WHOLE TRADE'S. One sent with an order
 //     is of that order's size on the venue, so an amount added later is brought
 //     under it, and it goes when what it waited on is gone.
+//   • A LIMIT ORDER WAITS ON THE VENUE and is filled there, whoever is looking.
+//     What waits here is what the account lists, and a fill is told from the
+//     account too, once. A change is two acts: the order is taken off, then set
+//     again; one that filled first is left at that, and where the new one is
+//     refused the one before it is put back.
 //   • THE SHARED TEST WALLET IS NEVER USED. A development build with nobody
 //     signed in trades that wallet on the desktop; here it is as if nobody
 //     were signed in, and what can be walked is the practice run, which sends
@@ -42,9 +48,11 @@ import { useLivePrice } from "../useLivePrice";
 import type { PerpsSource, TestnetAccount } from "../useTestnet";
 import {
   closedPart,
+  liqAhead,
   liqPrice,
   maintenanceRate,
   marginOf,
+  marginWaiting,
   priceAtGain,
   sideOfSize,
   tradeResult,
@@ -53,8 +61,27 @@ import {
   type PerpResult,
   type PerpSide,
 } from "./perpMath";
-import { fillsIn, heldIn, levelsMissing, looseLevels, positionIn, resultOf, sameLevel, tradedSince, type LevelKind, type Sent, type Traded } from "./perpSent";
-import { usePracticePerp } from "./usePracticePerp";
+import {
+  filledAs,
+  fillsIn,
+  heldIn,
+  levelsMissing,
+  limitOf,
+  looseLevels,
+  positionIn,
+  restingSince,
+  resultOf,
+  sameLevel,
+  tradedSince,
+  waitingIn,
+  withoutCarried,
+  type LevelKind,
+  type LimitSent,
+  type PerpLimit,
+  type Sent,
+  type Traded,
+} from "./perpSent";
+import { PRACTICE_FILL_MS, usePracticePerp } from "./usePracticePerp";
 
 /** The multiple a market opens at when none was ever picked for it, and the
  *  most any market is offered at (useTestnet's own two). */
@@ -119,7 +146,23 @@ export interface LevelsSet {
   says: string | null;
 }
 
-export type PerpOutcome = { status: "done"; perp: PerpDone } | { status: "refused"; message: string };
+type Refused = { status: "refused"; message: string };
+export type PerpOutcome = { status: "done"; perp: PerpDone } | Refused;
+
+/** A limit order about to be set: which way, at what price, and how much. */
+export interface PerpLimitPlan {
+  side: PerpSide;
+  priceUsd: number;
+  usd: number;
+  /** The levels it is to carry, as gains on its own price. */
+  exits?: PerpExits;
+  /** The one it takes the place of. */
+  was?: PerpLimit;
+}
+
+/** What became of one: it waits, it traded at once, or it was not set. `says`
+ *  is what has to be said of one that waits, if anything. */
+export type LimitOutcome = { status: "waits"; order: PerpLimit; says: string | null } | PerpOutcome;
 
 export interface PhonePerp {
   practice: boolean;
@@ -143,6 +186,18 @@ export interface PhonePerp {
   close: (size: { pct: number } | { usd: number }) => Promise<PerpOutcome>;
   /** A level not named is left as it is, and null takes it off. */
   setLevels: (levels: { takeProfit?: number | null; stopLoss?: number | null }) => Promise<LevelsSet>;
+  /** The limit orders that wait in this market, the newest first. */
+  waiting: readonly PerpLimit[];
+  /** A price in the figures the venue takes. */
+  fitPrice: (price: number) => number;
+  /** Where a limit order of so many dollars would be liquidated once it has filled. */
+  liqAt: (side: PerpSide, priceUsd: number, usd: number) => number | null;
+  placeLimit: (plan: PerpLimitPlan) => Promise<LimitOutcome>;
+  /** Null once it is off; else why it is not. */
+  cancelLimit: (order: PerpLimit) => Promise<string | null>;
+  /** The limit order that has just filled, as it filled. */
+  filled: PerpLimit | null;
+  clearFilled: () => void;
   /** The account source the deposit sheet reads; null on a practice run. */
   source: PerpsSource | null;
   depositing: boolean;
@@ -169,11 +224,16 @@ function words(error: unknown): string {
 
 const NO_SIGNAL = "No connection. Check your signal and try again";
 const NO_TAKER = words("could not immediately match");
+const BUSY = "Your last trade is still going through";
 
-const refused = (message: string): PerpOutcome => ({ status: "refused", message });
+const refused = (message: string): Refused => ({ status: "refused", message });
 
 const namesOf = (kinds: readonly LevelKind[]) => (kinds.length > 1 ? "Take profit and stop loss" : kinds[0] === "tp" ? "Take profit" : "Stop loss");
 const notSet = (kinds: readonly LevelKind[]) => `${namesOf(kinds)} not set. Set ${kinds.length > 1 ? "them" : "it"} from TP/SL`;
+
+/** The take profit and the stop loss of what is open, as its card has them. Those a
+ *  waiting limit order carries are that order's. */
+const levelsOf = (account: TestnetAccount, p: TestnetAccount["positions"][number]) => currentTpsl(withoutCarried(account.orders), p);
 
 /** The levels on what is open: the two its card shows, the orders they are,
  *  and those of them that came with an order (looseLevels). */
@@ -186,18 +246,21 @@ interface LevelsOn {
 function levelsIn(account: TestnetAccount | null, coin: string): LevelsOn {
   const p = positionIn(account, coin);
   if (!account || !p) return { tp: null, sl: null, ids: [], loose: [] };
-  const { tp, sl, ids } = currentTpsl(account.orders, p);
+  const { tp, sl, ids } = levelsOf(account, p);
   return { tp, sl, ids, loose: looseLevels(account, coin, heldIn(account, coin)) };
 }
 /** An order on its way, with the levels that were on what is open: null when
- *  the account has not been read since the trade before it. */
-type Out = Sent & { levels: LevelsOn | null };
+ *  the account has not been read since the trade before it. `own`: the levels it
+ *  carries are of its own size, whatever is open (a limit order's). */
+type Out = Sent & { levels: LevelsOn | null; own?: boolean };
+type LimitOut = LimitSent & Out;
 
 export function usePhonePerp({
   coin,
   price,
   marketMax,
   practice,
+  paused = false,
 }: {
   coin: string;
   /** The real market's price, for the practice run. */
@@ -205,6 +268,9 @@ export function usePhonePerp({
   /** The real market's highest leverage. */
   marketMax: number;
   practice: boolean;
+  /** A practice run's limit order is not filled while its drawer is open: there
+   *  it can be changed, or cancelled. */
+  paused?: boolean;
 }): PhonePerp {
   const source = useActivePerps();
   // The network the trade is on: which markets it lists, how far each goes,
@@ -251,7 +317,7 @@ export function usePhonePerp({
     const profitUsd = positionPnl(p, tradeMark);
     // The venue counts a gain on the margin the trade was entered with.
     const marginUsd = marginOf(coins * p.entryPx, p.leverage.value);
-    const levels = currentTpsl(account.orders, p);
+    const levels = levelsOf(account, p);
     return {
       side: sideOfSize(p.size),
       coins,
@@ -279,6 +345,40 @@ export function usePhonePerp({
       if (!practice) rememberLeverage(coin, next);
     },
     [coin, practice]
+  );
+
+  // ── the limit orders that wait ──
+  // The account has one leverage for each market, and an order is opened at what
+  // that is as it fills. An open trade shows it; with none, it is asked for.
+  const engine = useRef(source);
+  useEffect(() => {
+    engine.current = source;
+  });
+  const rows = useMemo(() => waitingIn(account, coin), [account, coin]);
+  const [standing, setStanding] = useState<number | null>(null);
+  const asksFor = practice || position ? null : (rows[0]?.oid ?? null);
+  useEffect(() => {
+    if (asksFor === null) return;
+    let gone = false;
+    const ask = async () => {
+      for (let tries = 0; tries < 5 && !gone; tries++) {
+        const is = await engine.current.readLeverage(coin).catch(() => null);
+        if (is !== null) {
+          if (!gone) setStanding(is);
+          return;
+        }
+        await sleep(3_000);
+      }
+    };
+    void ask();
+    return () => {
+      gone = true;
+    };
+  }, [asksFor, coin]);
+  const wouldBe = position?.leverage ?? standing ?? leverage;
+  const waiting = useMemo<readonly PerpLimit[]>(
+    () => (practice ? (run.waits ? [run.waits] : []) : rows.map((o) => limitOf(o, wouldBe))),
+    [practice, run.waits, rows, wouldBe]
   );
 
   // ── the account's money ──
@@ -337,14 +437,17 @@ export function usePhonePerp({
   const sending = useRef(false);
   /** The orders told as done: their fills may be listed after the next one. */
   const told = useRef(new Set<number>());
+  /** The orders taken off from here: none of them is told as filled. */
+  const dropped = useRef(new Set<number>());
   /** What the last trade left open, until an account read after it says so. */
   const left = useRef<{ held: PerpHeld | null; at: number } | null>(null);
   /** An order with no answer that the account could not be asked about. */
   const lost = useRef<Out | null>(null);
+  const lostLimit = useRef<LimitOut | null>(null);
 
   /** One send at a time, whatever is tapped meanwhile. */
-  const once = async (go: () => Promise<PerpOutcome>): Promise<PerpOutcome> => {
-    if (sending.current) return refused("Your last trade is still going through");
+  const once = async <T>(busy: T, go: () => Promise<T>): Promise<T> => {
+    if (sending.current) return busy;
     sending.current = true;
     try {
       return await go();
@@ -415,7 +518,10 @@ export function usePhonePerp({
     }
     // Priced to fill at once and it did not: it does not wait.
     const oid = order?.status === "resting" ? order.oid : undefined;
-    if (oid !== undefined) await source.cancel(coin, oid).catch(() => undefined);
+    if (oid !== undefined) {
+      dropped.current.add(oid);
+      await source.cancel(coin, oid).catch(() => undefined);
+    }
     const sent: Out = { ...out, at: Date.now(), oid };
     const is = await settle(sent);
     lost.current = is === null ? sent : null;
@@ -445,7 +551,7 @@ export function usePhonePerp({
       from = at + 1;
       const p = positionIn(acc, coin);
       if (!p) return { set: false, says: "Nothing is open here" };
-      const is = currentTpsl(acc.orders, p);
+      const is = levelsOf(acc, p);
       const there = sameLevel(is.tp, want.takeProfit) && sameLevel(is.sl, want.stopLoss);
       if (there && is.moreTp + is.moreSl === 0) return { set: true, says: null };
       if (at >= sentAt + SURE_AFTER_MS) {
@@ -468,7 +574,7 @@ export function usePhonePerp({
       if (!swept && (result.turned || !result.held)) for (const oid of out.levels?.loose ?? []) void source.cancel(coin, oid).catch(() => undefined);
       return none;
     }
-    if (out.held) {
+    if (out.held && !out.own) {
       // Added to what is open: they are the whole trade's, as its card has them.
       const wanted = out.takeProfit !== undefined || out.stopLoss !== undefined;
       const was = out.levels ?? levelsIn(answered ? await readSince(left.current?.at ?? 0) : now.current.account, coin);
@@ -538,21 +644,65 @@ export function usePhonePerp({
     return tell({ ...out, takeProfit }, traded, result, post?.asset ?? null, says);
   };
 
+  /** What became of a limit order with no answer: the order where it waits, what
+   *  it traded, "none" where it was never set, null when the account cannot be
+   *  read. */
+  const settleLimit = async (sent: LimitOut): Promise<{ waits: PerpLimit } | { traded: Traded } | "none" | null> => {
+    let found: Traded | null = null;
+    // Between two looks at them the list of orders is older than the account it
+    // is in: the reads start again, and with them the list.
+    let from = Date.now();
+    source.refresh();
+    for (let reads = 0; reads < 12; reads++) {
+      const acc = await readSince(from);
+      if (!acc) break;
+      const at = acc.readAt ?? 0;
+      from = at + 1;
+      const waits = restingSince(sent, coin, acc);
+      if (waits) return { waits: limitOf(waits, sent.leverage) };
+      const shows = tradedSince(sent, coin, acc, now.current.tradePrice);
+      if (shows && (shows.oid > 0 || found)) return { traded: shows };
+      if (shows) found = shows;
+      else if (at >= sent.at + SURE_AFTER_MS) return "none";
+    }
+    return found && { traded: found };
+  };
+
   /** What stands before a send: a gate, no connection, or an order nobody has
-   *  heard of yet, which is told first if it traded after all. */
-  const stopped = async (): Promise<PerpOutcome | null> => {
+   *  heard of yet, which is told first if it traded after all, or waits. */
+  const stopped = async (): Promise<LimitOutcome | null> => {
     if (gate || !tester) return refused(gate?.notice ?? gate?.label ?? "Sign in");
     if (!navigator.onLine) return refused(NO_SIGNAL);
     const sent = lost.current;
-    if (!sent) return null;
-    const is = await settle(sent);
+    if (sent) {
+      const is = await settle(sent);
+      if (is === null) return refused(NO_SIGNAL);
+      lost.current = null;
+      if (is !== "none") return conclude(sent, is, null);
+    }
+    const limit = lostLimit.current;
+    if (!limit) return null;
+    const is = await settleLimit(limit);
     if (is === null) return refused(NO_SIGNAL);
-    lost.current = null;
-    return is === "none" ? null : conclude(sent, is, null);
+    lostLimit.current = null;
+    if (is === "none") return null;
+    return "waits" in is ? { status: "waits", order: is.waits, says: null } : conclude(limit, is.traded, null);
+  };
+
+  /** The leverage first, when it is not what the account has here: null once it
+   *  is, else why it is not. */
+  const levered = async (): Promise<Refused | null> => {
+    if ((await source.readLeverage(coin)) !== leverage) {
+      const set = await source.setLeverage(coin, leverage);
+      const held = set.ok || (set.unknown && (await source.readLeverage(coin)) === leverage);
+      if (!held) return refused(set.unknown ? NO_SIGNAL : words(set.error).replace(/^Not traded/, `x${leverage} not set`));
+    }
+    setStanding(leverage);
+    return null;
   };
 
   const open = (side: PerpSide, usd: number, exits?: PerpExits): Promise<PerpOutcome> =>
-    once(async () => {
+    once<PerpOutcome>(refused(BUSY), async () => {
       const buy = side === "long";
       /** The price a gain comes to on this trade, entered now, in the figures
        *  the venue takes. */
@@ -569,14 +719,11 @@ export function usePhonePerp({
         if (takeProfit !== undefined || stopLoss !== undefined) run.setLevels({ takeProfit, stopLoss });
         return tell({ buy, leverage, takeProfit }, { coins, priceUsd: price, oid: 0 }, result, practiceAsset(coin, side));
       }
+      // A limit order found waiting is in nobody's way.
       const first = await stopped();
-      if (first) return first;
-      // The leverage first, when it is not what the account has here.
-      if ((await source.readLeverage(coin)) !== leverage) {
-        const set = await source.setLeverage(coin, leverage);
-        const held = set.ok || (set.unknown && (await source.readLeverage(coin)) === leverage);
-        if (!held) return refused(set.unknown ? NO_SIGNAL : words(set.error).replace(/^Not traded/, `x${leverage} not set`));
-      }
+      if (first && first.status !== "waits") return first;
+      const not = await levered();
+      if (not) return not;
       const levels = { takeProfit: at(exits?.takeProfit, tradePrice), stopLoss: at(exits?.stopLoss, tradePrice) };
       const out = outgoing(buy, false, levels);
       let order: FillAnswer | null = null;
@@ -595,7 +742,7 @@ export function usePhonePerp({
     });
 
   const close = (size: { pct: number } | { usd: number }): Promise<PerpOutcome> =>
-    once(async () => {
+    once<PerpOutcome>(refused(BUSY), async () => {
       if (!position) return refused("Nothing is open here");
       const share = "pct" in size ? size.pct / 100 : size.usd / position.valueUsd;
       const whole = share >= 0.9995;
@@ -609,7 +756,7 @@ export function usePhonePerp({
         return tell({ buy, leverage }, { coins, priceUsd: price, oid: 0 }, { held: null, closed, openedUsd: 0, turned: false }, null);
       }
       const first = await stopped();
-      if (first) return first;
+      if (first && first.status !== "waits") return first;
       const out = outgoing(buy, true);
       if (!out.held) return refused("Nothing is open here");
       const notClosed = (error: unknown) => refused(words(error).replace(/^Not traded/, "Not closed"));
@@ -666,6 +813,229 @@ export function usePhonePerp({
     return stand(want, was.ids);
   };
 
+  // ── a limit order ──
+  const fitPrice = (at: number) => roundPrice(at, listed?.szDecimals ?? 0);
+  const liqAt = (side: PerpSide, at: number, usd: number) =>
+    liqAhead({ side, price: at, usd, open: position, mark: tradeMark, accountValue, maxLeverage, otherMaintenance });
+  /** One taken off for a change that was refused, and put back: by the id it had. */
+  const putBack = useRef(new Map<number, PerpLimit>());
+
+  /** Waits, a moment at the most, for the account to list an order, or to have
+   *  let it go. */
+  const listedAs = async (oid: number, there: boolean) => {
+    for (let look = 0; look < 16; look++) {
+      if (waitingIn(now.current.account, coin).some((o) => o.oid === oid) === there) return;
+      await sleep(LOOK_EVERY_MS);
+    }
+  };
+
+  /** Sends one and says what became of it. */
+  const rest = async (side: PerpSide, priceUsd: number, usd: number, levels: { takeProfit?: number; stopLoss?: number }): Promise<LimitOutcome> => {
+    const buy = side === "long";
+    const resting = new Set(waitingIn(now.current.account, coin).map((o) => o.oid));
+    const out: LimitOut = { ...outgoing(buy, false, levels), own: true, priceUsd, resting };
+    let order: (FillAnswer & { price?: string }) | null = null;
+    try {
+      const reply = await source.place({ coin, side: buy ? "buy" : "sell", type: "limit", price: priceUsd, sizeUsd: usd, ...levels });
+      if (!reply.ok || !reply.order) return refused(words(reply.error).replace(/^Not traded/, "Not set"));
+      order = reply.order as FillAnswer & { price?: string };
+    } catch {
+      // Its answer is lost: the account has it.
+    }
+    if (order?.status === "resting") {
+      const { oid } = order;
+      const missing = (order.attached ?? []).flatMap((one) => (one.ok ? [] : [one.kind]));
+      const at = Number(order.price ?? priceUsd);
+      const coins = Number(order.size);
+      await listedAs(oid, true);
+      return {
+        status: "waits",
+        order: {
+          oid,
+          side,
+          priceUsd: at,
+          coins,
+          usd: at * coins,
+          leverage,
+          takeProfitUsd: missing.includes("tp") ? null : (levels.takeProfit ?? null),
+          stopLossUsd: missing.includes("sl") ? null : (levels.stopLoss ?? null),
+          at: Date.now(),
+        },
+        says: missing.length > 0 ? `${namesOf(missing)} not set. Edit the limit order to try again` : null,
+      };
+    }
+    if (order) {
+      // The price was already there: it traded.
+      const is = await outcomeOf(out, order);
+      return is === null ? refused(NO_SIGNAL) : is === "none" ? refused("Not set. Try again") : conclude(out, is, order);
+    }
+    const sent: LimitOut = { ...out, at: Date.now() };
+    const is = await settleLimit(sent);
+    lostLimit.current = is === null ? sent : null;
+    if (is === null) return refused(NO_SIGNAL);
+    if (is === "none") return refused("Not set. Try again");
+    return "waits" in is ? { status: "waits", order: is.waits, says: null } : conclude(sent, is.traded, null);
+  };
+
+  /** Takes one that waits off the book: "gone", "filled" where it traded first,
+   *  "waits" where it is still there, null where the account cannot be read. */
+  const takeOff = async (order: PerpLimit): Promise<"gone" | "filled" | "waits" | null> => {
+    const before = heldIn(now.current.account, coin)?.coins ?? 0;
+    const way = order.side === "long" ? 1 : -1;
+    try {
+      if ((await source.cancel(coin, order.oid)).ok) {
+        dropped.current.add(order.oid);
+        return "gone";
+      }
+    } catch {
+      // Its answer is lost: the account says whether it is off.
+    }
+    const sentAt = Date.now();
+    let from = sentAt;
+    source.refresh();
+    for (let reads = 0; reads < 12; reads++) {
+      const acc = await readSince(from);
+      if (!acc) return null;
+      const at = acc.readAt ?? 0;
+      from = at + 1;
+      const sure = at >= sentAt + SURE_AFTER_MS;
+      if (waitingIn(acc, coin).some((o) => o.oid === order.oid)) {
+        if (sure) return "waits";
+      } else if (filledAs(order, coin, acc) || ((heldIn(acc, coin)?.coins ?? 0) - before) * way > 1e-9) {
+        return "filled";
+      } else if (sure) {
+        dropped.current.add(order.oid);
+        return "gone";
+      }
+    }
+    return null;
+  };
+
+  const placeLimit = (plan: PerpLimitPlan): Promise<LimitOutcome> =>
+    once<LimitOutcome>(refused(BUSY), async () => {
+      const { side } = plan;
+      const was = plan.was && (putBack.current.get(plan.was.oid) ?? plan.was);
+      if (!(plan.usd >= PERP_MIN_USD)) return refused(`$${PERP_MIN_USD} is the smallest trade`);
+      const priceUsd = fitPrice(plan.priceUsd);
+      const level = (gain: number | null | undefined) => (gain == null ? undefined : fitPrice(priceAtGain(side, priceUsd, gain, leverage)));
+      const levels = { takeProfit: level(plan.exits?.takeProfit), stopLoss: level(plan.exits?.stopLoss) };
+      if (practice) {
+        await sleep(700);
+        const pays = !position || position.side === side;
+        if (pays && marginOf(plan.usd, leverage) > run.availableUsd + (was ? marginWaiting(was, position) : 0)) return refused(words("insufficient margin"));
+        const order: PerpLimit = {
+          oid: Date.now(),
+          side,
+          priceUsd,
+          coins: plan.usd / priceUsd,
+          usd: plan.usd,
+          leverage,
+          takeProfitUsd: levels.takeProfit ?? null,
+          stopLossUsd: levels.stopLoss ?? null,
+          at: Date.now(),
+        };
+        run.wait(order);
+        return { status: "waits", order, says: null };
+      }
+      const first = await stopped();
+      if (first) return first;
+      const not = await levered();
+      if (not) return not;
+      // A size is cut down to the venue's figures, so the amount of an order
+      // that keeps its own is a hair over what it was cut to.
+      const same = was !== undefined && Math.abs(plan.usd - was.usd) < 0.01;
+      const usd = same ? was.usd * (1 + 1e-9) : plan.usd;
+      if (!was) return rest(side, priceUsd, usd, levels);
+      if (
+        same &&
+        was.side === side &&
+        sameLevel(was.priceUsd, priceUsd) &&
+        sameLevel(was.takeProfitUsd, levels.takeProfit ?? null) &&
+        sameLevel(was.stopLossUsd, levels.stopLoss ?? null)
+      ) {
+        return { status: "waits", order: { ...was, leverage }, says: null };
+      }
+      const off = dropped.current.has(was.oid) ? "gone" : await takeOff(was);
+      if (off === null) return refused(NO_SIGNAL);
+      if (off !== "gone") return refused(off === "filled" ? "It filled before it could be changed" : "Not updated. Try again");
+      const next = await rest(side, priceUsd, usd, levels);
+      // Where nobody can say whether the new one is there, there is no putting
+      // the old one back beside it.
+      if (next.status !== "refused" || lostLimit.current) return next;
+      const back = await rest(was.side, was.priceUsd, was.usd * (1 + 1e-9), { takeProfit: was.takeProfitUsd ?? undefined, stopLoss: was.stopLossUsd ?? undefined });
+      if (back.status === "done") return back;
+      if (back.status === "refused") return refused(`${next.message}. Your earlier limit order is off`);
+      if (plan.was) putBack.current.set(plan.was.oid, back.order);
+      return next;
+    });
+
+  const cancelLimit = (order: PerpLimit): Promise<string | null> =>
+    once<string | null>(BUSY, async () => {
+      if (practice) {
+        await sleep(400);
+        run.wait(null);
+        return null;
+      }
+      if (!tester || tester.status !== "enabled") return gate?.notice ?? gate?.label ?? "Sign in";
+      if (!navigator.onLine) return NO_SIGNAL;
+      const off = await takeOff(order);
+      if (off === null) return NO_SIGNAL;
+      if (off !== "gone") return off === "filled" ? "It filled first" : "Not cancelled. Try again";
+      await listedAs(order.oid, false);
+      return null;
+    });
+
+  // ── one that has filled ──
+  // It is off the list of orders, and its fills are in the other one.
+  const watched = useRef(new Map<number, PerpLimit>());
+  /** The levels that came with what was open while an order against it waited, by the
+   *  way that trade went. */
+  const behind = useRef(new Map<number, PerpSide>());
+  const [filled, setFilled] = useState<PerpLimit | null>(null);
+  const clearFilled = useCallback(() => setFilled(null), []);
+  useEffect(() => {
+    if (practice || !account) return;
+    for (const o of waiting) {
+      // As it was first listed: one that fills in parts has less left each time.
+      const first = watched.current.get(o.oid);
+      watched.current.set(o.oid, first ? { ...first, leverage: o.leverage } : o);
+    }
+    for (const [oid, order] of watched.current) {
+      if (waiting.some((o) => o.oid === oid)) continue;
+      const is = dropped.current.has(oid) ? null : filledAs(order, coin, account);
+      if (is) {
+        told.current.add(oid);
+        setFilled(is);
+      }
+      if (is || dropped.current.has(oid)) watched.current.delete(oid);
+    }
+    // One that closes a trade leaves that trade's levels on the book. They go, as
+    // they do after a close from here (levelsAfter).
+    const held = heldIn(account, coin);
+    const open = held && sideOfSize(held.coins);
+    if (open && waiting.some((o) => o.side !== open)) for (const id of looseLevels(account, coin, held)) behind.current.set(id, open);
+    for (const [id, was] of behind.current) {
+      if (was === open) continue;
+      behind.current.delete(id);
+      if (account.orders.some((o) => o.oid === id)) void engine.current.cancel(coin, id).catch(() => undefined);
+    }
+  }, [practice, account, waiting, coin]);
+  const fillPractice = useRef(() => {});
+  useEffect(() => {
+    fillPractice.current = () => {
+      if (!run.waits) return;
+      setFilled(run.waits);
+      run.fill();
+    };
+  });
+  const waitsId = paused ? null : (run.waits?.oid ?? null);
+  const waitsSince = run.waits?.at ?? 0;
+  useEffect(() => {
+    if (waitsId === null) return;
+    const timer = window.setTimeout(() => fillPractice.current(), Math.max(1_200, waitsSince + PRACTICE_FILL_MS - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [waitsId, waitsSince]);
+
   return {
     practice,
     availableUsd,
@@ -681,6 +1051,13 @@ export function usePhonePerp({
     open,
     close,
     setLevels,
+    waiting,
+    fitPrice,
+    liqAt,
+    placeLimit,
+    cancelLimit,
+    filled,
+    clearFilled,
     source: practice ? null : source,
     depositing,
     setDepositing,

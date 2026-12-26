@@ -57,3 +57,27 @@ export function SideChip({ side, leverage }: { side: "long" | "short"; leverage?
     </span>
   );
 }
+
+/** "10x long", "4x short": how much and which way, of a limit order. Founder,
+ *  2026-12-26: "This limit order drawer and bubble should show the leverage size: ex:
+ *  10x long or 4x short. Red for short green for long just those text and metrics
+ *  colored". */
+export function SideWords({ side, leverage }: { side: "long" | "short"; leverage: number }) {
+  return (
+    <span style={{ color: side === "long" ? "#4ade80" : "#fb7185" }}>
+      {leverage}x {side}
+    </span>
+  );
+}
+
+/** The same beside a drawer's title, in the chip a market's leverage stands in. */
+export function SideWordsChip({ side, leverage }: { side: "long" | "short"; leverage: number }) {
+  return (
+    <span
+      className="inline-flex flex-none items-center whitespace-pre rounded-[5px] bg-[#1b1f1b] font-bold leading-none tabular-nums"
+      style={{ height: 18, padding: "0 6px", fontSize: 12 }}
+    >
+      <SideWords side={side} leverage={leverage} />
+    </span>
+  );
+}
