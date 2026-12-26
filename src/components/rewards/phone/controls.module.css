@@ -1,0 +1,782 @@
+/* The controls' own drawers: Big Red, Golden hour, Pre-launch, Contracts, the
+   Zero Capital grant.
+   Founder, 2026-12-25, of the desktop's panels standing in a phone's drawer:
+   "I feel as tho we can make it look more like the new mobile designs". So
+   they are built from the drawers already signed off: the order drawers' fields,
+   bar and tinted choices (token/phone/OrderDrawers.tsx), the Rewards page's
+   figure, and one slide at the foot. Every line, field and pane is the shared
+   black glass's (globals.css, --drawer-*).
+
+   The gold is the Golden hour's alone and the red Big Red's; the cyan is what is
+   chosen; the amber is what is not saved yet, or not safe yet. */
+
+/* ── the figure a drawer opens on ── */
+.leadName {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.note {
+  overflow: hidden;
+  min-width: 0;
+  font-weight: 600;
+  color: #4de6fb;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As wide as the longest window of an hour ("11:00 PM - 12:00 AM") on every
+   phone. */
+.figure {
+  margin: 4px 0 0;
+  font-size: clamp(25px, 8.7vw, 34px);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.022em;
+  line-height: 1.18;
+  white-space: nowrap;
+}
+
+.of {
+  color: #52525b;
+}
+
+.sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.sub svg {
+  flex: none;
+}
+
+.good {
+  color: #4ade80;
+}
+
+.bad {
+  color: #fb7185;
+}
+
+.warn {
+  color: #fbbf24;
+}
+
+.offWord {
+  color: #9899a3;
+}
+
+/* ── the panes under it ── */
+.panes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.pane {
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+}
+
+.paneName {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneFigure {
+  overflow: hidden;
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 25px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.paneUnder {
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── the day, an hour at a time ── */
+.day {
+  display: flex;
+  height: 66px;
+  padding: 0 7px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.day:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.dayStill {
+  cursor: default;
+}
+
+.slot {
+  display: grid;
+  flex: 1;
+  place-items: center;
+}
+
+.slot i {
+  width: 4px;
+  height: 18px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.18);
+  transition:
+    height 0.12s ease-out,
+    width 0.12s ease-out;
+}
+
+/* The hour it stands on now, once another has been picked. */
+.slot .slotWas {
+  height: 28px;
+  background: rgba(251, 191, 36, 0.42);
+}
+
+.slot .slotOn {
+  width: 8px;
+  height: 42px;
+  border-radius: 4px;
+  background: #fbbf24;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot i {
+    transition: none;
+  }
+}
+
+.axis {
+  display: flex;
+  margin: 6px 0 2px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 15px;
+  color: #6b6c76;
+}
+
+.axis span {
+  flex: 1;
+  white-space: nowrap;
+}
+
+/* ── one mark for each wallet it takes ── */
+.pips {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+  margin-top: 13px;
+}
+
+.pips i {
+  flex: 1;
+  min-width: 1px;
+  max-width: 26px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.pips .pipIn {
+  background: #fbbf24;
+}
+
+.pips .pipMet {
+  background: #4ade80;
+}
+
+/* Past forty of them, one bar. */
+.fill {
+  overflow: hidden;
+  height: 10px;
+  margin-top: 13px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fill i {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #fbbf24;
+}
+
+.fill .pipMet {
+  background: #4ade80;
+}
+
+/* What each wallet of a founder's own list is given: a part each, and what is
+   still to give. */
+.shares {
+  display: flex;
+  gap: 3px;
+  height: 10px;
+  margin-top: 13px;
+}
+
+.shares i {
+  flex: 1 1 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background: #4de6fb;
+}
+
+.shares .shareLeft {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+/* ── who can take part ── */
+.choice {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.choiceItem {
+  height: 44px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 11px;
+  background: var(--drawer-field);
+  font-size: 15px;
+  font-weight: 700;
+  color: #9899a3;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.choiceItem:focus-visible,
+.take:focus-visible,
+.quiet:focus-visible,
+.parts:focus-visible,
+.other:focus-visible,
+.find:focus-visible,
+.icon:focus-visible,
+.word:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.choiceItem:disabled:not(.choiceOn) {
+  color: #4a4d4a;
+}
+
+.choiceOn {
+  border-color: rgba(77, 230, 251, 0.45);
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+/* ── the people on a list ── */
+.listHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 34px;
+  margin-top: 4px;
+}
+
+.listTitle {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.listTitle span {
+  margin-left: 6px;
+  font-weight: 500;
+  color: #6b6c76;
+}
+
+/* The search for somebody to add, where the list stands. */
+.find {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 500;
+  text-align: left;
+  color: #8b938b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.find:disabled {
+  opacity: 0.45;
+}
+
+.people {
+  margin-top: -8px;
+}
+
+.person {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 60px;
+  text-align: left;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wallet {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 6px;
+  background: var(--drawer-field);
+  color: #9899a3;
+}
+
+.personWords {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.personName {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personUnder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  color: #6b6c76;
+  white-space: nowrap;
+}
+
+/* Waiting for the founder's own save. */
+.unsaved {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: #fbbf24;
+}
+
+.out .personName {
+  color: #6b6c76;
+  text-decoration: line-through;
+}
+
+.out .wallet,
+.out [class~="avatar-square"] {
+  opacity: 0.4;
+}
+
+.figureRight {
+  flex: none;
+  margin-left: 12px;
+  font-size: 17px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  margin-left: 8px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 10px;
+  background: var(--drawer-field);
+  color: #9899a3;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.icon:disabled,
+.word:disabled {
+  opacity: 0.4;
+}
+
+.icon + .icon {
+  margin-left: 8px;
+}
+
+.iconDone {
+  color: #4ade80;
+}
+
+.word {
+  flex: none;
+  height: 36px;
+  margin-left: 12px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #4de6fb;
+}
+
+.wordDone {
+  color: #6b6c76;
+}
+
+/* One wallet's share, open under its row: the bar, its box, and what to do. */
+.edit {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 10px;
+}
+
+.editBar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 96px;
+  gap: 8px;
+}
+
+.box {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  box-sizing: border-box;
+  height: 44px;
+  min-width: 0;
+  padding: 0 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 10px;
+  background: var(--drawer-field);
+  font-size: 14px;
+  font-weight: 700;
+  color: #8b938b;
+}
+
+.box:focus-within {
+  border-color: rgba(77, 230, 251, 0.45);
+}
+
+.box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.box input::placeholder {
+  color: #5b5d66;
+}
+
+.editBar .box input {
+  text-align: right;
+}
+
+.editActs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* ── what a fire does: red buys the coin back, violet goes into its pool ── */
+.partNames {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.partNames span {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.partNames b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.partNames i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.partBuy {
+  background: #fb3b3b;
+}
+
+.partPool {
+  background: #8b5cf6;
+}
+
+.parts {
+  position: relative;
+  height: 44px;
+  margin: 2px 0 -8px;
+  border-radius: 8px;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.partsLine {
+  position: absolute;
+  inset: 15px 0;
+  display: flex;
+  gap: 2px;
+}
+
+.partsLine i {
+  min-width: 0;
+  border-radius: 4px;
+}
+
+.partsGrip {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  width: 8px;
+  margin-left: -4px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 3px #060607;
+}
+
+/* Set for good, or somebody else's to set. */
+.partsStill {
+  height: 14px;
+  margin: 10px 0 2px;
+  cursor: default;
+}
+
+.partsStill .partsLine {
+  inset: 0;
+}
+
+/* ── the quiet buttons: each brings out its own slide ── */
+.acts {
+  display: grid;
+  grid-auto-columns: 1fr;
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.actsMany {
+  grid-auto-flow: row;
+  grid-template-columns: 1fr 1fr;
+}
+
+.actsMany > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* Which of them comes out, each with what there is of it. */
+.takes {
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  gap: 8px;
+}
+
+.take {
+  min-width: 0;
+  padding: 8px 6px 9px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 11px;
+  background: var(--drawer-field);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.take b {
+  display: block;
+  overflow: hidden;
+  margin-top: 2px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 21px;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.take.choiceOn {
+  border-color: rgba(77, 230, 251, 0.45);
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+.amount {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.amountOnly {
+  grid-template-columns: 1fr;
+}
+
+/* ── the foot: one slide ──
+   It stays in reach while a long list runs under it. What sticks inside a
+   padded scroller stops at the padding, so it is let down by the drawer's 22. */
+.foot {
+  position: sticky;
+  bottom: -22px;
+  z-index: 1;
+  margin: 2px -16px -22px;
+  padding: 8px 16px 22px;
+}
+
+/* Over a list, on the glass's own black. */
+.footOver {
+  margin-top: -14px;
+  padding-top: 30px;
+  background: linear-gradient(180deg, rgba(3, 3, 4, 0) 0, #030304 26px);
+  pointer-events: none;
+}
+
+.footOver > * {
+  pointer-events: auto;
+}
+
+/* The slide's words shrink with a narrow phone before they reach its thumb.
+   One that is off says why, which takes more of them: they may run to its end. */
+.slide {
+  container-type: inline-size;
+  --slide-words: clamp(14px, 4.9cqw, 17px);
+}
+
+.slideOff {
+  --slide-end: 14px;
+}
+
+.other {
+  display: block;
+  width: 100%;
+  height: 40px;
+  margin-top: 4px;
+  margin-bottom: -8px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #9899a3;
+}
+
+.quiet {
+  min-width: 0;
+  height: 44px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 11px;
+  background: var(--drawer-field);
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.quiet.choiceOn {
+  border-color: rgba(77, 230, 251, 0.45);
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+.quiet:disabled {
+  color: #4a4d4a;
+}
+
+.quietGo {
+  border-color: transparent;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.quietGo:disabled {
+  background: #151617;
+}
+
+.said {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0 0 9px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  color: #9899a3;
+}
+
+.said svg {
+  flex: none;
+}
+
+/* ── the search for a person ── */
+.asked {
+  display: grid;
+  gap: 0;
+  padding: 0 8px;
+}

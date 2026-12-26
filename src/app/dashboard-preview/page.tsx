@@ -14,6 +14,9 @@ import type { CreatorSubsState } from "@/app/(app)/settings/CreatorSubsCard";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 import { ManagedListsSection } from "@/components/dashboard/ManagedListsSection";
+import { PhoneDashboard } from "@/components/rewards/phone/PhoneDashboard";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { likelyPhone } from "@/lib/likelyPhone";
 
 export const dynamic = "force-dynamic";
 
@@ -51,12 +54,12 @@ const CREATOR_SUBS: CreatorSubsState = {
   estMonthlyNetUsd: 595.2,
 };
 
-export default function DashboardPreviewPage() {
+export default async function DashboardPreviewPage() {
   if (process.env.NODE_ENV !== "development") notFound();
   // Preview route outside (app): the build flag stands in for the viewer's
   // demo switch. With the flag off this is the EMPTY hub (no legacy sample).
   const data = getDashboardDemo(DEMO_MODE);
-  return (
+  const desktop = (
     <div className="min-h-screen bg-[#0e100e] px-6 py-8 font-sans text-white antialiased">
       <DashboardView
         data={data}
@@ -75,4 +78,11 @@ export default function DashboardPreviewPage() {
       <CreatorRevenueSections />
     </div>
   );
+  // On a phone, the pages the real addresses give it.
+  const phone = (
+    <div className="font-sans antialiased">
+      <PhoneDashboard handle="preview" creator={data} plans={[]} founderTools={null} />
+    </div>
+  );
+  return <TwoLayouts desktop={desktop} phone={phone} likelyPhone={await likelyPhone()} />;
 }

@@ -37,7 +37,8 @@
 //   §D  item 23: the four presets, byte-identical to the semi's row
 //   §E  item 24: the chain label never defaults an external pair to Solana,
 //       the board shim carries the row's chain, and nothing in src names
-//       the retired Creator Rewards tile
+//       the retired Creator Rewards tile (the phone's Rewards page, new on
+//       2026-12-25, has a drawer of that name and is left out)
 //   §F  item 25: "Swaps", the identity rule on holder and swap rows, the
 //       Dev tag on swaps from the route
 //
@@ -143,8 +144,11 @@ section("§E  Item 24 — the header on non-Sigma tokens");
   // comments stripped, so a comment saying the tile is gone cannot fail it
   // and a comment promising it back cannot pass it.
   const hits = require("node:child_process").execSync("grep -rli 'creator rewards' src || true", { cwd: ROOT }).toString().trim().split("\n").filter(Boolean)
-    .filter((f: string) => /creator rewards/i.test(read(f)));
-  check("nothing in src (comments aside) names the retired Creator Rewards tile or contract", hits.length === 0, hits.join(", "));
+    .filter((f: string) => /creator rewards/i.test(read(f)))
+    // Founder 2026-12-25: "The creator rewards needs to be the first page on the
+    // dashboard". That page is new; the tile and its contract stay retired.
+    .filter((f: string) => !f.startsWith("src/components/rewards/"));
+  check("nothing in src (comments aside) names the retired Creator Rewards tile or contract, but the phone's own Rewards page", hits.length === 0, hits.join(", "));
   check("HeaderActionRow and the semi dropped the tile and the HandCoins glyph", !/HandCoins/.test(read("src/components/launchpad/tradeViewV2/HeaderActionRow.tsx")) && !/HandCoins/.test(read("src/components/dock/DockSemiExpanded.tsx")));
 }
 

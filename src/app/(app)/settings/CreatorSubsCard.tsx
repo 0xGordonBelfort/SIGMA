@@ -162,7 +162,7 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
             <BadgeCheck size={16} className="text-green-400" />
             Creator subscriptions
           </h3>
-          <p className="text-[12px] text-ink-400 mt-0.5 leading-relaxed">
+          <p data-panel-part="words" className="text-[12px] text-ink-400 mt-0.5 leading-relaxed">
             Charge a monthly USDC price for subscriber-only posts and
             live rooms. You keep 93% — paid straight to your Sigma
             Wallet, per payment, on-chain.
@@ -268,7 +268,7 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
               stays at zero.
             </p>
           )}
-          <p className="text-[11px] text-ink-500 leading-relaxed">
+          <p data-panel-part="words" className="text-[11px] text-ink-500 leading-relaxed">
             $1–$500. Price changes never touch existing subscribers —
             they keep the price they signed up at.
           </p>

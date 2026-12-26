@@ -1,0 +1,895 @@
+/* The phone's Rewards page, and the three pages behind it. Page one is the
+   founder's reference of 2026-12-25 ("Total rewards earned"), measured on a
+   393px-wide phone; distances are from the top of the page, under the phone's
+   own status bar.
+
+   What is Sigma's, not the reference's: the colours (the app's black, its
+   cyan-blue where the reference is indigo, its up green), the typeface, the
+   round buttons (the token page's) and the picture shapes (rounded squares).
+   The two bar colours are a pair every reader can tell apart: #2aa7de for what
+   they made as a creator, #7c6bff for what their referrals made. */
+
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── the top bar ── */
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 44px;
+  padding: 8px 16px 0;
+}
+
+.tools {
+  display: flex;
+  gap: 12px;
+}
+
+.round {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.round:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* The page that is open. */
+.roundOn {
+  border-color: rgba(77, 230, 251, 0.5);
+  color: #4de6fb;
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 0 16px calc(48px + env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── the figure ── */
+.label {
+  margin: 16px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.total {
+  margin: 3px 0 0;
+  font-size: 37px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 40px;
+  white-space: nowrap;
+}
+
+.cents {
+  color: #52525b;
+}
+
+.under {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 20px;
+  margin-top: 6px;
+}
+
+.week {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.up {
+  color: #4ade80;
+}
+
+.down {
+  color: #fb7185;
+}
+
+.pills {
+  display: flex;
+  gap: 8px;
+}
+
+.pill {
+  position: relative;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 20px;
+  color: #6b6c76;
+}
+
+/* A finger needs more than twenty pixels. */
+.pill::after {
+  position: absolute;
+  inset: -12px -4px;
+  content: "";
+}
+
+.pillOn {
+  background: #1e211e;
+  color: #fff;
+}
+
+/* ── the bars ── */
+.bars {
+  display: flex;
+  justify-content: space-between;
+  height: 117px;
+  margin-top: 11px;
+}
+
+.day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+  width: 7.76%;
+  height: 100%;
+  transition: opacity 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.day::after {
+  position: absolute;
+  inset: 0 -45%;
+  content: "";
+}
+
+.dayThin {
+  width: 2.3%;
+}
+
+.dayThin::after {
+  inset: 0 -24%;
+}
+
+.dayDim {
+  opacity: 0.32;
+}
+
+.part {
+  flex: none;
+  width: 100%;
+  border-radius: 5px;
+  transform-origin: bottom;
+  animation: grow 0.35s ease-out;
+}
+
+.dayThin .part {
+  border-radius: 2.5px;
+}
+
+@keyframes grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .part {
+    animation: none;
+  }
+}
+
+.creator {
+  background: #2aa7de;
+}
+
+.referral {
+  background: #7c6bff;
+}
+
+.dash {
+  flex: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: #1e211e;
+}
+
+/* ── the tiles ── */
+.tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.tile {
+  container-type: inline-size;
+  min-width: 0;
+  height: 98px;
+  padding: 12px 12px 0;
+  border: 1px solid #1f221f;
+  border-radius: 16px;
+  background: #0f110f;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tileName {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+}
+
+/* A price of nine or ten characters still fits on the smallest phone. */
+.tileFigure {
+  overflow: hidden;
+  margin-top: 8px;
+  font-size: min(22px, 15cqw);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 26px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tileUnder {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+/* A box with nothing under its figure. */
+.tileShort {
+  height: 74px;
+}
+
+.boxName {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #6b6c76;
+}
+
+/* ── the green button of a page ── */
+.go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  height: 48px;
+  margin-top: 16px;
+  border-radius: 14px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 15.5px;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+  --cut: #4ade80;
+}
+
+/* ── the launch page three is about ── */
+.chips {
+  display: flex;
+  gap: 8px;
+  margin: 12px -16px 0;
+  padding: 0 16px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.chips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 12px 0 7px;
+  border: 1px solid #1f221f;
+  border-radius: 10px;
+  background: #0f110f;
+  font-size: 14px;
+  font-weight: 600;
+  color: #9899a3;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chipOn {
+  border-color: rgba(77, 230, 251, 0.5);
+  color: #fff;
+}
+
+.which {
+  font-size: 0.8em;
+  font-weight: 500;
+  color: #6b6c76;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  margin-top: 16px;
+}
+
+.headName {
+  overflow: hidden;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 25px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.head .tools {
+  flex: none;
+  gap: 10px;
+  margin-left: 12px;
+}
+
+/* ── the link ── */
+.link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 46px;
+  margin-top: 16px;
+  padding: 0 14px;
+  border: 1px solid #1f221f;
+  border-radius: 13px;
+  background: #0f110f;
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.linkWords {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.linkWords em {
+  font-style: normal;
+  color: #6b6c76;
+}
+
+.link svg {
+  flex: none;
+  margin-left: 13px;
+}
+
+/* ── what waits ── */
+.waits {
+  margin-top: 16px;
+  padding: 12px 9px 9px;
+  border: 1px solid #1f221f;
+  border-radius: 16px;
+}
+
+.waitsName {
+  margin: 0;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+/* Only the total steps its cents back. */
+.tileFigure .cents,
+.waitsFigure .cents {
+  color: inherit;
+}
+
+.waitsFigure {
+  margin: 5px 0 0;
+  padding: 0 4px;
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 26px;
+}
+
+.dots {
+  height: 1.4px;
+  margin: 13px 0 9px;
+  background: radial-gradient(circle at 1px 50%, #2a2e2a 0.7px, transparent 0.9px) 0 50% / 5px 1.4px repeat-x;
+}
+
+.waitsRow {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+/* The marks stand centred in one sixteen-pixel column. */
+.waitsRow svg {
+  flex: none;
+  box-sizing: content-box;
+  margin-right: 8px;
+}
+
+.waitsRow svg[width="12"] {
+  padding: 0 2px;
+}
+
+.waitsRow span {
+  flex: 1;
+}
+
+.waitsRow b {
+  font-weight: 500;
+}
+
+.act {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  width: 100%;
+  height: 41px;
+  margin-top: 8px;
+  border-radius: 12px;
+  background: #161916;
+  font-size: 14px;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+  --cut: #161916;
+}
+
+.act > :last-child:not(:only-child) {
+  color: #6b6c76;
+}
+
+.actGo {
+  background: #4ade80;
+  color: #052e16;
+}
+
+/* ── a list under a title ── */
+.listHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 17px;
+}
+
+.listTitle {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.rows {
+  margin-top: 8px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 60px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* A launch: its picture is 48. */
+.rowTall {
+  min-height: 64px;
+}
+
+.rowMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+  background: #161916;
+  color: #fff;
+  --cut: #161916;
+}
+
+.rowWords {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.rowName {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowUnder {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowRight {
+  flex: none;
+  margin-left: 12px;
+  text-align: right;
+}
+
+.rowFigure {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 21px;
+}
+
+.rowFigure i {
+  margin-right: 4px;
+  font-style: normal;
+  color: #4ade80;
+}
+
+.rowMove {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.more {
+  display: block;
+  width: 100%;
+  height: 48px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #9899a3;
+  text-align: center;
+}
+
+/* ── standing in while a figure is read ── */
+.wait {
+  display: inline-block;
+  height: 0.62em;
+  border-radius: 6px;
+  background: #171a17;
+}
+
+/* ── the rows of the drawers (the founder's "Select method" reference) ── */
+.sheetRow {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 61px;
+  text-align: left;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.sheetMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 9px;
+  background: var(--drawer-field);
+  --cut: #101210;
+}
+
+.sheetWords {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.sheetName {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 21px;
+}
+
+.sheetUnder {
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+}
+
+.sheetRight {
+  flex: none;
+  margin-left: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.sheetChevron {
+  flex: none;
+  margin-left: 10px;
+  color: #6b6c76;
+}
+
+.claim {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 74px;
+  height: 36px;
+  margin-left: 12px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.claim:disabled {
+  background: #1e211e;
+  color: #6b6c76;
+}
+
+.claimed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin-left: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #4ade80;
+}
+
+.moving {
+  flex: none;
+  margin-left: 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #9899a3;
+}
+
+.said {
+  margin: -4px 0 0 54px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+/* ── a drawer of facts: a name, and what it is ── */
+.facts {
+  margin-bottom: 2px;
+}
+
+.fact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.fact + .fact {
+  border-top: 1px solid var(--drawer-line);
+}
+
+.fact span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #9899a3;
+}
+
+.fact b {
+  font-weight: 600;
+}
+
+/* What the holders are paid, beside the page's other two (all three told apart
+   by every reader). */
+.holders {
+  background: #c98500;
+}
+
+.splitBar {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  margin-top: 4px;
+}
+
+.splitBar span {
+  flex: 1 1 0;
+  min-width: 4px;
+  border-radius: 4px;
+}
+
+.curve {
+  overflow: hidden;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 4px;
+  background: var(--drawer-field);
+}
+
+.curve span {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: #4ade80;
+}
+
+/* ── the dashboard's own controls, standing in a drawer ──
+   The panels are the desktop's: what they read, who may press what and what a
+   press signs are theirs. Here the plate under them goes (the drawer is the
+   plate), a figure becomes a row, and a button is the drawer's own 48px. What
+   names the token again, what only explains and the sample's label are left
+   out; what says why a control is off, and what a press came back with, stay.
+   The marks (data-panel-part) are on the panels' parts and draw nothing on a
+   desktop. */
+.engine {
+  font-size: 15px;
+}
+
+.engine [data-panel-part="title"],
+.engine [data-panel-part="tokens"],
+.engine [data-panel-part="tabs"],
+.engine [data-panel-part="words"],
+.engine [data-panel-part="contracts"],
+.engine [data-demo-chip] {
+  display: none;
+}
+
+/* The panels' plate: CARD, "rounded-2xl border border-[#232723] bg-[#151815]". */
+.engine [class*="border-[#232723] bg-[#151815]"],
+.engine > [class*="rounded-2xl"][class*="border-ink-600"] {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.engine > section {
+  margin: 0;
+  padding: 0;
+}
+
+.engine :has(> [data-panel-part="stat"]) {
+  gap: 0;
+  margin-top: 10px;
+}
+
+.engine [data-panel-part="stat"] {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-content: center;
+  align-items: baseline;
+  column-gap: 12px;
+  min-height: 44px;
+  padding: 8px 0;
+  border-radius: 0;
+  background: none;
+}
+
+.engine [data-panel-part="stat"] + [data-panel-part="stat"] {
+  border-top: 1px solid var(--drawer-line);
+}
+
+.engine [data-panel-part="stat"] > :first-child {
+  font-size: 15px;
+  font-weight: 500;
+  color: #9899a3;
+}
+
+.engine [data-panel-part="stat"] > :nth-child(2) {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.engine [data-panel-part="stat"] > :nth-child(3) {
+  grid-column: 1 / -1;
+  font-size: 12.5px;
+  text-align: right;
+  color: #6b6c76;
+}
+
+.engine [data-panel-part="acts"] {
+  gap: 10px;
+}
+
+.engine [data-panel-part="acts"] > * {
+  flex: 1 1 calc(50% - 5px);
+  justify-content: center;
+  min-height: 48px;
+  border-radius: 14px;
+  font-size: 15px;
+}
+
+.engine [data-panel-part="acts"] > :first-child,
+.engine [data-panel-part="acts"] > div {
+  flex-basis: 100%;
+}
+
+.engine [data-panel-part="acts"] > div > input {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Under sixteen pixels an iPhone zooms the page to the box being typed in. */
+.engine input,
+.engine select,
+.engine textarea {
+  font-size: 16px;
+}
+
+/* ── the founder's own tools ── */
+.founder {
+  margin-top: 12px;
+}

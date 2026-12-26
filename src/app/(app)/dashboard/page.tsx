@@ -18,8 +18,12 @@ import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
+import { loadReferralsScreen } from "@/lib/referrals/loadReferralsScreen";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { DashboardView } from "@/components/dashboard/DashboardView";
 import { ManagedListsSection } from "@/components/dashboard/ManagedListsSection";
+import { PhoneDashboard } from "@/components/rewards/phone/PhoneDashboard";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 import { FounderToolsSection } from "./FounderToolsSection";
 import { CreatorRevenueSections } from "./CreatorRevenueSections";
 
@@ -43,7 +47,7 @@ export default async function DashboardPage() {
   // /api/admin/blacklist — hiding a section client-side would not be a gate.
   const founder = isAdminUser(user);
 
-  return (
+  const desktop = (
     <>
       <DashboardView data={data} />
       {/* Managed lists — Pre-launch · NFTs · Pre-sales (founder 2026-10-17).
@@ -59,4 +63,9 @@ export default async function DashboardPage() {
       {founder ? <FounderToolsSection /> : null}
     </>
   );
+  // A phone gets the pages /portfolio gives it (founder, 2026-12-25). One read
+  // after another, for the reason that page gives.
+  const { badgeRows } = await loadReferralsScreen(user);
+  const phone = <PhoneDashboard handle={user.username} creator={data} plans={badgeRows} founderTools={founder ? <FounderToolsSection /> : null} />;
+  return <TwoLayouts desktop={desktop} phone={phone} likelyPhone={await likelyPhone()} />;
 }

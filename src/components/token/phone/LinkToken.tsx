@@ -42,6 +42,7 @@ import { NFT_TAKE, serverQuery } from "@/lib/thesis/searchAssets";
 import { cn } from "@/lib/utils";
 import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type FoundToken } from "./linkable";
 import { PANE } from "./TargetField";
+import { useKeyboardRoom } from "./useKeyboardRoom";
 import { useRead } from "./useRead";
 import t from "./phoneTrade.module.css";
 import x from "./tokenTabs.module.css";
@@ -75,24 +76,6 @@ export function LinkChip({ linked, onOpen }: { linked: { ticker: string; imageUr
       <Search size={14} strokeWidth={2.4} className="flex-none text-[#8b938b]" aria-hidden="true" />
     </button>
   );
-}
-
-/** How much of the screen's foot the phone's keyboard stands on. */
-function useKeyboardRoom(): number {
-  const [room, setRoom] = useState(0);
-  useEffect(() => {
-    const view = window.visualViewport;
-    if (!view) return;
-    const read = () => setRoom(Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop)));
-    read();
-    view.addEventListener("resize", read);
-    view.addEventListener("scroll", read);
-    return () => {
-      view.removeEventListener("resize", read);
-      view.removeEventListener("scroll", read);
-    };
-  }, []);
-  return room;
 }
 
 /** How long the box rests before the server is asked. */

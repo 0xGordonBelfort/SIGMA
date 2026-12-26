@@ -65,7 +65,8 @@ export function TargetField({
   onTarget: (priceUsd: number | null) => void;
   /** Open the chart. Left out where there is no price today to draw one from. */
   onChart?: () => void;
-  onUnit: (unit: TargetUnit) => void;
+  /** Switch the unit. Left out where it is a market cap and nothing else. */
+  onUnit?: (unit: TargetUnit) => void;
 }) {
   const { priceUsd, canCap, inCap, text } = read;
   // The digits as they are typed; null while nobody is in the box.
@@ -114,7 +115,7 @@ export function TargetField({
             ) : null}
           </span>
         </label>
-        {canCap ? (
+        {canCap && onUnit ? (
           // The token page's own small arrows (beside its market cap).
           <button
             type="button"
@@ -131,7 +132,7 @@ export function TargetField({
             <ChevronsUpDown size={13} strokeWidth={2.4} aria-hidden />
           </button>
         ) : (
-          <span className={LABEL}>USD</span>
+          <span className={LABEL}>{inCap ? "MC" : "USD"}</span>
         )}
       </div>
       {onChart ? (

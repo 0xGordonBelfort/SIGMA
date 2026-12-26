@@ -151,6 +151,15 @@ const BIG_RED_ABI = [
 const POOL_CLAIMABLE_ABI = [
   { type: "function", name: "claimable", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
+/** For the figures alone: what one fire may spend, and what the vault's
+ *  liquidity is worth. */
+const POOL_DEPTH_ABI = [
+  { type: "function", name: "reserveQuoteForSizeBound", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "reserveQuote", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "totalShares", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
+] as const;
+/** SigmaBigRed.MAX_FIRE_BPS_OF_DEPTH: the vault's own cap on a fire. */
+const FIRE_BPS_OF_DEPTH = 50n;
 const ERC20_BALANCE_ABI = [
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ name: "", type: "address" }], outputs: [{ type: "uint256" }] },
 ] as const;
@@ -206,6 +215,12 @@ export interface EvmBigRedView {
   /** The token the buyback leg bought and the vault still holds (18 dp) —
    *  the creator takes it out with withdrawTokens. */
   tokensHeldRaw: bigint;
+  /** The most one fire spends, as the vault sizes it. Null with no pool, or one
+   *  that did not answer: the vault still holds every fire to it. */
+  fireCapWei: bigint | null;
+  /** Both sides of `poolShares` at the pool's price now, in ETH. Null as above,
+   *  and while the vault has none. */
+  liquidityWei: bigint | null;
 }
 
 export type EvmBigRedRead =
@@ -276,11 +291,20 @@ export function useEvmBigRed() {
         // migrate() seeded — the accrual exists either way; only the sweep
         // needs setPool first.
         const venuePool = pool.toLowerCase() !== zeroAddress ? pool : m[14] && m[16].toLowerCase() !== zeroAddress ? m[16] : null;
-        const [poolClaimable, tokensHeld] = await Promise.all([
+        // Read to be shown, never to be sent: a pool that does not answer one
+        // of them costs its figure and nothing else.
+        const depthOf = (functionName: (typeof POOL_DEPTH_ABI)[number]["name"]) =>
+          venuePool
+            ? publicClient.readContract({ address: venuePool, abi: POOL_DEPTH_ABI, functionName }).catch(() => null)
+            : Promise.resolve(null);
+        const [poolClaimable, tokensHeld, sizeBound, reserveQuote, totalShares] = await Promise.all([
           venuePool
             ? publicClient.readContract({ address: venuePool, abi: POOL_CLAIMABLE_ABI, functionName: "claimable", args: [vault] })
             : Promise.resolve(0n),
           publicClient.readContract({ address: token, abi: ERC20_BALANCE_ABI, functionName: "balanceOf", args: [vault] }),
+          depthOf("reserveQuoteForSizeBound"),
+          poolShares > 0n ? depthOf("reserveQuote") : Promise.resolve(null),
+          poolShares > 0n ? depthOf("totalShares") : Promise.resolve(null),
         ]);
         return {
           available: true,
@@ -301,6 +325,8 @@ export function useEvmBigRed() {
             claimableWei: claimable,
             poolClaimableWei: poolClaimable,
             tokensHeldRaw: tokensHeld,
+            fireCapWei: sizeBound === null ? null : (sizeBound * FIRE_BPS_OF_DEPTH) / 10_000n,
+            liquidityWei: reserveQuote !== null && totalShares ? (2n * reserveQuote * poolShares) / totalShares : null,
           },
         };
       } catch (e) {

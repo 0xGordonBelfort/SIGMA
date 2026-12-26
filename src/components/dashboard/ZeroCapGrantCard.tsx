@@ -136,7 +136,7 @@ function formatUtc(unix: bigint): string {
  *  final supply floored at the ninth decimal (2.999999999%), and a floor here
  *  printed "2.99% of supply" beside copy that says 3% (2026-11-06, caught by
  *  tests/zerocap-marketing.ts (f)). */
-function formatShare(amount: bigint, supply: bigint): string {
+export function formatShare(amount: bigint, supply: bigint): string {
   const hundredths = (amount * 10_000n + supply / 2n) / supply;
   return (Number(hundredths) / 100).toFixed(2);
 }
@@ -149,11 +149,14 @@ function formatRemaining(seconds: bigint): string {
   return h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${r}s` : `${r}s`;
 }
 
-export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM; preview?: boolean }) {
+/** The grant's engine: the chain's own four accounts, read again while a hold
+ *  runs, and the two presses. The card below draws it for a desktop and
+ *  components/rewards/phone/Grant.tsx for a phone. */
+export function useZeroCapGrant(launch: CreatorLaunchVM, preview?: boolean) {
   const sigma = useSigma();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [busy, setBusy] = useState<"arm" | "claim" | null>(null);
-  const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ tone: "ok" | "err"; text: string; did?: "arm" | "claim" } | null>(null);
   const solana = launch.chain === "solana";
   const configured = isZerocapProgramConfigured();
 
@@ -200,6 +203,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
       const r = which === "arm" ? await sigma.armZerocap(mint) : await sigma.claimZerocap(mint);
       setNotice({
         tone: "ok",
+        did: which,
         text:
           which === "arm"
             ? `Hold armed — the window is running · ${r.signature.slice(0, 8)}…`
@@ -226,6 +230,31 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
   const canClaim = !!read && !claimed && unlocked && isCreator && busy === null;
   const level = read ? zerocapChallengeLevel(read.grant.unlockFdvLamports, read.grant.challengeBandBps) : 0n;
   const windowEndsAt = read ? read.grant.armedAt + read.grant.unlockWindowSeconds : 0n;
+  return {
+    solana,
+    configured,
+    walletAddress: sigma.walletAddress,
+    state,
+    read,
+    busy,
+    notice,
+    refresh,
+    send,
+    claimed,
+    isCreator,
+    unlocked,
+    holdRunning,
+    dipped,
+    canArm,
+    canClaim,
+    level,
+    windowEndsAt,
+  };
+}
+
+export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM; preview?: boolean }) {
+  const { solana, configured, walletAddress, state, read, busy, notice, refresh, send, claimed, isCreator, unlocked, holdRunning, dipped, canArm, canClaim, level, windowEndsAt } =
+    useZeroCapGrant(launch, preview);
 
   const status = !read
     ? null
@@ -237,7 +266,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
           ? { label: "Armed", tone: "text-sky-300" }
           : { label: "Locked", tone: "text-amber-300" };
 
-  const claimTitle = !sigma.walletAddress
+  const claimTitle = !walletAddress
     ? "Connect your Sigma wallet"
     : !read
       ? "Reading the grant from the chain"
@@ -258,11 +287,11 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
   return (
     <div className={cn(CARD, "mt-3 p-5")}>
       <div className="flex flex-wrap items-center gap-2.5">
-        <span className="text-emerald-300">
+        <span data-panel-part="title" className="text-emerald-300">
           <Coins size={16} />
         </span>
-        <h3 className="text-[15px] font-bold text-white">Zero Capital grant</h3>
-        <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+        <h3 data-panel-part="title" className="text-[15px] font-bold text-white">Zero Capital grant</h3>
+        <span data-panel-part="title" className="text-[12px] text-ink-500">· ${launch.ticker}</span>
         {status ? (
           <span className={cn("rounded-md bg-ink-900 px-1.5 py-px text-[10px] font-bold uppercase tracking-wider", status.tone)}>
             {status.label}
@@ -280,7 +309,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
         ) : null}
       </div>
 
-      <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-ink-400">
+      <p data-panel-part="words" className="mt-2 max-w-xl text-[13px] leading-relaxed text-ink-400">
         {GRANT_TOKENS_DISPLAY} tokens ({GRANT_SHARE_COPY}) were minted into a locked vault for you at creation.{" "}
         {ZEROCAP_HOLD_COPY} Graduation unlocks it regardless; the chain tests all of that at the moment you claim.
       </p>
@@ -350,7 +379,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
                 onClick={() => void send("arm")}
                 disabled={!canArm}
                 title={
-                  !sigma.walletAddress
+                  !walletAddress
                     ? "Connect a wallet — anyone may arm the hold"
                     : read!.unlock === "locked"
                       ? "The curve's FDV is below the unlock; nothing to arm yet"
