@@ -12,13 +12,9 @@
 // and stop loss. They should be able to activate and utilize these mechanics
 // on a stock, on a meme, on an alt coin, NFT token. Anything on our platform
 // that has a chart."
-// WHERE THE TWO BUTTONS STAND. They were first drawn in the range row, and he
-// moved them the same day: "I want the clock icon to be put in the top left
-// next to the back arrow, and I want you to reconfigure the look of that icon
-// to match the icons on that eyeline to the left of the maxx AI orb. And the[n]
-// I want to take the TP/SL icon and instead of using the icon I want it to
-// just be the text TP/SL and move it to sit left of the LIVE chart timeframe
-// option. The drawers that correlate to those buttons look perfect tho!"
+// WHERE THE TWO ARE OPENED FROM: the clock in the page's top row, over a choice
+// of the two, and a button for each on the expanded chart (OrderMenu.tsx has the
+// founder's words). Of the drawers: they "look perfect tho!"
 //
 // ── ONE LIMIT ORDER PER CHART ──
 // Founder, 2026-12-24, after trying several side by side: "Going back to just
@@ -44,17 +40,18 @@
 //     design chose that on purpose and left a signer "only after counsel has
 //     opined").
 // A stock cannot be sold from Sigma at all yet, and an outside token cannot be
-// traded here either way. Only perps has resting limit orders and TP / SL,
-// on Hyperliquid's test network, and perps has no phone page.
-// So an order made on these screens is KEPT IN THE BROWSER (useTokenOrders)
+// traded here either way. Only perps has resting limit orders and TP / SL, on
+// its venue's test network: its phone page sets real ones, in drawers made of
+// the same parts (features/perps/phone).
+// So an order made on a token's page is KEPT IN THE BROWSER (useTokenOrders)
 // and DRAWN ON THE CHART, and nothing fills it. For that reason the two
 // buttons are offered on sample tokens only (PhoneTokenPage), by the
 // founder's own rule for a control that cannot act yet (2026-10-19, pinned by
 // verify-honest-actions: "wired to the real server path ... or hidden until
 // it can be"). A stop loss that looks armed and is not is the worst case of
-// what that rule is for. Told to him, with what a real one needs: an orders
-// table, a watcher, and above all his decision on who signs when the user is
-// away.
+// what that rule is for. The founder has been told, with what a real one needs:
+// an orders table, a watcher, and above all the founder's decision on who signs
+// when the user is away.
 
 import { targetCapText, targetUsdText } from "./targetPick";
 
@@ -354,6 +351,14 @@ export function nearestPlace(places: readonly number[], gainPct: number): number
   return best;
 }
 
+/** A gain held to the farthest its bar offers now. What ends a perps bar, the price
+ *  the trade would be liquidated at, moves with its size and its leverage. */
+export function gainWithin(kind: ExitKind, gain: number | null, places: readonly number[]): number | null {
+  if (gain === null || places.length === 0) return gain;
+  const end = places[places.length - 1];
+  return kind === "take-profit" ? Math.min(gain, end) : Math.max(gain, end);
+}
+
 // ── WHICH ORDERS THE CHART DRAWS ────────────────────────────────────────────
 // Founder, 2026-12-23, once the orders' levels were on the chart: "Inside both
 // of these new mechanics modals we need a small toggle that you can switch
@@ -425,7 +430,7 @@ export function drawnOrders(orders: readonly TokenOrder[]): DrawnOrder[] {
 export const NOTES_MOST = 3;
 /** The letters the line has room for with a gap between each (358px of the
  *  chart's 10px text). Past it the names are written short. */
-const NOTES_LETTERS = 66;
+export const NOTES_LETTERS = 66;
 const SHORT_NAME: Record<OrderKind, string> = {
   "limit-buy": "Buy",
   "limit-sell": "Sell",

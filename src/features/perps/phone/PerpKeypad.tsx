@@ -20,16 +20,20 @@
 //
 // A trade against what is open takes that off first (the venue nets a market
 // to one position), and the grey line says so.
+//
+// A LIMIT ORDER's amount is given here too (`limit`). Which way it goes, its price
+// and its levels are its drawer's (PerpLimitDrawer): the grey words under the
+// amount say them, and the slide sets it.
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
-import { exitWords, gainLevel, gainPlaces, type ExitKind, type GainTerms } from "@/components/token/phone/orderMath";
+import { exitWords, gainLevel, gainPlaces, gainWithin, type ExitKind, type GainTerms } from "@/components/token/phone/orderMath";
 import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import p from "@/components/token/phone/phoneToken.module.css";
 import { pctAbs, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import s from "@/components/token/phone/phoneTrade.module.css";
-import { SHARES, amountLabel, amountOf, dollars, type Key } from "@/components/token/phone/phoneTradeMath";
+import { SHARES, amountLabel, amountOf, dollars, textOf, type Key } from "@/components/token/phone/phoneTradeMath";
 import { SlideBar } from "@/components/token/phone/SlideBar";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { perpUsdText } from "@/components/token/phone/targetPick";
@@ -37,8 +41,8 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { sizeForShare } from "../ticketShare";
 import { MaxLeverageChip, SideChip } from "./PerpParts";
-import { backToBalance, liqPrice, marginOf, signOf, type PerpSide } from "./perpMath";
-import { PERP_MIN_USD, type PerpDone, type PerpExits, type PhonePerp } from "./usePhonePerp";
+import { backToBalance, liqPrice, marginOf, marginWaiting, signOf, type PerpSide } from "./perpMath";
+import { PERP_MIN_USD, type PerpDone, type PerpExits, type PerpLimitPlan, type PhonePerp } from "./usePhonePerp";
 
 const KEYS: readonly Key[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"];
 /** The most a figure can read: the venue has the last word on a trade's size. */
@@ -70,16 +74,35 @@ export interface PerpKeypadProps {
   onDrawn: (on: boolean) => void;
   onClose: () => void;
   onDone: (done: PerpDone) => void;
+  /** The amount of a limit order, in place of a trade made now. Where it is a change
+   *  (`was`) the screen opens on that order's own amount. */
+  limit?: Omit<PerpLimitPlan, "usd"> & { confirm: (usd: number, exits: PerpExits | undefined) => Promise<unknown> };
 }
 
-export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub, priceUsd, move, logo, plate, drawn, onDrawn, onClose, onDone }: PerpKeypadProps) {
+export function PerpKeypad({
+  mode,
+  side: sideAtOpen,
+  perp,
+  title,
+  marketMax,
+  sub,
+  priceUsd,
+  move,
+  logo,
+  plate,
+  drawn,
+  onDrawn,
+  onClose,
+  onDone,
+  limit,
+}: PerpKeypadProps) {
   const [side, setSide] = useState<PerpSide>(sideAtOpen);
-  const typing = useTyping("", { most: MOST_USD });
+  const typing = useTyping(limit?.was ? textOf(limit.was.usd, MOST_USD) : "", { most: MOST_USD });
   const { text } = typing;
   // The share picked, while it still governs the amount (a key clears it).
   const [share, setShare] = useState<number | null>(mode === "close" ? 100 : null);
   const [busy, setBusy] = useState(false);
-  const [exits, setExits] = useState<PerpExits>(NO_EXITS);
+  const [exits, setExits] = useState<PerpExits>(limit?.exits ?? NO_EXITS);
   // The TP / SL drawer is open, on the price as it was then: the bars and
   // their figures hold still under the thumb.
   const [exitsAt, setExitsAt] = useState<number | null>(null);
@@ -94,28 +117,27 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
   }, [gone, onClose]);
 
   const usd = closing && share !== null ? (closing.valueUsd * share) / 100 : amountOf(text);
-  const { gate, availableUsd } = perp;
-  const price = perp.tradePrice ?? priceUsd;
+  const { gate } = perp;
+  // What the account keeps back for an order comes free as that order is changed.
+  const availableUsd = perp.availableUsd === null ? null : perp.availableUsd + (limit?.was ? marginWaiting(limit.was, held) : 0);
+  const price = limit?.priceUsd ?? perp.tradePrice ?? priceUsd;
 
   // ── what the trade would be ──
   const against = !closing && held !== null && held.side !== side;
-  const fresh = against ? Math.max(0, usd - held.valueUsd) : usd;
+  const openUsd = held === null ? 0 : limit ? held.coins * limit.priceUsd : held.valueUsd;
+  const fresh = against ? Math.max(0, usd - openUsd) : usd;
   const margin = marginOf(fresh, perp.leverage);
   const coins = price ? fresh / price + (held && !against ? held.coins : 0) : 0;
-  const liq =
-    !closing && price && coins > 0 && perp.accountValue != null
+  const liq = limit
+    ? perp.liqAt(side, limit.priceUsd, usd)
+    : !closing && price && coins > 0 && perp.accountValue != null
       ? liqPrice({ side, price, coins, accountValue: perp.accountValue, maxLeverage: perp.maxLeverage, otherMaintenance: perp.otherMaintenance })
       : null;
   const terms: GainTerms = { side: signOf(side), leverage: perp.leverage, liqUsd: liq };
   /** A gain picked before the amount or the leverage changed, held to the
    *  farthest the drawer would offer now: a stop past the liquidation is never
    *  reached, and no price is under nothing. */
-  const within = (kind: ExitKind, gain: number | null) => {
-    const places = gain !== null && price ? gainPlaces(kind, price, price, terms) : [];
-    if (gain === null || places.length === 0) return gain;
-    const end = places[places.length - 1];
-    return kind === "take-profit" ? Math.min(gain, end) : Math.max(gain, end);
-  };
+  const within = (kind: ExitKind, gain: number | null) => gainWithin(kind, gain, gain !== null && price ? gainPlaces(kind, price, price, terms) : []);
   const takeProfit = within("take-profit", exits.takeProfit);
   const stopLoss = within("stop-loss", exits.stopLoss);
   const levelAt = (gain: number | null) => (gain !== null && exitsAt !== null ? gainLevel(exitsAt, gain, terms) : null);
@@ -136,7 +158,13 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
   const confirm = async () => {
     if (busy || usd <= 0) return;
     setBusy(true);
-    const out = closing ? await perp.close(share !== null ? { pct: share } : { usd }) : await perp.open(side, usd, against ? undefined : { takeProfit, stopLoss });
+    const planned = against ? undefined : { takeProfit, stopLoss };
+    if (limit) {
+      await limit.confirm(usd, planned);
+      setBusy(false);
+      return;
+    }
+    const out = closing ? await perp.close(share !== null ? { pct: share } : { usd }) : await perp.open(side, usd, planned);
     setBusy(false);
     // Said even where this screen was closed meanwhile: the trade went on.
     if (out.status === "done") onDone(out.perp);
@@ -157,7 +185,13 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
   const over = closing ? usd > closing.valueUsd * 1.0005 : availableUsd != null && margin > availableUsd;
   const small = usd < PERP_MIN_USD && !(closing && share === 100);
   const stopped = usd <= 0 ? "Enter an amount" : small ? `${dollars(PERP_MIN_USD)} minimum` : over ? (closing ? "More than is open" : "Not enough balance") : null;
-  const label = gate ? gate.label : busy ? (closing ? "Closing…" : "Opening…") : (stopped ?? (closing ? "Slide to close" : `Slide to ${side}`));
+  const does = closing
+    ? { now: "Closing…", slide: "Slide to close" }
+    : limit
+      ? { now: "Setting…", slide: "Slide to confirm limit order" }
+      : { now: "Opening…", slide: `Slide to ${side}` };
+  const label = gate ? gate.label : busy ? does.now : (stopped ?? does.slide);
+  const limitWords = limit ? `Limit ${side} at ${perpUsdText(limit.priceUsd)}` : null;
   const figure = closing && share !== null ? usdFull(usd).replace(/\.00$/, "") : amountLabel(text);
 
   // ── the grey line under the amount ──
@@ -179,7 +213,7 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
         className={cn(s.pad, !closing && s.padMarket)}
         role="dialog"
         aria-modal="true"
-        aria-label={closing ? `Close your ${closing.side} on ${title}` : `${side === "long" ? "Long" : "Short"} ${title}`}
+        aria-label={closing ? `Close your ${closing.side} on ${title}` : limitWords ? `${limitWords}, amount` : `${side === "long" ? "Long" : "Short"} ${title}`}
       >
         <button type="button" className={s.padGrab} aria-label="Close" onClick={onClose} onPointerDown={pullDown} onPointerUp={pullUp} />
         <div className={s.padHead} onPointerDown={pullDown} onPointerUp={pullUp}>
@@ -202,7 +236,7 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
             </div>
           </div>
         </div>
-        {closing ? null : (
+        {closing || limit ? null : (
           <div className={s.padSides} role="radiogroup" aria-label="Long or Short">
             {SIDES.map((o) => (
               <button
@@ -229,6 +263,10 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
                 {profit < 0 ? "−" : "+"}
                 {usdFull(Math.abs(profit))}
               </span>
+            </div>
+          ) : limitWords ? (
+            <div className={s.padTpsl} style={{ marginTop: 16, color: "#9899a3" }} aria-hidden="true">
+              {limitWords}
             </div>
           ) : (
             <button

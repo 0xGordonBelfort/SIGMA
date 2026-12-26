@@ -19,7 +19,8 @@
 //                    goes
 //   under the tabs   the open trade's own card, first (PerpTradeCard)
 //   over the chart   its take profit, its stop loss and where it would be
-//                    closed, in the line a token's orders stand in
+//                    closed, with a limit order that waits, in the line a
+//                    token's orders stand in (perpNotes)
 //   the tabs         the same Thesis tab; its own Holders, Activity and About
 //                    (PerpHolders, PerpTabs)
 //
@@ -27,8 +28,9 @@
 // Sigma's perps are set to, and everything about it (its entry, its value, its
 // levels, how far its leverage goes) is that network's: usePhonePerp has why.
 //
-// NOT HERE YET: the alarm clock of the approved drawing (limit orders). A
-// control that cannot act is hidden until it can (founder, 2026-10-19).
+// ITS ORDERS ARE REAL. The alarm clock opens the choice a token's page has
+// (OrderMenu): TP / SL, on what is open, or a limit order, long or short
+// (PerpLimitDrawer), which waits on the venue and is filled there.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -44,7 +46,6 @@ import {
   Pencil,
   Share,
   Star,
-  Target,
   Trash2,
   X,
   Zap,
@@ -58,10 +59,12 @@ import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet"
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
+import { OrderFilled } from "@/components/token/phone/OrderFilled";
+import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "@/components/token/phone/OrderMenu";
 import { OrderNotes } from "@/components/token/phone/OrderNotes";
 import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "@/components/token/phone/pageParts";
 import s from "@/components/token/phone/phoneToken.module.css";
-import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdPrice } from "@/components/token/phone/phoneTokenMath";
+import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "@/components/token/phone/phoneTradeMath";
 import { practiceOn } from "@/components/token/phone/practice";
@@ -96,13 +99,15 @@ import { setPerpsWatched, usePerpsWatchlist } from "../perpsWatchlist";
 import { useLivePrice } from "../useLivePrice";
 import { PerpHolders } from "./PerpHolders";
 import { PerpKeypad } from "./PerpKeypad";
-import { MaxLeverageChip, PerpLogo } from "./PerpParts";
+import { PerpLimitDrawer, type PerpLimitDraft } from "./PerpLimitDrawer";
+import { MaxLeverageChip, PerpLogo, SideWords } from "./PerpParts";
 import { PerpQuick } from "./PerpQuick";
 import { PerpAbout, PerpActivity } from "./PerpTabs";
 import { PerpTradeCard } from "./PerpTradeCard";
 import { perpCap } from "./perpCap";
 import { axisPrice, signOf, type PerpSide } from "./perpMath";
-import { usePhonePerp, type PerpDone } from "./usePhonePerp";
+import { chartLevels, perpNotes } from "./perpNotes";
+import { usePhonePerp, type PerpDone, type PerpExits } from "./usePhonePerp";
 import { usePhonePerpChart } from "./usePhonePerpChart";
 
 // Needed only once a trade lands: fetched as the page opens, so the trade finds
@@ -210,7 +215,9 @@ function Page({
   const prefs = useChartPrefs(`perp:${coin}`);
   const chart = usePhonePerpChart(coin, priceNow, prefs.sizes);
   const { range, setRange } = chart;
-  const perp = usePhonePerp({ coin, price: priceNow, marketMax: market.maxLeverage, practice });
+  // The clock's drawers: the choice of the two, or one of them.
+  const [orderSheet, setOrderSheet] = useState<OrderKind | "choose" | null>(null);
+  const perp = usePhonePerp({ coin, price: priceNow, marketMax: market.maxLeverage, practice, paused: orderSheet === "limit" });
   const { position } = perp;
   const quick = useQuickBuy();
   // What a thesis market on it is bought and seeded with.
@@ -226,7 +233,10 @@ function Page({
   const [selected, setSelected] = useState<string | null>(null);
   const [pad, setPad] = useState<PerpSide | "close" | null>(null);
   const [quickOpen, setQuickOpen] = useState(false);
-  const [levelsOpen, setLevelsOpen] = useState(false);
+  // A limit order that still has to be given its amount, and one on its way.
+  const [sizing, setSizing] = useState<PerpLimitDraft | null>(null);
+  const [setting, setSetting] = useState(false);
+  const [lineTurn, setLineTurn] = useState(0);
   const [done, setDone] = useState<PerpDone | null>(null);
   const [orderLines, setOrderLine] = useOrderLines();
   const starred = usePerpsWatchlist().includes(coin);
@@ -260,6 +270,11 @@ function Page({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, done, pad, quickOpen, tool, expanded]);
+  // The levels' drawer goes with the trade it was opened on.
+  const flat = position === null;
+  useEffect(() => {
+    if (flat) setOrderSheet((was) => (was === "tpsl" ? null : was));
+  }, [flat]);
   // Once the big price has scrolled under the market's row, that row carries
   // the price and the move.
   useEffect(() => {
@@ -290,25 +305,19 @@ function Page({
     if (to !== range) setRange(to);
   };
 
-  // ── the open trade's levels, over the chart and in the line along its top ──
-  const levels = [
-    ...(position && orderLines.exit && position.takeProfitUsd !== null ? [{ value: position.takeProfitUsd, label: "Take profit", quiet: true }] : []),
-    ...(position && orderLines.exit && position.stopLossUsd !== null ? [{ value: position.stopLossUsd, label: "Stop loss", quiet: true }] : []),
-    ...(position && position.liqUsd !== null ? [{ value: position.liqUsd, label: "Liq.", quiet: true }] : []),
-  ];
-  const notes = (
-    position
-      ? [
-          { id: "tp", name: "Take profit", at: orderLines.exit ? position.takeProfitUsd : null },
-          { id: "sl", name: "Stop loss", at: orderLines.exit ? position.stopLossUsd : null },
-          { id: "liq", name: "Liq.", at: position.liqUsd },
-        ]
-      : []
-  )
-    .filter((one): one is { id: string; name: string; at: number } => one.at !== null)
-    .sort((a, b) => b.at - a.at)
-    .map((one) => ({ id: one.id, text: `${one.name} ${perpUsdText(one.at)} ${one.at >= (perp.tradePrice ?? priceNow) ? "▲" : "▼"}` }));
-  const notesLine = <OrderNotes notes={notes} more={0} onNext={nothing} unit="usd" onUnit={nothing} canCap={false} />;
+  // ── the open trade's levels and the limit order's, over the chart and in the
+  //    line along its top ──
+  const drawnLevels = chartLevels(position, perp.waiting, orderLines);
+  const levels = drawnLevels.map((one) => ({ value: one.at, label: one.name, quiet: true }));
+  const notesLine = (
+    <OrderNotes
+      {...perpNotes(drawnLevels, perp.tradePrice ?? priceNow, lineTurn)}
+      onNext={() => setLineTurn((was) => was + 1)}
+      unit="usd"
+      onUnit={nothing}
+      canCap={false}
+    />
+  );
 
   const chartProps = {
     points: chart.points,
@@ -416,23 +425,12 @@ function Page({
       <span className={s.statLabel}>{STAT_LABEL[shownStat.key]}</span>
     </button>
   );
-  const levelsSet = position !== null && (position.takeProfitUsd !== null || position.stopLossUsd !== null);
-  // Where a token's page has it: the top row, and the expanded chart (founder,
-  // 2026-12-26; PhoneTokenPage orderButtons has the words).
-  const levelsButton = (onChart: boolean) => (
-    <button
-      type="button"
-      className={cn(onChart ? s.expTool : cn(s.headTool, s.headWords), levelsSet && s.headToolOn)}
-      aria-label={levelsSet ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
-      aria-haspopup="dialog"
-      onClick={() => {
-        if (position) setLevelsOpen(true);
-        else toast("Open a long or a short first");
-      }}
-    >
-      {onChart ? <Target size={22} strokeWidth={2.2} /> : "TP/SL"}
-    </button>
-  );
+  const ordersSet = { limit: perp.waiting.length > 0, tpsl: position !== null && (position.takeProfitUsd !== null || position.stopLossUsd !== null) };
+  const openOrderSheet = (which: OrderKind) => {
+    if (which === "tpsl" && !position) toast("Open a long or a short first");
+    else if (which === "limit" && perp.tradePrice === null) toast("No price for this market yet");
+    else setOrderSheet(which);
+  };
   const candleButton = <CandleButton size={chart.candle} onOpen={() => setSheet("candles")} />;
   const pageRanges = (
     <div className={cn(s.ranges, s.rangesLed)}>
@@ -545,6 +543,8 @@ function Page({
   const land = (next: PerpDone) => {
     setPad(null);
     setQuickOpen(false);
+    setSizing(null);
+    setOrderSheet(null);
     setDone(next);
     exitKinds.current = next.fill?.takeProfitUsd != null ? ["takeProfit"] : [];
     if (next.missed) toast(next.missed);
@@ -564,7 +564,47 @@ function Page({
     if (set) exitKinds.current = says ? [...was, ...is] : is;
     return set;
   };
+  // ── a limit order ──
+  /** Sets it, and says what became of it: one whose price is there already trades at
+   *  once. `sized`: its amount was slid to set, which says it is set. */
+  const sendLimit = async (draft: PerpLimitDraft, usd: number, exits: PerpExits | undefined, sized: boolean) => {
+    setSetting(true);
+    const out = await perp.placeLimit({ ...draft, usd, exits });
+    setSetting(false);
+    if (out.status === "done") {
+      land(out.perp);
+      return;
+    }
+    if (out.status === "refused") {
+      toast(out.message);
+      return;
+    }
+    setSizing(null);
+    setOrderSheet(null);
+    const { side, leverage, usd: size, priceUsd } = out.order;
+    if (out.says) toast(out.says);
+    else if (!sized) toast(`Limit order ${draft.was ? "updated" : "set"}: ${leverage}x ${side} ${usdFull(size)} at ${perpUsdText(priceUsd)}`);
+  };
+  /** With the bolt on it is set at once, for the bolt's amount or its own; with it off
+   *  the amount screen asks. */
+  const setLimit = (draft: PerpLimitDraft) => {
+    if (quick.on && !perp.gate) void sendLimit(draft, draft.was?.usd ?? quick.amountUsd, draft.exits, false);
+    else setSizing(draft);
+  };
   const account = perp.source?.tester ? perp.source.state.account : null;
+  const padScreen = {
+    perp,
+    title,
+    marketMax: market.maxLeverage,
+    sub: cap !== null ? `${usdCompact(cap, 1)} MC` : `${usdCompact(volume, 1)} Vol`,
+    priceUsd: priceNow,
+    move,
+    logo: padLogo,
+    plate: corner,
+    drawn: orderLines.exit,
+    onDrawn: (on: boolean) => setOrderLine("exit", on),
+    onDone: land,
+  };
   const sheets = (
     <>
       {sheet === "displays" ? <DisplaysSheet show={prefs.show} onToggle={prefs.toggleShow} onClose={() => setSheet(null)} /> : null}
@@ -589,7 +629,23 @@ function Page({
           onClose={() => setSheet(null)}
         />
       ) : null}
-      {levelsOpen && position ? (
+      {orderSheet === "choose" ? <OrderMenu set={ordersSet} onPick={openOrderSheet} onClose={() => setOrderSheet(null)} /> : null}
+      {orderSheet === "limit" ? (
+        <PerpLimitDrawer
+          perp={perp}
+          priceNow={perp.tradePrice ?? priceNow}
+          drawn={orderLines.limit}
+          onDrawn={(on) => setOrderLine("limit", on)}
+          quickOn={quick.on}
+          presetUsd={quick.amountUsd}
+          onQuick={(on) => writeQuickBuy({ ...quick, on })}
+          busy={setting}
+          onSet={setLimit}
+          // The amount screen is over it, and goes first.
+          onClose={() => (sizing ? setSizing(null) : setOrderSheet(null))}
+        />
+      ) : null}
+      {orderSheet === "tpsl" && position ? (
         <TakeProfitStopDrawer
           // Its levels wait for the price on the trade's own network.
           priceNow={perp.markPrice ?? priceNow}
@@ -608,29 +664,21 @@ function Page({
           }}
           onCancel={async () => {
             const { set, says } = await perp.setLevels({ takeProfit: null, stopLoss: null });
-            if (set) setLevelsOpen(false);
+            if (set) setOrderSheet(null);
             toast(says ?? "TP / SL cancelled");
           }}
-          onClose={() => setLevelsOpen(false)}
+          onClose={() => setOrderSheet(null)}
         />
       ) : null}
       {quickOpen && !pad && !done ? <PerpQuick perp={perp} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
-      {pad && !done ? (
+      {pad && !done ? <PerpKeypad {...padScreen} mode={pad === "close" ? "close" : "open"} side={pad === "close" ? "long" : pad} onClose={() => setPad(null)} /> : null}
+      {sizing && !done ? (
         <PerpKeypad
-          mode={pad === "close" ? "close" : "open"}
-          side={pad === "close" ? "long" : pad}
-          perp={perp}
-          title={title}
-          marketMax={market.maxLeverage}
-          sub={cap !== null ? `${usdCompact(cap, 1)} MC` : `${usdCompact(volume, 1)} Vol`}
-          priceUsd={priceNow}
-          move={move}
-          logo={padLogo}
-          plate={corner}
-          drawn={orderLines.exit}
-          onDrawn={(on) => setOrderLine("exit", on)}
-          onClose={() => setPad(null)}
-          onDone={land}
+          {...padScreen}
+          mode="open"
+          side={sizing.side}
+          limit={{ ...sizing, confirm: (usd, exits) => sendLimit(sizing, usd, exits, true) }}
+          onClose={() => setSizing(null)}
         />
       ) : null}
       {done ? (
@@ -654,6 +702,17 @@ function Page({
         />
       ) : null}
       {perp.depositing && perp.source ? <FundsSheet testnet={perp.source} mode="deposit" onClose={() => perp.setDepositing(false)} /> : null}
+      {perp.filled ? (
+        <OrderFilled
+          key={perp.filled.oid}
+          words={
+            <>
+              <SideWords side={perp.filled.side} leverage={perp.filled.leverage} /> {usdFull(perp.filled.usd)} of {title} at {perpUsdText(perp.filled.priceUsd)}
+            </>
+          }
+          onGone={perp.clearFilled}
+        />
+      ) : null}
     </>
   );
   const go = (side: PerpSide) => (quick.on ? setQuickOpen(true) : setPad(side));
@@ -727,7 +786,7 @@ function Page({
           </div>
           <div className={s.expRule} aria-hidden="true" />
           <div className={s.expTools}>
-            {levelsButton(true)}
+            <OrderButtons set={ordersSet} onPick={openOrderSheet} />
             <button type="button" className={s.expTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
               <MarksIcon />
             </button>
@@ -769,7 +828,7 @@ function Page({
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              {levelsButton(false)}
+              <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>

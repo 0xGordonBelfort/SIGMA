@@ -10,6 +10,7 @@ import { ApiRequestError, TransportError, type ExchangeClient, type InfoClient }
 import {
   buildOrders,
   buildPositionTpsl,
+  closeAllPositions,
   positionTriggers,
   setPositionTpsl,
   triggersToReplace,
@@ -105,6 +106,18 @@ refuses("short: tp rounding onto the mark", () => buildPositionTpsl({ ...BTC, sz
   check("triggers: other market", positionTriggers(open, "BTC", true).map((o) => o.oid).join(",") === "5", "");
 }
 
+// ── A resting limit order's own pair, which the venue lists beside it too ──
+const CARRIED = [
+  { coin: "SOL", side: "B", isTrigger: false, reduceOnly: false, oid: 20, orderType: "Limit", isPositionTpsl: false, children: [{ oid: 21 }, { oid: 22 }] },
+  { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 21, orderType: "Take Profit Market", isPositionTpsl: false, children: [] },
+  { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 22, orderType: "Stop Market", isPositionTpsl: false, children: [] },
+  { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 1, orderType: "Stop Market", isPositionTpsl: false, children: [] },
+];
+{
+  const ids = positionTriggers(CARRIED, "SOL", true).map((o) => o.oid).join(",");
+  check("triggers: not those a resting order carries", ids === "1", ids);
+}
+
 // ── buildOrders unchanged by the shared helper ──────────────────────────
 {
   const r = buildOrders({ asset: 5, szDecimals: 2, isBuy: true, type: "market", p: "71.05", s: "1.4", reduceOnly: false, refPx: 69.66, takeProfit: 75, stopLoss: 65 });
@@ -137,6 +150,7 @@ function fakeCtx(o: {
   cancelAnswer?: (body: unknown) => unknown;
   halted?: () => boolean;
   szi?: string;
+  open?: unknown[];
 }) {
   const calls: Call[] = [];
   const ex = {
@@ -153,7 +167,7 @@ function fakeCtx(o: {
   const info = {
     clearinghouseState: async () => ({ assetPositions: [{ position: { coin: "SOL", szi: o.szi ?? "0.17" } }] }),
     metaAndAssetCtxs: async () => [{}, [{ markPx: "69.66" }]],
-    frontendOpenOrders: async () => [
+    frontendOpenOrders: async () => o.open ?? [
       { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 1, orderType: "Take Profit Market", isPositionTpsl: true },
       { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 2, orderType: "Stop Market", isPositionTpsl: true },
       { coin: "SOL", side: "A", isTrigger: true, reduceOnly: true, oid: 3, orderType: "Stop Market", isPositionTpsl: false },
@@ -238,6 +252,18 @@ async function sendCases() {
     const r = await setPositionTpsl(ctx, { coin: "SOL", takeProfit: null, stopLoss: null, replace: [1, 2, 3] });
     check("clear: cancel only", calls.map((c) => c.kind).join(",") === "cancel" && cancelled(calls[0]) === "1,2,3", calls.map((c) => c.kind).join(","));
     check("clear: nothing set", r.set.length === 0 && r.cancelled === 3, JSON.stringify(r));
+  }
+  {
+    // Beside a limit order that waits with its own pair: only the position's go.
+    const { ctx, calls } = fakeCtx({ open: CARRIED });
+    await setPositionTpsl(ctx, { coin: "SOL", takeProfit: null, stopLoss: null });
+    check("clear: a waiting order keeps its own pair", calls.length === 1 && cancelled(calls[0]) === "1", calls.map(cancelled).join(" / "));
+  }
+  {
+    // The same after a close: the leftover goes, the waiting order's pair stays.
+    const { ctx, calls } = fakeCtx({ open: CARRIED, orderAnswer: () => ({ response: { data: { statuses: [{ filled: { oid: 900, avgPx: "69.6", totalSz: "0.17" } }] } } }) });
+    const [r] = await closeAllPositions(ctx, { coin: "SOL" });
+    check("close: sweeps only what was left behind", r.ok && r.triggersCancelled === 1 && cancelled(calls[1]) === "1", JSON.stringify(r));
   }
   {
     // A halt that lands after the reads: nothing at all is sent.

@@ -1,7 +1,9 @@
 "use client";
 
-// The two drawers the page's order buttons open: Limit order (the clock beside
-// the back arrow) and TP / SL (the range row's "TP/SL").
+// The two drawers of a chart's orders: Limit order and TP / SL. The clock in the
+// page's top row opens the choice of the two, and the expanded chart has a button
+// for each (OrderMenu). A perps market's limit order drawer is made of the same
+// parts (features/perps/phone/PerpLimitDrawer).
 //
 // Founder, 2026-12-23: "Let me see the UI design for these two new icons
 // added to that eyeline on the chart. And when you tap on them it just opens
@@ -152,7 +154,7 @@ interface Held {
  *  own position in the token (its value and its gain, and its average entry)
  *  beside today's market cap and price. A perps trade's has the price it would
  *  be liquidated at in place of a market cap. */
-function Standing({ heldUsd, entryUsd, priceNow, capNow, terms }: Held & { priceNow: number; capNow: number | null; terms?: GainTerms }) {
+export function Standing({ heldUsd, entryUsd, priceNow, capNow, terms }: Held & { priceNow: number; capNow: number | null; terms?: GainTerms }) {
   const holds = heldUsd != null && heldUsd > 0;
   const entry = holds && entryUsd != null && entryUsd > 0 ? entryUsd : null;
   const gain = entry != null ? gainOf(entry, priceNow, terms) : null;
@@ -206,7 +208,7 @@ interface Drawn {
   onDrawn: (on: boolean) => void;
 }
 
-function ShowOnChart({ id, drawn, onDrawn }: Drawn & { id: string }) {
+export function ShowOnChart({ id, drawn, onDrawn }: Drawn & { id: string }) {
   return (
     <div className={s.orderShow}>
       <label htmlFor={id} className={s.orderShowName}>
@@ -218,7 +220,7 @@ function ShowOnChart({ id, drawn, onDrawn }: Drawn & { id: string }) {
 }
 
 /** How far a level is from today's price: "5% under", "10% over". */
-function awayWords(priceNow: number, level: number): string {
+export function awayWords(priceNow: number, level: number): string {
   const away = gainOf(priceNow, level);
   const far = Math.abs(away) >= 10 ? Math.round(Math.abs(away)) : Math.round(Math.abs(away) * 10) / 10;
   return `${far}% ${away > 0 ? "over" : "under"}`;
@@ -226,9 +228,10 @@ function awayWords(priceNow: number, level: number): string {
 
 /** One limit order's level: its field (name, figure, the unit's small arrows)
  *  over its bar, with the distance from today's price in the box beside it. */
-function LimitLevel({
+export function LimitLevel({
   kind,
   name,
+  steps = LEVEL_STEPS[kind],
   place,
   onPlace,
   kept,
@@ -236,9 +239,12 @@ function LimitLevel({
   capNow,
   unit,
   onUnit,
+  say,
 }: {
   kind: LimitKind;
   name: string;
+  /** The distances its bar has, in percent from today's price. */
+  steps?: readonly number[];
   /** The place the handle is on. */
   place: number;
   onPlace: (place: number) => void;
@@ -252,12 +258,14 @@ function LimitLevel({
   capNow: number | null;
   unit: LevelUnit;
   onUnit: (unit: LevelUnit) => void;
+  /** How its price is written, where that is not a token's way. */
+  say?: (priceUsd: number) => string;
 }) {
-  const steps = LEVEL_STEPS[kind];
   const pct = steps[place];
   const canCap = capNow != null && capNow > 0;
   const inCap = canCap && unit === "mc";
-  const figure = levelText(kept ?? levelAt(kind, priceNow, pct), inCap ? "mc" : "usd", priceNow, capNow);
+  const level = kept ?? levelAt(kind, priceNow, pct);
+  const figure = say ? say(level) : levelText(level, inCap ? "mc" : "usd", priceNow, capNow);
   const [number, word] = (kept != null ? awayWords(priceNow, kept) : stepWords(kind, pct)).split(" ");
   return (
     <div className={s.orderSet}>
@@ -301,7 +309,7 @@ function LimitLevel({
 /** A take profit or a stop, set by the gain: its name with the price and
  *  market cap that gain comes to in small grey print, over its bar, with the
  *  gain in the box beside it. The bar's first place is "Off". */
-function GainLevel({
+export function GainLevel({
   kind,
   name,
   places,
@@ -365,7 +373,7 @@ function GainLevel({
 /** The pencil and the X of an order that is set. The pencil opens the order in
  *  its form. The X cancels nothing: it brings out the slide that does, and
  *  puts it away again. */
-function OrderTools({ words, ending, onEnding, onEdit }: { words: string; ending: boolean; onEnding: (on: boolean) => void; onEdit: () => void }) {
+export function OrderTools({ words, ending, onEnding, onEdit }: { words: string; ending: boolean; onEnding: (on: boolean) => void; onEdit: () => void }) {
   return (
     <div className={s.limitTradeTools}>
       <button type="button" className={s.limitTradeTool} aria-label={`Edit: ${words}`} onClick={onEdit}>
@@ -380,7 +388,7 @@ function OrderTools({ words, ending, onEnding, onEdit }: { words: string; ending
 
 /** The slide the X brings out: nothing is cancelled by a tap. One that has to
  *  be sent somewhere (a perps trade's) waits for its answer. */
-function CancelSlide({ onCancel }: { onCancel: () => void | Promise<unknown> }) {
+export function CancelSlide({ onCancel }: { onCancel: () => void | Promise<unknown> }) {
   const [busy, setBusy] = useState(false);
   return (
     <div className={s.limitTradeSlide}>

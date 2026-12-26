@@ -124,32 +124,9 @@
   color: #fff;
 }
 
-.headWords {
-  width: auto;
-  padding: 0 12px;
-  font-size: 12px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-/* A limit order is kept for this token; a take profit or a stop is. */
+/* An order is kept for this chart: a limit order, a take profit or a stop. */
 .headToolOn {
   color: #4de6fb;
-}
-
-/* The smallest phones: the two groups of buttons close up. */
-@media (max-width: 350px) {
-  .barLeft {
-    gap: 5px;
-  }
-
-  .headWords {
-    padding: 0 8px;
-  }
-
-  .tools {
-    width: 108px;
-  }
 }
 
 /* The tools, then the Max AI orb in the corner. The tools stand where they
@@ -1131,6 +1108,13 @@
   font-weight: 600;
   line-height: 22px;
   text-align: center;
+}
+
+.cardTitleChip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
 }
 
 .cardBack {

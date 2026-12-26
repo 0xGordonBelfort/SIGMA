@@ -474,6 +474,17 @@ export interface CloseResult {
   triggerCancelError?: string;
 }
 
+/** What a resting order carries. The venue does not always send `children`, and
+ *  the SDK passes the reply through unchecked. */
+const childrenOf = (o: { children?: unknown }) => (Array.isArray(o.children) ? (o.children as { oid?: number }[]) : []);
+
+/** The Take Profits and Stop Losses that resting orders carry, by id. The venue
+ *  lists each of them twice: under its order, and as an order of its own beside
+ *  it, reduce-only and on the closing side, with the same id (12 of 12 read on
+ *  its test network, 2026-12-26). They wait for that order to fill, and are no
+ *  levels of what is open. */
+const carriedBy = (orders: readonly { children?: unknown }[]) => new Set(orders.flatMap((o) => childrenOf(o).map((child) => child.oid)));
+
 /** After a market's position is closed: cancel that market's resting
  *  reduce-only trigger orders. The Take Profit / Stop Loss sent with an order
  *  are fixed-size triggers tied to that ORDER, and the venue does not remove
@@ -481,15 +492,17 @@ export interface CloseResult {
  *  Reduce-only means one left behind cannot OPEN a position, but it can
  *  CLOSE the next one opened the same way, at a stale price and size — and
  *  every new order with levels would add another pair. Position-level ones
- *  are left to the venue. A trigger still held by a resting parent is not in
- *  this list (it is that order's child) and is not touched.
+ *  are left to the venue, and those a resting order carries are that order's
+ *  (carriedBy) and are not touched.
  *  Not reached by a position closed with an opposite ORDER: for that the
  *  Orders tab's Cancel list is the way, which is why it names triggers. */
 async function cancelLeftoverTriggers(ctx: ExecContext, coin: string, asset: number) {
   const user = ctx.user();
   if (!user) return { cancelled: 0 };
-  const left = (await ctx.info.frontendOpenOrders({ user })).filter(
-    (o) => o.coin === coin && o.isTrigger === true && o.reduceOnly === true && o.isPositionTpsl !== true
+  const open = await ctx.info.frontendOpenOrders({ user });
+  const carried = carriedBy(open);
+  const left = open.filter(
+    (o) => o.coin === coin && o.isTrigger === true && o.reduceOnly === true && o.isPositionTpsl !== true && !carried.has(o.oid)
   );
   if (!left.length) return { cancelled: 0 };
   await signer(ctx).cancel({ cancels: left.map((o) => ({ a: asset, o: o.oid })) });
@@ -705,14 +718,15 @@ export function buildPositionTpsl(o: {
  *  Loss: triggers on that market, reduce-only, on the side that CLOSES it
  *  (a sell for a long). Position-level ones and fixed-size ones left by an
  *  order's attached levels alike — both are what the position card shows and
- *  what a new setting replaces. A trigger still held by a resting parent is
- *  that order's child, not in this list, and is not touched. Pure. */
+ *  what a new setting replaces. One that a resting order carries is that
+ *  order's (carriedBy) and is not touched. Pure. */
 export function positionTriggers<
-  T extends { coin: string; side: string; isTrigger?: boolean; reduceOnly?: boolean },
+  T extends { coin: string; side: string; oid: number; isTrigger?: boolean; reduceOnly?: boolean; children?: unknown },
 >(orders: readonly T[], coin: string, long: boolean): T[] {
   const closeSide = long ? "A" : "B";
+  const carried = carriedBy(orders);
   return orders.filter(
-    (x) => x.coin === coin && x.isTrigger === true && x.reduceOnly === true && x.side === closeSide
+    (x) => x.coin === coin && x.isTrigger === true && x.reduceOnly === true && x.side === closeSide && !carried.has(x.oid)
   );
 }
 
@@ -1077,11 +1091,12 @@ export function mapAccount(
       reduceOnly: o.reduceOnly === true,
       /** A position-level Take Profit / Stop Loss (follows the position's size). */
       positionTpsl: o.isPositionTpsl === true,
-      // A resting parent's Take Profit / Stop Loss, not yet orders of their
-      // own: they go when the parent is cancelled.
-      // The venue does not always send `children`, and the SDK passes the
-      // reply through unchecked.
-      attached: (Array.isArray(o.children) ? o.children : []).map(triggerOf).filter((t) => t != null),
+      // A resting parent's Take Profit / Stop Loss: they go when the parent is
+      // cancelled. Each is in this list as an order too, with the same id.
+      attached: childrenOf(o).flatMap((child) => {
+        const level = triggerOf(child);
+        return level ? [{ ...level, oid: child.oid }] : [];
+      }),
     })),
     /** False when the venue's list of fills could not be read, and for as
      *  long as it stays unread: `fills` is then empty because nothing is

@@ -18,6 +18,7 @@ import {
   gainOf,
   gainPlaces,
   gainText,
+  gainWithin,
   isLimit,
   levelAt,
   levelMetrics,
@@ -322,6 +323,8 @@ check("a holding that is not known does not size the sell", limitSize("limit-sel
   check("...and with none known, down to -90%", Math.min(...gainPlaces("stop-loss", 49_133, 49_316, { ...long, liqUsd: null })) === -90);
   check("no level further than the exchange takes: a short's profit never reaches nothing", at("take-profit", { side: -1, leverage: 1 }, 49_316).every((p) => p >= 49_316 * 0.1 - 1e-6 && p > 0));
   check("a stop may lock in a gain once there is one", gainPlaces("stop-loss", 49_133, 54_000, long).some((g) => g > 0));
+  check("a gain is held to the farthest its bar offers", gainWithin("take-profit", 500, [5, 50, 100]) === 100 && gainWithin("stop-loss", -50, [-5, -20]) === -20);
+  check("...one nearer is left, off stays off, and no places change nothing", gainWithin("stop-loss", -10, [-5, -20]) === -10 && gainWithin("take-profit", null, [5]) === null && gainWithin("stop-loss", -50, []) === -50);
   check("no price, no places", gainPlaces("take-profit", 0, 49_316, long).length === 0 && gainPlaces("stop-loss", 49_133, 0, long).length === 0);
 }
 

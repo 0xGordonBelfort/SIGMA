@@ -76,8 +76,9 @@ export interface TestnetAccount {
     reduceOnly?: boolean;
     /** A position-level Take Profit / Stop Loss. */
     positionTpsl?: boolean;
-    /** A resting order's own Take Profit / Stop Loss, held until it fills. */
-    attached?: { kind: "tp" | "sl"; price: number }[];
+    /** A resting order's own Take Profit / Stop Loss, held until it fills. The
+     *  venue lists each of them beside it as well, with the same id. */
+    attached?: { kind: "tp" | "sl"; price: number; oid?: number }[];
   }[];
   fills: {
     coin: string;

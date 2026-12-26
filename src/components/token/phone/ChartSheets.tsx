@@ -32,6 +32,7 @@ export function ChartSheet({
   wide,
   onBack,
   under,
+  chip,
 }: {
   title: string;
   onClose: () => void;
@@ -42,6 +43,8 @@ export function ChartSheet({
   onBack?: () => void;
   /** The line under the title. */
   under?: ReactNode;
+  /** Beside the title: what is being set (a perps order's leverage and side). */
+  chip?: ReactNode;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -63,7 +66,10 @@ export function ChartSheet({
             <ChevronLeft size={21} strokeWidth={2.2} />
           </button>
         ) : null}
-        <h2 className={s.cardTitle}>{title}</h2>
+        <h2 className={cn(s.cardTitle, chip != null && s.cardTitleChip)}>
+          {title}
+          {chip}
+        </h2>
         {under ? <p className={s.cardUnder}>{under}</p> : null}
         <div className={s.cardRows}>{children}</div>
       </div>
