@@ -110,6 +110,8 @@
 //                   of LIVE: the TP / SL drawer, a take profit and a stop
 //                   loss, each set by the gain wanted on the position, with
 //                   the price and market cap it comes to in small print.
+//                   The buy screen's "Add TP/SL" is the same drawer; set
+//                   there before anything is held, it waits for the buy.
 //                   Both are OrderDrawers; orderMath.ts has his words for
 //                   them, where he placed them, and what is behind an order
 //                   today.
@@ -178,13 +180,17 @@ import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
 import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
-import { LimitOrderDrawer, TakeProfitStopDrawer, type LimitPlan } from "./OrderDrawers";
+import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "./OrderDrawers";
 import { OrderFilled } from "./OrderFilled";
 import { OrderNotes } from "./OrderNotes";
 import {
   ORDER_NAME,
   drawnOrders,
+  exitWords,
   fillWords,
+  gainBase,
+  gainLevel,
+  gainOf,
   isLimit,
   levelText,
   limitSize,
@@ -286,6 +292,7 @@ const PRACTICE_SALE_ENTRY = 0.8;
  *  build shows them everywhere. When the order system is real, this is the
  *  one switch. */
 const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
+const NO_EXITS: ExitLevels = {};
 
 /** On a practice run (development only) and on a sample token, a limit order
  *  fills by itself this long after it is set, at its own price, so that what
@@ -394,6 +401,14 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // The buy flow: the keypad screen (and which way it trades), the Quick
   // trades drawer, and the trade that just landed.
   const [pad, setPad] = useState<TradeSide | null>(null);
+  // What the buy screen's "Add TP/SL" has set before anything of the token is
+  // held: the gains wanted on the trade about to be made. They are set as it
+  // lands, and gone with the screen if it never does.
+  const [planned, setPlanned] = useState<ExitLevels>(NO_EXITS);
+  const closePad = useCallback(() => {
+    setPad(null);
+    setPlanned(NO_EXITS);
+  }, []);
   const [quickOpen, setQuickOpen] = useState(false);
   const [done, setDone] = useState<TradeDone | null>(null);
   // WHAT THE PAGE WAS OPENED WITH: the board row's price and market cap (a
@@ -597,6 +612,30 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     !practice && practiceHeld?.usd != null && priceNow != null
       ? { usd: practiceHeld.usd * (priceNow / practiceHeld.priceUsd), entryUsd: practiceHeld.priceUsd }
       : null;
+  const heldNow = sampleHeld?.usd ?? trade.heldUsd;
+  const entryNow = sampleHeld?.entryUsd ?? ownEntry;
+  const holds = heldNow != null && heldNow > 0;
+  // The buy screen's TP / SL is the chart's own once something is held, or a pair
+  // is kept. Before that it is planned with the trade.
+  const planning = pad === "buy" && !holds && !takeProfit && !stopLoss;
+  const plannedAt = (gain: number | null | undefined) => (gain != null && priceNow != null ? gainLevel(priceNow, gain) : null);
+  const gainAt = (order: TokenOrder | null) => (order && priceNow != null ? gainOf(gainBase(holds ? entryNow : null, priceNow), order.priceUsd) : null);
+  // Each sells the whole position. A level that is not named was not moved and
+  // stays as it is kept; null forgets it.
+  const setPair = ({ takeProfit: tp, stopLoss: sl }: ExitLevels) => {
+    if (tp === null) orders.clear("take-profit");
+    else if (tp !== undefined) orders.place({ kind: "take-profit", priceUsd: tp, usd: null, pct: null });
+    if (sl === null) orders.clear("stop-loss");
+    else if (sl !== undefined) orders.place({ kind: "stop-loss", priceUsd: sl, usd: null, pct: null });
+  };
+  // A trade made here has landed. What was planned with it is set; a sale that
+  // leaves nothing takes the pair with it.
+  const settle = (landed: TradeDone) => {
+    if (landed.side === "buy" && planning) setPair({ takeProfit: plannedAt(planned.takeProfit) ?? undefined, stopLoss: plannedAt(planned.stopLoss) ?? undefined });
+    if (landed.side === "sell" && heldNow != null && heldNow - landed.usd < 0.01) setPair({ takeProfit: null, stopLoss: null });
+    closePad();
+    land(landed);
+  };
   const fillPractice = useRef<() => void>(() => {});
   useEffect(() => {
     fillPractice.current = () => {
@@ -718,7 +757,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (done) setDone(null);
-      else if (pad) setPad(null);
+      else if (pad) closePad();
       else if (quickOpen) setQuickOpen(false);
       else if (tool) setTool(null);
       else if (expanded) setExpanded(false);
@@ -728,7 +767,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, tool, expanded, done, pad, quickOpen, holder, closeHolder, sharing]);
+  }, [onClose, tool, expanded, done, pad, closePad, quickOpen, holder, closeHolder, sharing]);
 
   // Once the big price has scrolled under the token row, that row carries
   // the market cap and the move (the reference's scrolled state).
@@ -1091,6 +1130,27 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       />
     ),
   });
+  const exitsDrawer =
+    orderSheet === "tpsl" && priceNow != null ? (
+      <TakeProfitStopDrawer
+        priceNow={priceNow}
+        capNow={cap}
+        heldUsd={heldNow}
+        entryUsd={entryNow}
+        drawn={orderLines.exit}
+        onDrawn={(on) => setOrderLine("exit", on)}
+        takeProfit={planning ? plannedAt(planned.takeProfit) : (takeProfit?.priceUsd ?? null)}
+        stopLoss={planning ? plannedAt(planned.stopLoss) : (stopLoss?.priceUsd ?? null)}
+        onSave={(levels, gains) => (planning ? setPlanned({ ...planned, ...gains }) : setPair(levels))}
+        onCancel={() => {
+          if (planning) setPlanned(NO_EXITS);
+          else setPair({ takeProfit: null, stopLoss: null });
+          setOrderSheet(null);
+          toast("TP / SL cancelled");
+        }}
+        onClose={() => setOrderSheet(null)}
+      />
+    ) : null;
   const sheets = (
     <>
       {sheet === "displays" ? (
@@ -1124,8 +1184,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           capNow={cap}
           unit={orderUnit}
           onUnit={setOrderUnit}
-          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
-          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
+          heldUsd={heldNow}
+          entryUsd={entryNow}
           drawn={orderLines.limit}
           onDrawn={(on) => setOrderLine("limit", on)}
           canSell={trade.canSell}
@@ -1148,7 +1208,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
             if (sold.status !== "done") return;
             orders.cancel(order.id);
             setOrderSheet(null);
-            land(sold.done);
+            settle(sold.done);
           }}
           // The buy screen stands over the drawer: one step back at a time.
           onClose={() => (sizing ? setSizing(null) : setOrderSheet(null))}
@@ -1175,50 +1235,34 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           }}
         />
       ) : null}
-      {orderSheet === "tpsl" && priceNow != null ? (
-        <TakeProfitStopDrawer
-          priceNow={priceNow}
-          capNow={cap}
-          heldUsd={sampleHeld?.usd ?? trade.heldUsd}
-          entryUsd={sampleHeld?.entryUsd ?? ownEntry}
-          drawn={orderLines.exit}
-          onDrawn={(on) => setOrderLine("exit", on)}
-          takeProfit={takeProfit?.priceUsd ?? null}
-          stopLoss={stopLoss?.priceUsd ?? null}
-          onSave={(levels) => {
-            // Each sells the whole position. A level the drawer does not name
-            // was not moved and stays as it is kept; null forgets it.
-            if (levels.takeProfit === null) orders.clear("take-profit");
-            else if (levels.takeProfit !== undefined) orders.place({ kind: "take-profit", priceUsd: levels.takeProfit, usd: null, pct: null });
-            if (levels.stopLoss === null) orders.clear("stop-loss");
-            else if (levels.stopLoss !== undefined) orders.place({ kind: "stop-loss", priceUsd: levels.stopLoss, usd: null, pct: null });
-          }}
-          onCancel={() => {
-            orders.clear("take-profit");
-            orders.clear("stop-loss");
-            setOrderSheet(null);
-            toast("TP / SL cancelled");
-          }}
-          onClose={() => setOrderSheet(null)}
-        />
-      ) : null}
-      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
+      {pad ? null : exitsDrawer}
+      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={settle} /> : null}
       {pad && !done ? (
-        <BuyKeypad
-          side={pad}
-          trade={trade}
-          title={title}
-          logo={padLogo}
-          plate={padPlate}
-          capUsd={cap}
-          priceUsd={priceNow ?? 0}
-          move={move}
-          onClose={() => setPad(null)}
-          onDone={(d) => {
-            setPad(null);
-            land(d);
-          }}
-        />
+        <>
+          <BuyKeypad
+            side={pad}
+            trade={trade}
+            title={title}
+            logo={padLogo}
+            plate={padPlate}
+            capUsd={cap}
+            priceUsd={priceNow ?? 0}
+            move={move}
+            onClose={closePad}
+            onDone={settle}
+            exits={
+              ordersOn
+                ? {
+                    words: planning
+                      ? exitWords(planned.takeProfit ?? null, planned.stopLoss ?? null)
+                      : exitWords(gainAt(takeProfit), gainAt(stopLoss)),
+                    open: () => openOrderSheet("tpsl"),
+                  }
+                : undefined
+            }
+          />
+          {exitsDrawer ? <div className={s.overPad}>{exitsDrawer}</div> : null}
+        </>
       ) : null}
       {done ? (
         <TradeDoneScreen

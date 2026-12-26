@@ -21,14 +21,15 @@
 // A trade against what is open takes that off first (the venue nets a market
 // to one position), and the grey line says so.
 
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
-import { gainLevel, gainPlaces, gainText, type ExitKind, type GainTerms } from "@/components/token/phone/orderMath";
+import { exitWords, gainLevel, gainPlaces, type ExitKind, type GainTerms } from "@/components/token/phone/orderMath";
+import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import p from "@/components/token/phone/phoneToken.module.css";
 import { pctAbs, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import s from "@/components/token/phone/phoneTrade.module.css";
-import { SHARES, amountLabel, amountOf, dollars, pressKey, type Key } from "@/components/token/phone/phoneTradeMath";
+import { SHARES, amountLabel, amountOf, dollars, type Key } from "@/components/token/phone/phoneTradeMath";
 import { SlideBar } from "@/components/token/phone/SlideBar";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { perpUsdText } from "@/components/token/phone/targetPick";
@@ -73,7 +74,8 @@ export interface PerpKeypadProps {
 
 export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub, priceUsd, move, logo, plate, drawn, onDrawn, onClose, onDone }: PerpKeypadProps) {
   const [side, setSide] = useState<PerpSide>(sideAtOpen);
-  const [text, setText] = useState("");
+  const typing = useTyping("", { most: MOST_USD });
+  const { text } = typing;
   // The share picked, while it still governs the amount (a key clears it).
   const [share, setShare] = useState<number | null>(mode === "close" ? 100 : null);
   const [busy, setBusy] = useState(false);
@@ -118,15 +120,15 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
   const stopLoss = within("stop-loss", exits.stopLoss);
   const levelAt = (gain: number | null) => (gain !== null && exitsAt !== null ? gainLevel(exitsAt, gain, terms) : null);
 
-  const press = useCallback((key: Key) => {
-    setText((was) => pressKey(was, key, MOST_USD));
+  const press = (key: Key) => {
+    typing.press(key);
     setShare(null);
-  }, []);
+  };
   const pick = (pct: number) => {
     if (!closing) {
       if (availableUsd == null) return;
       // In whole cents, and never one more than there is.
-      setText(sizeForShare(pct, Math.floor(availableUsd * 100 + 1e-6) / 100));
+      typing.write(sizeForShare(pct, Math.floor(availableUsd * 100 + 1e-6) / 100));
     }
     setShare(pct);
   };
@@ -170,10 +172,6 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
           ? `Closes your ${held.side}, then a ${dollars(fresh)} ${side}`
           : `Margin ${dollars(margin)}${liq !== null ? ` · Liq. ${perpUsdText(liq)}` : ""}`;
   const profit = closing ? closing.profitUsd * part : 0;
-  const set = [
-    ...(takeProfit !== null ? [`TP ${gainText(takeProfit)}`] : []),
-    ...(stopLoss !== null ? [`SL ${gainText(stopLoss)}`] : []),
-  ];
 
   return (
     <>
@@ -223,9 +221,7 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
         )}
 
         <div className={s.padAmountArea}>
-          <div className={cn(s.padAmount, usd > 0 || text !== "" ? s.padAmountOn : null, figure.length > 9 && s.padAmountLong)} aria-live="polite">
-            {figure}
-          </div>
+          <PadAmount figure={figure} typing={typing} disabled={busy} className={usd > 0 || text !== "" ? s.padAmountOn : null} />
           {closing ? (
             <div className={s.padTpsl} style={{ marginTop: 16, color: "#9899a3" }}>
               Profit{" "}
@@ -244,7 +240,7 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
               disabled={busy || price == null}
               onClick={() => setExitsAt(price)}
             >
-              {set.length > 0 ? set.join(" · ") : "Add TP/SL"}
+              {exitWords(takeProfit, stopLoss) ?? "Add TP/SL"}
             </button>
           )}
           <div className={s.padWinMath} style={{ marginTop: 7, fontSize: 14 }} aria-live="polite">
@@ -334,7 +330,7 @@ export function PerpKeypad({ mode, side: sideAtOpen, perp, title, marketMax, sub
       </div>
       {exitsAt !== null ? (
         // The page's drawer, over this screen.
-        <div style={{ position: "fixed", inset: 0, zIndex: 152 }}>
+        <div className={p.overPad}>
           <TakeProfitStopDrawer
             priceNow={exitsAt}
             capNow={null}

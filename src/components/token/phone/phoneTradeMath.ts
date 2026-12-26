@@ -38,6 +38,21 @@ export function pressKey(text: string, key: Key, most: number = MAX_ORDER_USD): 
   return amountOf(next) > most ? text : next;
 }
 
+/** The amount over a keypad, as it is typed. */
+export interface Typed {
+  text: string;
+  /** Tapped: the next key replaces it, and the arrow clears it. */
+  picked: boolean;
+  /** The screen wrote it (a share's, a chip's, a seed's floor): the next figure
+   *  replaces it, and the arrow edits it as it stands. */
+  given: boolean;
+}
+
+export function typeKey({ text, picked, given }: Typed, key: Key, most?: number): Typed {
+  const afresh = picked || (given && key !== "back");
+  return { text: pressKey(afresh ? "" : text, key, most), picked: false, given: false };
+}
+
 /** The dollars a typed amount stands for. "", "0." and "." are zero. */
 export function amountOf(text: string): number {
   const n = Number.parseFloat(text);

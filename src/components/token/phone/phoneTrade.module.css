@@ -177,6 +177,14 @@
   font-size: 40px;
 }
 
+/* Tapped: the next key takes its place. The ground is a shadow, so that nothing
+   moves. */
+.padAmountPicked {
+  border-radius: 6px;
+  background: rgba(77, 230, 251, 0.18);
+  box-shadow: 0 0 0 5px rgba(77, 230, 251, 0.18);
+}
+
 .padTpsl {
   margin-top: 33px;
   font-size: 17px;
@@ -185,9 +193,21 @@
   color: #4a4d4a;
 }
 
-/* The level of the limit order being sized: it is what the slide confirms. */
+/* The level of the limit order being sized: it is what the slide confirms.
+   And "Add TP/SL", which opens its drawer. */
 .padLimit {
   color: #9899a3;
+}
+
+/* A finger needs more than its one line. */
+button.padTpsl {
+  position: relative;
+}
+
+button.padTpsl::after {
+  position: absolute;
+  inset: -12px -28px;
+  content: "";
 }
 
 /* The question a market asks, where the token's name stands: the size it has

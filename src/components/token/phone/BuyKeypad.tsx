@@ -43,27 +43,22 @@
 // buy"); the line under the amount is what it pays if that side is right (it
 // read "To win", and he asked why); and the bar is the picked side's colour.
 //
-// ── DRAWN, WITH NOTHING BEHIND IT YET ──
-//   • "Add TP/SL": no order type here takes a target or a stop.
-//   • the chevron at the right of the available line.
-// Both are marks, not controls, and are hidden from a screen reader.
+// "ADD TP/SL" opens the chart's own TP / SL drawer over this screen, and then
+// reads what is set. The page owns the drawer (`exits`), and gives it only where
+// an order can be kept: anywhere else the line is not drawn (founder,
+// 2026-12-26, of the line as it was, a mark with nothing behind it: "doesn't do
+// anything when you tap on it").
+//
+// Drawn, with nothing behind it yet: the chevron at the right of the available
+// line. It is a mark, hidden from a screen reader.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { STOCK_ARM_MS, microMoney } from "@/lib/stocks/stockBuyCopy";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import {
-  SHARES,
-  amountLabel,
-  amountOf,
-  dollars,
-  pressKey,
-  shareOf,
-  textOf,
-  type Key,
-  type TradeSide,
-} from "./phoneTradeMath";
+import { PadAmount, useTyping } from "./PadAmount";
+import { SHARES, amountLabel, amountOf, dollars, shareOf, textOf, type Key, type TradeSide } from "./phoneTradeMath";
 import { pctAbs, usdCompact, usdFull, usdPrice } from "./phoneTokenMath";
 import { SlideToConfirm } from "./SlideToConfirm";
 import { cents, payout, shareWords } from "./tabMath";
@@ -84,6 +79,8 @@ export interface BuyKeypadProps {
   move: number | null;
   onClose: () => void;
   onDone: (done: TradeDone) => void;
+  /** What "Add TP/SL" has set, in a few words, and the drawer that sets it. */
+  exits?: { words: string | null; open: () => void };
   /** The seed of a thesis market in place of a trade: its floor and ceiling
    *  in dollars, its quick amounts, and what a slide does (true when the
    *  market was seeded, and the screen then closes). */
@@ -115,14 +112,13 @@ export interface BuyKeypadProps {
   };
 }
 
-export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, move, onClose, onDone, seed, limit, market }: BuyKeypadProps) {
+export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, move, onClose, onDone, exits, seed, limit, market }: BuyKeypadProps) {
   const edited = limit?.size;
-  const [text, setText] = useState(() =>
-    seed ? String(seed.min) : edited ? textOf(edited.usd ?? shareOf(trade.heldUsd, edited.pct ?? 0) ?? 0) : ""
-  );
-  // An amount this screen wrote itself, a seed's floor or a chip's, gives way
-  // to the first digit typed. The arrow edits it as it stands.
-  const written = useRef(seed !== undefined);
+  const typing = useTyping(seed ? String(seed.min) : edited ? textOf(edited.usd ?? shareOf(trade.heldUsd, edited.pct ?? 0) ?? 0) : "", {
+    given: seed !== undefined,
+    most: seed?.max ?? market?.max,
+  });
+  const { text } = typing;
   // The share picked, while it still governs the amount (a key clears it).
   const [share, setShare] = useState<number | null>(edited && edited.usd == null ? edited.pct : null);
   const [busy, setBusy] = useState(false);
@@ -149,30 +145,18 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
   }, [armed]);
   const armedTotal = armed && armed.usd === usd ? armed.totalMicro : null;
 
-  const seedMax = seed?.max ?? market?.max ?? null;
-  const press = useCallback(
-    (key: Key) => {
-      const afresh = written.current && key !== "back";
-      written.current = false;
-      setText((t) => {
-        const next = pressKey(afresh ? "" : t, key);
-        return seedMax !== null && amountOf(next) > seedMax ? t : next;
-      });
-      setShare(null);
-      setArmed(null);
-    },
-    [seedMax]
-  );
-  const pick = useCallback(
-    (pct: number) => {
-      const of = side === "buy" && pct === 100 ? trade.maxBuyUsd : shareOf(balance, pct);
-      if (of == null) return;
-      setText(textOf(of));
-      setShare(pct);
-      setArmed(null);
-    },
-    [side, trade.maxBuyUsd, balance]
-  );
+  const press = (key: Key) => {
+    typing.press(key);
+    setShare(null);
+    setArmed(null);
+  };
+  const pick = (pct: number) => {
+    const of = side === "buy" && pct === 100 ? trade.maxBuyUsd : shareOf(balance, pct);
+    if (of == null) return;
+    typing.write(textOf(of));
+    setShare(pct);
+    setArmed(null);
+  };
 
   const alive = useRef(true);
   useEffect(() => {
@@ -316,9 +300,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       ) : null}
 
       <div className={s.padAmountArea}>
-        <div className={cn(s.padAmount, (usd > 0 || text !== "") && !short ? s.padAmountOn : null, figure.length > 9 && s.padAmountLong)} aria-live="polite">
-          {figure}
-        </div>
+        <PadAmount figure={figure} typing={typing} disabled={busy} className={(usd > 0 || text !== "") && !short ? s.padAmountOn : null} />
         {choice ? (
           <div className={s.padWin}>
             <div>
@@ -326,9 +308,13 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
             </div>
             <div className={s.padWinMath}>{usd > 0 ? shareWords(usd, choice.price) : `${cents(choice.price)} a share, $1 each`}</div>
           </div>
+        ) : exits ? (
+          <button type="button" className={cn(s.padTpsl, s.padLimit)} aria-haspopup="dialog" disabled={busy} onClick={exits.open}>
+            {exits.words ?? "Add TP/SL"}
+          </button>
         ) : (
           <div className={cn(s.padTpsl, limit && s.padLimit)} aria-hidden="true">
-            {seed ? "Seed market" : limit ? limit.words : "Add TP/SL"}
+            {seed ? "Seed market" : (limit?.words ?? "\u00a0")}
           </div>
         )}
       </div>
@@ -342,9 +328,8 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
                 className={cn(s.padShare, usd === amount && s.padShareOn)}
                 aria-pressed={usd === amount}
                 onClick={() => {
-                  setText(textOf(amount));
+                  typing.write(textOf(amount));
                   setShare(null);
-                  written.current = true;
                 }}
               >
                 {dollars(amount)}

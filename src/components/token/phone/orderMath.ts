@@ -338,6 +338,13 @@ export function gainText(gainPct: number): string {
   return `${gainPct > 0 ? "+" : "\u2212"}${n.toLocaleString("en-US")}%`;
 }
 
+/** A take profit and a stop under the amount on a buy screen: "TP +50% · SL −20%".
+ *  Null with neither. */
+export function exitWords(takeProfit: number | null, stopLoss: number | null): string | null {
+  const set = [...(takeProfit !== null ? [`TP ${gainText(takeProfit)}`] : []), ...(stopLoss !== null ? [`SL ${gainText(stopLoss)}`] : [])];
+  return set.length > 0 ? set.join(" · ") : null;
+}
+
 /** The place nearest a gain, so a drawer opens with its bar where a kept
  *  level is. Null with no places. */
 export function nearestPlace(places: readonly number[], gainPct: number): number | null {
