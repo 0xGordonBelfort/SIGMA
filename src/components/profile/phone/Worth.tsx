@@ -4,8 +4,10 @@
 // founder's reference of 2026-12-25. A finger held on the line reads it: the
 // figure is then what the account was worth at that moment.
 //
-// Without a record of what it was worth before (`lines` null), it is the figure
-// alone.
+// On the reader's own page all of it is there from the first moment (founder,
+// 2026-12-26: "even if the chart doesn't have a ton of volume it should be there"),
+// with the line's room kept while it is read. Of somebody else, without `lines`, it is
+// the figure alone.
 
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 import { ChartGrid } from "@/components/token/phone/ChartGrid";
@@ -27,12 +29,16 @@ export function Worth({
   usd,
   lines,
   theirs = false,
+  own = false,
   label = "Balance",
 }: {
   usd: number | null;
+  /** Null: not read yet. */
   lines: WorthLines | null;
   /** Somebody else's: three windows, and the figure without the window's name. */
   theirs?: boolean;
+  /** The reader's own, with the Demo switch off. */
+  own?: boolean;
   label?: string;
 }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -55,15 +61,18 @@ export function Worth({
   }, []);
 
   const line = lines?.[range] ?? null;
+  // Of a line that is not all known nothing is said, and nothing is read off it.
+  const known = line !== null && !line.unsure;
   const end = width - END;
   const placed = useMemo(() => (line ? placeLine(line.points, end, TOP, FOOT) : []), [line, end]);
   const path = useMemo(() => smoothLine(placed), [placed]);
-  const at = line && finger !== null ? finger : null;
+  const at = known ? finger : null;
   const shown = at !== null && line ? line.points[at] : usd;
-  const move = line ? (at !== null ? line.points[at] : line.points[line.points.length - 1]) - line.points[0] : null;
+  const move = known ? (at !== null ? line.points[at] : line.points[line.points.length - 1]) - line.points[0] : null;
   const figure = shown === null ? null : splitUsd(shown);
   const letters = figure ? figure.whole.length + figure.cents.length : 1;
-  const colour = (move ?? 0) >= 0 ? UP : DOWN;
+  // On the reader's own, less than a cent is no loss: it reads "$0.00".
+  const colour = (move ?? 0) >= 0 || (own && (move ?? 0) > -0.005) ? UP : DOWN;
   const dot = placed[at ?? placed.length - 1];
 
   const read = (e: PointerEvent<SVGSVGElement>) => {
@@ -74,7 +83,7 @@ export function Worth({
 
   return (
     <section ref={box} className={s.worth} aria-label={label}>
-      {line ? (
+      {line || own ? (
         <svg className={s.dots} width={width} height={tall} aria-hidden="true">
           <ChartGrid id={uid} width={width} height={tall} />
         </svg>
@@ -98,9 +107,13 @@ export function Worth({
               <span style={{ color: colour }}>{signedUsd(move)}</span>{" "}
               {at !== null ? pointWhen(line, at, Date.now()) : theirs ? null : WORTH_RANGES.find((r) => r.key === range)?.said}
             </p>
+          ) : own ? (
+            <p className={s.move} aria-hidden="true">
+              &nbsp;
+            </p>
           ) : null}
         </div>
-        {lines ? (
+        {lines || own ? (
           <div className={s.ranges} role="radiogroup" aria-label="Time">
             {WORTH_RANGES.filter((r) => !theirs || r.key !== "all").map((r) => (
               <button key={r.key} type="button" role="radio" aria-checked={r.key === range} className={cn(s.range, r.key === range && s.rangeOn)} onClick={() => setRange(r.key)}>
@@ -116,7 +129,7 @@ export function Worth({
           width={width}
           height={HEIGHT}
           role="img"
-          aria-label={`${label} over ${WORTH_RANGES.find((r) => r.key === range)?.said}: ${signedUsd(move ?? 0)}`}
+          aria-label={move === null ? label : `${label} over ${WORTH_RANGES.find((r) => r.key === range)?.said}: ${signedUsd(move)}`}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             read(e);
@@ -149,6 +162,8 @@ export function Worth({
           <circle cx={dot.x} cy={dot.y} r="15" fill={colour} opacity="0.26" />
           <circle cx={dot.x} cy={dot.y} r="6" fill={colour} />
         </svg>
+      ) : own ? (
+        <svg className={s.line} width={width} height={HEIGHT} aria-hidden="true" />
       ) : null}
     </section>
   );

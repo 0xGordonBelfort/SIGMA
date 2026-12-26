@@ -9,15 +9,16 @@ import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { SideChip } from "@/features/perps/phone/PerpParts";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { EmptyList, ReadAgain } from "@/components/token/phone/TabParts";
+import { useRead } from "@/components/token/phone/useRead";
 import { cn } from "@/lib/utils";
-import type { Held, Trade } from "./book";
-import { byDay, cashOf, sampleMoves, tradeMoves, type Move, type MoveKind } from "./history";
+import type { Held, PublicBook, Trade } from "./book";
+import { byDay, cashOf, localClock, sampleMoves, tradeMoves, type CashMove, type Move, type MoveKind } from "./history";
 import t from "./lists.module.css";
 import p from "./people.module.css";
 import { Row, WaitRows } from "./Row";
 import { TallSheet } from "./TallSheet";
 import type { ProfilePerson } from "./types";
-import { SampleLists } from "./useLists";
+import { answered, SampleLists, type Listed } from "./useLists";
 
 const KINDS: readonly { key: MoveKind; label: string }[] = [
   { key: "all", label: "All" },
@@ -33,14 +34,16 @@ function MoveRow({ move, own, onOpen }: { move: Move; own: boolean; onOpen: (on:
   if (move.kind === "trade") {
     const { trade } = move;
     const buy = trade.side === "buy";
+    // A perp's trade has its size, which is no money in or out.
+    const paid = own && !trade.sized && trade.usd !== null;
     return (
       <Row
         on={trade.on}
         name={`${trade.perp ? (buy ? "Opened" : "Closed") : buy ? "Bought" : "Sold"} ${trade.on.ticker}`}
         beside={trade.perp ? <SideChip side={trade.perp.side} leverage={trade.perp.leverage} /> : undefined}
         under={clock(move.at)}
-        value={own ? signed(usd) : usdFull(trade.usd)}
-        tone={own && usd > 0 ? "up" : undefined}
+        value={paid ? signed(usd) : usdFull(trade.usd)}
+        tone={paid && usd > 0 ? "up" : undefined}
         onOpen={() => onOpen(trade.on)}
       />
     );
@@ -58,7 +61,7 @@ function MoveRow({ move, own, onOpen }: { move: Move; own: boolean; onOpen: (on:
         </span>
         <span className={t.rowSub}>
           {clock(move.at)}
-          {person ? null : ` · ${move.who}`}
+          {person || !move.who ? null : ` · ${move.who}`}
         </span>
       </span>
       <span className={t.rowRight}>
@@ -80,7 +83,7 @@ interface MovesProps {
 
 function Moves({ moves, own, failed, onAgain, onOpen, onClose }: MovesProps) {
   const [kind, setKind] = useState<MoveKind>("all");
-  const days = useMemo(() => moves && byDay(moves, kind, Date.now(), new Date().getTimezoneOffset()), [moves, kind]);
+  const days = useMemo(() => moves && byDay(moves, kind, Date.now(), localClock), [moves, kind]);
   return (
     <TallSheet
       label="History"
@@ -138,7 +141,7 @@ function SampleHistory(props: HistoryProps) {
   return (
     <SampleLists person={props.person}>
       {(lists) => {
-        const trades = lists.acts.data?.flatMap((a): Trade[] => (a.kind === "trade" ? [a.trade] : [])) ?? null;
+        const trades = lists.acts("trades").data?.flatMap((a): Trade[] => (a.kind === "trade" ? [a.trade] : [])) ?? null;
         return <SampleMoves {...props} trades={trades} />;
       }}
     </SampleLists>
@@ -151,6 +154,21 @@ function SampleMoves({ person, own, trades, onOpen, onClose }: HistoryProps & { 
   return <Moves moves={moves} own={own} onOpen={onOpen} onClose={onClose} />;
 }
 
-export function HistoryDrawer({ demo, ...props }: HistoryProps & { demo: boolean }) {
-  return demo ? <SampleHistory {...props} /> : <Moves moves={[]} own={props.own} onOpen={props.onOpen} onClose={props.onClose} />;
+/** Their trades, from the book their profile lists; and the reader's own cash,
+ *  which the server hands to nobody else. */
+function RealHistory({ own, book, onOpen, onClose }: HistoryProps & { book: Listed<PublicBook> }) {
+  const cash = answered(useRead<{ moves: readonly CashMove[] }>(own ? "/api/me/history" : null));
+  const trades = book.data?.trades;
+  const money = own ? cash.data?.moves : NO_CASH;
+  const moves = useMemo(() => (trades && money ? [...tradeMoves(trades), ...money] : null), [trades, money]);
+  const again = () => {
+    if (book.failed) book.again();
+    if (cash.failed) cash.again();
+  };
+  return <Moves moves={moves} own={own} failed={book.failed || cash.failed} onAgain={again} onOpen={onOpen} onClose={onClose} />;
+}
+const NO_CASH: readonly CashMove[] = [];
+
+export function HistoryDrawer({ demo, book, ...props }: HistoryProps & { demo: boolean; book: Listed<PublicBook> }) {
+  return demo ? <SampleHistory {...props} /> : <RealHistory {...props} book={book} />;
 }

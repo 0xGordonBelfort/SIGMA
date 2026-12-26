@@ -140,7 +140,7 @@ export function ReferralsDrawer({ rewards, people, plans, onClose }: { rewards: 
             <span className={s.sheetWords}>
               <span className={s.sheetName}>@{p.username}</span>
               <br />
-              <span className={s.sheetUnder}>Joined {dayWords(localDay(Date.parse(p.joinedAt), new Date().getTimezoneOffset()))}</span>
+              <span className={s.sheetUnder}>Joined {dayWords(localDay(Date.parse(p.joinedAt), new Date(p.joinedAt).getTimezoneOffset()))}</span>
             </span>
             {monthly ? <span className={s.sheetRight}>{money(monthly)}/mo</span> : null}
           </button>

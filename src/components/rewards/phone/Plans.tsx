@@ -43,7 +43,7 @@ export const MATRIX_PRICE = `$${priceUsd("membershipMonthly", "web")} a month`;
 export const SAMPLE_MS = 900;
 
 /** "Jan 14": a month is paid at a time, so the year goes without saying. */
-export const planDay = (iso: string) => dayShort(localDay(Date.parse(iso), new Date().getTimezoneOffset()));
+export const planDay = (iso: string) => dayShort(localDay(Date.parse(iso), new Date(iso).getTimezoneOffset()));
 
 /** The badges past the free ones, and the plan with them. */
 export const extraBadges = (given: number) => Math.max(0, given - FREE);

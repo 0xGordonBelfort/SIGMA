@@ -9,10 +9,12 @@ import { ChevronLeft } from "lucide-react";
 import { countCompact, pctAbs } from "@/components/token/phone/phoneTokenMath";
 import { ReadAgain } from "@/components/token/phone/TabParts";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
+import { useRead } from "@/components/token/phone/useRead";
 import { cn } from "@/lib/utils";
 import l from "./lists.module.css";
 import r from "./reach.module.css";
 import { barDates, change, cubeGrid, litCubes, scaleOf, REACH_RANGES, type Counted, type CubeGrid, type ReachFigures, type ReachRange } from "./reachMath";
+import { answered } from "./useLists";
 
 const LABEL: Record<ReachRange, string> = { "24h": "24h", "7d": "7d", "30d": "30d", all: "All" };
 
@@ -161,9 +163,30 @@ function Bars({ figures, range }: { figures: ReachFigures; range: ReachRange }) 
   );
 }
 
-export function Reach({ figuresOf, failed, onAgain, onClose }: { figuresOf: (range: ReachRange) => ReachFigures | null; failed?: boolean; onAgain?: () => void; onClose: () => void }) {
-  const [range, setRange] = useState<ReachRange>("30d");
-  const figures = figuresOf(range);
+const FIRST: ReachRange = "30d";
+
+export function Reach({ onClose }: { onClose: () => void }) {
+  const [range, setRange] = useState(FIRST);
+  const read = answered(useRead<ReachFigures>(`/api/me/reach?range=${range}`));
+  return <Page figures={read.data} range={range} onRange={setRange} failed={read.failed} onAgain={read.again} onClose={onClose} />;
+}
+
+export function SampleReach({ figuresOf, onClose }: { figuresOf: (range: ReachRange) => ReachFigures; onClose: () => void }) {
+  const [range, setRange] = useState(FIRST);
+  return <Page figures={figuresOf(range)} range={range} onRange={setRange} onClose={onClose} />;
+}
+
+interface PageProps {
+  /** Null while they are read. */
+  figures: ReachFigures | null;
+  range: ReachRange;
+  onRange: (range: ReachRange) => void;
+  failed?: boolean;
+  onAgain?: () => void;
+  onClose: () => void;
+}
+
+function Page({ figures, range, onRange, failed, onAgain, onClose }: PageProps) {
   return (
     <div className={r.root} role="dialog" aria-modal="true" aria-label="Reach">
       <div className={r.scroll}>
@@ -174,7 +197,7 @@ export function Reach({ figuresOf, failed, onAgain, onClose }: { figuresOf: (ran
           <h1 className={r.title}>Reach</h1>
           <div className={r.ranges} role="radiogroup" aria-label="Time">
             {REACH_RANGES.map((k) => (
-              <button key={k} type="button" role="radio" aria-checked={k === range} className={cn(r.range, k === range && r.rangeOn)} onClick={() => setRange(k)}>
+              <button key={k} type="button" role="radio" aria-checked={k === range} className={cn(r.range, k === range && r.rangeOn)} onClick={() => onRange(k)}>
                 {LABEL[k]}
               </button>
             ))}

@@ -708,6 +708,41 @@ async function sparklinesFor(mints: string[]): Promise<Map<string, number[]>> {
 }
 
 /**
+ * Every SPL token in these Solana wallets, as ONE position each: whole tokens by
+ * mint, over every wallet. That is what makes a two-wallet user see one position
+ * rather than two halves, or only the half that happened to be connected.
+ *
+ * Shared with a profile's list of what somebody holds (src/lib/profile/book.ts).
+ * Throws when the chain could not be read: a caller must never take that for an
+ * empty wallet.
+ */
+export async function splBalances(wallets: readonly string[]): Promise<Map<string, number>> {
+  const held = new Map<string, number>();
+  const conn = getConnection();
+  // BOTH token programs: current Sigma launch mints are Token-2022 (a hooked
+  // mint can only live there), older ones classic SPL.
+  for (const address of wallets) {
+    const pk = new PublicKey(address);
+    const results = await Promise.all(
+      [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>
+        conn.getParsedTokenAccountsByOwner(pk, { programId })
+      )
+    );
+    for (const res of results) {
+      for (const acc of res.value) {
+        const info = acc.account.data.parsed?.info;
+        const mint = info?.mint;
+        const amt = info?.tokenAmount?.uiAmount;
+        if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
+          held.set(mint, (held.get(mint) ?? 0) + amt);
+        }
+      }
+    }
+  }
+  return held;
+}
+
+/**
  * The VIEWER'S OWN token holdings.
  *
  * ⚠️ WHY THIS READ IS REIMPLEMENTED RATHER THAN CALLED. The reader lives
@@ -741,32 +776,10 @@ async function loadTokenLeg(subject: Subject, rowCap: number): Promise<TokenLeg>
     return { tokens: [], valueUsd: 0, degraded: false };
   }
 
-  // 1. Enumerate SPL token accounts, accumulating EVERY wallet into one map —
-  //    which is what makes a two-wallet user see one position rather than two
-  //    halves, or only the half that happened to be connected.
-  const held = new Map<string, number>();
+  // 1. Enumerate SPL token accounts, every wallet into one map (splBalances).
+  let held: Map<string, number>;
   try {
-    const conn = getConnection();
-    // BOTH token programs: current Sigma launch mints are Token-2022 (a hooked
-    // mint can only live there), older ones classic SPL.
-    for (const { address } of wallets) {
-      const pk = new PublicKey(address);
-      const results = await Promise.all(
-        [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID].map((programId) =>
-          conn.getParsedTokenAccountsByOwner(pk, { programId })
-        )
-      );
-      for (const res of results) {
-        for (const acc of res.value) {
-          const info = acc.account.data.parsed?.info;
-          const mint = info?.mint;
-          const amt = info?.tokenAmount?.uiAmount;
-          if (typeof mint === "string" && typeof amt === "number" && amt > 0) {
-            held.set(mint, (held.get(mint) ?? 0) + amt);
-          }
-        }
-      }
-    }
+    held = await splBalances(wallets.map((w) => w.address));
   } catch (e) {
     console.error("[marketplace/holdings] SPL enumeration failed:", e);
     // Degrade, never 500, and never fall through to fixtures: a failed read

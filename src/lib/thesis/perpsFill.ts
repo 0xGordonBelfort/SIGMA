@@ -102,7 +102,13 @@ export async function verifyPerpsFill(userId: string, oid: number): Promise<Fill
   return { ok: true, coin, stance, entryUsd: avg.entryUsd, sizeUsd: avg.sizeUsd, leverage };
 }
 
-export type LivePosition = { positionUsd: number; profitUsd: number; long: boolean };
+export type LivePosition = {
+  positionUsd: number;
+  profitUsd: number;
+  long: boolean;
+  /** Null where the venue does not say. */
+  leverage: number | null;
+};
 
 /** The feed waits at most this long for a position read (cached 15 s). */
 const FEED_TIMEOUT_MS = 1_200;
@@ -117,7 +123,8 @@ async function readPositions(address: Hex, timeoutMs: number): Promise<Map<strin
     const value = Number(p.positionValue);
     const pnl = Number(p.unrealizedPnl);
     if (!Number.isFinite(size) || size === 0 || !Number.isFinite(value) || !Number.isFinite(pnl)) continue;
-    byCoin.set(p.coin, { positionUsd: Math.abs(value), profitUsd: pnl, long: size > 0 });
+    const leverage = Number(p.leverage?.value);
+    byCoin.set(p.coin, { positionUsd: Math.abs(value), profitUsd: pnl, long: size > 0, leverage: leverage > 0 && Number.isFinite(leverage) ? leverage : null });
   }
   return byCoin;
 }

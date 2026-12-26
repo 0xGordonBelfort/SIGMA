@@ -11,18 +11,10 @@ import { fillWhen } from "@/components/token/phone/holderPosition";
 import { usdCompact, usdFull } from "@/components/token/phone/phoneTokenMath";
 import { EmptyList, ReadAgain } from "@/components/token/phone/TabParts";
 import { cn } from "@/lib/utils";
-import type { Held, Trade } from "./book";
+import type { Held, Launched, Trade } from "./book";
 import t from "./lists.module.css";
-import { Row, WaitRows } from "./Row";
+import { OlderRows, Row, WaitRows, type Older } from "./Row";
 import type { ListedPost } from "./samples";
-
-/** A token they put through the launchpad. */
-export interface Launched {
-  key: string;
-  on: Held;
-  capUsd: number | null;
-  at: number;
-}
 
 export type Act = { kind: "trade"; at: number; trade: Trade } | { kind: "launch"; at: number; launch: Launched } | ({ kind: "post"; at: number } & ListedPost);
 export type ActKind = "all" | "trades" | "posts" | "launches";
@@ -61,6 +53,7 @@ export function ActivityList({
   acts,
   failed,
   onAgain,
+  older,
   onOpen,
   viewerUserId,
   kind,
@@ -71,6 +64,7 @@ export function ActivityList({
   acts: readonly Act[] | null;
   failed?: boolean;
   onAgain: () => void;
+  older?: Older;
   onOpen: (on: Held) => void;
   viewerUserId: string | null;
   kind: ActKind;
@@ -100,8 +94,8 @@ export function ActivityList({
               <WaitRows />
             </div>
           )
-        ) : shown.length === 0 ? (
-          postsClosed && kind === "posts" ? <p className={t.said}>{postsClosed}</p> : <EmptyList words={NONE[kind]} />
+        ) : shown.length === 0 && !older?.more ? (
+          <EmptyList words={(kind === "posts" && postsClosed) || NONE[kind]} />
         ) : (
           shown.map((a) =>
             a.kind === "post" ? (
@@ -124,6 +118,7 @@ export function ActivityList({
             )
           )
         )}
+        {shown === null ? null : <OlderRows of={older} />}
       </div>
     </>
   );

@@ -26,6 +26,8 @@ export function allSteps(joinedAt: number, now: number): { count: number; stepMs
   return { count: Math.max(1, Math.ceil(age / (days * DAY))), stepMs: days * DAY };
 }
 
+export const stepsOf = (range: ReachRange, joinedAt: number, now: number): { count: number; stepMs: number } => (range === "all" ? allSteps(joinedAt, now) : REACH_STEPS[range]);
+
 /** A figure, and the one before it in the same length of time. Null where it is
  *  not counted: the screen has a dash, and never a zero that looks like one. */
 export interface Counted {
@@ -43,6 +45,34 @@ export interface ReachFigures {
   /** Since the start, whichever window is on. */
   likes: number | null;
   views: Counted;
+}
+
+/** So many of something, so many steps back from now (lib/profile/reach.ts). A
+ *  like is counted since the start, whenever it was. */
+export interface Stepped {
+  of: "follow" | "thesis" | "like";
+  back: number;
+  n: number;
+}
+
+/** The screen's figures from what is written down. Nobody writes down a visit or
+ *  a view, so neither has a figure. */
+export function reachFrom(rows: readonly Stepped[], range: ReachRange, { count, stepMs }: { count: number; stepMs: number }): ReachFigures {
+  // The oldest of all is its first step's, and one from a clock a little ahead
+  // of this one is now's.
+  const at = (r: Stepped) => Math.max(0, range === "all" ? Math.min(r.back, count - 1) : r.back);
+  const sum = (of: Stepped["of"], from: number, to: number) => rows.reduce((n, r) => (r.of === of && at(r) >= from && at(r) < to ? n + r.n : n), 0);
+  const counted = (of: Stepped["of"]): Counted => ({ now: sum(of, 0, count), before: range === "all" ? null : sum(of, count, 2 * count) });
+  const unknown: Counted = { now: null, before: null };
+  return {
+    followers: counted("follow"),
+    bars: Array.from({ length: count }, (_, i) => sum("follow", count - 1 - i, count - i)),
+    stepMs,
+    visits: unknown,
+    posted: counted("thesis"),
+    likes: sum("like", 0, count),
+    views: unknown,
+  };
 }
 
 /** The change in percent; null with nothing to measure from. */
@@ -105,7 +135,7 @@ export function barDates(count: number, stepMs: number, now: number): number[] {
  *  window, and never more followers gained than the account has. */
 export function sampleReach(handle: string, range: ReachRange, followers: number, joinedAt: number, now: number): ReachFigures {
   const h = handle.toLowerCase();
-  const { count, stepMs } = range === "all" ? allSteps(joinedAt, now) : REACH_STEPS[range];
+  const { count, stepMs } = stepsOf(range, joinedAt, now);
   const span = (count * stepMs) / DAY;
   const u = (k: string) => unitOf(`${h}:reach:${range}:${k}`);
   const gained = range === "all" ? followers : Math.min(followers, Math.round(followers * Math.min(0.6, 0.011 * span * (0.7 + 0.7 * u("f")))) + (span >= 7 ? 2 : 1));

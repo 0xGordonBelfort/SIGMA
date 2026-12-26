@@ -5,9 +5,18 @@
 import { unitOf } from "@/components/token/phone/phoneTokenMath";
 import type { Trade } from "./book";
 
-export type Move =
-  | { kind: "in" | "out"; key: string; at: number; usd: number; /** Where from, or to whom. */ who: string }
-  | { kind: "trade"; key: string; at: number; trade: Trade };
+/** Cash in or out, as GET /api/me/history has it for the account's own holder. */
+export interface CashMove {
+  kind: "in" | "out";
+  key: string;
+  at: number;
+  usd: number;
+  /** Where from, or to whom: a network, an @handle, or an address cut short.
+   *  Empty where it was not written down. */
+  who: string;
+}
+
+export type Move = CashMove | { kind: "trade"; key: string; at: number; trade: Trade };
 
 export type MoveKind = "all" | "cash" | "trades";
 
@@ -21,34 +30,47 @@ export interface MoveDay {
 const DAY = 86_400_000;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/** The calendar day at `at`, for a clock `offset` minutes behind UTC
- *  (Date.getTimezoneOffset). */
-const dayAt = (at: number, offset: number): string => new Date(at - offset * 60_000).toISOString().slice(0, 10);
+/** How many minutes a reader's clock is behind UTC at a moment. It is asked for
+ *  each one: summer time is another hour than winter time. */
+export type ClockAt = (at: number) => number;
+export const localClock: ClockAt = (at) => new Date(at).getTimezoneOffset();
 
-function wordsFor(day: string, now: number, offset: number): string {
-  if (day === dayAt(now, offset)) return "Today";
-  if (day === dayAt(now - DAY, offset)) return "Yesterday";
+/** The calendar day at `at`. */
+const dayAt = (at: number, behind: ClockAt): string => new Date(at - behind(at) * 60_000).toISOString().slice(0, 10);
+
+/** The calendar day before one: by the calendar, for a day that loses or gains
+ *  an hour is not 24 hours long. */
+const dayBefore = (day: string): string => new Date(Date.parse(`${day}T00:00:00Z`) - DAY).toISOString().slice(0, 10);
+
+function wordsFor(day: string, now: number, behind: ClockAt): string {
+  const today = dayAt(now, behind);
+  if (day === today) return "Today";
+  if (day === dayBefore(today)) return "Yesterday";
   const [y, m, d] = day.split("-").map(Number);
   const short = `${MONTHS[m - 1]} ${d}`;
-  return String(y) === dayAt(now, offset).slice(0, 4) ? short : `${short}, ${y}`;
+  return String(y) === today.slice(0, 4) ? short : `${short}, ${y}`;
 }
 
 /** Newest first, in days. */
-export function byDay(moves: readonly Move[], kind: MoveKind, now: number, offset: number): MoveDay[] {
+export function byDay(moves: readonly Move[], kind: MoveKind, now: number, behind: ClockAt): MoveDay[] {
   const days: { day: string; words: string; moves: Move[] }[] = [];
   const shown = moves.filter((m) => kind === "all" || (m.kind === "trade") === (kind === "trades"));
   for (const m of [...shown].sort((a, b) => b.at - a.at)) {
-    const day = dayAt(m.at, offset);
+    const day = dayAt(m.at, behind);
     const last = days[days.length - 1];
     if (last?.day === day) last.moves.push(m);
-    else days.push({ day, words: wordsFor(day, now, offset), moves: [m] });
+    else days.push({ day, words: wordsFor(day, now, behind), moves: [m] });
   }
   return days;
 }
 
-/** What a move did to the cash: in is more of it, out and a buy are less. */
+/** What a move did to the cash: in is more of it, out and a buy are less. A
+ *  trade that is only known by its size, or not in dollars, says nothing of it. */
 export function cashOf(m: Move): number {
-  if (m.kind === "trade") return m.trade.side === "sell" ? m.trade.usd : -m.trade.usd;
+  if (m.kind === "trade") {
+    const usd = m.trade.sized ? 0 : (m.trade.usd ?? 0);
+    return m.trade.side === "sell" ? usd : -usd;
+  }
   return m.kind === "in" ? m.usd : -m.usd;
 }
 
@@ -67,7 +89,7 @@ export function lowest(moves: readonly Move[]): number {
 
 export const tradeMoves = (trades: readonly Trade[]): Move[] => trades.map((trade) => ({ kind: "trade", key: trade.key, at: trade.at, trade }));
 
-const FROM = ["Apple Pay", "Solana", "Robinhood Chain", "Coinbase"];
+const FROM = ["Apple Pay", "Solana", "Robinhood", "Coinbase"];
 
 /** The sample's cash moves: with its trades they come to exactly the cash the
  *  sample has, and at no moment had it spent what it did not have. */
@@ -94,5 +116,12 @@ export function sampleMoves(handle: string, trades: readonly Trade[], cashUsd: n
     return [{ kind: "in", key: "demo-in-1", at: first, usd: cents(need - had), who: "Solana" }, ...ins, ...outs, ...traded];
   };
   const drawn = whole(later);
-  return lowest(drawn) >= 0 ? drawn : whole([]);
+  if (lowest(drawn) >= 0) return drawn;
+  const early = whole([]);
+  const short = -lowest(early);
+  if (short <= 0) return early;
+  // More of it was out at once than is there now: that much more came in at the
+  // start, and was sent out again after the last trade.
+  const more = Math.ceil(short / 50) * 50;
+  return [...early.map((m) => (m.key === "demo-in-1" && m.kind !== "trade" ? { ...m, usd: cents(m.usd + more) } : m)), { kind: "out", key: "demo-out-3", at: now - 0.03 * DAY, usd: more, who: "7hQz…k2Vd" }];
 }

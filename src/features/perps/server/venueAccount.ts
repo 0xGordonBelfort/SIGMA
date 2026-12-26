@@ -3,10 +3,11 @@
 // header read "—" for Available: "Read the account's balance through Sigma's
 // server so Available shows on the MacBook?" "Yes, build it").
 //
-// Two reads and no more: the account's state (its balance and positions) and
-// its open orders, from the venue's TEST network. Both are what the venue
-// shows anyone for any address; this module still serves them for ONE
-// address only, the caller's own:
+// Three reads and no more: the account's state (its balance and positions), its
+// open orders, and what the venue wrote down of its worth before (the line on
+// the reader's own profile: lib/profile/worth.ts), from the venue's TEST
+// network. All are what the venue shows anyone for any address; this module
+// still serves them for ONE address only, the caller's own:
 //   • WHOSE account is read is decided here, from the signed-in user's id
 //     (their embedded wallet, the account the tester path trades:
 //     lib/perps/builderWhitelist.ts embeddedEvmAddress). Nothing a browser
@@ -20,9 +21,10 @@
 // The server's address has one allowance for everything it reads
 // (hl/readBudget.ts; server/venueReads.ts has the other shares). An account
 // cannot be shared between viewers as a market's data can, so each read is
-// kept only for the few seconds between one browser's own polls, and only so
-// many start in a minute: 60 states (2 each) and 6 order lists (20 each),
-// 240 of the 1,200 together.
+// kept only for the few seconds between one browser's own polls (a past, which
+// hardly changes, for ten minutes), and only so many start in a minute: 60
+// states (2 each), 4 order lists and 2 pasts (20 each), 240 of the 1,200
+// together.
 import "server-only";
 import { embeddedEvmAddress } from "@/lib/perps/builderWhitelist";
 import { testnetInfo } from "../hl/testnetClients";
@@ -32,6 +34,11 @@ type Info = ReturnType<typeof testnetInfo>;
 export type VenueAccountState = Awaited<ReturnType<Info["clearinghouseState"]>>;
 export type VenueOpenOrders = Awaited<ReturnType<Info["frontendOpenOrders"]>>;
 type Owner = `0x${string}`;
+/** What an account was worth at a moment, in dollars. */
+export interface WorthThen {
+  at: number;
+  value: number;
+}
 
 let client: Info | null = null;
 const info = () => (client ??= testnetInfo());
@@ -40,7 +47,10 @@ const info = () => (client ??= testnetInfo());
 // (useTesterPerps.ts): a state three seconds old is that poll's own.
 const states = fallbackCache<VenueAccountState>({ ttlMs: 3_000, staleMs: 15_000, perMinute: 60, maxKeys: 300, now: Date.now });
 // The open orders are asked for far less often (accountReads.ts).
-const orders = fallbackCache<VenueOpenOrders>({ ttlMs: 8_000, staleMs: 60_000, perMinute: 6, maxKeys: 300, now: Date.now });
+const orders = fallbackCache<VenueOpenOrders>({ ttlMs: 8_000, staleMs: 60_000, perMinute: 4, maxKeys: 300, now: Date.now });
+// Ten minutes old is as good as new: the line ends on what the account is worth
+// now, whatever the age of the rest.
+const pasts = fallbackCache<WorthThen[]>({ ttlMs: 10 * 60_000, staleMs: 24 * 60 * 60_000, perMinute: 2, maxKeys: 300, now: Date.now });
 
 /** The balance and positions of `owner`'s account on the test network. */
 export const accountStateForOwner = (owner: Owner): Promise<VenueAccountState> =>
@@ -49,6 +59,16 @@ export const accountStateForOwner = (owner: Owner): Promise<VenueAccountState> =
 /** `owner`'s open orders on the test network. */
 export const openOrdersForOwner = (owner: Owner): Promise<VenueOpenOrders> =>
   orders.get(owner, () => info().frontendOpenOrders({ user: owner }));
+
+/** What `owner`'s account was worth over a day, a week, a month and all of its
+ *  time, one finer than the next, in no order. */
+export const accountPastForOwner = (owner: Owner): Promise<WorthThen[]> =>
+  pasts.get(owner, async () => {
+    const windows = await info().portfolio({ user: owner });
+    // The other four count what is held on the venue's spot market as well.
+    const perps = windows.filter(([name]) => name.startsWith("perp"));
+    return perps.flatMap(([, w]) => w.accountValueHistory.map(([at, usd]) => ({ at, value: Number(usd) }))).filter((p) => Number.isFinite(p.value));
+  });
 
 // ── Whose account ───────────────────────────────────────────────────────────
 // One look in the database for each user every ten minutes, not one for each

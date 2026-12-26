@@ -30,7 +30,7 @@ import type { LiveAt } from "@/lib/streams/livePeople";
 import { useLiveAt } from "@/lib/streams/useLiveAt";
 import { toast } from "@/lib/ui/toast";
 import { AddCash } from "./AddCash";
-import type { Held } from "./book";
+import { heldUsd, type Held } from "./book";
 import { CashCard } from "./CashCard";
 import { cardOf } from "./chartOf";
 import type { XReturn } from "./ConnectApps";
@@ -42,9 +42,10 @@ import { People } from "./People";
 import { PhoneTabs, type PhoneTabsProps } from "./PhoneTabs";
 import { ProfileTop } from "./ProfileTop";
 import s from "./profile.module.css";
-import { Reach } from "./Reach";
+import { Reach, SampleReach } from "./Reach";
 import { sampleReach, type ReachRange } from "./reachMath";
 import type { NotifyOn, ProfilePerson } from "./types";
+import { useBook } from "./useLists";
 import { useOwnWorth } from "./useOwnWorth";
 import { useSubscription } from "./useSubscription";
 import { BellDrawer, VisitorMore } from "./VisitorMore";
@@ -67,10 +68,10 @@ export interface PhoneProfileProps extends PhoneTabsProps {
 type Drawer = "add" | "more" | "history" | "edit" | "menu" | "bell" | "send" | "subscription" | "followers" | "following";
 
 function OwnMoney({ onAdd, onMore }: { onAdd: () => void; onMore: () => void }) {
-  const { totalUsd, cashUsd } = useOwnWorth();
+  const { totalUsd, cashUsd, lines } = useOwnWorth();
   return (
     <>
-      <Worth usd={totalUsd} lines={null} />
+      <Worth usd={totalUsd} lines={lines} own />
       <CashCard usd={cashUsd} onAdd={onAdd} onMore={onMore} />
     </>
   );
@@ -199,11 +200,16 @@ export function PhoneProfile(props: PhoneProfileProps) {
     warmDoor(on.assetClass === "PERP");
     setDoor(cardOf(on));
   }, []);
+  // What is on record of them; with the Demo switch on, the samples stand in.
+  const real = useBook(props.demo ? null : props.person.username);
+  // What somebody else holds has a figure only when all of it is known, and there
+  // is some.
+  const theirs = !isOwner && real.data && !real.data.partial ? (heldUsd(real.data) ?? 0) : 0;
   const book = person.portfolio;
   const lines = useMemo(() => (book ? sampleLines(person.username, book, Math.max(0, opened - Date.parse(person.createdAt))) : null), [book, person.username, person.createdAt, opened]);
   const figuresOf = useCallback(
-    (range: ReachRange) => (props.demo ? sampleReach(person.username, range, person.followersCount, Date.parse(person.createdAt), opened) : null),
-    [props.demo, person.username, person.followersCount, person.createdAt, opened]
+    (range: ReachRange) => sampleReach(person.username, range, person.followersCount, Date.parse(person.createdAt), opened),
+    [person.username, person.followersCount, person.createdAt, opened]
   );
   const share = () => void shareLink(person.displayName ?? `@${person.username}`, `/profile/${person.username}`);
   const history = () => setDrawer("history");
@@ -226,6 +232,7 @@ export function PhoneProfile(props: PhoneProfileProps) {
       <div className={s.fit}>
         <ProfileTop
           person={person}
+          trading={person.trading ?? real.data?.trading ?? null}
           followers={visitor.followers}
           topHundred={props.topHundred}
           live={live}
@@ -256,14 +263,16 @@ export function PhoneProfile(props: PhoneProfileProps) {
           </>
         ) : isOwner ? (
           <OwnMoney onAdd={() => setDrawer("add")} onMore={() => setDrawer("more")} />
+        ) : theirs >= 0.01 ? (
+          <Worth usd={theirs} lines={null} label="Holdings" theirs />
         ) : null}
       </div>
       {/* On the reader's own page alone, as the references have it. */}
       {isOwner ? <Carousel /> : null}
-      <PhoneTabs {...props} />
+      <PhoneTabs {...props} book={real} />
       {drawer === "add" ? <AddCash onToken={chart} onClose={shut} /> : null}
       {drawer === "more" ? <MoreCash cashUsd={book?.cashUsd ?? null} username={person.username} xHandle={person.xHandle} apps={xBack ?? undefined} onClose={shut} /> : null}
-      {drawer === "history" ? <HistoryDrawer person={props.person} own={isOwner} demo={props.demo} onOpen={chart} onClose={shut} /> : null}
+      {drawer === "history" ? <HistoryDrawer person={props.person} own={isOwner} demo={props.demo} book={real} onOpen={chart} onClose={shut} /> : null}
       {drawer === "edit" ? (
         <EditProfile
           person={person}
@@ -313,7 +322,7 @@ export function PhoneProfile(props: PhoneProfileProps) {
         />
       ) : null}
       {drawer === "subscription" ? <CreatorSubscribeModal open username={person.username} displayName={person.displayName} avatarUrl={person.avatarUrl} onClose={shut} onChanged={visitor.subscription.reload} /> : null}
-      {reach.open ? <Reach figuresOf={figuresOf} onClose={reach.hide} /> : null}
+      {!reach.open ? null : props.demo ? <SampleReach figuresOf={figuresOf} onClose={reach.hide} /> : <Reach onClose={reach.hide} />}
       {door ? <Door.Component ask={door} onGone={() => setDoor(null)} /> : null}
     </div>
   );

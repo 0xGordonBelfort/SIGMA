@@ -16,6 +16,7 @@ import { LaurelStar } from "@/components/ui/LaurelStar";
 import { LiveFace } from "@/components/ui/LiveFace";
 import type { LiveAt } from "@/lib/streams/livePeople";
 import { cn } from "@/lib/utils";
+import type { Trading } from "./book";
 import { BarsMark, BellMark, FollowedMark, HoldMark, JoinedMark, PlaneMark, TradesMark } from "./marks";
 import s from "./profile.module.css";
 import type { ProfilePerson } from "./types";
@@ -122,6 +123,7 @@ function FollowOrSend({ username, follows, busy, onFollow, onSend, onMore }: Vis
 
 export function ProfileTop({
   person,
+  trading,
   followers,
   topHundred,
   live,
@@ -130,6 +132,8 @@ export function ProfileTop({
   onPeople,
 }: {
   person: ProfilePerson;
+  /** Null until it is known. */
+  trading: Trading | null;
   followers: number;
   topHundred: boolean;
   live: LiveAt | null;
@@ -139,8 +143,8 @@ export function ProfileTop({
 }) {
   const joined = `Joined ${new Date(person.createdAt).toLocaleDateString("en-US", { month: "short", year: "numeric", timeZone: "UTC" })}`;
   const name = person.displayName || `@${person.username}`;
-  const { trading } = person;
-  const hold = trading && (trading.tradeCount > 0 ? `${holdWords(trading.avgHoldSeconds)} avg. hold` : "No hold time");
+  const held = trading && trading.tradeCount > 0 ? trading.avgHoldSeconds : null;
+  const hold = trading && (held !== null ? `${holdWords(held)} avg. hold` : "No hold time");
   const trades = trading && `${countCompact(trading.tradeCount)} ${trading.tradeCount === 1 ? "trade" : "trades"}`;
   const following = countCompact(person.followingCount);
   const followed = countCompact(followers);
@@ -224,7 +228,7 @@ export function ProfileTop({
           ) : null}
           {trading ? (
             <>
-              <li className={trading.tradeCount > 0 ? undefined : s.none}>
+              <li className={held !== null ? undefined : s.none}>
                 <HoldMark />
                 {hold}
               </li>

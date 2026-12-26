@@ -3,7 +3,7 @@
 //   npx tsx src/components/profile/phone/book.check.ts
 // Pure: fetches nothing, stores nothing.
 import type { SampleToken } from "@/components/token/phone/tabSamples";
-import { isPerp, listed, perpSize, sampleBook, sampleTrades, type Position } from "./book";
+import { entryOf, heldUsd, inOrder, isPerp, listed, sampleBook, sampleTrades, type Position } from "./book";
 
 let failed = 0;
 let passed = 0;
@@ -27,16 +27,33 @@ check("the largest first, and one nobody can price last", keys({ order: "value" 
 check("top gains and top losses are two ends, the unknown last in both", keys({ order: "gain" }) === "BTC,GOAT,PNUT" && keys({ order: "loss" }) === "GOAT,BTC,PNUT", [keys({ order: "gain" }), keys({ order: "loss" })]);
 check("tokens and perps apart", keys({ kind: "perps" }) === "BTC" && keys({ kind: "tokens" }) === "PNUT,GOAT", [keys({ kind: "perps" }), keys({ kind: "tokens" })]);
 check("found by ticker, by $ticker and by name", keys({ query: " $goat " }) === "GOAT" && keys({ query: "bitc" }) === "BTC" && keys({ query: "zzz" }) === "", [keys({ query: "$goat" }), keys({ query: "bitc" })]);
+check(
+  "what they hold: the tokens and no perp, and no figure while one has no price",
+  heldUsd({ open: [rows[0], rows[2]], closed: [] }) === 50 && heldUsd({ open: rows, closed: [] }) === null && heldUsd({ open: [], closed: rows }) === 0,
+  [heldUsd({ open: [rows[0], rows[2]], closed: [] }), heldUsd({ open: rows, closed: [] })]
+);
+const times = (...all: number[]) => all.map((at) => ({ at }));
+const said = (all: { at: number }[]) => all.map((x) => x.at).join();
+check(
+  "trades and posts in the order they happened; while there are older posts, no trade from before the last one here",
+  said(inOrder(times(1, 5, 9), times(7, 3))) === "9,7,5,3,1" && said(inOrder(times(1, 5, 9), times(7, 3), true)) === "9,7,5,3" && said(inOrder(times(2, 1), [])) === "2,1",
+  [said(inOrder(times(1, 5, 9), times(7, 3))), said(inOrder(times(1, 5, 9), times(7, 3), true))]
+);
 
 // ── The sample book ─────────────────────────────────────────────────────────
 const each = ["max", "tobimakes", "kirawave", "a", "b", "c"].map((h) => ({ h, book: sampleBook(h, 3334.66, spot, pairs, NOW) }));
-const sum = (ps: readonly Position[]) => Math.round(ps.reduce((s, p) => s + (p.valueUsd ?? 0), 0) * 100) / 100;
-check("what is open comes to exactly what is not cash", each.every((e) => sum(e.book.open) === 3334.66), each.map((e) => sum(e.book.open)));
-check("a gain, its percent and what was paid agree", each.every((e) => e.book.open.every((p) => Math.abs((p.gainUsd ?? 0) - ((p.valueUsd ?? 0) - (p.valueUsd ?? 0) / (1 + (p.gainPct ?? 0) / 100))) < 0.006)), "every open row");
+const way = (p: Position) => (p.perp?.side === "short" ? -1 : 1);
+// What a position is worth to them: a perp, the money put down and what it has made.
+const worth = (p: Position) => (p.perp ? ((p.valueUsd ?? 0) - way(p) * (p.gainUsd ?? 0)) / (p.perp.leverage ?? 1) + (p.gainUsd ?? 0) : (p.valueUsd ?? 0));
+const sum = (ps: readonly Position[]) => ps.reduce((s, p) => s + worth(p), 0);
+check("what is open comes to what is not cash, to the cent", each.every((e) => Math.abs(sum(e.book.open) - 3334.66) < 0.02), each.map((e) => sum(e.book.open)));
+check("a gain, its percent and what was paid agree", each.every((e) => e.book.open.every((p) => p.perp !== undefined || Math.abs((p.gainUsd ?? 0) - ((p.valueUsd ?? 0) - (p.valueUsd ?? 0) / (1 + (p.gainPct ?? 0) / 100))) < 0.006)), "every open token");
+check("nobody's margin: an open perp has its size, its dollars, and no percent", each.every((e) => e.book.open.every((p) => !p.perp || (p.gainPct === null && p.gainUsd !== null && (p.valueUsd ?? 0) > worth(p)))), each.map((e) => e.book.open.filter(isPerp).map((p) => [p.valueUsd, p.gainUsd, p.gainPct])));
 check("everyone has lost on something", each.every((e) => e.book.open.some((p) => (p.gainUsd ?? 0) < 0) && e.book.closed.some((p) => (p.gainUsd ?? 0) < 0)), "every account");
 check("a perp has a side and no token amount, a token the other way round", each.every((e) => e.book.open.every((p) => (isPerp(p) ? p.perp !== undefined && p.amount === null : p.perp === undefined && p.amount !== null))), "every open row");
 check("a perp's leverage is never over its market's", each.every((e) => e.book.open.every((p) => (p.perp?.leverage ?? 1) <= 10)), each.map((e) => e.book.open.map((p) => p.perp?.leverage).filter(Boolean)));
-check("what a perp trades is its own money times its leverage", perpSize({ valueUsd: 120, gainUsd: 20, perp: { side: "long", leverage: 10 } }) === 1000, perpSize({ valueUsd: 120, gainUsd: 20, perp: { side: "long", leverage: 10 } }));
+const entry = (side: "long" | "short", gainUsd: number) => Math.round(entryOf({ valueUsd: 1100, gainUsd, perp: { side, leverage: 10 } }, 110) * 1e6) / 1e6;
+check("a long that made money was opened lower, a short higher", entry("long", 100) === 100 && entry("short", 100) === 120 && entry("long", 0) === 110, [entry("long", 100), entry("short", 100), entry("long", 0)]);
 check("no tokens to draw it on is an empty book, not a broken one", sampleBook("max", 10, [], [], NOW).open.length === 0, 0);
 
 // ── The trades behind it ────────────────────────────────────────────────────

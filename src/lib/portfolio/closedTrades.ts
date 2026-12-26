@@ -17,6 +17,10 @@
 //   • Someone who closed more than once has their round trips added up: one
 //     row, their whole gain, the date of the last close.
 //
+// A profile's Closed list has a row for each time in and out instead (the
+// founder's reference of 2026-12-25), so the trips are kept apart in
+// `roundTrips`, and the one row above is their sum.
+//
 // Pure: numbers in, numbers out, in the units averageEntry.ts takes.
 
 import type { EntryFill } from "./averageEntry";
@@ -31,25 +35,35 @@ export interface ClosedTrades {
   closedAt: number;
 }
 
+/** One time in and out again. */
+export interface RoundTrip extends ClosedTrades {
+  /** When the first of it was bought, in milliseconds. */
+  openedAt: number;
+}
+
 /** averageEntry.ts's own: held this little of the most held, it is closed. */
 const DUST = 1e-9;
 
-/** One wallet's closed positions, or null when it has closed none. */
-export function closedTrades(fills: readonly EntryFill[]): ClosedTrades | null {
+/** Each closed position of one wallet, oldest first, and when the one it is in
+ *  now was opened (null with nothing held). A trip that cost nothing on record
+ *  is among them: whoever states a gain leaves it out. */
+export function roundTrips(fills: readonly EntryFill[]): { closed: RoundTrip[]; openedAt: number | null } {
   const ordered = fills
     .filter((f) => Number.isFinite(f.tokens) && f.tokens > 0 && Number.isFinite(f.quote) && f.quote >= 0 && Number.isFinite(f.at))
     .map((f, i) => ({ f, i }))
     .sort((a, b) => a.f.at - b.f.at || a.i - b.i)
     .map((x) => x.f);
-  const out: ClosedTrades = { tokens: 0, cost: 0, proceeds: 0, closedAt: 0 };
+  const closed: RoundTrip[] = [];
   let held = 0;
   let most = 0;
   // The round trip under way.
+  let openedAt: number | null = null;
   let bought = 0;
   let paid = 0;
   let got = 0;
   for (const f of ordered) {
     if (f.side === "buy") {
+      openedAt ??= f.at;
       held += f.tokens;
       bought += f.tokens;
       paid += f.quote;
@@ -61,16 +75,26 @@ export function closedTrades(fills: readonly EntryFill[]): ClosedTrades | null {
     got += f.quote * (sold / f.tokens);
     held -= sold;
     if (held <= most * DUST) {
-      out.tokens += bought;
-      out.cost += paid;
-      out.proceeds += got;
-      out.closedAt = f.at;
+      closed.push({ tokens: bought, cost: paid, proceeds: got, openedAt: openedAt ?? f.at, closedAt: f.at });
+      openedAt = null;
       held = 0;
       most = 0;
       bought = 0;
       paid = 0;
       got = 0;
     }
+  }
+  return { closed, openedAt };
+}
+
+/** One wallet's closed positions, or null when it has closed none. */
+export function closedTrades(fills: readonly EntryFill[]): ClosedTrades | null {
+  const out: ClosedTrades = { tokens: 0, cost: 0, proceeds: 0, closedAt: 0 };
+  for (const t of roundTrips(fills).closed) {
+    out.tokens += t.tokens;
+    out.cost += t.cost;
+    out.proceeds += t.proceeds;
+    out.closedAt = t.closedAt;
   }
   // A position that cost nothing on record has no gain to state.
   return out.tokens > 0 && out.cost > 0 ? out : null;

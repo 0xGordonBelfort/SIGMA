@@ -20,8 +20,47 @@ export type WorthRange = (typeof WORTH_RANGES)[number]["key"];
 export interface WorthLine {
   points: readonly number[];
   spanMs: number;
+  /** Not all of it is known: it is drawn, and no figure is read off it. */
+  unsure?: true;
 }
 export type WorthLines = Readonly<Record<WorthRange, WorthLine>>;
+
+export const eachRange = (lineOf: (range: WorthRange) => WorthLine): WorthLines => ({ "24h": lineOf("24h"), "7d": lineOf("7d"), "30d": lineOf("30d"), all: lineOf("all") });
+
+/** What GET /api/me/worth says of the reader's own account (lib/profile/worth). */
+export interface WorthRead {
+  lines: WorthLines;
+  /** The wallet that is counted in them. */
+  wallet: string | null;
+  /** A part of the balance could not be read, and is in none of the points. */
+  short?: true;
+  /** One of the lines is `unsure`, and may not be the next time. */
+  partial?: true;
+}
+
+/** Those lines, ended on what the account is worth on the page. The last point moves
+ *  there by itself: it is later than the read. Where the read had another wallet than
+ *  the page, or not every part, the rest goes along: that much was not made or lost. */
+export function endedOn(read: WorthRead, usd: number, wallet: string | null): WorthLines {
+  const same = !read.short && read.wallet === wallet;
+  return eachRange((range) => {
+    const line = read.lines[range];
+    const last = line.points.length - 1;
+    const off = same ? 0 : usd - line.points[last];
+    return { ...line, points: line.points.map((p, i) => (i === last ? usd : p + off)), ...(same ? {} : { unsure: true as const }) };
+  });
+}
+
+/** What it is worth now: as the page reads it, and where the page cannot read every
+ *  part of it (a wallet that is not connected in this browser), as the lines were read. */
+export function worthNow(here: number | null, read: WorthRead | null): number | null {
+  if (here !== null || !read || read.short) return here;
+  const day = read.lines["24h"].points;
+  return day[day.length - 1] ?? null;
+}
+
+/** What is drawn of an account whose past could not be read. */
+export const flatLines = (usd: number): WorthLines => eachRange(() => ({ points: [usd, usd], spanMs: DAY, unsure: true }));
 
 const MONEY = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -62,13 +101,13 @@ export function sampleLines(
 }
 
 /** Where a line stands in a box: its highest point at `top`, its lowest at
- *  `foot`. One that never moved runs through the middle. */
+ *  `foot`. One that never moved by a cent runs through the middle. */
 export function placeLine(points: readonly number[], end: number, top: number, foot: number): { x: number; y: number }[] {
   const last = points.length - 1;
   if (last < 1) return [];
   const hi = Math.max(...points);
   const lo = Math.min(...points);
-  const y = (v: number) => (hi > lo ? top + ((hi - v) / (hi - lo)) * (foot - top) : (top + foot) / 2);
+  const y = (v: number) => (hi - lo >= 0.005 ? top + ((hi - v) / (hi - lo)) * (foot - top) : (top + foot) / 2);
   return points.map((v, i) => ({ x: (i / last) * end, y: y(v) }));
 }
 

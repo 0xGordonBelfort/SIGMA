@@ -3,9 +3,10 @@
 // One line of a profile's list: a picture, two lines about it, two on the
 // right. A position, open or closed, and a trade are all this row.
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { ThesisAssetArt } from "@/components/thesis/ThesisBubble";
 import { pctAbs } from "@/components/token/phone/phoneTokenMath";
+import { ReadAgain } from "@/components/token/phone/TabParts";
 import { cn } from "@/lib/utils";
 import type { Held } from "./book";
 import t from "./lists.module.css";
@@ -76,6 +77,33 @@ export function WaitRows({ rows = 5 }: { rows?: number }) {
           </span>
         </div>
       ))}
+    </div>
+  );
+}
+
+/** What of a list is not here yet. */
+export interface Older {
+  more: boolean;
+  /** The last page asked for did not come. */
+  failed: boolean;
+  load: () => void;
+}
+
+/** The end of a list that goes on: the next page is asked for as it comes near. */
+export function OlderRows({ of }: { of: Older | undefined }) {
+  const end = useRef<HTMLDivElement>(null);
+  const { more = false, failed = false, load } = of ?? {};
+  useEffect(() => {
+    const node = end.current;
+    if (!node || !load || failed) return;
+    const io = new IntersectionObserver((entries) => entries.some((x) => x.isIntersecting) && load(), { rootMargin: "600px 0px" });
+    io.observe(node);
+    return () => io.disconnect();
+  }, [more, failed, load]);
+  if (!more || !load) return null;
+  return (
+    <div ref={end} className={t.narrow}>
+      {failed ? <ReadAgain onAgain={load} /> : <WaitRows rows={2} />}
     </div>
   );
 }

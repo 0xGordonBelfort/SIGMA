@@ -2,7 +2,7 @@
 // Run:
 //   npx tsx src/components/profile/phone/worthMath.check.ts
 // Pure: fetches nothing, stores nothing.
-import { WORTH_RANGES, holdWords, inTopHundred, mutualWords, oneLine, placeLine, pointAt, pointWhen, sampleLines, signedUsd, splitUsd } from "./worthMath";
+import { WORTH_RANGES, eachRange, endedOn, flatLines, holdWords, inTopHundred, mutualWords, oneLine, placeLine, pointAt, pointWhen, sampleLines, signedUsd, splitUsd, worthNow, type WorthRead } from "./worthMath";
 
 let failed = 0;
 let passed = 0;
@@ -31,10 +31,27 @@ check("All goes back to the day the account was made", lines.all.spanMs === 400 
 check("no account was ever worth less than nothing", ["max", "a", "b", "tobimakes", "kirawave"].every((h) => sampleLines(h, book, 400 * DAY).all.points.every((p) => p >= 0)), "five accounts");
 check("the same account draws the same line", JSON.stringify(lines) === JSON.stringify(sampleLines("max", book, 400 * DAY)), "twice");
 
+// ── The reader's own, as it was read, on a page that knows what it is worth now ──
+{
+  const read: WorthRead = { lines: eachRange(() => ({ points: [80, 90, 100], spanMs: DAY })), wallet: "w" };
+  const live = endedOn(read, 104, "w");
+  check("a read line ends on the balance beside it, and what was before stays as it was", WORTH_RANGES.every((r) => live[r.key].points.join() === "80,90,104" && !live[r.key].unsure), live["24h"]);
+  const short = endedOn({ ...read, short: true, partial: true }, 150, "w");
+  check("one that lacks a part of the balance is moved to it whole: that part was not made just now", short["24h"].points.join() === "130,140,150" && short["24h"].unsure === true, short["24h"]);
+  const other = endedOn(read, 60, "another");
+  check("so is one of another wallet than the page's, and nothing is said of either", other.all.points.join() === "40,50,60" && other.all.unsure === true && endedOn(read, 100, null).all.unsure === true, other.all);
+  const part = endedOn({ ...read, lines: { ...read.lines, all: { ...read.lines.all, unsure: true } }, partial: true }, 104, "w");
+  check("a line that was unsure stays so, by itself", part.all.unsure === true && !part["24h"].unsure, part);
+  const now = [worthNow(104, read), worthNow(null, read), worthNow(null, { ...read, partial: true }), worthNow(null, { ...read, short: true }), worthNow(0, read), worthNow(null, null)];
+  check("the page's own figure first, then the read's, and none where a part is missing in both", now.join() === "104,100,100,,0,", now);
+  check("with no record it is level, and unsure", WORTH_RANGES.every((r) => flatLines(12)[r.key].points.join() === "12,12" && flatLines(12)[r.key].unsure === true), flatLines(12)["7d"]);
+}
+
 // ── The line in its box ─────────────────────────────────────────────────────
 const placed = placeLine([10, 30, 20], 300, 20, 120);
 check("the highest at the top, the lowest at the foot, the last at the end", placed[1].y === 20 && placed[0].y === 120 && placed[2].x === 300 && placed[0].x === 0, placed);
 check("one that never moved runs through the middle", placeLine([5, 5], 100, 0, 100).every((p) => p.y === 50), placeLine([5, 5], 100, 0, 100));
+check("less than a cent is no movement, a cent is one", placeLine([47.3784, 47.3801, 47.37836], 100, 0, 100).every((p) => p.y === 50) && placeLine([5, 5.01], 100, 0, 100)[1].y === 0, placeLine([47.3784, 47.3801, 47.37836], 100, 0, 100));
 check("one point is no line", placeLine([5], 100, 0, 100).length === 0 && placeLine([], 100, 0, 100).length === 0, 0);
 check("a finger is on the nearest point, and never off either end", pointAt(149, 300, 3) === 1 && pointAt(-40, 300, 3) === 0 && pointAt(900, 300, 3) === 2 && pointAt(10, 0, 3) === 0, [pointAt(149, 300, 3), pointAt(-40, 300, 3), pointAt(900, 300, 3)]);
 const now = new Date(2026, 11, 26, 15, 30).getTime();
