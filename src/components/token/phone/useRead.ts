@@ -13,7 +13,7 @@
 // is on screen, and one with nothing on screen is asked for again by itself
 // (RETRY_MS): a phone loses requests on a weak signal. An answer that says it
 // is `partial` (the vendor refused a piece of it) is shown, and asked for again
-// every few seconds until whole.
+// after a few seconds until whole, less often the longer the piece stays away.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -29,7 +29,9 @@ export interface Read<T> {
 
 const KEEP_MS = 5 * 60_000;
 const FRESH_MS = 8_000;
-const PARTIAL_MS = 10_000;
+/** How long after the first, the second and every later answer with a piece
+ *  missing. */
+const PARTIAL_MS = [10_000, 10_000, 20_000, 40_000, 60_000];
 /** How long after the first, the second and every later try that got nothing. */
 const RETRY_MS = [4_000, 12_000, 30_000];
 const MAX_KEPT = 40;
@@ -88,11 +90,11 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
     let live = true;
     let timer = 0;
     const abort = new AbortController();
-    let owed = isPartial(hit?.data);
+    let short = isPartial(hit?.data) ? 1 : 0;
     let empty = start(url).data === null;
     let lost = 0;
     const again = () => {
-      const wait = lost > 0 ? RETRY_MS[Math.min(lost, RETRY_MS.length) - 1] : owed ? PARTIAL_MS : every;
+      const wait = lost > 0 ? RETRY_MS[Math.min(lost, RETRY_MS.length) - 1] : short > 0 ? PARTIAL_MS[Math.min(short, PARTIAL_MS.length) - 1] : every;
       if (!live || wait <= 0) return;
       timer = window.setTimeout(() => {
         if (document.hidden) again();
@@ -109,7 +111,7 @@ export function useRead<T>(url: string | null, every = 0): Read<T> {
         if (res.status === 401) {
           setState({ url, data: null, loading: false, failed: false, status: 401 });
         } else {
-          owed = isPartial(body);
+          short = isPartial(body) ? short + 1 : 0;
           empty = false;
           keep(url, body, res.status);
           setState({ url, data: body, loading: false, failed: false, status: res.status });

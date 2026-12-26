@@ -10,13 +10,13 @@ import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
 import { EmptyList, ReadAgain } from "@/components/token/phone/TabParts";
 import { cn } from "@/lib/utils";
 import { ActivityList, type ActKind } from "./ActivityList";
-import type { Held } from "./book";
+import type { Held, PublicBook } from "./book";
 import { cardOf } from "./chartOf";
 import t from "./lists.module.css";
 import { Positions } from "./Positions";
-import { WaitRows } from "./Row";
+import { OlderRows, WaitRows } from "./Row";
 import type { ProfilePerson } from "./types";
-import { SampleLists, useLists, type Lists } from "./useLists";
+import { SampleLists, useLists, type Listed, type Lists } from "./useLists";
 
 export type ProfileTab = "positions" | "thesis" | "activity";
 
@@ -31,27 +31,36 @@ export interface PhoneTabsProps {
   demo: boolean;
 }
 
-export function PhoneTabs(props: PhoneTabsProps) {
+interface OfBook {
+  /** Their real book; nobody's with the Demo switch on. */
+  book: Listed<PublicBook>;
+}
+
+export function PhoneTabs({ book, ...props }: PhoneTabsProps & OfBook) {
   // The samples come with the market board and the list of perps, which a
   // profile without them has no use for.
-  return props.demo ? <SampleLists person={props.person}>{(lists) => <Tabs {...props} lists={lists} />}</SampleLists> : <RealTabs {...props} />;
+  return props.demo ? <SampleLists person={props.person}>{(lists) => <Tabs {...props} lists={lists} />}</SampleLists> : <RealTabs {...props} book={book} />;
 }
 
-function RealTabs(props: PhoneTabsProps) {
-  return <Tabs {...props} lists={useLists(props.person, props.isOwner)} />;
+function RealTabs({ book, ...props }: PhoneTabsProps & OfBook) {
+  const [opened, setOpened] = useState<readonly ProfileTab[]>([props.startOn.tab]);
+  const lists = useLists(props.person.username, book, { closed: props.closed !== null, theses: opened.includes("thesis"), all: opened.includes("activity") });
+  return <Tabs {...props} lists={lists} onTab={(tab) => setOpened((was) => (was.includes(tab) ? was : [...was, tab]))} />;
 }
 
-function Tabs({ viewerUserId, closed, startOn, lists }: PhoneTabsProps & { lists: Lists }) {
+function Tabs({ viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & { lists: Lists; onTab?: (tab: ProfileTab) => void }) {
   const [tab, setTab] = useState<ProfileTab>(startOn.tab);
   const [kind, setKind] = useState<ActKind>(startOn.kind ?? "all");
   const [door, setDoor] = useState<DoorAsk | null>(null);
   const [gone, setGone] = useState<readonly string[]>([]);
-  const { book, theses, acts } = lists;
+  const { book, theses } = lists;
+  const acts = lists.acts(kind);
   const count = book.data ? book.data.open.length + book.data.closed.length : null;
   const shown = useMemo(() => theses.data?.filter((p) => !gone.includes(p.post.id)) ?? null, [theses.data, gone]);
 
   const pick = (next: ProfileTab) => {
     setTab(next);
+    onTab?.(next);
     // The address says which one is open, so coming back opens it again.
     window.history.replaceState(null, "", next === "positions" ? window.location.pathname : `?tab=${next}`);
   };
@@ -82,7 +91,7 @@ function Tabs({ viewerUserId, closed, startOn, lists }: PhoneTabsProps & { lists
           <Positions book={book.data} failed={book.failed} onAgain={book.again} onOpen={open} />
         ) : tab === "thesis" ? (
           closed ? (
-            <p className={t.said}>{closed}</p>
+            <EmptyList words={closed} />
           ) : shown === null ? (
             theses.failed ? (
               <ReadAgain onAgain={theses.again} />
@@ -91,17 +100,18 @@ function Tabs({ viewerUserId, closed, startOn, lists }: PhoneTabsProps & { lists
                 <WaitRows />
               </div>
             )
-          ) : shown.length === 0 ? (
+          ) : shown.length === 0 && !theses.older?.more ? (
             <EmptyList words="No theses yet" />
           ) : (
             <div className={t.posts}>
               {shown.map((p) => (
                 <PostCard key={p.post.id} post={p.post} sample={p.sample} viewerUserId={viewerUserId} onDeleted={drop} />
               ))}
+              <OlderRows of={theses.older} />
             </div>
           )
         ) : (
-          <ActivityList acts={closed ? (acts.data?.filter((a) => a.kind !== "post") ?? null) : acts.data} failed={acts.failed} onAgain={acts.again} onOpen={open} viewerUserId={viewerUserId} kind={kind} onKind={setKind} postsClosed={closed} />
+          <ActivityList acts={closed ? (acts.data?.filter((a) => a.kind !== "post") ?? null) : acts.data} failed={acts.failed} onAgain={acts.again} older={acts.older} onOpen={open} viewerUserId={viewerUserId} kind={kind} onKind={setKind} postsClosed={closed} />
         )}
       </div>
       {door ? <Door.Component ask={door} onGone={shut} /> : null}

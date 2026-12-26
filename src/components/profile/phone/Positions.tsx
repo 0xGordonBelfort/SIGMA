@@ -2,7 +2,9 @@
 
 // What they hold, and what they have been in: the first tab of the profile, on
 // the founder's reference of 2026-12-25. An open position has what it is worth
-// and how it has done; a closed one what it made and when it ended.
+// and how it has done; a closed one what it made and when it ended. A perp's is
+// the size of the trade, and never what was put down for it (lib/profile/bookMath
+// has the founder's words).
 
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -64,7 +66,10 @@ export function Positions({
   const rows = book ? listed(book[which], { kind, order: by.key, query: looking ? query : "" }) : null;
   const row = (p: Position) => {
     const chip = p.perp ? <SideChip side={p.perp.side} leverage={p.perp.leverage} /> : undefined;
-    const move = p.gainPct !== null ? <Moved pct={p.gainPct} /> : undefined;
+    // An open perp has the dollars it has made in the place of the percent, as in
+    // the Perps page's list of holders: the percent would be on their margin.
+    const move =
+      p.gainPct !== null ? <Moved pct={p.gainPct} /> : p.perp && p.gainUsd !== null && which === "open" ? <span className={p.gainUsd >= 0 ? t.up : t.down}>{signedFull(p.gainUsd)}</span> : undefined;
     return which === "open" ? (
       <Row key={p.key} on={p.on} name={p.on.ticker} beside={chip} under={p.amount ?? p.on.name} value={p.valueUsd !== null ? usdFull(p.valueUsd) : "—"} move={move} onOpen={() => onOpen(p.on)} />
     ) : (

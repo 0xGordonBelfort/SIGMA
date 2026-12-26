@@ -311,14 +311,6 @@
   border-bottom: 1px solid #1b1e1b;
 }
 
-.said {
-  padding: 58px 32px 40px;
-  font-size: 15px;
-  line-height: 21px;
-  color: #9899a3;
-  text-align: center;
-}
-
 .tab:focus-visible,
 .kind:focus-visible,
 .book:focus-visible,

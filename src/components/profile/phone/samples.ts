@@ -10,7 +10,7 @@ import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { buildFakeEndedPosts } from "@/lib/fake-ended-spaces";
 import { demoProfilePosts } from "@/lib/profile-demo";
 import type { PostThesis, TokenThesis } from "@/lib/thesis/tokenTheses";
-import { perpSize, sampleBook, sampleTrades, type Book, type Position, type Trade } from "./book";
+import { entryOf, sampleBook, sampleTrades, type Book, type Position, type Trade } from "./book";
 import type { ProfilePerson } from "./types";
 
 const HOUR = 3_600_000;
@@ -47,7 +47,7 @@ export function sampleThesisPosts(person: ProfilePerson, book: Book, tokens: rea
       const ratio = 1 / (1 + (held.gainPct ?? 0) / 100);
       const value = held.valueUsd ?? 0;
       const way = held.perp?.side === "short" ? -1 : 1;
-      const perp = held.perp ? { size: perpSize(held), entry: token.priceUsd / (1 + (way * (held.gainPct ?? 0)) / (100 * (held.perp.leverage ?? 1))) } : null;
+      const perp = held.perp ? { size: value, entry: entryOf(held, token.priceUsd) } : null;
       const mine: Partial<TokenThesis> = perp
         ? {
             stance: way > 0 ? "LONG" : "SHORT",
