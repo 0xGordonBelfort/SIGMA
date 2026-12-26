@@ -329,6 +329,7 @@ export function TakeoverModalShell({
   subtitle,
   ariaLabel,
   onClose,
+  layer = "z-[120]",
   children,
 }: {
   icon: ReactNode;
@@ -336,6 +337,9 @@ export function TakeoverModalShell({
   subtitle?: string;
   ariaLabel: string;
   onClose: () => void;
+  /** Where it stands: higher for one that a phone's own trading screens ask
+   *  for, since those stand above the usual place. */
+  layer?: string;
   children: ReactNode;
 }) {
   const frameRef = useRef<HTMLDivElement | null>(null);
@@ -376,7 +380,7 @@ export function TakeoverModalShell({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center px-4 py-6"
+      className={cn("fixed inset-0 flex items-center justify-center px-4 py-6", layer)}
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}

@@ -154,8 +154,8 @@ export function PaperHandsTaxLine({
       className="flex items-start gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-[10.5px] font-semibold leading-snug text-amber-200"
     >
       <span className="min-w-0 flex-1">
-        Paper-hands tax: {line.tax} ${ticker} to the founder — you&apos;re selling {line.excess} more
-        than your free 20% this 24 h.
+        Paper-hands tax: {line.tax} ${ticker}, split like the coin&apos;s fees — you&apos;re selling{" "}
+        {line.excess} more than your free 20% this 24 h.
       </span>
       <PaperHandsInfoBubble align="left" className="mt-px shrink-0" />
     </p>

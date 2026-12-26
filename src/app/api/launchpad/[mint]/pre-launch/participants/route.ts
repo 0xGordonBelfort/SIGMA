@@ -6,8 +6,13 @@
 //   200   { ok: true, written: <count> }
 //
 // By the founder's intent:
-//   • OPEN → 409 OPEN_MODE_REMOVE_ONLY. "In public mode you can only remove
-//     wallets, never add — the hashtag is the only entry."
+//   • OPEN → APPROVED too (founder, 2026-12-25: "whitelist and open should
+//     have a search bar to search for users to adds"; until then an Open list
+//     could only be pruned). Anybody may earn while a list is Open, so there
+//     is nothing to sign for it: the wallet is on the founder's list, and is
+//     approved with the rest if the list ever turns to Whitelist. The one add
+//     that does wait for a signature is a wallet REMOVED on chain, which stays
+//     refused until the founder's own write lifts it (buildPreLaunchView).
 //   • WHITELIST → APPROVED for the user's PAYOUT wallet (the
 //     resolveWalletForUser rule), or the one pasted wallet. Only that one
 //     (review [9], 2026-10-17): approving every linked wallet published the
@@ -76,14 +81,6 @@ export async function POST(req: Request, ctx: Ctx) {
   }
   if (byWallet && !isValidAddressFor("solana", byWallet)) {
     return refuse(400, "BAD_WALLET", "That is not a Solana wallet address.");
-  }
-
-  if (campaign.mode === "OPEN") {
-    return refuse(
-      409,
-      "OPEN_MODE_REMOVE_ONLY",
-      "The hashtag is the only way in — in Open you can remove wallets, not add them. Switch to Whitelist to build a list."
-    );
   }
 
   let chain: ChainState;

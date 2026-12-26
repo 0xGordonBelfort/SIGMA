@@ -3652,7 +3652,21 @@ async function main(): Promise<void> {
       const rec = r(`${base}/curated/record/route.ts`);
       const reg = r(`${base}/register/route.ts`);
       const lib = r("src/lib/marketing/preLaunchServer.ts");
-      check(/"OPEN_MODE_REMOVE_ONLY"/.test(add) && /campaign\.mode === "OPEN"/.test(add), "POST participants refuses an add in Open (OPEN_MODE_REMOVE_ONLY — the hashtag is the only entry)");
+      // Re-pinned 2026-12-25, BY DESIGN: this pin used to require the Open
+      // refusal ("in public mode you can only remove wallets, never add",
+      // 2026-10-17). The founder opened adding to both lists: "whitelist and
+      // open should have a search bar to search for users to adds".
+      const addCode = stripComments(add);
+      check(!/OPEN_MODE_REMOVE_ONLY/.test(addCode) && !/campaign\.mode === "OPEN"/.test(addCode), "POST participants takes an add in Open as it does in Whitelist (founder, 2026-12-25)");
+      check(
+        /d\.status === "APPROVED" && on !== "APPROVED" && \(campaign\.mode === "WHITELIST" \|\| on === "REMOVED"\)/.test(stripComments(lib)),
+        "…and in Open it waits for the founder's signature only over a wallet the chain holds REMOVED"
+      );
+      check(
+        /const onlyAdded = facts\.staged\?\.status === "APPROVED" && \(facts\.onchain \?\? "CLEARED"\) === "CLEARED" && !facts\.scorer;/.test(stripComments(one)) &&
+          /update: \{ status: onlyAdded \? "CLEARED" : "REMOVED" \}/.test(stripComments(one)),
+        "…and taking off a wallet that is only there because the founder added it bans nobody (CLEARED, nothing to sign)"
+      );
       check(/"FOUNDER_CANNOT_PARTICIPATE"/.test(add) && /founderWalletSet\(/.test(add), "…and the founder set (allocation.founder ∪ every creator wallet) in every mode");
       check(/"SLICE_REQUIRED"/.test(add) && /"NO_WALLET_ON_CHAIN"/.test(add), "…a curated add needs sliceBps; a user with no Solana wallet is NO_WALLET_ON_CHAIN");
       // Review [12] (2026-10-17), BY DESIGN: this pin used to require the
@@ -4166,6 +4180,86 @@ async function main(): Promise<void> {
         ["APPROVED", "REMOVED", null, "APPROVED", null],
         "[12] …and seeds like the route: earned rows with no staged status (or CLEARED) become APPROVED; a removal — staged or on chain — stays"
       );
+      // An Open list is added to as well (founder, 2026-12-25), EXECUTED on the
+      // twin with the page's own signing rule: an add there waits for nothing,
+      // unless the chain holds the wallet removed; taken off again it is
+      // nobody's row; and it is on the list if the list turns to Whitelist.
+      {
+        const open = client.demoPreLaunchApi(detailOf({}, [rowOf({ wallet: A, points: 10 }), rowOf({ wallet: E, points: 7, desired: "REMOVED", onchain: "REMOVED" })]));
+        const now = async () => {
+          const got = await open.load();
+          if (got.kind !== "ok") throw new Error(got.kind);
+          const { writes, withheld } = dash.memberWritesOnScreen(got.detail, got.detail.rows, { allowApprovals: got.detail.campaign.mode === "WHITELIST" });
+          return { rows: got.detail.rows.map((x) => [x.wallet, x.desired]), writes, withheld: withheld.length };
+        };
+        const added = await open.add({ wallet: B });
+        eq([added.ok, await now()], [true, { rows: [[A, null], [E, "REMOVED"], [B, "APPROVED"]], writes: [], withheld: 0 }], "Open, EXECUTED: a wallet can be added, and nothing waits to be signed for it");
+        await open.add({ wallet: E });
+        eq((await now()).writes, [{ wallet: E, status: "APPROVED" }], "…added over a removal the chain holds, the founder's own write lifts it");
+        await open.remove(B);
+        eq((await now()).rows.map((x) => x[0]), [A, E], "…taken off again, it is nobody's row and nobody is banned");
+        await open.add({ wallet: B });
+        await open.setIntent("WHITELIST");
+        eq((await now()).writes.map((w) => [w.wallet, w.status]).sort(), [[A, "APPROVED"], [E, "APPROVED"], [B, "APPROVED"]].sort(), "…and it is approved with the rest when the list turns to Whitelist");
+        // A server that names an approval in Open anyway is not signed for.
+        const asked = detailOf({}, [rowOf({ wallet: B, desired: "APPROVED" })]);
+        asked.pendingMemberWrites = [{ wallet: B, status: "APPROVED" }];
+        const kept = dash.memberWritesOnScreen(asked, asked.rows, { allowApprovals: false });
+        eq([kept.writes.length, kept.withheld.length], [0, 1], "…an approval the server lists in Open over nothing removed is withheld, never signed");
+      }
+      // Whitelist in one go, EXECUTED: the phone's slide (founder, 2026-12-25:
+      // "no one accidentally saves changes they don't want"). Picking it writes
+      // nothing; the slide signs for the wallets that were on screen and no
+      // others; and one that stops part-way leaves the list Open, never between
+      // the two, where the daily run publishes nothing.
+      {
+        const start = async (stop: "members" | "mode" | "answer" | null, late = false) => {
+          const twin = client.demoPreLaunchApi(
+            detailOf({}, [rowOf({ wallet: A, points: 10 }), rowOf({ wallet: B, points: 5, desired: "REMOVED" }), rowOf({ wallet: C, points: 0 })])
+          );
+          const drawn = await twin.load();
+          if (drawn.kind !== "ok") throw new Error(drawn.kind);
+          const before = JSON.stringify(drawn.detail);
+          const shown = dash.asWhitelist(drawn.detail);
+          if (late) await twin.add({ wallet: D });
+          const signed: string[] = [];
+          const signs: import("../src/lib/dashboard/preLaunchClient").PreLaunchSigns = {
+            members: async (w) => {
+              if (stop === "members") throw new Error("declined");
+              signed.push(...w.map((x) => `${x.wallet} ${x.status}`));
+              return twin.rehearsal!.members(w);
+            },
+            mode: async (m, v) => {
+              if (stop === "mode") throw new Error("declined");
+              signed.push(m);
+              await twin.rehearsal!.mode(m, v);
+              if (stop === "answer") throw new Error("no answer");
+            },
+            slices: async () => "",
+          };
+          const did = await client.turnOnWhitelist({ api: twin, signs, shown: shown.rows }).then(
+            (r) => (r.ok ? "on" : r.code),
+            (e: Error) => e.message
+          );
+          const after = await twin.load();
+          if (after.kind !== "ok") throw new Error(after.kind);
+          return { untouched: JSON.stringify(drawn.detail) === before, did, signed, intent: after.detail.campaign.mode, chain: dash.enforcedMode(after.detail) };
+        };
+        eq(
+          await start(null),
+          { untouched: true, did: "on", signed: [`${A} APPROVED`, `${B} REMOVED`, "WHITELIST"], intent: "WHITELIST", chain: "WHITELIST" },
+          "Whitelist in one go, EXECUTED: who earned is approved, a removal stays one, then the switch"
+        );
+        eq((await start(null, true)).signed.some((x) => x.startsWith(D)), false, "…somebody added since the list was drawn is not signed for");
+        for (const stop of ["members", "mode"] as const) {
+          const r = await start(stop);
+          eq([r.did, r.intent, r.chain], ["declined", "OPEN", "OPEN"], `…a declined ${stop} signature leaves it Open on both sides`);
+        }
+        const lost = await start("answer");
+        eq([lost.did, lost.intent, lost.chain], ["on", "WHITELIST", "WHITELIST"], "…and one whose answer was lost stands, because the chain says it landed");
+        const last = detailOf({ gate: { mode: "OPEN", approvedCount: 1, version: 1 } }, [rowOf({ wallet: A, desired: "REMOVED", onchain: "APPROVED" })]);
+        eq(dash.approvedAfter(last, [{ wallet: A, status: "REMOVED" }]), 0, "…taking the last approved wallet off leaves none, and the switch is not offered");
+      }
       const cur = client.demoPreLaunchApi(detailOf({ mode: "CURATED", hashtag: null, thresholdWallets: 0 }));
       const locked = await cur.setIntent("OPEN");
       check(!locked.ok && locked.code === "MODE_LOCKED", "[12] …a founder-curated allocation has no switch (MODE_LOCKED)");
@@ -4262,9 +4356,9 @@ async function main(): Promise<void> {
     }
     check(!/No Sigma account/i.test(sec), "…and the section never says \"No Sigma account\" — since review [9] it does not look the owner up, so it cannot know");
     eq(
-      [dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "CURATED"), /hashtag is the only way in/.test(dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "OPEN") ?? ""), dash.preLaunchRefusalCopy("NOT_REMOVED") !== null],
-      [null, true, true],
-      "the refusal table: NOT_A_PARTICIPANT on a curated list is null (the route's 'holds no slice' shows, not the hashtag rule); NOT_REMOVED has its sentence"
+      [dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "CURATED"), dash.preLaunchRefusalCopy("NOT_A_PARTICIPANT", "OPEN"), dash.preLaunchRefusalCopy("NOT_REMOVED") !== null],
+      [null, "That wallet isn't on this campaign's board or list.", true],
+      "the refusal table: NOT_A_PARTICIPANT on a curated list is null (the route's 'holds no slice' shows); an Open or Whitelist list names the board and the list, and no longer says the hashtag is the only way in; NOT_REMOVED has its sentence"
     );
 
     // ── Client fix pass (2026-10-17): NOT_MIGRATED is its own refusal, and a

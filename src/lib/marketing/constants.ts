@@ -170,3 +170,12 @@ export const X_REQUEST_TIMEOUT_MS = 15_000;
 /** Read-only. `offline.access` is what yields a refresh token so the daily
  *  poll keeps working after the 2-hour access token expires. */
 export const X_OAUTH_SCOPES = ["tweet.read", "users.read", "offline.access"] as const;
+
+/** The grind pull's daily UTC hour (vercel.json `/api/grind/cron/pull`,
+ *  pinned to this by verify-marketing §10b). OUTSIDE the poll's 23:00–04:00
+ *  UTC window on both DST faces, so a hashtag snapshot never reads a board
+ *  the pull is recomputing (2026-10-17; it ran at 03:00 UTC, the 11 PM EDT
+ *  poll hour). 20:00 UTC is 4 PM EDT / 3 PM EST — the pull (≤ 300 s) is
+ *  done hours before the first poll slot, and the day's posts up to then are
+ *  in the snapshot. */
+export const GRIND_PULL_UTC_HOUR = 20;
