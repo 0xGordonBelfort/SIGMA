@@ -109,6 +109,11 @@ export interface AudienceAnswer {
   followers: number;
   /** Of them, those of the last seven days. */
   newFollowers: number;
+  /** Under the Demo switch alone: what the sample's subscribers pay a month… */
+  samplePriceUsd?: number;
+  /** …and a team with Delta badges, which no account can have yet
+   *  (lib/maxx-plan, MAXX_DELTA). */
+  sampleTeam?: { username: string; avatarUrl: string | null }[];
 }
 
 export const NOTHING: Paid = { cents: 0, sol: 0, eth: 0 };

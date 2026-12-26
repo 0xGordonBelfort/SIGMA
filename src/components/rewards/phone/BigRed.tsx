@@ -32,7 +32,7 @@ import { feeLabel, splitCutsForTier } from "@/lib/launchpad/fees";
 import { largeTierLineUsd } from "@/lib/solana/dexPoolDecode";
 import { BIG_RED_BUYBACK_BPS_DEFAULT, BIG_RED_BUYBACK_BPS_MAX, BIG_RED_BUYBACK_BPS_MIN, type BigRedBlocker } from "@/lib/solana/programs";
 import { cn } from "@/lib/utils";
-import { ActsFoot, Lead, Pane, type Act, type Other, type Said, type Slide } from "./DrawerParts";
+import { ActsFoot, Amount, Lead, Pane, type Act, type Other, type Said, type Slide } from "./DrawerParts";
 import { useSampleBigRed, type BigRedEngine } from "./bigRedSample";
 import { splitOf } from "./launch";
 import { useTier } from "./tier";
@@ -139,38 +139,6 @@ function Parts({ buyback, onPick }: { buyback: number; onPick: ((pct: number) =>
 
 const QUICK = [25, 100, 500] as const;
 
-/** How much goes in: typed, or one tap on a round figure. In the pair's own
- *  coin where the pot is kept in one. */
-function Amount({ typed, onType, coin }: { typed: string; onType: (v: string) => void; coin: string | null }) {
-  return (
-    <div className={cn(c.amount, coin && c.amountOnly)}>
-      <label className={c.box}>
-        {coin ? null : "$"}
-        <input
-          type="text"
-          inputMode="decimal"
-          autoComplete="off"
-          placeholder="0"
-          aria-label={coin ? `Amount in ${coin}` : "Amount in dollars"}
-          value={typed}
-          onChange={(e) => onType(e.target.value.replace(/[^\d.]/g, ""))}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") e.currentTarget.blur();
-          }}
-        />
-        {coin}
-      </label>
-      {coin
-        ? null
-        : QUICK.map((n) => (
-            <button key={n} type="button" className={cn(c.quiet, Number(typed) === n && c.choiceOn)} onClick={() => onType(String(n))}>
-              ${n}
-            </button>
-          ))}
-    </div>
-  );
-}
-
 /** What went through, in the drawer's few words. */
 function useSaid(b: BigRedEngine, words: Partial<Record<Exclude<BigRedEngine["busy"], null>, string>>): Said | null {
   if (!b.notice) return null;
@@ -264,7 +232,7 @@ function OnSolana({ launch, b, share, setAsideBps }: Drawn & { setAsideBps: numb
   const add = !(n > 0) ? null : r.isQuote ? BigInt(Math.round(n * 10 ** (v.quote?.decimals ?? 0))) : price === null ? null : BigInt(Math.round((n / price) * 1e9));
   const addMoney: Act = {
     name: "Add money",
-    ask: <Amount typed={typed} onType={setTyped} coin={r.isQuote ? r.pairLabel : null} />,
+    ask: <Amount typed={typed} onType={setTyped} quick={QUICK} coin={r.isQuote ? r.pairLabel : null} />,
     slide: {
       id: "add",
       label: b.busy === "topup" ? "Adding…" : !b.walletAddress ? "Connect your wallet" : add === null ? "Pick an amount" : `Slide to add ${r.isQuote ? inPair(add) : brief(n)}`,
@@ -463,7 +431,7 @@ function OnRobinhood({ launch, b, share }: Drawn) {
   const acts: Act[] = [
     {
       name: "Add money",
-      ask: <Amount typed={typed} onType={setTyped} coin={null} />,
+      ask: <Amount typed={typed} onType={setTyped} quick={QUICK} />,
       slide: {
         id: "add",
         label: b.busy === "topup" ? "Adding…" : !signedIn ? "Connect your wallet" : add === null ? "Pick an amount" : `Slide to add ${brief(n)}`,

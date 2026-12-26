@@ -8,6 +8,7 @@ import "server-only";
 // and nothing here can be asked about anyone else. What a subscriber pays is
 // between the two of them.
 
+import { EXTRA_AUDIENCE, PERSONAS } from "@/lib/mock-content";
 import { prisma } from "@/lib/prisma";
 import { creatorSubSplit } from "@/lib/pricing";
 import type { CreatorRevenueVM } from "../dashboard/types";
@@ -63,6 +64,7 @@ export function sampleAudience(real: AudienceAnswer, s: CreatorRevenueVM["subscr
   const net = creatorSubSplit(Math.round(s.priceUsd * 100)).creatorNetCents;
   return {
     ...real,
+    samplePriceUsd: s.priceUsd,
     count: s.count,
     monthlyCents: Math.round(s.netMonthlyUsd * 100),
     subscribers: s.top.map((p) => {
@@ -71,4 +73,13 @@ export function sampleAudience(real: AudienceAnswer, s: CreatorRevenueVM["subscr
       return { username: p.username, avatarUrl: p.avatarUrl, since: since.toISOString(), monthlyCents: net, paidCents: net * p.months };
     }),
   };
+}
+
+/** The sample's team: people of the same cast who are not on the list above. */
+export function sampleTeam(s: CreatorRevenueVM["subscribers"]): NonNullable<AudienceAnswer["sampleTeam"]> {
+  const paying = new Set(s.top.map((p) => p.username));
+  return [...PERSONAS, ...EXTRA_AUDIENCE]
+    .filter((p) => !paying.has(p.username))
+    .slice(0, 4)
+    .map((p) => ({ username: p.username, avatarUrl: p.avatarUrl }));
 }

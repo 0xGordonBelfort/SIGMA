@@ -287,11 +287,11 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
   return (
     <div className={cn(CARD, "mt-3 p-5")}>
       <div className="flex flex-wrap items-center gap-2.5">
-        <span data-panel-part="title" className="text-emerald-300">
+        <span className="text-emerald-300">
           <Coins size={16} />
         </span>
-        <h3 data-panel-part="title" className="text-[15px] font-bold text-white">Zero Capital grant</h3>
-        <span data-panel-part="title" className="text-[12px] text-ink-500">· ${launch.ticker}</span>
+        <h3 className="text-[15px] font-bold text-white">Zero Capital grant</h3>
+        <span className="text-[12px] text-ink-500">· ${launch.ticker}</span>
         {status ? (
           <span className={cn("rounded-md bg-ink-900 px-1.5 py-px text-[10px] font-bold uppercase tracking-wider", status.tone)}>
             {status.label}
@@ -309,7 +309,7 @@ export function ZeroCapGrantCard({ launch, preview }: { launch: CreatorLaunchVM;
         ) : null}
       </div>
 
-      <p data-panel-part="words" className="mt-2 max-w-xl text-[13px] leading-relaxed text-ink-400">
+      <p className="mt-2 max-w-xl text-[13px] leading-relaxed text-ink-400">
         {GRANT_TOKENS_DISPLAY} tokens ({GRANT_SHARE_COPY}) were minted into a locked vault for you at creation.{" "}
         {ZEROCAP_HOLD_COPY} Graduation unlocks it regardless; the chain tests all of that at the moment you claim.
       </p>

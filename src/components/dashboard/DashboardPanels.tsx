@@ -229,7 +229,7 @@ function FeatureChips({
 
 function DemoChip() {
   return (
-    <span data-demo-chip="" className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+    <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
       Preview data
     </span>
   );
@@ -919,7 +919,6 @@ function BigRedCard({
           header — on the one control in the app that spends money. The
           highlight IS the answer to "which token am I acting on". */}
       <div
-        data-panel-part="tokens"
         role="radiogroup"
         aria-label="Token this Big Red Button is armed for"
         className="inline-flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-[#232723] bg-[#0e100e] p-1"
@@ -948,7 +947,7 @@ function BigRedCard({
         })}
       </div>
 
-      <div data-panel-part="title" className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-wrap items-center gap-2.5">
         <span className="h-2.5 w-2.5 rounded-sm bg-[#fb3b3b] shadow-[0_0_0_3px_rgba(251,59,59,0.18)]" />
         <h2 className="text-lg font-bold text-white">Big Red Button</h2>
         <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>
@@ -1070,7 +1069,7 @@ function PreviewBigRedCard({ launch, usd }: { launch: CreatorLaunchVM; usd: Retu
   const lp = buyback === null ? null : 100 - buyback;
   return (
     <div className={cn(CARD, "p-5")}>
-      <p data-panel-part="words" className="max-w-md text-[13px] leading-relaxed text-ink-400">
+      <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
         Preview figures from the demo fixture. A demo launch has no vault on chain, so the buttons below have
         nothing to sign.
       </p>
@@ -1083,7 +1082,7 @@ function PreviewBigRedCard({ launch, usd }: { launch: CreatorLaunchVM; usd: Retu
         <Stat label="Trigger" value={launch.bigRed.mode === "TARGET_MCAP" && launch.bigRed.targetMcapUsd ? `${formatCompactUsd(launch.bigRed.targetMcapUsd)} market cap` : "Manual only"} />
         <Stat label="Accrued pot (demo)" value={usd.compact(launch.bigRed.potNative)} />
       </div>
-      <div data-panel-part="acts" className="mt-4 flex flex-wrap gap-2">
+      <div className="mt-4 flex flex-wrap gap-2">
         <ActionButton primary icon={<Flame size={15} />} label="Fire now" disabled title="Demo launch — nothing on chain to sign" />
         <ActionButton icon={<Plus size={15} />} label="Top up" disabled title="Demo launch — nothing on chain to sign" />
         <ActionButton icon={<Lock size={15} />} label="Reclaim" disabled title="Demo launch — nothing on chain to sign" />
@@ -1334,7 +1333,7 @@ function SolanaBigRedCard(props: {
   return (
     <div className={cn(CARD, "p-5")}>
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <p data-panel-part="words" className="max-w-md text-[13px] leading-relaxed text-ink-400">
+        <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           {/* SCOPED TO SOLANA: this card renders the Solana vault, and the
               label is the Solana leg. Robinhood's card names its own. */}
           Routes your dev share of the <b className="text-ink-200">{CREATOR_FEE_LABEL} creator leg (Solana)</b> into a
@@ -1467,7 +1466,7 @@ function SolanaBigRedCard(props: {
       </div>
 
       {/* Actions — real. */}
-      <div data-panel-part="acts" className="mt-4 flex flex-wrap items-center gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <ActionButton
           primary
           icon={<Flame size={15} />}
@@ -1555,7 +1554,7 @@ function SolanaBigRedCard(props: {
       ) : null}
 
       {/* Guardrails — the program's, stated as the program applies them. */}
-      <div data-panel-part="words" className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+      <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
         <span>
           On-chain guardrails: each fire is capped at 0.5% of pool depth (the rest carries forward); auto-fire
@@ -1644,7 +1643,7 @@ function RobinhoodBigRedCard(props: {
   return (
     <div className={cn(CARD, "p-5")}>
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <p data-panel-part="words" className="max-w-md text-[13px] leading-relaxed text-ink-400">
+        <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           Routes your <b className="text-ink-200">dev share of the creator leg (Robinhood)</b> into the SigmaBigRed
           vault, which buys back your token and seeds liquidity on the Sigma pool. The bought-back tokens
           and the LP shares stay in the vault until you withdraw them below. After graduation your dev share
@@ -1691,7 +1690,7 @@ function RobinhoodBigRedCard(props: {
           }
         />
       </div>
-      <div data-panel-part="acts" className="mt-4 flex flex-wrap items-center gap-2">
+      <div className="mt-4 flex flex-wrap items-center gap-2">
         <ActionButton
           primary
           icon={<Flame size={15} />}
@@ -1799,7 +1798,7 @@ function RobinhoodBigRedCard(props: {
           {notice.text}
         </div>
       ) : null}
-      <div data-panel-part="words" className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
+      <div className="mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400">
         <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
         <span>
           On-chain guardrails: each fire is capped at 0.5% of pool depth; auto-fire is one-shot; the split is
@@ -1823,7 +1822,7 @@ function SplitBar({ buyback, lp }: { buyback: number; lp: number }) {
 
 function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
-    <div data-panel-part="stat" className="rounded-xl bg-ink-900/70 p-3">
+    <div className="rounded-xl bg-ink-900/70 p-3">
       <div className="text-[11px] text-ink-500">{label}</div>
       <div className="mt-0.5 text-[14px] font-bold tabular-nums text-white">{value}</div>
       {sub ? <div className="mt-0.5 text-[11px] text-ink-500">{sub}</div> : null}
@@ -1933,8 +1932,8 @@ export function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"]
   const dexId = process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID || null;
   const evmLaunchpad = launchpadAddress();
   return (
-    <div data-panel-part="contracts" className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
-      <div data-panel-part="title" className="flex items-center gap-2 px-4 py-3">
+    <div className={cn(CARD, "space-y-0.5 overflow-hidden p-1.5")}>
+      <div className="flex items-center gap-2 px-4 py-3">
         <FileCode2 size={15} className="text-ink-400" />
         <span className="text-[13px] font-bold text-white">Contracts</span>
         <span className="ml-auto text-[10px] font-bold uppercase tracking-wider text-ink-500">
@@ -2105,7 +2104,7 @@ function MiniStat({
   valueClass?: string;
 }) {
   return (
-    <div data-panel-part="stat" className="rounded-2xl bg-ink-900/60 p-3.5">
+    <div className="rounded-2xl bg-ink-900/60 p-3.5">
       <div className="text-[11px] text-ink-500">{label}</div>
       <div className={cn("mt-1 text-[18px] font-extrabold tabular-nums", valueClass ?? "text-white")}>
         {value}
@@ -2957,7 +2956,7 @@ export function GoldPanel({
       {/* Chain figures — or the honest reason there are none. */}
       {!solana ? (
         preview ? (
-          <div data-panel-part="words" className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+          <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
             <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
             Preview data — there is no market on chain to read.
           </div>
@@ -3002,7 +3001,7 @@ export function GoldPanel({
           NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID is not set in this environment, so the chain can&apos;t be read and the window can&apos;t be saved.
         </div>
       ) : preview ? (
-        <div data-panel-part="words" className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
+        <div className={cn(CARD, "p-4 text-[12px] leading-relaxed text-ink-400")}>
           <Info size={14} className="mr-1.5 inline-block align-[-2px] text-ink-500" />
           Preview data — there is no market on chain to read.
         </div>
@@ -3066,7 +3065,7 @@ export function GoldPanel({
           launch keeps the editor under its Preview label. */}
       {hasChainRead || preview ? (
       <div className={cn(CARD, "p-5")}>
-        <p data-panel-part="words" className="max-w-md text-[13px] leading-relaxed text-ink-400">
+        <p className="max-w-md text-[13px] leading-relaxed text-ink-400">
           {/* Every figure here is a fees.ts label, never typed: this panel renders
               Robinhood launches too (0.7 creator leg, 0.6 in the hour), and
               verify-usd-surfaces §8a refuses a typed rate on a fee surface. */}
@@ -3252,7 +3251,7 @@ export function GoldPanel({
           ) : null}
         </div>
 
-        <div data-panel-part="words" className={cn("mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400", hourLocked && "hidden")}>
+        <div className={cn("mt-4 flex items-start gap-2 rounded-xl border border-ink-700 bg-ink-900/50 p-3 text-[11px] leading-relaxed text-ink-400", hourLocked && "hidden")}>
           <Info size={14} className="mt-0.5 shrink-0 text-ink-500" />
           <span>
             Saving signs <code>{solana ? "set_gold_hour" : "setGoldHour"}</code> with your wallet; the{" "}
@@ -3274,7 +3273,7 @@ function GoldHeader({
   preview?: boolean;
 }) {
   return (
-    <div data-panel-part="title" className="flex flex-wrap items-center gap-2.5">
+    <div className="flex flex-wrap items-center gap-2.5">
       <Coins size={18} className="text-amber-300" />
       <h2 className="text-lg font-bold text-white">Gold</h2>
       <span className="text-[12px] text-ink-500" title={`${launch.name} · ${launch.mint}`}>

@@ -11,7 +11,7 @@ import { requireUser } from "@/lib/auth";
 import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
-import { readAudience, sampleAudience } from "@/lib/rewards/audience";
+import { readAudience, sampleAudience, sampleTeam } from "@/lib/rewards/audience";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 20;
@@ -29,8 +29,9 @@ export async function GET() {
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
   try {
     const real = await readAudience(user.id);
-    const demo = real.count === 0 ? getCreatorRevenueDemo(await getDemoMode()) : null;
-    return NextResponse.json(demo ? sampleAudience(real, demo.subscribers, new Date()) : real, { headers: { "cache-control": "private, no-store" } });
+    const demo = getCreatorRevenueDemo(await getDemoMode());
+    const answer = demo && real.count === 0 ? sampleAudience(real, demo.subscribers, new Date()) : real;
+    return NextResponse.json(demo ? { ...answer, sampleTeam: sampleTeam(demo.subscribers) } : answer, { headers: { "cache-control": "private, no-store" } });
   } catch (err) {
     console.warn("[/api/rewards/audience]", err instanceof Error ? err.message : err);
     return NextResponse.json({ error: "UNAVAILABLE" }, { status: 503 });

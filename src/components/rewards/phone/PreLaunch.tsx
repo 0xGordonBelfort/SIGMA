@@ -20,7 +20,7 @@
 // want"): an X only marks somebody, on either list, and picking Open or
 // Whitelist only shows what the slide would save.
 
-import { useEffect, useMemo, useState, type MutableRefObject, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, ChevronRight, Flame, Loader2, Wallet, X } from "lucide-react";
 import { listApi } from "@/components/dashboard/ManagedListsSection";
 import {
@@ -45,13 +45,9 @@ import type { CreatorLaunchVM, PreLaunchDetailVM, PreLaunchRowVM } from "@/lib/d
 import { CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
 import { displayHashtag } from "@/lib/marketing/hashtag";
 import { cn } from "@/lib/utils";
-import { Foot, Lead, Pane, untilWords, useTick, type Other, type Said, type Slide } from "./DrawerParts";
+import { Foot, Lead, Pane, Pips, untilWords, useAdding, useTick, type Back, type Other, type Said, type Slide } from "./DrawerParts";
 import { PersonSearch, PersonSheet, type Picked } from "./PersonSheet";
 import c from "./controls.module.css";
-
-/** What the drawer's own close asks first: true when it only closed something
- *  standing over the drawer. */
-export type Back = MutableRefObject<(() => boolean) | null>;
 
 const SUPPLY = Number(SUPPLY_TOKENS_LABEL.replace(/,/g, ""));
 /** "50M GOAT": a share of supply in tokens. */
@@ -74,24 +70,6 @@ function whyNot(list: Drawn): string | null {
 }
 
 /* ── the head: how far it is, and what happens at the end ── */
-
-function Pips({ n, of, met }: { n: number; of: number; met: boolean }) {
-  const inside = Math.min(n, of);
-  if (of > 40) {
-    return (
-      <div className={c.fill} aria-hidden="true">
-        <i className={cn(met && c.pipMet)} style={{ width: `${met ? 100 : (inside / of) * 100}%` }} />
-      </div>
-    );
-  }
-  return (
-    <div className={c.pips} aria-hidden="true">
-      {Array.from({ length: of }, (_, i) => (
-        <i key={i} className={cn(met ? c.pipMet : i < inside && c.pipIn)} />
-      ))}
-    </div>
-  );
-}
 
 /** What becomes of the allocation, in one line. O11: both ends burn (an unmet
  *  one whole, a met one what nobody claimed); burnStatus has the long form. */
@@ -181,22 +159,6 @@ function ListHead({ count }: { count: number }) {
       </h3>
     </div>
   );
-}
-
-/** The search is open: the drawer's close closes it first. */
-function useAdding(back: Back) {
-  const [adding, setAdding] = useState(false);
-  useEffect(() => {
-    if (!adding) return;
-    back.current = () => {
-      setAdding(false);
-      return true;
-    };
-    return () => {
-      back.current = null;
-    };
-  }, [adding, back]);
-  return [adding, setAdding] as const;
 }
 
 /* ── Open and Whitelist: a list that wallets earn their way onto ── */

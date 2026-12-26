@@ -9,7 +9,8 @@
 //                              //   when never configured)
 //     subscriberCount,         // live (ACTIVE|GRACE) subscriber rows
 //     estMonthlyNetUsd,        // subscriberCount × price × (1 - fee)
-//   }
+//     payoutWalletMissing,     // no wallet to pay: the checkout refuses
+//   }                          //   every sale (CREATOR_WALLET_MISSING)
 //   PUT { enabled, priceUsd } →
 //     400 PRICE_OUT_OF_BOUNDS ($1–$500) / INVALID_BODY
 //     403 NOT_ENTITLED  (no live Matrix / ACTIVE org)
@@ -35,6 +36,7 @@ import {
   CREATOR_SUB_MAX_USD,
   creatorSubSplit,
 } from "@/lib/pricing";
+import { payoutWallet } from "@/lib/referralCore";
 
 const PutSchema = z.object({
   enabled: z.boolean(),
@@ -71,6 +73,7 @@ export async function GET() {
     priceUsd: priceUsdCents !== null ? priceUsdCents / 100 : null,
     subscriberCount,
     estMonthlyNetUsd,
+    payoutWalletMissing: payoutWallet(user) === null,
   });
 }
 
@@ -128,5 +131,6 @@ export async function PUT(req: Request) {
     subscriberCount,
     estMonthlyNetUsd:
       (subscriberCount * creatorSubSplit(priceUsdCents).creatorNetCents) / 100,
+    payoutWalletMissing: payoutWallet(user) === null,
   });
 }

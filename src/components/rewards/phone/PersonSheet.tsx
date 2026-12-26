@@ -34,15 +34,17 @@ interface Account {
 }
 
 const ASK = "Search @handle or wallet";
+/** Where only an account will do. */
+export const ASK_HANDLE = "Search @handle";
 
 /** The search as it stands on a list (founder, 2026-12-25: "whitelist and open
  *  should have a search bar to search for users to adds"): the sheet's own box,
  *  and a tap on it opens the sheet with the keyboard up. */
-export function PersonSearch({ ready, onOpen }: { ready: boolean; onOpen: () => void }) {
+export function PersonSearch({ ready, ask = ASK, onOpen }: { ready: boolean; ask?: string; onOpen: () => void }) {
   return (
     <button type="button" className={cn(c.find, PANE)} disabled={!ready} aria-haspopup="dialog" onClick={onOpen}>
       <Search size={16} strokeWidth={2.4} className="flex-none" aria-hidden="true" />
-      {ASK}
+      {ask}
     </button>
   );
 }
@@ -56,6 +58,7 @@ export function PersonSheet({
   isOn,
   busy,
   said,
+  ask = ASK,
   onPick,
   onClose,
 }: {
@@ -67,6 +70,7 @@ export function PersonSheet({
   busy: boolean;
   /** Why the last one could not be added. */
   said?: string | null;
+  ask?: string;
   onPick: (p: Picked) => void;
   onClose: () => void;
 }) {
@@ -131,8 +135,8 @@ export function PersonSheet({
                 onKeyDown={(e) => {
                   if (e.key === "Enter") e.currentTarget.blur();
                 }}
-                placeholder={ASK}
-                aria-label="Search a handle, or paste a wallet"
+                placeholder={ask}
+                aria-label={ask === ASK ? "Search a handle, or paste a wallet" : "Search a handle"}
                 className="h-full min-w-0 flex-1 border-0 bg-transparent p-0 text-[16px] font-medium text-white outline-none placeholder:text-[#8b938b]"
               />
               {query ? (

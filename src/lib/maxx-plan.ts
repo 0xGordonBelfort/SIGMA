@@ -9,6 +9,12 @@
 
 export const MAXX_PRICE = "$49 a month";
 
+/** The team's Delta badges: how many come with the plan, and what each one
+ *  after them costs (founder, 2026-12-25: "affiliate delta badges at 20$ a team
+ *  member first 3 are free"). Nothing bills them yet: MAXX AI has no checkout
+ *  (docs/maxx-ai-one-subscription.md). */
+export const MAXX_DELTA = { free: 3, eachUsd: 20 } as const;
+
 export const MAXX_BENEFITS = {
   harness: {
     title: "Bring your own AI",

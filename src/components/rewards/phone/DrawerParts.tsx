@@ -7,7 +7,7 @@
 // the slide buttons more. That way no one accidentally saves changes they
 // don't want". So a tap picks, and the slide sends.
 
-import { useEffect, useReducer, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useState, type MutableRefObject, type ReactNode } from "react";
 import { Check } from "lucide-react";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { cn } from "@/lib/utils";
@@ -41,6 +41,69 @@ export function Pane({ name, figure, under, tone }: { name: string; figure: Reac
       <div className={c.paneName}>{name}</div>
       <div className={cn(c.paneFigure, tone)}>{figure}</div>
       {under ? <div className={c.paneUnder}>{under}</div> : null}
+    </div>
+  );
+}
+
+/** One mark for each there is room for, lit up to `n`; past forty, one bar. */
+export function Pips({ n, of, met }: { n: number; of: number; met: boolean }) {
+  const inside = Math.min(n, of);
+  if (of > 40) {
+    return (
+      <div className={c.fill} aria-hidden="true">
+        <i className={cn(met && c.pipMet)} style={{ width: `${met ? 100 : (inside / of) * 100}%` }} />
+      </div>
+    );
+  }
+  return (
+    <div className={c.pips} aria-hidden="true">
+      {Array.from({ length: of }, (_, i) => (
+        <i key={i} className={cn(met ? c.pipMet : i < inside && c.pipIn)} />
+      ))}
+    </div>
+  );
+}
+
+/** An amount: typed, or one tap on a round figure. In dollars, or in the coin
+ *  it is kept in. */
+export function Amount({
+  typed,
+  onType,
+  quick,
+  coin = null,
+  label = "Amount in dollars",
+}: {
+  typed: string;
+  onType: (v: string) => void;
+  quick: readonly number[];
+  coin?: string | null;
+  label?: string;
+}) {
+  return (
+    <div className={cn(c.amount, coin && c.amountOnly)}>
+      <label className={c.box}>
+        {coin ? null : "$"}
+        <input
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          placeholder="0"
+          aria-label={coin ? `Amount in ${coin}` : label}
+          value={typed}
+          onChange={(e) => onType(e.target.value.replace(/[^\d.]/g, ""))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+        />
+        {coin}
+      </label>
+      {coin
+        ? null
+        : quick.map((n) => (
+            <button key={n} type="button" className={cn(c.quiet, Number(typed) === n && c.choiceOn)} onClick={() => onType(String(n))}>
+              ${n}
+            </button>
+          ))}
     </div>
   );
 }
@@ -179,4 +242,24 @@ export function untilWords(ms: number): string {
   if (d > 0) return h > 0 ? `${d}d ${h}h` : `${d}d`;
   if (h > 0) return m > 0 ? `${h}h ${m}m` : `${h}h`;
   return `${m}m`;
+}
+
+/** What the drawer's own close asks first: true when it only closed something
+ *  standing over the drawer. */
+export type Back = MutableRefObject<(() => boolean) | null>;
+
+/** The search is open: the drawer's close closes it first. */
+export function useAdding(back: Back) {
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (!adding) return;
+    back.current = () => {
+      setAdding(false);
+      return true;
+    };
+    return () => {
+      back.current = null;
+    };
+  }, [adding, back]);
+  return [adding, setAdding] as const;
 }

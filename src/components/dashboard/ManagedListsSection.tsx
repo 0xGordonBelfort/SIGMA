@@ -61,7 +61,7 @@ const SCOPES: readonly (readonly [Scope, string])[] = [
 
 function PreviewChip() {
   return (
-    <span data-demo-chip="" className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
+    <span className="rounded-full border border-ink-700 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-ink-500">
       Preview data
     </span>
   );
@@ -185,7 +185,7 @@ export function ManagedListsSection({
 
   return (
     <section className="mx-auto mt-6 max-w-[1280px] pt-5">
-      <div data-panel-part="title" className="mb-3 flex flex-wrap items-center gap-2.5">
+      <div className="mb-3 flex flex-wrap items-center gap-2.5">
         <span className="text-ink-400">
           <ListChecks size={18} />
         </span>
@@ -194,7 +194,6 @@ export function ManagedListsSection({
       </div>
       <div className={cn(CARD, "p-5")}>
         <div
-          data-panel-part="tabs"
           role="tablist"
           aria-label="Managed lists"
           className="mb-4 inline-flex items-center gap-1 rounded-xl border border-[#232723] bg-[#1e221e] p-1"
@@ -218,7 +217,7 @@ export function ManagedListsSection({
 
         {scope === "prelaunch" ? (
           <div className="space-y-2">
-            <p data-panel-part="words" className="text-[12px] leading-relaxed text-ink-400">
+            <p className="text-[12px] leading-relaxed text-ink-400">
               One list per coin with pre-launch marketing. Open and Whitelist switch here at any time; a
               founder-curated allocation is fixed slices you publish yourself.
             </p>
