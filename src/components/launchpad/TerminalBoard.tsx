@@ -50,6 +50,7 @@ import {
   type TerminalTab,
 } from "./terminalData";
 import { useTerminalColumns } from "@/lib/terminal/useTerminalColumns";
+import { EmptyMark } from "@/components/ui/EmptyList";
 import {
   PRESET_IDS,
   setActivePreset,
@@ -392,6 +393,7 @@ function BoardColumn({
             </div>
           ) : (
             <div className="py-10 text-center text-[12px] text-ink-500">
+              {loading ? null : <EmptyMark className="mb-6 lg:hidden" />}
               {loading
                 ? "Loading live tokens…"
                 : q || filtersHid

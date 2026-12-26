@@ -18,6 +18,7 @@ import { getBadgesForUsers } from "@/lib/badges";
 // src/lib/profile-demo.ts.
 import { demoFollowRows, demoPersonaProfile } from "@/lib/profile-demo";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 export const dynamic = "force-dynamic";
 
@@ -99,7 +100,8 @@ export default async function ProfileSubscribersPage({
 
       {rows.length === 0 ? (
         <div className="px-6 py-16 text-center text-ink-400">
-          <Lock size={26} className="mx-auto mb-3" />
+          <EmptyMark className="mb-6 lg:hidden" />
+          <Lock size={26} className="mx-auto mb-3 max-lg:hidden" />
           <p className="font-semibold text-white mb-1">No subscribers yet</p>
           <p className="text-sm">
             Nobody is paying for @{username}&apos;s gated content right now.

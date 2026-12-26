@@ -401,13 +401,6 @@
   color: #6b6c76;
 }
 
-.txNone {
-  margin: 14px 16px 0;
-  font-size: 14px;
-  line-height: 18px;
-  color: #6b6c76;
-}
-
 /* ── The Position screen: the card to share, over a glow of its own frame
    (green, as the card is: "we are gna make it green instead of blue") ──
    Measured off the reference, from under the phone's status bar: "Position"

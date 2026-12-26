@@ -1,5 +1,5 @@
 /* The phone token page's tabs: the thesis list and a thesis market, Activity,
-   About, and what the Holders tab gained (its Closed list, its empty screen).
+   About, and what the Holders tab gained (its Closed list).
    The positions are the founder's references of 2026-12-24 measured at 393 px;
    the thesis card is his own board's, drawn by the shared pieces
    (components/thesis/ThesisBubble). Colours are Sigma's. */
@@ -9,38 +9,6 @@
   display: inline-block;
   margin-left: 8px;
   vertical-align: 1px;
-}
-
-.none {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 58px 24px 40px;
-}
-
-.noneMark {
-  color: #fff;
-  filter: grayscale(1) brightness(0.62);
-  opacity: 0.2;
-}
-
-.noneWords {
-  margin: 33px 0 0;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 22px;
-  color: #6b6c76;
-  text-align: center;
-}
-
-.again {
-  display: block;
-  width: 100%;
-  padding: 60px 24px;
-  font-size: 15px;
-  line-height: 21px;
-  color: #9899a3;
-  text-align: center;
 }
 
 .waiting {

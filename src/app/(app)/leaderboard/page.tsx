@@ -62,6 +62,7 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 import { isDemoCohortHandle } from "@/lib/mock-content";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 export const dynamic = "force-dynamic";
 
@@ -203,6 +204,7 @@ export default async function LeaderboardPage() {
                rows, so the section keeps its shape either way and both
                states speak one colour language. Copy unchanged. */
             <div className="rounded-2xl border border-ink-700 bg-ink-800 px-6 py-10 text-center">
+              <EmptyMark className="mb-6 lg:hidden" />
               <p className="text-sm text-ink-500">
                 No engagement yet — be the first on the board.
               </p>

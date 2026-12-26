@@ -53,6 +53,7 @@ import Link from "next/link";
 import { ChevronDown, ChevronRight, ChevronUp, ListFilter, Share } from "lucide-react";
 import { useHostFollow } from "@/components/liveroom/host/useHostFollow";
 import { Avatar } from "@/components/ui/Avatar";
+import { EmptyList } from "@/components/ui/EmptyList";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import h from "./holderDrawer.module.css";
@@ -350,7 +351,7 @@ export function HolderDrawer({
                     })}
                   </ul>
                 ) : (
-                  <p className={h.txNone}>{filter === "buy" ? "No buys on record" : "No sells on record"}</p>
+                  <EmptyList words={filter === "buy" ? "No buys on record" : "No sells on record"} />
                 )
               ) : null}
             </>

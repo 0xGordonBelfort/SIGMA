@@ -26,6 +26,7 @@ import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { EmptyMark } from "@/components/ui/EmptyList";
 import type {
   ClipCardVM,
   LiveStreamCardVM,
@@ -285,6 +286,7 @@ export function StreamsView({
 
         {nothing && (
           <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center text-ink-400">
+            <EmptyMark className="mb-6 lg:hidden" />
             {norm
               ? `No live streams match “${q}”.`
               : "No one is live right now."}

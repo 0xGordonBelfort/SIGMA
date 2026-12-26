@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { demoBookmarkedPosts } from "@/lib/bookmarks/demoBookmarks";
+import { EmptyMark } from "@/components/ui/EmptyList";
 import {
   feedPostInclude,
   shapePosts,
@@ -71,6 +72,7 @@ export default async function BookmarksPage() {
       <h1 className="text-2xl font-bold mb-4">Bookmarks</h1>
       {posts.length === 0 ? (
         <div className="px-6 py-16 text-center text-ink-400">
+          <EmptyMark className="mb-6 lg:hidden" />
           You haven't bookmarked any posts yet.
         </div>
       ) : (

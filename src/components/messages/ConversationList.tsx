@@ -17,6 +17,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { formatRelative, cn } from "@/lib/utils";
 import { MessageCircle } from "lucide-react";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 interface ConvUser {
   id: string;
@@ -296,7 +297,8 @@ export function ConversationList({
   if (convos.length === 0) {
     return (
       <div className="px-6 py-16 text-center">
-        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25">
+        <EmptyMark className="mb-6 lg:hidden" />
+        <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-green-500/10 text-green-300 ring-1 ring-inset ring-green-400/25 max-lg:hidden">
           <MessageCircle size={22} />
         </div>
         <p className="mb-1 font-bold text-white">No messages yet</p>

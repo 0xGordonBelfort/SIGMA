@@ -33,6 +33,7 @@ import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { demoReelClips } from "@/lib/clips/demoClips";
 import { shapeReelClip, type ReelClipRow } from "@/lib/clips/reelClipShape";
 import type { MockClip } from "@/lib/mock-content";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 interface Props {
   open: boolean;
@@ -197,6 +198,7 @@ export function ClipsReelModal({ open, onClose }: Props) {
           </span>
         ) : (
           <div className="px-8 text-center">
+            <EmptyMark className="mb-6 lg:hidden" />
             <p className="text-sm font-semibold text-ink-200 mb-1">
               {loadError ? "Couldn't load clips" : "No clips yet"}
             </p>

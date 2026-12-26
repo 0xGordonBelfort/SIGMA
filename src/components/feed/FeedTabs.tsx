@@ -147,6 +147,7 @@ import { demoQCards } from "@/components/feed/phase2DemoQCards";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { cn } from "@/lib/utils";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 /** The TWO SURFACES this page switches between (founder 2026-10-09, which
  *  removed the third):
@@ -1095,6 +1096,7 @@ function FeedColumn({
       {phone && demoOn && !samples && <MakeTimelineSamples onMade={setSamples} />}
       {initialEmpty && (
         <div className="px-6 py-16 text-center text-ink-400">
+          <EmptyMark className="mb-6 lg:hidden" />
           {isForYou
             ? "Quiet on Sigma. Start the conversation."
             : "Your Following feed is empty. Follow accounts and their posts will land here."}

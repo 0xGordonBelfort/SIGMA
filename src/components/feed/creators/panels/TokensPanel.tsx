@@ -328,7 +328,7 @@ export function MemesPanel({
   // spun on every cold load, and spun FOREVER if the request hung rather than
   // rejecting — an indefinite spinner over an answer we had all along.
   if (MEMES_UNBACKED[chip]) {
-    return <PanelEmpty title="Not available yet" body={MEMES_UNBACKED[chip]} />;
+    return <PanelEmpty title="Not available yet" body={MEMES_UNBACKED[chip]} onPhone="Nothing here yet" />;
   }
 
   if (!loaded && loading) {

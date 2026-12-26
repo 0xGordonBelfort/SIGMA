@@ -7,6 +7,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 interface UserRow {
   id: string;
@@ -175,6 +176,7 @@ export function UserList({
   if (users.length === 0)
     return (
       <div className={cn("px-6 text-center text-ink-400", variant === "modal" ? "py-10 text-[13px]" : "py-16")}>
+        <EmptyMark className="mb-6 lg:hidden" />
         {emptyText}
       </div>
     );

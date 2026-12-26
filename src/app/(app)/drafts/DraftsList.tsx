@@ -13,6 +13,7 @@ import { CreatePostModal } from "@/components/post/CreatePostModal";
 import type { PostCardData } from "@/components/post/PostCard";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { formatRelative } from "@/lib/utils";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 export interface DraftRow {
   id: string;
@@ -87,7 +88,8 @@ export function DraftsList({ initialDrafts }: { initialDrafts: DraftRow[] }) {
   if (drafts.length === 0) {
     return (
       <div className="px-6 py-16 text-center text-ink-400">
-        <FileText size={22} className="mx-auto mb-3 text-ink-500" />
+        <EmptyMark className="mb-6 lg:hidden" />
+        <FileText size={22} className="mx-auto mb-3 text-ink-500 max-lg:hidden" />
         <p className="text-sm font-semibold text-ink-200">No drafts yet</p>
         <p className="mt-1 text-xs">
           Start a post and choose <b>Save to drafts</b> — it&apos;ll wait for

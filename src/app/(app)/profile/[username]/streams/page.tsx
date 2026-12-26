@@ -13,6 +13,7 @@ import { demoPersonaProfile } from "@/lib/profile-demo";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { FAKE_ENDED_SPACES } from "@/lib/fake-ended-spaces";
 import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 export const dynamic = "force-dynamic";
 
@@ -170,7 +171,8 @@ export default async function ProfileStreamsPage({
 
       {user.ownedStreams.length === 0 ? (
         <div className="px-6 py-16 text-center text-ink-400">
-          <Radio size={28} className="mx-auto mb-3" />
+          <EmptyMark className="mb-6 lg:hidden" />
+          <Radio size={28} className="mx-auto mb-3 max-lg:hidden" />
           <p className="font-semibold text-white mb-1">No streams yet</p>
           <p className="text-sm">@{username} hasn't gone live.</p>
         </div>

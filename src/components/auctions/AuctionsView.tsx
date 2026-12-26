@@ -27,6 +27,7 @@ import { BidModal } from "./BidModal";
 import { CreateAuctionModal } from "./CreateAuctionModal";
 import { useAuctionsBoard } from "./useAuctionChannel";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 type Filter = "all" | "nft" | "loot" | "ending";
 
@@ -362,6 +363,7 @@ export function AuctionsView({
         </div>
       ) : (
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
+          <EmptyMark className="mb-6 lg:hidden" />
           {rows.length === 0 ? (
             // Genuinely empty board (the real prod path — no rows, demo skipped
             // with the demo switch off). Telling a first-time visitor to clear filters

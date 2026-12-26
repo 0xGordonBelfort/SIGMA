@@ -209,6 +209,7 @@ import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { flashItemToast } from "./standardItemActions";
 import { CommunitiesSkeleton } from "@/components/communities/CommunitiesSkeleton";
 import type { CreatorsHub } from "@/lib/communities/creatorsHub";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -2253,6 +2254,7 @@ export function LaunchpadPageLayout({
           <div className="min-h-0 flex-1 overflow-y-auto">
             {visibleQ.length === 0 ? (
               <div className="py-16 text-center text-sm text-ink-400">
+                <EmptyMark className="mb-6 lg:hidden" />
                 {searchQuery
                   ? `No ${isPresaleTab ? "presales" : "launches"} match "${searchQuery}".`
                   : isPresaleTab
