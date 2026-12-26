@@ -288,12 +288,10 @@ export const GAP_404_ESCROW = (mocked = false) =>
  *  but nothing links a TokenLaunch to a MarketToken row and the market-token
  *  routes never read TokenLaunch, so the figure cannot be borrowed.
  *
- *  ⚠️ AND IT IS NOT DERIVABLE FROM WHAT IT DOES HAVE. FDV is lastPriceUsd ×
- *  TOTAL supply; TokenLaunch caches `circulatingRaw`, which is circulating
- *  supply — that product is the MARKET CAP, already cached as `marketCapUsd`.
- *  Multiplying by circulating and calling the answer FDV would print market
- *  cap twice under two different labels, which is worse than an em dash
- *  because both numbers would look independent.
+ *  ⚠️ AND A SECOND FIGURE WOULD BE THE FIRST ONE AGAIN. `marketCapUsd` is the
+ *  whole supply × price since 2026-12-25, which is what FDV means. Printing it
+ *  under both labels is worse than an em dash, because both numbers would look
+ *  independent.
  *
  *  Needs: TokenLaunch.totalSupplyRaw (the mint's total supply, which the
  *  program fixes at 1B) written by the indexer alongside circulatingRaw — then

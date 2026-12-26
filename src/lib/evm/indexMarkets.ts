@@ -341,45 +341,18 @@ export async function indexRobinhoodMarkets(limit = 200): Promise<IndexResult> {
       }
       const priceUsd = Number(priced.microUsd) / 1_000_000 / 1_000_000;
 
-      // CIRCULATING, not total. Every other writer of marketCapUsd uses
-      // circulating supply (aggregateSweep uses launch.circulatingRaw), so
-      // using total here would make Robinhood tokens look ~26% larger than a
-      // Solana token at the same price and sort above them on the board.
+      // The whole coin × price (founder 2026-12-25), the unsold part of the
+      // curve and the pool's side included. It is what the contracts count (Big
+      // Red's automatic fire reads reserveQuote × totalSupply / reserveToken)
+      // and what the Solana sweep writes, so one price means one cap on both
+      // chains.
       //
-      // ⚠️ AND IT MUST NOT JUMP AT GRADUATION. This read
-      // `m[5] + (m[14] ? 0n : m[6])` — dropping the LP allocation back into
-      // circulation the moment `migrated` flipped. migrate() seeds the pool at
-      // the SAME price the curve ended on, by construction, so lastPriceUsd
-      // does not move; but circulating went 793.1M -> 1,000M and marketCapUsd
-      // jumped +26.09% on the next cron tick with zero trades. The /dex board
-      // sorts on that column.
-      //
-      // Those tokens never became circulating. They moved from the curve's
-      // reserve into the pool's, where they are the launch's own locked
-      // liquidity — LP burned, locked permanently, per the seed rule. So the
-      // right figure post-graduation is the POOL'S token balance, which is
-      // already read above for pricing: it equals lpReservedTokens at the
-      // instant of seeding (hence no discontinuity) and then tracks reality as
-      // the pool trades, which a frozen constant would not.
-      //
-      // ⚠️ BUT THE POOL'S BALANCE IS NOT A SUPPLY FACT — ANYONE CAN MOVE IT.
-      // SigmaPool.addLiquidity and removeLiquidity are permissionless, so a
-      // third party adding tokens raises `tokenReserve`, cuts circulating, and
-      // cuts the reported market cap; removing does the reverse. The board
-      // sorts on that column, so an outsider could move a token up or down the
-      // /dex ranking with a liquidity round-trip that costs them a swap fee.
-      //
-      // CLAMP to the allocation that was actually locked. Below
-      // lpReservedTokens the pool has genuinely sold some into circulation, and
-      // that IS a supply fact; above it, the excess is someone else's
-      // liquidity, not the launch's. `m[6]` is lpReservedTokens, fixed at
-      // creation and never rewritten.
-      const lpAllocation = m[6];
-      const poolLocked = tokenReserve < lpAllocation ? tokenReserve : lpAllocation;
-      const notCirculating = graduated && knownPool ? poolLocked : m[5] + m[6];
-      const circulatingWhole =
-        Number((TOTAL_SUPPLY_WHOLE * ONE_TOKEN - notCirculating) / ONE_TOKEN);
-      const marketCapUsd = priceUsd * Math.max(0, circulatingWhole);
+      // It also moves with nothing but the price. The older figure left out what
+      // the curve and the pool hold, and so had to be guarded twice: against a
+      // +26.09% jump at graduation with no trade behind it, and against anyone's
+      // liquidity (adding and removing it is open to all) moving a coin up or
+      // down the /dex board, which sorts on this column.
+      const marketCapUsd = priceUsd * Number(TOTAL_SUPPLY_WHOLE);
 
       // ── 24h volume, PAGED to actually cover 24 hours ──
       // `null` means "could not measure", which is NOT the same as zero and

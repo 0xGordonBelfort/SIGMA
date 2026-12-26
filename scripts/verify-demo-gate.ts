@@ -32,6 +32,7 @@
 //
 //   npm run verify:demo-gate
 
+import "./lib/css-modules";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { stripComments } from "./lib/strip-comments.mjs";

@@ -2751,13 +2751,21 @@ const IX_RECLAIM_BIG_RED_DISCRIMINATOR = Uint8Array.from([
   239, 10, 73, 232, 102, 214, 106, 186,
 ]);
 
-/** The product's split slider, spec §1.3 / D5: 20/80 to 80/20 in steps of
- *  100 bps, default 50/50. The PROGRAM accepts 0..=10_000 (its tests fire at
- *  both ends), so the builder enforces the chain's rule and the hook enforces
- *  this one before the wallet prompt — a creator cannot configure a split the
- *  create form would not have offered. */
-export const BIG_RED_BUYBACK_BPS_MIN = 2_000;
-export const BIG_RED_BUYBACK_BPS_MAX = 8_000;
+/** The product's split slider, in steps of 100 bps, default 50/50.
+ *
+ *  UP TO THE WHOLE POT ON THE CHART. Founder, 2026-12-25: the pot "can be used
+ *  and slammed all at once on the chart or they can divert it however they want
+ *  with a sliding scale for % between injecting liquidity and the buy back on
+ *  the chart". Both contracts take any split, and this replaces the 20/80 to
+ *  80/20 of 2026-10-03 (spec §1.3, D5).
+ *
+ *  FROM 1%, NOT 0: a buyback share of 0 is how both chains write "no Big Red"
+ *  (BigRedState before it is armed; createLaunch on Robinhood Chain deploys no
+ *  vault for it), and the buyback always goes first. The PROGRAM accepts
+ *  0..=10_000, so the builder enforces the chain's rule and the hook enforces
+ *  this one before the wallet prompt. */
+export const BIG_RED_BUYBACK_BPS_MIN = 100;
+export const BIG_RED_BUYBACK_BPS_MAX = 10_000;
 export const BIG_RED_BUYBACK_BPS_DEFAULT = 5_000;
 export const BIG_RED_BUYBACK_BPS_STEP = 100;
 

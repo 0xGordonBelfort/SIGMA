@@ -156,6 +156,7 @@ import {
   type BigRedChainView,
 } from "./programs";
 import { DEX_PROGRAM_ID, deriveDexLpMint, deriveDexPool, isDexConfigured } from "./dexPrograms";
+import { bigRedFireInstructions } from "./bigRedFire";
 import { loadSharedAlt } from "./sharedAlt";
 import {
   MARKETING_LAUNCH_COMPUTE_UNITS,
@@ -202,6 +203,7 @@ import {
   hasAcknowledgedPaperHands,
 } from "@/lib/marketing/client/disclosure";
 import { requestPaperHandsAck } from "@/lib/marketing/client/paperHandsAckGate";
+import { formatBaseUnits } from "@/lib/marketing/client/send";
 import { logsFromSendError, parseProgramErrorFromLogs, type ProgramError } from "./txErrorLogs";
 import { landSigned, type Landing } from "./landSigned";
 import {
@@ -861,12 +863,14 @@ export async function buildPaperHandsPrepay(
     // Unreadable → let the chain decide, as before this check existed.
   }
   if (balance !== null && balance < a.amount + quote.tax) {
-    const most = maxSellableWithTax(quote, balance);
+    // In whole coins: a seller reads this.
+    const coins = (raw: bigint) => formatBaseUnits(raw, LAUNCH_TOKEN_DECIMALS);
+    const [doing, does] = a.requireDisclosureAck ? ["Selling", "sell"] : ["Moving", "move"];
     throw new TxError({
       code: "PAPER_HANDS_TAX_UNAFFORDABLE",
       message:
-        `Moving ${a.amount} needs ${quote.tax} more for the paper-hands tax than this wallet holds ` +
-        `(${balance}) — the tax is paid from the same balance. The most you can move now is ${most}.`,
+        `${doing} ${coins(a.amount)} also takes ${coins(quote.tax)} for the paper-hands tax, and this wallet ` +
+        `holds ${coins(balance)}. The most you can ${does} now is ${coins(maxSellableWithTax(quote, balance))}.`,
     });
   }
   const ix = buildPayPaperHandsTaxInstruction({
@@ -940,12 +944,6 @@ export interface CreateSplitLaunchArgs {
  *  over the measurement but the next one up — the priority fee scales with
  *  the limit, which is why it is not simply the marketing create's 600k. */
 const ZEROCAP_LAUNCH_COMPUTE_UNITS = 300_000;
-
-/** Compute units for a Big Red fire: two DEX swaps, an add_liquidity and up to
- *  five token transfers in one instruction, each hooked on a paper-hands mint.
- *  tests/big-red.ts fires under 400k and the hooked suite under 800k; the
- *  marketing launch's figure sits between them and is the house round number. */
-const BIG_RED_FIRE_COMPUTE_UNITS = 600_000;
 
 /** The least a fee sharing balance check ever allows for the network fee:
  *  one signature's base fee several times over. The figure actually used is
@@ -1292,8 +1290,12 @@ export interface UseSigmaApi {
 
   /** `reclaim_big_red` — creator-signed. Returns the pot (and any token / LP
    *  residue the vault holds) while Big Red is disabled or the market has no
-   *  live pool; refuses with BIG_RED_NOT_RECLAIMABLE otherwise. */
-  reclaimBigRed: (mint: PublicKey) => Promise<SigmaTxResult>;
+   *  live pool; refuses with BIG_RED_NOT_RECLAIMABLE otherwise.
+   *
+   *  `whileOn` pays it out of a live pool's Big Red too, and leaves it on: off,
+   *  reclaim and on again travel as one transaction, so the creator signs once
+   *  and is never left with it switched off. */
+  reclaimBigRed: (mint: PublicKey, opts?: { whileOn?: boolean }) => Promise<SigmaTxResult>;
 
   /** The chain's view of a launch's Big Red, with the fire plan. The dashboard
    *  reads it through /api/launchpad/[mint]/bigred (one shared decoder); the
@@ -3036,31 +3038,42 @@ export function useSigma(): UseSigmaApi {
       // found (FeeVaultMissing, DEX 6030). The creator's DEX vault is already
       // in the builder's tail.
       await appendBigRedSplitKeys(connection, ix, mint);
-      // A fire is two DEX swaps, an add_liquidity and up to five transfers (plus
-      // the hook on each on a hooked mint) — far past the 200k default. The
-      // suites send it under 400k–800k; 600k is the house figure for a
-      // multi-program instruction.
-      const signature = await sendInstructions(
-        [ComputeBudgetProgram.setComputeUnitLimit({ units: BIG_RED_FIRE_COMPUTE_UNITS }), ix],
-        wallet.address
-      );
+      // Version 0 with the shared table, as the launch goes out: on a coin with
+      // Sigma's own hook the legacy form is past the packet limit (bigRedFire.ts).
+      // A coin without the hook still fits without the table.
+      const instructions = bigRedFireInstructions(ix);
+      const alt = await loadSharedAlt(connection, await requireTreasury(connection));
+      let signature: string;
+      try {
+        signature = alt.table
+          ? await sendInstructions(instructions, wallet.address, [], undefined, { lookupTables: [alt.table] })
+          : await sendInstructions(instructions, wallet.address);
+      } catch (e) {
+        if (!alt.table && e instanceof TxError && e.code === "TX_TOO_LARGE") {
+          // eslint-disable-next-line no-console
+          console.warn(`[sigma] Big Red cannot be fired: ${alt.reason}`);
+          throw new TxError({ message: "Big Red can't be fired right now. Nothing was sent.", code: "BIG_RED_NOT_CONFIGURED" });
+        }
+        throw e;
+      }
       return { signature, mint: mint.toBase58() };
     },
     [wallet.address, sendInstructions, readBigRed, connection]
   );
 
   const reclaimBigRed = useCallback(
-    async (mint: PublicKey): Promise<SigmaTxResult> => {
+    async (mint: PublicKey, opts?: { whileOn?: boolean }): Promise<SigmaTxResult> => {
       requireConfigured();
       if (!wallet.address) throw new NoWalletError();
-      const { market, plan, quote } = await readBigRed(mint);
+      const { market, state, plan, quote } = await readBigRed(mint);
       if (market.creator !== wallet.address) {
         throw new TxError({
           message: "Only the token's creator can reclaim the Big Red pot.",
           code: "BIG_RED_NOT_CREATOR",
         });
       }
-      if (!plan.reclaimable) {
+      const around = !plan.reclaimable && opts?.whileOn === true;
+      if (!plan.reclaimable && !around) {
         throw new TxError({
           message:
             "The pot cannot be reclaimed while Big Red is enabled on a live pool — fire it, or disable Big Red first.",
@@ -3104,7 +3117,17 @@ export function useSigma(): UseSigmaApi {
         // owner = the Big Red vault PDA (no row) → the creator.
         appendGoldHookAccounts(ix, mint, vault, creator);
       }
-      const signature = await sendInstructions([ix], wallet.address);
+      // Set again exactly as it stood. A target left on the state after the
+      // one-shot has fired is refused by configure_big_red, so it goes as none.
+      const set = (enabled: boolean) =>
+        buildConfigureBigRedInstruction({
+          mint,
+          creator,
+          enabled,
+          buybackBps: state.buybackBps,
+          targetSol: state.autoFired ? 0n : state.targetSol,
+        });
+      const signature = await sendInstructions(around ? [set(false), ix, set(true)] : [ix], wallet.address);
       return { signature, mint: mint.toBase58() };
     },
     [wallet.address, sendInstructions, readBigRed, connection]

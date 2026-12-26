@@ -9,19 +9,12 @@ import {
   type PreviewCurrentUser,
 } from "@/components/liveroom/NewLiveRoomPreview";
 import { DiamondRewardsProvider } from "@/components/rewards/DiamondRewards";
-import { getCurrentUser } from "@/lib/auth";
-import { getBadgesForUser } from "@/lib/badges";
-import { Orbitron } from "next/font/google";
-
 // Wide, thick, techy ticker font whose `$` sits at cap-height — so it
 // matches the letters of SIGMA with no manual per-glyph sizing. Exposed as
 // the `--font-ticker` CSS variable that the top-bar ticker reads.
-const tickerFont = Orbitron({
-  subsets: ["latin"],
-  weight: ["700", "800"],
-  variable: "--font-ticker",
-  display: "swap",
-});
+import { tickerFont } from "@/components/liveroom/tickerFont";
+import { getCurrentUser } from "@/lib/auth";
+import { getBadgesForUser } from "@/lib/badges";
 
 export const metadata = {
   title: "Live Room v2 — Preview",

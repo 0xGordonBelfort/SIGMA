@@ -76,6 +76,10 @@ import { HomeBoard } from "@/components/feed/home/HomeBoard";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { PhoneDiscover } from "@/components/feed/PhoneDiscover";
+import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
+import type { TimelineSamples } from "@/components/feed/timelineSamples";
+import { usePerpUniverse } from "@/features/perps/hooks";
 import { DEX_HOME_EVENT } from "@/components/nav/dexView";
 import { Avatar } from "@/components/ui/Avatar";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
@@ -745,10 +749,12 @@ export function FeedTabs({
     let startY = 0;
     let dx = 0;
     let dy = 0;
+    // On a phone the thesis markets are a tab of the landing surface itself
+    // (home/HomeBoard, founder 2026-12-25), so there is no third stop.
     const order: Tab[] = [
       "creators",
       feedMode === "following" ? "following" : "foryou",
-      "thesis",
+      ...(phone === true ? [] : (["thesis"] as const)),
     ];
     const slotOf = (t: Tab) => (FEED_TABS.includes(t) ? 1 : order.indexOf(t));
     function onStart(e: TouchEvent) {
@@ -783,7 +789,7 @@ export function FeedTabs({
       node.removeEventListener("touchmove", onMove);
       node.removeEventListener("touchend", onEnd);
     };
-  }, [tab, feedMode]);
+  }, [tab, feedMode, phone]);
 
   // THE PHONE BAR'S SIGMA BUTTON OPENS THE DEX, AND ON A PHONE THE DEX IS THIS
   // PAGE'S LANDING SURFACE (founder 2026-12-22: "That first landing page we
@@ -1015,6 +1021,21 @@ export function FeedTabs({
  *  that exists and simply did not load — telling the user their network is
  *  empty when it is the request that broke. Empty means empty; broken gets
  *  the Retry strip. */
+/** The theses the sample posts stand for on a phone, made once the tokens and
+ *  the perps they are on have been read. Draws nothing. */
+function MakeTimelineSamples({ onMade }: { onMade: (made: TimelineSamples) => void }) {
+  const { every: board } = useWorkspaceTokens();
+  const { markets: perps, state } = usePerpUniverse();
+  const ready = board.length > 0 && (perps.length > 0 || state === "error");
+  useEffect(() => {
+    if (!ready) return;
+    let live = true;
+    void import("@/components/feed/timelineSamples").then((m) => live && onMade(m.timelineSamples(board, perps)));
+    return () => void (live = false);
+  }, [ready, board, perps, onMade]);
+  return null;
+}
+
 function FeedColumn({
   tab,
   demoOn,
@@ -1063,11 +1084,15 @@ function FeedColumn({
   // Following has not "loaded empty" until its first request came back.
   const settled = isForYou ? true : followingLoaded;
   const initialEmpty = itemCount === 0 && !loading && !failed && settled;
+  // On a phone the sample posts are the approved cards, on real tokens.
+  const phone = usePhoneLayout();
+  const [samples, setSamples] = useState<TimelineSamples | null>(null);
 
   return (
     // -mx-4 cancels the column gutter: PostCard draws its own full-bleed
     // row separators, exactly as it does on the profile timeline.
     <div className="-mx-4">
+      {phone && demoOn && !samples && <MakeTimelineSamples onMade={setSamples} />}
       {initialEmpty && (
         <div className="px-6 py-16 text-center text-ink-400">
           {isForYou
@@ -1085,6 +1110,7 @@ function FeedColumn({
                 viewerUserId={viewerUserId}
                 onDeleted={onForYouDeleted}
                 onAuthorBlocked={onAuthorBlocked}
+                sample={samples?.get(item.post.id)}
               />
             ) : (
               <DiscoveryCard key={item.id} item={item} />
@@ -1097,6 +1123,7 @@ function FeedColumn({
               viewerUserId={viewerUserId}
               onDeleted={onFollowingDeleted}
               onAuthorBlocked={onAuthorBlocked}
+              sample={samples?.get(p.id)}
             />
           ))}
 
@@ -1324,6 +1351,7 @@ export function DiscoveryCard({
   // The viewer's demo switch — the space subject's seeded hearts and the
   // backstop below both read it.
   const demoOn = useDemoMode();
+  const phone = usePhoneLayout();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
   // hydrate / realtime / viewport effects key off `market.slug`). Computed
@@ -1346,6 +1374,21 @@ export function DiscoveryCard({
   // seeded deck and the server's discovery fallback are both gated already).
   if (!demoOn && item.kind === "space" && isDemoRoomId(item.space.id)) {
     return null;
+  }
+  // A pre-sale has no chart: it keeps the card with its own sheet behind it.
+  if (phone && item.kind === "token" && item.launch.phase !== "presale") {
+    return (
+      <>
+        <PhoneDiscover
+          launch={item.launch}
+          onOpen={() => {
+            handOffLiveRoom();
+            openTokenSemi(item.launch);
+          }}
+        />
+        {tokenSemiPortal}
+      </>
+    );
   }
   return (
     <div className="border-b border-ink-600 px-4 py-3">

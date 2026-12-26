@@ -7,10 +7,9 @@
 //   an address      that token, on whichever chain: also one the board folds
 //                   behind a bigger token with the same ticker
 //
-// A THESIS CAN ALSO BE ABOUT A PERP OR AN NFT COLLECTION, as on the desktop.
-// Those have no page of their own on the phone, so they are found by name, for
-// a thesis alone, and stand under the tokens that match as well: a token comes
-// with its chart.
+// A PERP CAN BE LINKED TOO, and for a thesis an NFT collection, as on the
+// desktop (a collection takes no market). They are found by name, and stand
+// under the tokens that match as well.
 
 import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
 import { toLaunch } from "@/components/feed/creators/boardLaunch";
@@ -22,6 +21,7 @@ import { EVM_STOCK_TOKENS, companyFor, stockTokenFor } from "@/lib/stocks/spotEq
 import { matchRank, rankResults } from "@/lib/thesis/math";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { nftAssets, perpAsset } from "@/lib/thesis/searchAssets";
+import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 
 interface Shown {
   /** The row, as the token's own list draws it. */
@@ -43,6 +43,9 @@ export interface FoundAsset extends Shown {
 }
 
 export type Found = FoundToken | FoundAsset;
+
+/** What opens a page of its own: a token, or a perp by its coin. */
+export type LinkTo = FoundToken | { coin: string };
 
 /** A row of the market feed, or a registry stock's. */
 export const foundRow = (row: BoardToken): FoundToken => ({
@@ -77,6 +80,55 @@ export const evmStocks = (marks: EquityMarks): FoundToken[] =>
 
 /** A Sigma launch. */
 export const foundLaunch = (row: BoardToken, launch: FakeSigmaLaunch): FoundToken => ({ row, open: () => ({ launch, opts: {} }) });
+
+/** The token a thesis's market is on, as its own list opens it. One that is on
+ *  no list opens from what the thesis itself keeps, at what it trades at `now`
+ *  where that is known, and its page reads the rest. Null for a perp, which has
+ *  a page of its own. */
+export function foundThesis(
+  t: ThesisToken,
+  launches: readonly FoundToken[],
+  every: readonly BoardToken[],
+  now: { priceUsd: number | null; capUsd: number | null } = { priceUsd: null, capUsd: null }
+): FoundToken | null {
+  const on = marketToken(t);
+  if (on === null) return null;
+  const { chain, address } = on;
+  const id = tokenId(on);
+  const listed = launches.find((f) => idOf(f) === id) ?? null;
+  if (listed) return listed;
+  const row = every.find((r) => tokenId({ chain: r.chain, address: r.tokenAddress }) === id);
+  if (row) return foundRow(row);
+  const bare: BoardToken = {
+    key: `${chain}:${address}`,
+    chain,
+    chainLabel: "",
+    tokenAddress: address,
+    symbol: t.ticker,
+    name: t.name,
+    imageUrl: t.imageUrl,
+    dexUrl: null,
+    priceUsd: now.priceUsd,
+    marketCapUsd: now.capUsd,
+    volume24hUsd: null,
+    liquidityUsd: null,
+    change24hPct: null,
+    pairCreatedAt: null,
+    sample: false,
+  };
+  return on.launch ? foundLaunch(bare, toLaunch(bare)) : foundRow(bare);
+}
+type ThesisToken = Pick<TokenThesis, "marketMint" | "assetClass" | "ticker" | "name" | "imageUrl" | "chain">;
+
+/** The token a thesis's market is filed under (lib/thesis/market
+ *  thesisMarketMint): a launch by its bare mint, any other token by its chain
+ *  too, in the market feed's own name for it. */
+export function marketToken(t: ThesisToken): { chain: string; address: string; launch: boolean } | null {
+  const mint = t.marketMint;
+  if (mint === null || t.assetClass === "PERP") return null;
+  const at = mint.indexOf(":");
+  return { chain: feedChain(at > 0 ? mint.slice(0, at) : (t.chain ?? "solana")), address: mint.slice(at + 1), launch: at < 0 };
+}
 
 /** The row of something that is not a token. */
 const assetRow = (asset: PromptAsset, figures: Partial<BoardToken> = {}): BoardToken => ({

@@ -114,7 +114,7 @@ export const ZEROCAP_METADATA_FIELD = "zeroCapGrant" as const;
 export const ZEROCAP_SUPPLY_LINE =
   `${FINAL_SUPPLY_B_DISPLAY} total — ` +
   `${CURVE_SUPPLY_TOKENS / 1e9}B on the curve, ` +
-  `${GRANT_TOKENS_DISPLAY} (${GRANT_SHARE_COPY}) minted for you at creation. No SOL needed.`;
+  `${GRANT_TOKENS_DISPLAY} (${GRANT_SHARE_COPY}) minted for you at creation. No buy needed.`;
 
 /** The composer's card copy (the one sentence the pick shows). "Minted into
  *  a locked vault for you", not "to you": the creator's ATA receives nothing
@@ -124,7 +124,7 @@ export const ZEROCAP_SUPPLY_LINE =
  *  authority retunes as SOL moves, so a dollar figure here is the target it
  *  is kept near, never a promise the program made. */
 export const ZEROCAP_CARD_LINE =
-  `No SOL up front: ${GRANT_TOKENS_DISPLAY} tokens (${GRANT_SHARE_COPY}) are minted into a locked vault for you at launch ` +
+  `No buy up front: ${GRANT_TOKENS_DISPLAY} tokens (${GRANT_SHARE_COPY}) are minted into a locked vault for you at launch ` +
   `and unlock once the curve holds around a $${(UNLOCK_MCAP_USD / 1000).toFixed(0)}K market cap (Sigma-tuned). Your fee split is yours to set.`;
 
 /** "No opening buy — the grant is your stake." — shown where the other picks

@@ -15,8 +15,11 @@
 // wallet the board shows catches the user, primary changes included. In
 // OPEN the wallet must already be a participant — the wallet a scorer is
 // shown at on this campaign's board, a staged row, or a member on chain —
-// else 409 NOT_A_PARTICIPANT: the hashtag is the only way in, so the only
-// wallets Open can prune are the ones the founder can see. Staged here; the
+// else 409 NOT_A_PARTICIPANT: the only wallets Open can prune are the ones the
+// founder can see. A wallet that is only there because the founder added it,
+// that has earned nothing and that the chain has never heard of, is not pruned
+// but un-added (CLEARED): nothing to sign, and it is as free to earn as anybody
+// again. Any other is staged here as REMOVED; the
 // founder signs set_marketing_member(REMOVED) from the dashboard, and from
 // that signature the program refuses the wallet's claim
 // (MarketingMemberRemoved) — immediate, on chain. A share already published
@@ -26,9 +29,9 @@
 // a wallet that has claimed (SLICE_BELOW_CLAIMED): a claim is never clawed
 // back, so its slice can never fall below it.
 //
-// PATCH { status }: only CLEARED, never APPROVED — so a public-mode undo can
-// never become a whitelist add at the next flip ("adding is private-mode
-// only"); an approval is a POST in Whitelist. Undoes THIS wallet's removal
+// PATCH { status }: only CLEARED, never APPROVED — so an Open undo can never
+// become a whitelist add at the next flip; an approval is a POST. Undoes THIS
+// wallet's removal
 // (staged or on chain) — the same one wallet a DELETE removed.
 // Founder-curated has no list (MODE_LOCKED).
 //
@@ -140,14 +143,16 @@ export async function DELETE(_req: Request, ctx: Ctx) {
     return refuse(
       409,
       "NOT_A_PARTICIPANT",
-      "That wallet isn't on this campaign's board or list — in Open the hashtag is the only way in, so there is nothing to remove."
+      "That wallet isn't on this campaign's board or list, so there is nothing to remove."
     );
   }
+  // Only the founder's add put it here: taking that back bans nobody (header).
+  const onlyAdded = facts.staged?.status === "APPROVED" && (facts.onchain ?? "CLEARED") === "CLEARED" && !facts.scorer;
   await prisma.marketingParticipant.upsert({
     where: { campaignId_wallet: { campaignId: campaign.id, wallet } },
     // A new row names the board's scorer, or no one; never the wallet's owner.
     create: { campaignId: campaign.id, wallet, userId: facts.scorer, status: "REMOVED", addedById: r.userId },
-    update: { status: "REMOVED" },
+    update: { status: onlyAdded ? "CLEARED" : "REMOVED" },
   });
   return NextResponse.json({ ok: true, removed: 1 });
 }
@@ -168,7 +173,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       return refuse(
         400,
         "BAD_STATUS",
-        'Only "CLEARED" (undo a removal) is accepted here — approving a wallet is an add, which only Whitelist allows.'
+        'Only "CLEARED" (undo a removal) is accepted here — approving a wallet is an add.'
       );
     }
     if (campaign.mode === "CURATED") {

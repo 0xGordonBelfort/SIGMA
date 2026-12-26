@@ -74,6 +74,45 @@ function PreviewChip() {
  *  `curated` here, read from the chain, picks the form). */
 type Discovered = PreLaunchSummary & { status: "UNREGISTERED" };
 
+/** The allocations on chain of these coins, by mint. */
+export async function findAllocations(mints: readonly PublicKey[]): Promise<Record<string, Discovered>> {
+  const found: Record<string, Discovered> = {};
+  for (let i = 0; i < mints.length; i += 100) {
+    const chunk = mints.slice(i, i + 100);
+    const infos = await getConnection().getMultipleAccountsInfo(
+      chunk.map((m) => deriveMarketingAllocation(m)[0]),
+      "confirmed"
+    );
+    infos.forEach((info, j) => {
+      if (!info || !info.owner.equals(SIGMA_PROGRAM_ID)) return;
+      const a = decodeMarketingAllocationAccount(info.data);
+      if (!a) return;
+      found[chunk[j]!.toBase58()] = {
+        allocationBps: a.allocationBps,
+        windowSeconds: a.windowSeconds,
+        thresholdWallets: a.thresholdWallets,
+        claimEnd: new Date(Number(a.claimEnd) * 1000).toISOString(),
+        status: "UNREGISTERED",
+        curated: a.curated,
+      };
+    });
+  }
+  return found;
+}
+
+/** What the page load knows of a launch's campaign; null when it has none. */
+export function campaignSummary(l: CreatorLaunchVM): PreLaunchSummary | null {
+  if (!l.preLaunch) return null;
+  const { allocationBps, windowSeconds, thresholdWallets, claimEnd, status } = l.preLaunch;
+  return { allocationBps, windowSeconds, thresholdWallets, claimEnd, status, curated: null };
+}
+
+/** One launch's list: the routes, or the fixture's twin on a demo. */
+export function listApi(mint: string, demo: boolean): PreLaunchApi {
+  const fixture = preLaunchDemoDetail(mint, demo);
+  return fixture ? demoPreLaunchApi(fixture) : preLaunchApiFor(mint);
+}
+
 export function ManagedListsSection({
   launches,
   demo,
@@ -113,27 +152,7 @@ export function ManagedListsSection({
     });
     (async () => {
       try {
-        const found: Record<string, Discovered> = {};
-        for (let i = 0; i < mints.length; i += 100) {
-          const chunk = mints.slice(i, i + 100);
-          const infos = await getConnection().getMultipleAccountsInfo(
-            chunk.map((m) => deriveMarketingAllocation(m)[0]),
-            "confirmed"
-          );
-          infos.forEach((info, j) => {
-            if (!info || !info.owner.equals(SIGMA_PROGRAM_ID)) return;
-            const a = decodeMarketingAllocationAccount(info.data);
-            if (!a) return;
-            found[chunk[j]!.toBase58()] = {
-              allocationBps: a.allocationBps,
-              windowSeconds: a.windowSeconds,
-              thresholdWallets: a.thresholdWallets,
-              claimEnd: new Date(Number(a.claimEnd) * 1000).toISOString(),
-              status: "UNREGISTERED",
-              curated: a.curated,
-            };
-          });
-        }
+        const found = await findAllocations(mints);
         if (alive) setDiscovered(found);
       } catch {
         if (alive) setDiscoverFailed(true);
@@ -147,21 +166,8 @@ export function ManagedListsSection({
   const sections = useMemo(() => {
     const out: { launch: CreatorLaunchVM; summary: PreLaunchSummary }[] = [];
     for (const l of solana) {
-      if (l.preLaunch) {
-        out.push({
-          launch: l,
-          summary: {
-            allocationBps: l.preLaunch.allocationBps,
-            windowSeconds: l.preLaunch.windowSeconds,
-            thresholdWallets: l.preLaunch.thresholdWallets,
-            claimEnd: l.preLaunch.claimEnd,
-            status: l.preLaunch.status,
-            curated: null,
-          },
-        });
-      } else if (discovered[l.mint]) {
-        out.push({ launch: l, summary: discovered[l.mint]! });
-      }
+      const summary = campaignSummary(l) ?? discovered[l.mint];
+      if (summary) out.push({ launch: l, summary });
     }
     return out;
     // `solana` is derived from `launches` each render; key on the inputs.
@@ -173,10 +179,7 @@ export function ManagedListsSection({
   const apiKey = sections.map((s) => s.launch.mint).join(",");
   const apis = useMemo(() => {
     const m = new Map<string, PreLaunchApi>();
-    for (const mint of apiKey ? apiKey.split(",") : []) {
-      const fixture = preLaunchDemoDetail(mint, demo);
-      m.set(mint, fixture ? demoPreLaunchApi(fixture) : preLaunchApiFor(mint));
-    }
+    for (const mint of apiKey ? apiKey.split(",") : []) m.set(mint, listApi(mint, demo));
     return m;
   }, [apiKey, demo]);
 

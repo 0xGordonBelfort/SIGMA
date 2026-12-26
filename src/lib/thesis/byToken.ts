@@ -67,18 +67,27 @@ function keysOf(chain: string, address: string, stock: StockToken | null): strin
   return [...new Set(keys)];
 }
 
+/** A thesis from before its class was kept, filed under a registry stock. */
+function isStock(subjectId: string): boolean {
+  const mint = thesisMarketMint(subjectId) ?? "";
+  const at = mint.indexOf(":");
+  return at > 0 && stockTokenFor(mint.slice(0, at), mint.slice(at + 1)) !== null;
+}
+
 type Held = TokenThesis["held"];
 type Sold = TokenThesis["sold"];
+/** What each author holds, or has sold, of one token, by their account. */
+export type AuthorTrades = Map<string, { held: Held; sold: Sold }>;
 
 /** What each author holds, or has sold, of a Sigma launch. */
-async function launchTrades(mint: string, authors: string[]): Promise<Map<string, { held: Held; sold: Sold }>> {
+export async function launchTrades(mint: string, authors: string[]): Promise<AuthorTrades> {
   const wallets = await prisma.wallet.findMany({
     where: { userId: { in: authors }, caip2: SOLANA_MAINNET_CAIP2 },
     select: { userId: true, address: true },
   });
   const people = new Map<string, string[]>();
   for (const w of wallets) people.set(w.userId, [...(people.get(w.userId) ?? []), w.address]);
-  const out = new Map<string, { held: Held; sold: Sold }>();
+  const out: AuthorTrades = new Map();
   for (const [id, r] of (await readLedgerRecords(mint, people)) ?? []) {
     out.set(id, {
       held: r.open ? { tokens: r.open.tokens, entryRatio: r.open.entryRatio, entryUsd: null } : null,
@@ -93,7 +102,7 @@ async function launchTrades(mint: string, authors: string[]): Promise<Map<string
 
 /** What each author has bought of a stock, in shares. Sigma records no sale of
  *  one yet, so a stock thesis has no exit to show. */
-async function stockTrades(stock: StockToken, authors: string[]): Promise<Map<string, { held: Held; sold: Sold }>> {
+export async function stockTrades(stock: StockToken, authors: string[]): Promise<AuthorTrades> {
   const [rows, of] = await Promise.all([
     prisma.crossChainIntent.findMany({
       where: {
@@ -119,7 +128,7 @@ async function stockTrades(stock: StockToken, authors: string[]): Promise<Map<st
     };
     by.set(r.userId, [...(by.get(r.userId) ?? []), fill]);
   }
-  const out = new Map<string, { held: Held; sold: Sold }>();
+  const out: AuthorTrades = new Map();
   for (const [id, fills] of by) {
     const p = averageEntry(fills);
     if (p.tokens > 0) out.set(id, { held: { tokens: p.tokens, entryRatio: null, entryUsd: p.avg }, sold: null });
@@ -137,15 +146,29 @@ export function thesesOnToken(chain: string, address: string, viewerId: string |
 export const thesesOnSubject = (subject: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
   thesesOn({ keys: [subject], stock: null, launch: null }, viewerId, demo);
 
+/** These theses, as a list of markets shows them: with no positions, which the
+ *  token's own page reads. */
+export const thesesById = (ids: string[], viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
+  thesesOn({ ids, stock: null, launch: null }, viewerId, demo);
+
+/** These theses, as the posts they stand under show them (byPost.ts): with
+ *  their authors' perps, and whether or not there are words, which the post
+ *  has. What an author holds of a token is looked up there, by the token. */
+export const thesesByPostId = (ids: string[], viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
+  thesesOn({ ids, stock: null, launch: null, underPosts: true }, viewerId, demo);
+
 interface Asked {
-  keys: string[];
+  /** The keys they are filed under, or the theses themselves. */
+  keys?: string[];
+  ids?: string[];
   stock: StockToken | null;
   /** The mint, where Sigma's own ledger may have its trades. */
   launch: string | null;
+  underPosts?: boolean;
 }
 
 async function thesesOn(
-  { keys, stock, launch }: Asked,
+  { keys, ids, stock, launch, underPosts = false }: Asked,
   viewerId: string | null,
   demo: boolean
 ): Promise<TokenThesis[]> {
@@ -162,13 +185,13 @@ async function thesesOn(
   const rows = await prisma.callout.findMany({
     where: {
       subjectKind: "TOKEN",
-      subjectId: { in: keys },
+      ...(ids ? { id: { in: ids } } : { subjectId: { in: keys ?? [] } }),
       userId: blocked.length ? { notIn: blocked } : undefined,
       user: mayShow,
       OR: [
         { post: { audience: "PUBLIC", parentPostId: null } },
         // A call or a holder's thesis made without a post keeps its own words.
-        { postId: null, quote: { not: null } },
+        underPosts ? { postId: null } : { postId: null, quote: { not: null } },
       ],
     },
     orderBy: { createdAt: "desc" },
@@ -206,10 +229,10 @@ async function thesesOn(
   if (rows.length === 0) return [];
 
   const classOf = (r: (typeof rows)[number]): ThesisAssetClass =>
-    CLASSES.has(r.assetClass ?? "") ? (r.assetClass as ThesisAssetClass) : stock ? "STOCK" : "MEME";
+    CLASSES.has(r.assetClass ?? "") ? (r.assetClass as ThesisAssetClass) : stock || isStock(r.subjectId) ? "STOCK" : "MEME";
   const posts = rows.flatMap((r) => (r.postId ? [r.postId] : []));
   const spot = [...new Set(rows.filter((r) => classOf(r) !== "PERP").map((r) => r.userId))];
-  const perp = [...new Set(rows.filter((r) => classOf(r) === "PERP").map((r) => r.userId))];
+  const perp = ids && !underPosts ? [] : [...new Set(rows.filter((r) => classOf(r) === "PERP").map((r) => r.userId))];
   const none = <T>() => new Map<string, T>();
 
   const [likes, mineReposts, lastReposts, markets, trades, positions, fills] = await Promise.all([
@@ -224,8 +247,8 @@ async function thesesOn(
         })
       : [],
     liveThesisMarkets(rows, demo).catch(() => none<LiveThesisMarket>()),
-    (stock ? stockTrades(stock, spot) : launch ? launchTrades(launch, spot) : Promise.resolve(none<{ held: Held; sold: Sold }>())).catch(() =>
-      none<{ held: Held; sold: Sold }>()
+    (stock ? stockTrades(stock, spot) : launch ? launchTrades(launch, spot) : Promise.resolve<AuthorTrades>(new Map())).catch(
+      (): AuthorTrades => new Map()
     ),
     livePerpPositions(perp).catch(() => null),
     perp.length ? recentPerpFills(perp).catch(() => null) : null,
@@ -237,7 +260,7 @@ async function thesesOn(
 
   return rows.flatMap((r): TokenThesis[] => {
     const text = (r.post?.body ?? r.quote ?? "").trim();
-    if (!text) return [];
+    if (!text && !underPosts) return [];
     const assetClass = classOf(r);
     const stance = r.stance === "SHORT" ? "SHORT" : "LONG";
     let ended: TokenThesis["perp"] = null;

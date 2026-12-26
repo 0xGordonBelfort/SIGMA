@@ -1,6 +1,6 @@
 "use client";
 
-// The phone's Perps list: the third tab of the homepage's first row, and what
+// The phone's Perps list: the second tab of the homepage's first row, and what
 // the Perps page is on a phone.
 //
 // Founder, 2026-12-24: "The perps tab has [not] been built out on Mobil yet. We
@@ -8,7 +8,8 @@
 // same day: "Looks good but make sure all token graphics are square with
 // rounded corners."
 //
-// THREE PILLS and no filter control, since Sigma Filters does not reach perps:
+// THE STAR, THEN THREE PILLS (feed/home/HomeRow):
+//   the star   the pairs the reader starred (perpsWatchlist)
 //   Trending   every market
 //   Crypto     coins
 //   Stocks     stocks, funds and companies that have not listed yet
@@ -23,12 +24,14 @@
 //
 // A row opens the market's own page (PhonePerpPage), as a token's does.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { useCallback, useEffect, useMemo } from "react";
+import { Loader2, Star } from "lucide-react";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { pct } from "@/components/feed/creators/TokenRow";
 import { PanelEmpty } from "@/components/feed/creators/panels/PanelShared";
+import { HomeRow, rowLabelId, useHomeRow } from "@/components/feed/home/HomeRow";
 import { usdCompact, usdPrice } from "@/components/token/phone/phoneTokenMath";
+import { usePhonePages } from "@/components/token/phone/usePhonePages";
 import s from "@/components/feed/home/home.module.css";
 import { cn } from "@/lib/utils";
 import { usePerpUniverse } from "../hooks";
@@ -38,18 +41,12 @@ import { compareMarkets, inFilter, tickerOf, watchlistRows } from "../marketName
 import { usePerpsWatchlist } from "../perpsWatchlist";
 import { MaxLeverageChip, PerpLogo } from "./PerpParts";
 import { perpCap } from "./perpCap";
-import { usePerpPage } from "./usePerpPage";
 
 const LISTS = [
   ["trending", "Trending"],
   ["crypto", "Crypto"],
   ["stocks", "Stocks"],
 ] as const;
-type ListKey = (typeof LISTS)[number][0];
-
-/** `sigma:` so the sign-out sweep (clearUserLocalState) takes it with the rest. */
-const LIST_KEY = "sigma:home:perps";
-const isList = (v: string | null): v is ListKey => LISTS.some(([key]) => key === v);
 
 export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (market: UniverseMarket) => void }) {
   const move = market.change24h;
@@ -87,89 +84,34 @@ export function PerpRow({ market, onOpen }: { market: UniverseMarket; onOpen: (m
   );
 }
 
-/** The pairs the reader has starred, at the end of the homepage's Watchlist.
- *  `onPage`: a market's page is open over it, and lives here. With its last star
- *  taken off on that page this list is empty, and still stays until it closes. */
-export function WatchedPerps({ onPage }: { onPage: (open: boolean) => void }) {
-  const { markets, state } = usePerpUniverse();
-  const { openPerp, portal } = usePerpPage(markets);
-  const pageOpen = portal !== null;
-  useEffect(() => onPage(pageOpen), [pageOpen, onPage]);
-  const saved = usePerpsWatchlist();
-  const rows = useMemo(() => watchlistRows(markets, saved), [markets, saved]);
-  const open = useCallback((market: UniverseMarket) => openPerp(market.coin), [openPerp]);
-  return (
-    <>
-      {rows.length === 0 && state !== "error" ? (
-        <div className="flex h-14 items-center justify-center text-ink-400">
-          <Loader2 size={16} className="animate-spin" />
-        </div>
-      ) : (
-        rows.map((market) => <PerpRow key={market.coin} market={market} onOpen={open} />)
-      )}
-      {portal}
-    </>
-  );
-}
-
 /** `linked`: on the page shared links lead to, which open on a market's page. */
 export function PerpsBoard({ listId = "perps-list", linked = false }: { listId?: string; linked?: boolean }) {
   const { markets, state } = usePerpUniverse();
-  const { openPerp, portal } = usePerpPage(markets);
+  const { openPerp, portal } = usePhonePages(markets);
   useEffect(() => {
     const coin = linked ? takeLinkedPerp() : null;
     if (coin) openPerp(coin);
   }, [linked, openPerp]);
-  const [list, setList] = useState<ListKey>("trending");
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(LIST_KEY);
-      if (isList(stored)) setList(stored);
-    } catch {
-      /* storage blocked: it opens on Trending */
-    }
-  }, []);
-  const pick = (key: ListKey) => {
-    setList(key);
-    try {
-      window.localStorage.setItem(LIST_KEY, key);
-    } catch {
-      /* storage blocked: the choice lasts the visit */
-    }
-  };
-  const rows = useMemo(
-    () => markets.filter((m) => inFilter(m.kind, list === "trending" ? "all" : list)).sort((a, b) => compareMarkets(a, b, "volume")),
-    [markets, list]
-  );
+  const row = useHomeRow("sigma:home:perps", LISTS);
+  const saved = usePerpsWatchlist();
+  const rows = useMemo(() => {
+    const kept = row.starred ? watchlistRows(markets, saved) : markets.filter((m) => inFilter(m.kind, row.pill === "trending" ? "all" : row.pill));
+    return [...kept].sort((a, b) => compareMarkets(a, b, "volume"));
+  }, [markets, saved, row.starred, row.pill]);
   const open = useCallback((one: UniverseMarket) => openPerp(one.coin), [openPerp]);
 
   return (
     <>
-      <div className={s.tabsRow}>
-        <div role="tablist" aria-label="Perps lists" className={cn(s.tabs, s.tabsAlone)}>
-          {LISTS.map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              role="tab"
-              id={`${listId}-${key}`}
-              aria-selected={list === key}
-              aria-controls={listId}
-              onClick={() => pick(key)}
-              className={s.tab}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div id={listId} role="tabpanel" aria-labelledby={`${listId}-${list}`} className={s.list}>
+      <HomeRow label="Perps lists" listId={listId} pills={LISTS} row={row} />
+      <div id={listId} role="tabpanel" aria-labelledby={rowLabelId(listId, row)} className={s.list}>
         {rows.length > 0 ? (
           <div className="flex flex-col gap-0.5 px-1.5 pb-2">
             {rows.map((one) => (
               <PerpRow key={one.coin} market={one} onOpen={open} />
             ))}
           </div>
+        ) : row.starred && saved.length === 0 ? (
+          <PanelEmpty icon={<Star size={18} />} title="Nothing on your watchlist" body="Star a market to keep an eye on it here." />
         ) : state === "error" ? (
           <PanelEmpty title="Couldn't load the market" body="The market feed didn't answer." />
         ) : (

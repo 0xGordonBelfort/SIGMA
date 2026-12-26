@@ -202,7 +202,7 @@ export interface TerminalApiToken {
   /** Gold's one UTC hour (0–23) in which the creator leg is not charged.
    *  null = not a Gold launch. */
   goldHourUtc?: number | null;
-  /** Big Red's buyback/liquidity split in bps (2000–8000) as recorded at
+  /** Big Red's buyback/liquidity split in bps (100–10000) as recorded at
    *  launch. null = Big Red off, or the split was never recorded — a reader
    *  shows "—", never 50%. The chain's BigRedState is the authority. */
   bigRedBuybackBps?: number | null;

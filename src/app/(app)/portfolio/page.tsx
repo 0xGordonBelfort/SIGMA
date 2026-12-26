@@ -33,6 +33,9 @@ import { loadCreatorHub } from "@/lib/dashboard/loadCreatorHub";
 import { loadReferralsScreen } from "@/lib/referrals/loadReferralsScreen";
 import { ReferralsScreen } from "@/components/referrals/ReferralsScreen";
 import { PortfolioView } from "@/components/portfolio/PortfolioView";
+import { PhoneDashboard } from "@/components/rewards/phone/PhoneDashboard";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { FounderToolsSection } from "@/app/(app)/dashboard/FounderToolsSection";
 import { CreatorRevenueSections } from "@/app/(app)/dashboard/CreatorRevenueSections";
 
@@ -79,7 +82,7 @@ export default async function PortfolioPage() {
   // inside /api/admin/*; this is defence in depth, not the lock.
   const founder = isAdminUser(user);
 
-  return (
+  const desktop = (
     <PortfolioView
       data={data}
       creator={creator}
@@ -92,4 +95,10 @@ export default async function PortfolioPage() {
       founderTools={founder ? <FounderToolsSection /> : null}
     />
   );
+  // On a phone the Rewards page takes the dashboard's place, with the rest of
+  // it on the pages behind (founder, 2026-12-25; PhoneDashboard has their
+  // words). It is the same person's own data, under the same rule: this page
+  // answers about the viewer and nobody else.
+  const phone = <PhoneDashboard handle={user.username} creator={creator} plans={referrals.badgeRows} founderTools={founder ? <FounderToolsSection /> : null} />;
+  return <TwoLayouts desktop={desktop} phone={phone} likelyPhone={await likelyPhone()} />;
 }

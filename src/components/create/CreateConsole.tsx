@@ -116,7 +116,7 @@ import {
    ══════════════════════════════════════════════════════════════════════ */
 
 export type CreateKind = "coins" | "presale" | "nfts" | "hybrids";
-type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM" | "BASE" | "BNB";
+export type Chain = "SOLANA" | "ROBINHOOD" | "ETHEREUM" | "BASE" | "BNB";
 
 const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   { key: "coins", label: "Coins", icon: Coins },
@@ -131,7 +131,7 @@ const TABS: { key: CreateKind; label: string; icon: typeof Coins }[] = [
   { key: "hybrids", label: 'Hybrid "404"', icon: Layers },
 ];
 
-const CHAIN_LABEL: Record<Chain, string> = {
+export const CHAIN_LABEL: Record<Chain, string> = {
   SOLANA: "Solana",
   ROBINHOOD: "Robinhood",
   ETHEREUM: "Ethereum",
@@ -270,6 +270,9 @@ type LaunchChainInfo = {
   label: string;
   available: boolean;
   reason: string | null;
+  /** What the deployed Robinhood curve can create right now; null when it could
+   *  not be read, absent on Solana. */
+  capabilities?: { paused: boolean; gold: boolean; bigRed: boolean } | null;
   fees: { total: string; creator: string; platform: string };
 };
 
@@ -281,16 +284,42 @@ const LP_LABEL = `${(FEE_TIERS.bonding.split.lp / BPS_DENOMINATOR) * 100}%`;
    THE CONSOLE
    ══════════════════════════════════════════════════════════════════════ */
 
-export function CreateConsole({
-  /** Standalone harnesses (/create-preview) mount this with no shell around
-   *  it. The console owns its own column either way; this only suppresses the
-   *  page ground so the harness can paint its own. */
-  embedded = false,
-}: {
-  embedded?: boolean;
-}) {
+/** What is said where a launch, or a piece of one, did not go through. The
+ *  desktop's words stand where they are said; the phone has its own
+ *  (launchpad/phone/launchWords). */
+export interface LaunchWords {
+  failed: (e: unknown) => string;
+  /** It is live, and its name, art and links are not on it. */
+  unsaved: (mint: string) => string;
+  bigRedOff: () => string;
+  listOff: () => string;
+  /** A collection that is saved and still has to be launched. */
+  unfinished: () => string;
+}
+
+export interface CreateConsoleOptions {
+  /** The chain a product opens on: the desktop's Solana, or none where the
+   *  creator picks one first (founder 2026-12-25, of the phone: "all 4 contracts
+   *  we have are greyed out until you pick a chain"). */
+  start?: Chain | null;
+  /** A development build's practice run (token/phone/practice): it launches
+   *  nothing, so the page can be walked whatever this machine is set up to
+   *  launch on. */
+  practice?: boolean;
+  words?: LaunchWords;
+  /** The two things the desktop's form does around a launch: it saves the "Your
+   *  Sigma page" half, which puts the coin's art on the creator's own profile,
+   *  and offers fee sharing after it. The phone's page asks for neither, so it
+   *  does neither. */
+  extras?: boolean;
+}
+
+/** What this page knows, checks and sends. It draws nothing: the desktop's
+ *  console below stands on it, and so does the phone's page
+ *  (create/phone/PhoneCreate.tsx), so a launch is one thing on both. */
+export function useCreateConsole({ start = DEFAULT_CHAIN, practice = false, words, extras = true }: CreateConsoleOptions = {}) {
   const [kind, setKind] = useState<CreateKind>("coins");
-  const [chain, setChain] = useState<Chain | null>(DEFAULT_CHAIN);
+  const [chain, setChain] = useState<Chain | null>(start);
 
   // Shared fields — "the contracts are close enough that the fields are the
   // same for the most part" (founder). These four are every tab's.
@@ -346,7 +375,7 @@ export function CreateConsole({
   // consulted only while holders > 0, NO_GOLD_HOUR is sent otherwise.
   const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
   // Big Red's arming config (spec §1.3): Manual, or a USD market cap the
-  // pipeline converts to pool reserves at the live rate; buyback 20–80.
+  // pipeline converts to pool reserves at the live rate; buyback 1–100%.
   const [bigRed, setBigRed] = useState<BigRedDraft>({ mode: "MANUAL", targetMcap: "", buybackBps: 5000 });
   // The optional opening buy, bundled into the create (t35u); "" = none.
   const [firstBuySol, setFirstBuySol] = useState("");
@@ -556,7 +585,7 @@ export function CreateConsole({
   function pickKind(next: CreateKind) {
     if (next === kind) return;
     setKind(next);
-    setChain(DEFAULT_CHAIN);
+    setChain(start);
     setContract(null);
     setSplit({ dev: 0, team: 0, holders: 0 });
     setError(null);
@@ -669,7 +698,7 @@ export function CreateConsole({
      unavailable only fails a step later (e2e R1). Until the feed answers the
      matrix stands; the moment the address is set the chip lights on its own. */
   const robinhoodLaunchClosed =
-    launchChains.find((c) => c.chain === "robinhood")?.available === false;
+    !practice && launchChains.find((c) => c.chain === "robinhood")?.available === false;
   const available: Record<Chain, boolean> =
     kind === "coins" && robinhoodLaunchClosed
       ? { ...CHAIN_AVAILABILITY[kind], ROBINHOOD: false }
@@ -683,8 +712,8 @@ export function CreateConsole({
   // A Robinhood pick made before the feed answered "closed" falls back to the
   // default chain rather than holding a chip that is now greyed.
   useEffect(() => {
-    if (kind === "coins" && robinhoodLaunchClosed && chain === "ROBINHOOD") setChain(DEFAULT_CHAIN);
-  }, [kind, robinhoodLaunchClosed, chain]);
+    if (kind === "coins" && robinhoodLaunchClosed && chain === "ROBINHOOD") setChain(start);
+  }, [kind, robinhoodLaunchClosed, chain, start]);
   const locked = chain === null;
 
   /* ⚠️ THE DEPLOY NOTE IS ABOUT COLLECTIONS, SO IT ONLY APPLIES WHERE A
@@ -910,7 +939,7 @@ export function CreateConsole({
           await sigma.connect();
           setNotice("Wallet connected — press Create collection again.");
         } catch (err) {
-          setError(thrownErrorCopy(err, "Wallet connect failed — try again."));
+          setError(words?.failed({ code: "NO_WALLET" }) ?? thrownErrorCopy(err, "Wallet connect failed — try again."));
         }
       } else {
         setNotice("Your Sigma wallet is still getting ready — press Create collection again in a moment.");
@@ -985,7 +1014,8 @@ export function CreateConsole({
         // The route's own words where it has them — a generic "failed" hides
         // the one thing the creator could act on.
         // Old: `data.message ?? data.error` — the bare code showed when no message.
-        setError(responseErrorCopy(data, "Couldn't create that."));
+        const refused = { code: data?.error, message: responseErrorCopy(data, "Couldn't create that.") };
+        setError(words?.failed(refused) ?? refused.message);
         return;
       }
       // The BRAND page on purpose, not collectionHref's market page: a freshly
@@ -1021,7 +1051,8 @@ export function CreateConsole({
           });
         } catch (e) {
           warnings.push(
-            ["Saved, but the deploy didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
+            words?.unfinished() ??
+              ["Saved, but the deploy didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         } finally {
           setEvmStep(null);
@@ -1033,7 +1064,8 @@ export function CreateConsole({
           // The row exists either way — the button stays off (created) so a
           // second press cannot make a duplicate.
           warnings.push(
-            ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
+            words?.unfinished() ??
+              ["Saved, but the on-chain step didn't land.", thrownErrorCopy(e, ""), "Finish it from the collection page."].filter(Boolean).join(" ")
           );
         }
       } else if (evmCollection && data?.onchain?.status === "OFF") {
@@ -1043,19 +1075,20 @@ export function CreateConsole({
         // so it is shown as it is — the Solana wording below wrapped it in a
         // second "Saved, but…" and ended on "once minting is available",
         // which is wrong here: the creator can deploy from the page now.
-        warnings.push(data.onchain.reason?.trim() || "Saved, but the deploy couldn't be prepared just now. Deploy it from the collection page.");
+        warnings.push(words?.unfinished() ?? (data.onchain.reason?.trim() || "Saved, but the deploy couldn't be prepared just now. Deploy it from the collection page."));
       } else if (data?.onchain?.status === "OFF") {
         // The route saved the row but could not put it on chain here (no
         // Solana RPC on this deployment). Not a success to navigate past.
         warnings.push(
-          `Saved, but not on chain yet${data.onchain.reason ? `: ${data.onchain.reason}` : "."} Finish it from the collection page once minting is available.`
+          words?.unfinished() ??
+            `Saved, but not on chain yet${data.onchain.reason ? `: ${data.onchain.reason}` : "."} Finish it from the collection page once minting is available.`
         );
       }
       const pageWarning = await saveSigmaPage();
       if (pageWarning) warnings.push(pageWarning);
       finishCreate(target, "Go to your collection", warnings);
     } catch {
-      setError("Couldn't reach the server.");
+      setError(words?.failed({ code: "NETWORK" }) ?? "Couldn't reach the server.");
     } finally {
       setBusy(false);
     }
@@ -1067,6 +1100,7 @@ export function CreateConsole({
    *  banner the page banner, as the form says. Returns a warning to show, or
    *  null. TikTok and Instagram have no column yet and are not sent. */
   async function saveSigmaPage(): Promise<string | null> {
+    if (!extras) return null;
     const patch: Record<string, string> = {};
     const h = handle.trim();
     if (h && handleState.kind === "ok") patch.username = h;
@@ -1109,8 +1143,12 @@ export function CreateConsole({
    *  writes the metadata row. The graphics were uploaded as they were dropped
    *  (ImageDropzone → /api/upload/*), so they ride as URLs. On success the
    *  page goes to the coin's community page — the same place the Terminal
-   *  links a launch to. Bagwork never reaches this function (submitState). */
-  async function submitCoin() {
+   *  links a launch to. Bagwork never reaches this function (submitState).
+   *
+   *  `openingBuySol` is the opening buy where it was asked for outside this
+   *  form (the phone's launch drawer); without it the form's own field is.
+   *  `listMode` is who can join a pre-launch: the phone asks it here. */
+  async function submitCoin(openingBuySol?: string, listMode: "OPEN" | "WHITELIST" = "OPEN") {
     if (!solanaCoin || contract === null || contract === "bagwork") return;
     setError(null);
     setNotice(null);
@@ -1122,7 +1160,7 @@ export function CreateConsole({
         setNotice("Wallet connected — press Create token again.");
       } catch (err) {
         // Old: `Wallet connect failed: ${raw}` — the wallet's raw text.
-        setError(thrownErrorCopy(err, "Wallet connect failed — try again."));
+        setError(words?.failed({ code: "NO_WALLET" }) ?? thrownErrorCopy(err, "Wallet connect failed — try again."));
       }
       return;
     }
@@ -1135,9 +1173,10 @@ export function CreateConsole({
     const hourUtc = split.holders > 0 ? goldHourUtc : NO_GOLD_HOUR;
     const win = MARKETING_WINDOWS[mktWindow] ?? MARKETING_WINDOWS[2];
     // Open mode: anyone tagging the grind hashtag farms the allocation. The
-    // Whitelist and Founder-curated modes stay the Terminal composer's.
+    // Whitelist and Founder-curated modes stay the Terminal composer's here;
+    // the phone's page offers the first two.
     const marketing: MarketingInput | null = marketingOn
-      ? { bps: mktPct * 100, windowSeconds: win.hours * 3600, mode: "OPEN", hashtag: hashtag.trim(), slices: null }
+      ? { bps: mktPct * 100, windowSeconds: win.hours * 3600, mode: listMode, hashtag: hashtag.trim(), slices: null }
       : null;
     // The pair must be one the program can hold. The picker greys what it
     // cannot, but `disabled` is a DOM affordance, not a gate — ask the same
@@ -1165,7 +1204,7 @@ export function CreateConsole({
       marketing,
     });
     if (refusal) {
-      setError(refusal.message);
+      setError(words?.failed(refusal) ?? refusal.message);
       return;
     }
     // The contract pick, for ROUTING: the pipeline sends create_launch_zerocap
@@ -1180,7 +1219,8 @@ export function CreateConsole({
             buybackBps: bigRed.buybackBps,
           }
         : undefined;
-    const buy = contract === "zerocap" || firstBuySol.trim() === "" ? 0 : Number(firstBuySol);
+    const opening = (openingBuySol ?? firstBuySol).trim();
+    const buy = contract === "zerocap" || opening === "" ? 0 : Number(opening);
 
     setBusy(true);
     setLaunchStep(null);
@@ -1225,17 +1265,20 @@ export function CreateConsole({
       const warnings: string[] = [];
       if (result.metadataFailed) {
         warnings.push(
-          `Your coin is on chain and its transaction confirmed — but its name, art and links didn't save. Don't re-create it; the coin exists. Send this mint to support to have the details attached: ${result.mint}`
+          words?.unsaved(result.mint) ??
+            `Your coin is on chain and its transaction confirmed — but its name, art and links didn't save. Don't re-create it; the coin exists. Send this mint to support to have the details attached: ${result.mint}`
         );
       }
       if (result.bigRed && "error" in result.bigRed) {
         warnings.push(
-          `Your coin is live, but Big Red wasn't configured on chain${result.bigRed.code ? ` (${result.bigRed.code})` : ""}: ${result.bigRed.error} You can arm it from your dashboard — nothing accrues to the vault until then.`
+          words?.bigRedOff() ??
+            `Your coin is live, but Big Red wasn't configured on chain${result.bigRed.code ? ` (${result.bigRed.code})` : ""}: ${result.bigRed.error} You can arm it from your dashboard — nothing accrues to the vault until then.`
         );
       }
       if (marketing && result.marketing && result.marketing.registered === false) {
         warnings.push(
-          `Pre-launch marketing was not registered${result.marketing.reason ? ` (${result.marketing.reason})` : ""}.`
+          words?.listOff() ??
+            `Pre-launch marketing was not registered${result.marketing.reason ? ` (${result.marketing.reason})` : ""}.`
         );
       }
       const pageWarning = await saveSigmaPage();
@@ -1246,7 +1289,7 @@ export function CreateConsole({
       // …and only where the fee sharing program is configured for this
       // cluster: without its id the step could only say "not deployed", so it
       // does not appear at all and the launch leaves as it always did.
-      const shareable = contract !== "bigred" && !isPairMarket(quoteAssetKey) && isFeeSharingProgramConfiguredRaw();
+      const shareable = extras && contract !== "bigred" && !isPairMarket(quoteAssetKey) && isFeeSharingProgramConfiguredRaw();
       if (warnings.length > 0 || shareable) {
         setBusy(false);
         setLaunchStep(null);
@@ -1258,16 +1301,57 @@ export function CreateConsole({
       finishCreate(`/c/${result.mint}`, "Go to your coin", warnings);
     } catch (e) {
       setError(
-        e instanceof PipelineError
-          ? `${e.message}${e.signature ? ` (tx ${e.signature})` : ""}`
-          : e instanceof Error
-            ? e.message
-            : "The launch failed."
+        words
+          ? words.failed(e)
+          : e instanceof PipelineError
+            ? `${e.message}${e.signature ? ` (tx ${e.signature})` : ""}`
+            : e instanceof Error
+              ? e.message
+              : "The launch failed."
       );
       setBusy(false);
       setLaunchStep(null);
     }
   }
+
+  return {
+    kind, chain, setChain, pickKind, available, chainLine, locked, noteApplies, robinhoodLaunchClosed, launchChains, deployNote,
+    name, setName, symbol, setSymbol, description, setDescription, artUrl, setArtUrl, bannerUrl, setBannerUrl,
+    supply, setSupply, price, setPrice, supplyNum, priceNum, artwork, setArtwork, royaltyBps, setRoyaltyBps,
+    contract, setContract, split, setSplit, teamWallet, setTeamWallet, teamCheck, goldHourUtc, setGoldHourUtc, bigRed, setBigRed,
+    firstBuySol, setFirstBuySol, quoteAssetKey, setQuoteAssetKey, pairNotice, setPairNotice,
+    marketingOn, setMarketingOn, mktPct, setMktPct, mktWindow, setMktWindow, hashtag, setHashtag,
+    wlSpots, setWlSpots, wlCurated, setWlCurated, psDeadline, setPsDeadline, psAck, setPsAck,
+    handle, setHandle, handleState, bio, setBio, socials, setSocials, socialsCheck, launchHours, setLaunchHours,
+    solanaCoin, savesPage, coinFieldsOk, splitBalanced, teamWalletOk, marketingOk, firstBuyOk, bigRedOk, timerOk, goldOk, nftFieldsOk, handleOk, socialsOk, fieldsReady,
+    submitState, canSubmit, submitLabel, submitCoin, submitCollection, finishCreate,
+    sigma, busy, launchStep, evmStep, error, setError, notice, setNotice, created, shareSetup, setShareSetup, navigating,
+  };
+}
+
+export type CreateConsoleState = ReturnType<typeof useCreateConsole>;
+
+export function CreateConsole({
+  /** Standalone harnesses (/create-preview) mount this with no shell around
+   *  it. The console owns its own column either way; this only suppresses the
+   *  page ground so the harness can paint its own. */
+  embedded = false,
+}: {
+  embedded?: boolean;
+}) {
+  const {
+    kind, chain, setChain, pickKind, available, chainLine, locked, noteApplies, robinhoodLaunchClosed, launchChains, deployNote,
+    name, setName, symbol, setSymbol, description, setDescription, artUrl, setArtUrl, bannerUrl, setBannerUrl,
+    supply, setSupply, price, setPrice, artwork, setArtwork, royaltyBps, setRoyaltyBps,
+    contract, setContract, split, setSplit, teamWallet, setTeamWallet, teamCheck, goldHourUtc, setGoldHourUtc, bigRed, setBigRed,
+    firstBuySol, setFirstBuySol, quoteAssetKey, setQuoteAssetKey, pairNotice, setPairNotice,
+    marketingOn, setMarketingOn, mktPct, setMktPct, mktWindow, setMktWindow, hashtag, setHashtag,
+    wlSpots, setWlSpots, wlCurated, setWlCurated, psDeadline, setPsDeadline, psAck, setPsAck,
+    handle, setHandle, handleState, bio, setBio, socials, setSocials, launchHours, setLaunchHours,
+    solanaCoin, savesPage, coinFieldsOk, splitBalanced, teamWalletOk, marketingOk, firstBuyOk, bigRedOk, timerOk, goldOk, nftFieldsOk, handleOk, socialsOk, fieldsReady,
+    submitState, canSubmit, submitLabel, submitCoin, submitCollection, finishCreate,
+    busy, launchStep, evmStep, error, notice, created, shareSetup, setShareSetup,
+  } = useCreateConsole();
 
   // The post-launch step. Rendered INSIDE the same root as the form — /create
   // is a fixed pane, so this root is the only scroll region there is.
@@ -1587,18 +1671,21 @@ export function CreateConsole({
                 }}
                 pairNotice={pairNotice}
               />
-              <MarketingBoltOn
-                on={marketingOn}
-                setOn={setMarketingOn}
-                pct={mktPct}
-                setPct={setMktPct}
-                windowIdx={mktWindow}
-                setWindowIdx={setMktWindow}
-                ticker={hashtag}
-                setHashtag={setHashtag}
-                hashtagPlaceholder={symbol.trim() || "PEPE"}
-              />
-              {marketingOn ? <GrindScoring hashtag={hashtag} /> : null}
+              {/* A Solana contract: under Robinhood it isn't offered. */}
+              {chain === "SOLANA" ? (
+                <MarketingBoltOn
+                  on={marketingOn}
+                  setOn={setMarketingOn}
+                  pct={mktPct}
+                  setPct={setMktPct}
+                  windowIdx={mktWindow}
+                  setWindowIdx={setMktWindow}
+                  ticker={hashtag}
+                  setHashtag={setHashtag}
+                  hashtagPlaceholder={symbol.trim() || "PEPE"}
+                />
+              ) : null}
+              {marketingOn && chain === "SOLANA" ? <GrindScoring hashtag={hashtag} /> : null}
             </>
           ) : null}
 
@@ -1715,7 +1802,7 @@ export function CreateConsole({
                           : solanaCoin && !firstBuyOk
                             ? "The opening buy must be a SOL amount, or left empty."
                             : solanaCoin && !timerOk
-                              ? `The program accepts a launch timer of up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours today — bring it down to launch, or wait for the longer window to ship on chain.`
+                              ? `A launch timer can be up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours. Bring it down to launch.`
                               : solanaCoin && !goldOk
                                 ? "Gold Standard needs a holders share above 0."
                                 : !nftFieldsOk
@@ -1850,12 +1937,12 @@ function CoinMechanics({
   }
   const rows: { label: string; value: string; note?: string }[] = [
     {
-      label: "You (creator)",
+      label: "Creator fee",
       value: info.fees.creator,
       note:
         chain === "ROBINHOOD"
-          ? "paid in ETH, never the token"
-          : "paid on every trade",
+          ? "divided by your split, in ETH"
+          : "divided by your split",
     },
     { label: "Liquidity providers", value: LP_LABEL },
     { label: "Sigma", value: info.fees.platform },
@@ -2974,7 +3061,10 @@ function LaunchTimer({
  *                      door opens; the submit row says why it cannot launch
  *                      (BAGWORK_NOT_WIRED), and that string is the gate's pin.
  *  Pre-launch marketing is a BOLT-ON on the first three, never a door. */
-type ContractId = "gold" | "bigred" | "zerocap" | "bagwork";
+export type ContractId = "gold" | "bigred" | "zerocap" | "bagwork";
+
+/** The creator's leg, divided: whole bps that sum to creatorLegBps(chain). */
+export type LegSplit = { dev: number; team: number; holders: number };
 
 const CONTRACTS: {
   id: ContractId;
@@ -2986,7 +3076,7 @@ const CONTRACTS: {
   {
     id: "gold",
     name: "Gold Standard",
-    line: "Holder rewards — split your fee leg across dev, team and holders, waived one Golden Hour a day.",
+    line: "Holder rewards — split your fee leg across dev, team and holders. The holders' share is waived one Golden Hour a day.",
   },
   // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
   // figures it states (30,927,835 tokens, "3% of supply", $30K) are the chain's.
@@ -2999,7 +3089,7 @@ const CONTRACTS: {
   {
     id: "bigred",
     name: "Big Red",
-    line: "Your dev share is redirected into a buyback that fires at a target you set.",
+    line: "Your dev share goes into a buyback that fires at a target you set, or by hand.",
   },
 ];
 
@@ -3031,14 +3121,14 @@ type BigRedDraft = {
   mode: "TARGET_MCAP" | "MANUAL";
   /** USD market cap as typed; converted by the pipeline at the live rate. */
   targetMcap: string;
-  /** 2000–8000 (spec §1.3, D5). */
+  /** BIG_RED_BUYBACK_BPS_MIN..MAX. */
   buybackBps: number;
 };
 
 /** The route wants a tagline of at least four characters and this console
  *  has no tagline field: the description's first line, cut to 80, else the
  *  name on Sigma. */
-function taglineFrom(description: string, name: string): string {
+export function taglineFrom(description: string, name: string): string {
   const first = description.trim().split(/\n/)[0]?.trim() ?? "";
   const cut = first.length > 80 ? `${first.slice(0, 77).trimEnd()}…` : first;
   return cut.length >= 4 ? cut : `${name.trim()} on Sigma`;
@@ -3058,7 +3148,7 @@ function socialLinkIssues(socials: Socials): { website: string | null; x: string
   };
 }
 
-function socialUrl(kind: "x" | "web", v: string): string | undefined {
+export function socialUrl(kind: "x" | "web", v: string): string | undefined {
   const t = v.trim();
   if (!t) return undefined;
   if (/^https?:\/\//i.test(t)) return t;
@@ -3082,7 +3172,7 @@ function zerocapShareOfSupplyPct(marketingBps: number): string {
 /** The creator's leg, in bps, for the chain in play — what the sliders must
  *  sum to. 50 on Solana, 70 on EVM (the fee-split pivot's F3: "three
  *  sliders, whole bps only; the sum must equal the leg"). */
-function creatorLegBps(chain: Chain): number {
+export function creatorLegBps(chain: Chain): number {
   return chain === "ROBINHOOD" ? 70 : 50;
 }
 
@@ -3099,7 +3189,22 @@ function creatorLegBps(chain: Chain): number {
  *  the same rule; where the two differ the contract's grid is the binding one.
  *  Any mix is valid so long as every step is a whole 10 bps AND the three sum
  *  to the full leg — e.g. on EVM holders 0.2 / dev 0.3 / team 0.2 = 0.7. */
-const SPLIT_STEP_BPS = 10;
+export const SPLIT_STEP_BPS = 10;
+
+/** The pick CONSTRAINS the split, it never routes it (pivot §6.7): Big Red
+ *  redirects the DEV share and needs holders at 0 (O3) and mutes the team share
+ *  (founder 2026-11-15), so both fold into the dev; Gold reflects to holders and
+ *  needs them above 0, so one step moves there from the dev if none was. Zero
+ *  Capital's sliders are free; Bagwork has no split to constrain. */
+export function splitUnder(id: ContractId, split: LegSplit): LegSplit {
+  if (id === "bigred" && (split.holders > 0 || split.team > 0)) {
+    return { dev: split.dev + split.team + split.holders, team: 0, holders: 0 };
+  }
+  if (id === "gold" && split.holders === 0 && split.dev >= SPLIT_STEP_BPS) {
+    return { dev: split.dev - SPLIT_STEP_BPS, team: split.team, holders: SPLIT_STEP_BPS };
+  }
+  return split;
+}
 
 /** Contracts a given launch shape can actually carry.
  *
@@ -3172,24 +3277,12 @@ function ContractStep({
     return isZerocapProgramConfiguredRaw() ? null : ZEROCAP_NOT_DEPLOYED_HERE;
   }
 
-  /** The pick CONSTRAINS the split, it never routes it (pivot §6.7): Big Red
-   *  redirects the DEV share and needs holders at 0 (O3) and mutes the team
-   *  share, so both fold into the dev; Gold reflects to holders and needs them above
-   *  0, so one step moves there from the dev if none was. Zero Capital's
-   *  sliders are free; Bagwork has no split to constrain. */
   function pick(id: ContractId) {
     setPicked(id);
-    if (id === "bigred") {
-      // Team is MUTED under Big Red, the same way holders is (founder
-      // 2026-11-15): both fold into the dev share, and the wallet goes with
-      // the team share — validateLaunchSplit refuses a wallet without one.
-      if (split.holders > 0 || split.team > 0) {
-        setSplit({ dev: split.dev + split.team + split.holders, team: 0, holders: 0 });
-      }
-      if (teamWallet) setTeamWallet("");
-    } else if (id === "gold" && split.holders === 0 && split.dev >= SPLIT_STEP_BPS) {
-      setSplit({ dev: split.dev - SPLIT_STEP_BPS, team: split.team, holders: SPLIT_STEP_BPS });
-    }
+    setSplit(splitUnder(id, split));
+    // The wallet goes with the team share Big Red mutes — validateLaunchSplit
+    // refuses a wallet without one.
+    if (id === "bigred" && teamWallet) setTeamWallet("");
   }
 
   const splitLaunch = picked === "gold" || picked === "bigred" || picked === "zerocap";
@@ -3373,6 +3466,7 @@ function ContractStep({
                 onChange={setGoldHourUtc}
                 traderFeeInHourLabel={goldHourTradeFeeLabelFor(feeChain, splitBps)}
                 totalFeeLabel={tradeFeeLabelFor(feeChain)}
+                canHandOver={chain === "SOLANA"}
               />
             </div>
           ) : null}
@@ -3384,9 +3478,9 @@ function ContractStep({
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <p className="text-[12.5px] leading-snug text-[#6f776f]">
             Big Red routes your dev share into a buyback that fires at a target
-            you set. On chain it is a buyback share plus that target; it must
-            work on every pool, including stock-paired ones. Armed in a second
-            transaction right after the launch.
+            you set, or whenever you fire it. It buys back first, then adds the
+            rest to the liquidity. Your fees go in until the coin graduates.
+            Turned on in a second transaction right after the launch.
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             {(
@@ -3650,13 +3744,13 @@ const MARKETING_TOGGLE_COPY =
   "Add a marketing allocation. A token vault unlocks as you hit your wallet threshold — if you don't reach it in your chosen window, the allocation burns automatically.";
 
 /** Ten million tokens per percent on a billion supply. */
-const TOKENS_PER_PERCENT = 10_000_000;
+export const TOKENS_PER_PERCENT = 10_000_000;
 /** Five wallets per percent — the threshold scales with the allocation. */
-const WALLETS_PER_PERCENT = 5;
+export const WALLETS_PER_PERCENT = 5;
 
 /** Window presets, 24 h to 21 days. A slider over days would make "24 hours"
  *  unreachable, so the control steps through the real choices instead. */
-const MARKETING_WINDOWS: { label: string; hours: number }[] = [
+export const MARKETING_WINDOWS: { label: string; hours: number }[] = [
   { label: "24h", hours: 24 },
   { label: "3d", hours: 72 },
   { label: "7d", hours: 168 },
@@ -3826,9 +3920,9 @@ function MarketingBoltOn({
               How holders qualify
             </div>
             <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
-              The grind runs on X and on Sigma, and the scoring reads X only. A
-              holder has to authorise Sigma to pull their X activity from the
-              button on their profile, then tag{" "}
+              The grind runs on X and on Sigma, and the scoring reads X only.
+              Anyone who wants a share connects their X from the
+              button on their profile, then tags{" "}
               <span className="font-bold text-[#c7cec7]">
                 {ticker ? `#${ticker}` : "your hashtag"}
               </span>{" "}
@@ -3845,8 +3939,8 @@ function MarketingBoltOn({
               through your launch-time split") that drifted from the founder's
               "paid back to the creator", outside every copy gate. */}
           <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[12px] leading-snug text-[#6f776f]">
-            {PAPER_HANDS_TAX_DISCLOSURE} Holders see this when the allocation
-            lands, not only here.
+            {PAPER_HANDS_TAX_DISCLOSURE} Claimants see this before their
+            first sell, not only here.
           </p>
         </div>
       ) : null}

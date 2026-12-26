@@ -33,6 +33,7 @@ import { TxError } from "./useSigma";
 import { buildWhitelistRoot, toHex } from "@/lib/launchpad/merkleWhitelist";
 import { readSolUsdSync } from "@/lib/launchpad/useSolUsd";
 import { bigRedTargetLamportsForMcap } from "@/lib/launchpad/bigRed";
+import { largeTierLineUsd } from "@/lib/solana/dexPoolDecode";
 import { BIG_RED_BUYBACK_BPS_MAX, BIG_RED_BUYBACK_BPS_MIN } from "./programs";
 // The split's ONE input rule (docs/fee-split-pivot-2026-10-11.md §6.7) — the
 // form, this pipeline, the builder and both write routes all call it, so a
@@ -220,7 +221,7 @@ export interface BigRedConfig {
    *  program's `target_sol` — POOL RESERVES, not a cap — at the live rate and
    *  through the pool's graduation geometry (`bigRedTargetLamportsForMcap`). */
   targetMcapUsd: number | null;
-  /** Buyback / liquidity split, 2000–8000 bps (spec §1.3, D5). Written on
+  /** Buyback / liquidity split, BIG_RED_BUYBACK_BPS_MIN..MAX. Written on
    *  chain by configure_big_red and persisted as `bigRedBuybackBps`. */
   buybackBps: number;
 }
@@ -433,7 +434,7 @@ export async function runFairLaunchPipeline(
           "Give the dev a share, or leave Big Red off.",
       });
     }
-    // The product's 20–80 (spec §1.3, D5), checked again here because this
+    // The product's own bounds, checked again here because this
     // module is the last stop before configure_big_red and the form is not
     // its only possible caller.
     if (
@@ -444,7 +445,7 @@ export async function runFairLaunchPipeline(
       throw new PipelineError({
         step: "claiming-mint",
         code: "BIG_RED_BAD_SPLIT",
-        message: "Big Red's buyback share must be between 20% and 80%.",
+        message: "Big Red's buyback share must be between 1% and 100%.",
       });
     }
     if (bigRed.mode === "TARGET_MCAP") {
@@ -464,6 +465,16 @@ export async function runFairLaunchPipeline(
           message:
             "Big Red's target needs the live SOL/USD rate to be set on chain, and it isn't " +
             "available right now. Switch Big Red to Manual trigger, or try again in a moment.",
+        });
+      }
+      // Past this the pool is a large one, where the program never lets the
+      // automatic fire through: the target would be stored and never reached.
+      const line = largeTierLineUsd(solUsd);
+      if (usd > line) {
+        throw new PipelineError({
+          step: "claiming-mint",
+          code: "BIG_RED_TARGET_TOO_HIGH",
+          message: `Big Red only fires itself under $${line / 1e6}M on Solana. Pick a lower market cap, or switch it to Manual trigger.`,
         });
       }
       const converted = bigRedTargetLamportsForMcap({
@@ -659,7 +670,7 @@ export async function runFairLaunchPipeline(
 
   // ── Step 3b: Big Red — configure_big_red, the SECOND transaction ──
   // (spec §1.3, D5). create_launch initialises BigRedState disabled with every
-  // field zero; this arms it: enabled, the creator's 20–80 split, and the
+  // field zero; this arms it: enabled, the creator's split, and the
   // SOL threshold (0 for MANUAL). Creator-signed, after the launch confirmed,
   // because the launch transaction is already at the packet limit on the
   // hooked paths and because configure_big_red is `has_one = creator` on a
@@ -1189,7 +1200,7 @@ interface MetadataWire {
   bigRedButton: boolean | undefined;
   bigRedMode: string | undefined;
   bigRedTargetMcapUsd: number | undefined;
-  /** 2000–8000 when Big Red was armed — the split configure_big_red was
+  /** 100–10000 when Big Red was armed — the split configure_big_red was
    *  sent; the dashboard reads the chain, this is the row's copy. */
   bigRedBuybackBps: number | undefined;
   /** The Pairing step's registry key, so the stock badge has data (D6). */

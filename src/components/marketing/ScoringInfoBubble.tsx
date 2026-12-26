@@ -23,6 +23,7 @@ import { cn } from "@/lib/utils";
 import {
   BPS_DENOMINATOR,
   DEFAULT_WALLET_CAP_BPS,
+  GRIND_PULL_UTC_HOUR,
   PAPERHANDS_FREE_BPS,
   PAPERHANDS_TAX_BPS,
   TAX_PERIOD_SECS,
@@ -214,8 +215,8 @@ export function ScoringInfoBubble({
         </li>
         <li>A post tagging several Sigma campaign hashtags splits its points evenly between them; other hashtags don&apos;t count against it.</li>
         <li>
-          Scores are recomputed once a day, and the campaign&apos;s snapshot is taken from 7 PM
-          Eastern.
+          Posts are counted once a day, at {GRIND_PULL_UTC_HOUR}:00 UTC, and the campaign&apos;s
+          snapshot is taken from that count.
         </li>
       </ul>
       <span className="mt-2 block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">
@@ -231,8 +232,8 @@ export function ScoringInfoBubble({
             unclaimed once claims close. Nothing returns to the founder, ever. */}
         <li>
           Claims open once the wallet threshold is met — {THRESHOLD_WALLETS_PER_PERCENT} wallets per
-          percent of supply allocated. If it isn&apos;t met by the deadline, the allocation burns
-          instantly; whatever goes unclaimed after claims close burns too. Nothing returns to the
+          percent of supply allocated. If it isn&apos;t met by the last count before the deadline, the
+          allocation burns; whatever goes unclaimed after claims close burns too. Nothing returns to the
           founder.
         </li>
         <li>{FOUNDER_RULE}</li>

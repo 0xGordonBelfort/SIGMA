@@ -13,7 +13,7 @@ import { thesisPicture } from "./assets";
 import { liveThesisMarkets } from "./liveMarkets";
 import { perpExit } from "./math";
 import { livePerpPositions, recentPerpFills } from "./perpsFill";
-import type { LiveThesisMarket } from "./market";
+import { thesisMarketMint, type LiveThesisMarket } from "./market";
 import type { VenueFill } from "./math";
 import type { LivePosition } from "./perpsFill";
 import type { ShapedThesis, ThesisAssetClass, ThesisStance } from "./types";
@@ -91,6 +91,8 @@ export async function thesesForPosts(postIds: readonly string[]): Promise<Map<st
         }
       }
       out.set(r.postId, {
+        id: r.id,
+        marketMint: thesisMarketMint(r.subjectId),
         assetClass: r.assetClass as ThesisAssetClass,
         name: r.subjectName ?? r.assetTicker ?? "",
         ticker: r.assetTicker ?? "",

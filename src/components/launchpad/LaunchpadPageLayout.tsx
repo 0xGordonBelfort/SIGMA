@@ -132,7 +132,7 @@ import {
 } from "./PerpsComingSoonScribble";
 import dynamic from "next/dynamic";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
-import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { PERPS_ON_PHONE, SIGMA_PERPS } from "@/features/perps/config";
 import { PerpsFitPane } from "@/features/perps/PerpsFitPane";
 const PerpsTab = dynamic(
@@ -145,6 +145,12 @@ const PerpsTab = dynamic(
 // line here saying Perps was on desktop only.
 const PhonePerps = dynamic(
   () => import("@/features/perps/phone/PerpsBoard").then((m) => m.PerpsBoard),
+  { ssr: false }
+);
+// UNDER `lg`, THESIS MARKETS IS THE PHONE'S OWN LIST TOO, the same one that is
+// the landing page's third tab: what a shared market's link opens on a phone.
+const PhoneThesis = dynamic(
+  () => import("@/components/feed/home/ThesisBoard").then((m) => m.ThesisBoard),
   { ssr: false }
 );
 // THE DESKTOP'S PERPS STAYS OFF PHONES AND TABLETS (2026-11-22): under `lg`,
@@ -1034,6 +1040,11 @@ export function LaunchpadPageLayout({
   const createChainParam = searchParams.get("chain");
   useEffect(() => {
     if (!createParam) return;
+    // A phone has one create page, and every way in leads to it.
+    if ((createParam === "coin" || (createParam === "presale" && !PRESALES_SURFACED)) && phoneLayoutNow()) {
+      router.replace(createChainParam ? `/create?tab=coins&chain=${encodeURIComponent(createChainParam)}` : "/create");
+      return;
+    }
     setCreateChain(createChainParam === "robinhood" ? "robinhood" : "solana");
     let targetTab: LaunchpadTab = "dex";
     if (createParam === "coin") {
@@ -2031,6 +2042,21 @@ export function LaunchpadPageLayout({
           )}
         </div>
       ) : isThesisTab ? (
+        <>
+        {/* Under `lg` the phone's own list stands in the whole pane's place, and
+            the desktop's pane is not mounted: it would open a shared link's
+            market in its own ticket too. */}
+        {phoneLayout !== false ? (
+          <div className="lg:hidden">
+            {phoneLayout ? (
+              <>
+                <PhoneGround />
+                <PhoneThesis linked />
+              </>
+            ) : null}
+          </div>
+        ) : null}
+        {phoneLayout !== true ? (
         // Sigma Predictions — the FULL standalone prediction experience,
         // restored verbatim by mounting the exact same
         // <PredictionMarketsPageLayout /> the /prediction-markets route
@@ -2050,7 +2076,7 @@ export function LaunchpadPageLayout({
         // not the viewport, so the two never fight. `-mx-4 px-4` lets
         // the child's `-mx-4` sticky bar bleed edge-to-edge inside the
         // scroll container without triggering a horizontal scrollbar.
-        <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+        <div className="flex h-[calc(100dvh-5.5rem)] flex-col max-lg:hidden lg:h-[calc(100vh-2.5rem)]">
           {header}
           {/* Round 12: the UNIVERSAL alternating carousel replaces the old
               standalone Dex Boost rail — every tab gets the identical
@@ -2074,7 +2100,7 @@ export function LaunchpadPageLayout({
                 // Deep-link IN: the /prediction-markets redirect forwards
                 // ?market=<id> here — the embed opens that market's dock
                 // semi (or in-page V2 below the dock breakpoint) once.
-                autoOpenMarketId={searchParams.get("market")}
+                autoOpenMarketId={phoneLayout === false ? searchParams.get("market") : null}
                 // Round 35/36: the embed reports the OPEN MarketViewV2
                 // market so the dock bows out beside it and the Live
                 // Spaces drawer scopes to it.
@@ -2083,6 +2109,8 @@ export function LaunchpadPageLayout({
             </Suspense>
           </div>
         </div>
+        ) : null}
+        </>
       ) : activeTab === "perps" ? (
         // Perps (round 16) — perpetual futures. Universal chrome (header +
         // alternating carousel) over a clean placeholder in the DEX tab's

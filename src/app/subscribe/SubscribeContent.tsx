@@ -59,7 +59,7 @@ import {
   CIRCLE_CLASS,
   PRIMARY_CLASS,
 } from "@/components/signin/tokens";
-import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { BlackCheck } from "@/components/verification/BlackCheck";
 import { MAXX_BENEFITS as MAXX_COPY } from "@/lib/maxx-plan";
 
 export function SubscribeContent({
@@ -430,9 +430,9 @@ function TileIcon({ children }: { children: ReactNode }) {
 }
 
 /** The tour slide's five benefits, in the founder's list: the harness, the
- *  signals, the live-room copilot, the organizational gold checkmark, and
- *  three free Delta badges with more at $20 each from the dashboard. Never
- *  name a data source here. */
+ *  signals, the live-room copilot, the plan's black checkmark, and
+ *  three free Delta badges with more at $20 a month each from the dashboard.
+ *  Never name a data source here. */
 const MAXX_BENEFITS: { icon: ReactNode; title: string; body: string }[] = [
   {
     icon: (
@@ -465,8 +465,8 @@ const MAXX_BENEFITS: { icon: ReactNode; title: string; body: string }[] = [
     ...MAXX_COPY.copilot,
   },
   {
-    icon: <VerifiedCheck size={20} title="Gold checkmark" />,
-    ...MAXX_COPY.goldCheck,
+    icon: <BlackCheck size={20} title="Black checkmark" />,
+    ...MAXX_COPY.blackCheck,
   },
   {
     // The Sigma mark for the Delta badges (founder, 2026-12-20).

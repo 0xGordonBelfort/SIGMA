@@ -1,0 +1,259 @@
+/* The wallets an account trades with. A DRAWING (see Wallets.tsx). Every line,
+   field and pane is the shared black glass's (globals.css, --drawer-*). */
+
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  container-type: inline-size;
+}
+
+/* What only a phone with room for it says. */
+@container (max-width: 310px) {
+  .roomy.roomy {
+    display: none;
+  }
+}
+
+.wallet {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 68px;
+  padding: 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+  text-align: left;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.wallet:focus-visible,
+.pick:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* The one it trades with. */
+.using {
+  border-color: rgba(77, 230, 251, 0.45);
+  background: rgba(77, 230, 251, 0.09);
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 9px;
+  background: #101210;
+}
+
+.using .mark {
+  color: #4de6fb;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.tag {
+  padding: 1px 6px 2px;
+  border-radius: 5px;
+  background: rgba(77, 230, 251, 0.14);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 14px;
+  color: #4de6fb;
+}
+
+.under {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 13px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 17px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usd {
+  flex: none;
+  margin-left: 10px;
+  font-size: 16px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.arrow {
+  flex: none;
+  margin-left: 6px;
+  color: #6b6c76;
+}
+
+/* What of the day's allowance the bot has used. */
+.used.used i {
+  background: #4de6fb;
+}
+
+/* A limit: its name over the dollars, typed. */
+.limit {
+  display: block;
+}
+
+.limit:focus-within {
+  border-color: rgba(77, 230, 251, 0.45);
+}
+
+.limitLine {
+  display: flex;
+  align-items: center;
+  margin-top: 4px;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 25px;
+}
+
+.limitLine input {
+  min-width: 0;
+  width: 100%;
+  height: 25px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: #fff;
+}
+
+.label {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.three {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  container-type: inline-size;
+}
+
+/* A model: its maker's mark, then its name. */
+.model.model {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(5px, 2cqw, 7px);
+  font-size: clamp(13px, 4.4cqw, 15px);
+  white-space: nowrap;
+}
+
+.model img {
+  flex: none;
+  width: auto;
+  height: clamp(14px, 4.9cqw, 17px);
+}
+
+/* The buttons under it are three to a row, where the other drawers have two. */
+.last ~ * button {
+  font-size: clamp(13px, 3.85vw, 15px);
+}
+
+.nameBox {
+  width: 100%;
+}
+
+.nameBox input {
+  font-weight: 600;
+}
+
+/* ── A trade of the private wallet, on the timeline ── */
+.locked {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  box-sizing: border-box;
+  width: 100%;
+  height: 136px;
+  padding: 23px;
+  border: 1px solid #232723;
+  border-radius: 10px;
+  background: #151815;
+}
+
+.lockTile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 88px;
+  height: 88px;
+  border-radius: 8px;
+  background: radial-gradient(120% 120% at 20% 10%, #2b332d 0%, #1b1e1b 55%, #161916 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  color: #4ade80;
+}
+
+.subscribe {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 44px;
+  margin-top: 8px;
+  border-radius: 11px;
+  background: #4ade80;
+  font-size: 15px;
+  font-weight: 700;
+  color: #052e16;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 7px;
+  padding: 2px 8px 2px 7px;
+  border: 1px solid rgba(74, 222, 128, 0.4);
+  border-radius: 6px;
+  background: rgba(74, 222, 128, 0.1);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #86efac;
+}
+
+.stage {
+  margin: 14px -16px 0;
+}
+
+.stageTop {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}

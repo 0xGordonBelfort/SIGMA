@@ -17,9 +17,10 @@
 //                    pre-sale is left out: it has no chart yet
 //   stocks           the registry at its venues' prices, as the Stocks list
 //   every other      the market feed's tokens, on all six chains
-//   perps and NFTs   for a thesis alone (`onAsset`), as the desktop's Create
-//                    Thesis finds them. The phone has no page for one, so the
-//                    drawer stays where it is
+//   perps            each opens its own page, as a token does. In Create Thesis
+//                    from the "+" the drawer stays where it is
+//   NFTs             for a thesis alone, as the desktop's Create Thesis finds
+//                    them: a collection takes no market, and has no page here
 // Each is the app's own row (TokenRow), its chain on the picture's corner.
 
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
@@ -41,6 +42,7 @@ import { NFT_TAKE, serverQuery } from "@/lib/thesis/searchAssets";
 import { cn } from "@/lib/utils";
 import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type FoundToken } from "./linkable";
 import { PANE } from "./TargetField";
+import { useKeyboardRoom } from "./useKeyboardRoom";
 import { useRead } from "./useRead";
 import t from "./phoneTrade.module.css";
 import x from "./tokenTabs.module.css";
@@ -76,36 +78,18 @@ export function LinkChip({ linked, onOpen }: { linked: { ticker: string; imageUr
   );
 }
 
-/** How much of the screen's foot the phone's keyboard stands on. */
-function useKeyboardRoom(): number {
-  const [room, setRoom] = useState(0);
-  useEffect(() => {
-    const view = window.visualViewport;
-    if (!view) return;
-    const read = () => setRoom(Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop)));
-    read();
-    view.addEventListener("resize", read);
-    view.addEventListener("scroll", read);
-    return () => {
-      view.removeEventListener("resize", read);
-      view.removeEventListener("scroll", read);
-    };
-  }, []);
-  return room;
-}
-
 /** How long the box rests before the server is asked. */
 const REST_MS = 200;
 
-/** The perps, and the NFT collections by that name. */
-function useOthers(query: string, on: boolean) {
-  const q = on ? serverQuery(query) : "";
+/** The perps and, where `nft` asks for them, the NFT collections by that name. */
+function useOthers(query: string, nft: boolean) {
+  const q = nft ? serverQuery(query) : "";
   const [rested, setRested] = useState(q);
   useEffect(() => {
     const id = window.setTimeout(() => setRested(q), REST_MS);
     return () => window.clearTimeout(id);
   }, [q]);
-  const perps = useRead<PerpsAnswer>(on ? PERPS_URL : null);
+  const perps = useRead<PerpsAnswer>(PERPS_URL);
   const nfts = useRead<{ error?: unknown }>(rested ? `/api/marketplace/collections?q=${encodeURIComponent(rested)}&take=${NFT_TAKE}` : null);
   const found = useMemo(() => [...foundPerps(perps.data?.markets ?? []), ...foundNfts(nfts.data)], [perps.data, nfts.data]);
   return {
@@ -120,7 +104,7 @@ function useOthers(query: string, on: boolean) {
   };
 }
 
-function useFound(query: string, withOthers: boolean) {
+function useFound(query: string, nft: boolean) {
   const demo = useDemoMode();
   const board = useWorkspaceTokens();
   const live = useTerminalColumns("trending", { seedFromLastGood: true });
@@ -137,7 +121,7 @@ function useFound(query: string, withOthers: boolean) {
   const stocks = useMemo(() => equityBoardRows(marks).map((r) => foundRow(stockBoardToken(r))), [marks]);
   const rows = useMemo(() => [...board.rows.map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks]);
   const every = useMemo(() => board.every.map((r) => foundRow(r)), [board.every]);
-  const others = useOthers(query, withOthers);
+  const others = useOthers(query, nft);
   const found = useMemo(
     () => linkable(query, { launches, stocks, board: rows, every, others: others.found }),
     [query, launches, stocks, rows, every, others.found]
@@ -155,20 +139,23 @@ function useFound(query: string, withOthers: boolean) {
 
 export function LinkTokenSheet({
   linked,
+  market = false,
   onPick,
   onAsset,
   onClose,
 }: {
   /** What is linked now: picking it again changes nothing. */
   linked: { chain: string; address: string } | null;
+  /** For a market: NFT collections take none, and are not searched for. */
+  market?: boolean;
   onPick: (found: FoundToken) => void;
-  /** A perp or an NFT collection. Left out, neither is searched for. */
-  onAsset?: (asset: PromptAsset) => void;
+  /** A perp or an NFT collection. */
+  onAsset: (asset: PromptAsset) => void;
   onClose: () => void;
 }) {
   const [query, setQuery] = useState("");
   const asked = useDeferredValue(query);
-  const { found, waiting, failed, reload } = useFound(asked, onAsset !== undefined);
+  const { found, waiting, failed, reload } = useFound(asked, !market);
   const keyboard = useKeyboardRoom();
 
   useEffect(() => {
@@ -183,7 +170,7 @@ export function LinkTokenSheet({
 
   const pick = (f: Found) => {
     if (linked && tokenId(linked) === tokenId({ chain: f.row.chain, address: f.row.tokenAddress })) onClose();
-    else if ("asset" in f) onAsset?.(f.asset);
+    else if ("asset" in f) onAsset(f.asset);
     else onPick(f);
   };
 

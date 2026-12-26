@@ -21,8 +21,9 @@
 //   the grey one, beside Open / Closed
 //                                the same drawer, for a market on the token
 //                                itself; its thesis is then first in the list
-//   the search in that drawer    another token's page, with the drawer up on it
-//                                (LinkToken; useOpenTokenSemi opens it)
+//   the search in that drawer    another token's page, or a perp's, with the
+//                                drawer up on it (LinkToken; usePhonePages opens
+//                                it)
 //   the "+", once this token has been linked in it
 //                                Create Thesis (CreateThesisSheet), up as the page
 //                                opens; the thesis is then first in the list
@@ -51,7 +52,7 @@ import type { HolderSubject } from "./HolderDrawer";
 import type { HolderBook } from "./HoldersParts";
 import { HoldersTab } from "./HoldersTab";
 import { MarketPage } from "./MarketPage";
-import type { FoundToken } from "./linkable";
+import type { LinkTo } from "./linkable";
 import { SeedMarketSheet, seedOnAsset, type LinkedToken, type MarketStart, type SeedMade, type SeedOn, type SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
 import type { ThesisOrder, TradeFilter } from "./tabMath";
@@ -67,11 +68,18 @@ import { isSample, useTokenTheses, type TokenFace, type TokenTheses } from "./us
 
 export type TokenTab = "holders" | "thesis" | "activity" | "about";
 
-/** A drawer the page opens with, already up: the one its token was linked in,
- *  as it stood there. A thesis can be linked to a perp or an NFT collection
- *  too, which has no page: `onAsset` then has it. */
+/** What the page opens with, already up: the drawer its token was linked in, as
+ *  it stood there, or a market's own page. A thesis linked to a perp or an NFT
+ *  collection stays where the "+" was tapped: `onAsset` then has it. */
 export type PageOpen =
   | ({ kind: "market" } & MarketStart)
+  /** Tapped in a list of markets: that market alone is drawn, and back is the
+   *  list. */
+  | { kind: "page"; thesis: TokenThesis }
+  /** A thesis's blue money sign, tapped in the timeline: the drawer that posts
+   *  a market on it alone, over the timeline, which is there again once it is
+   *  done or closed. */
+  | { kind: "seed"; thesis: TokenThesis }
   | ({ kind: "thesis"; onAsset: (asset: PromptAsset, start: ThesisStart) => void } & ThesisStart);
 
 /** A market being bought on the app's buy screen, and what its slide does with
@@ -156,8 +164,9 @@ export function useTokenTabs({
   asset: PromptAsset;
   /** The drawer the page opened with. */
   open?: PageOpen;
-  /** Opens another token's page in this one's place, with a drawer up. */
-  onLink?: (found: FoundToken, open: PageOpen) => void;
+  /** Opens another token's page, or a perp's, in this one's place, with a
+   *  drawer up. */
+  onLink?: (to: LinkTo, open: PageOpen) => void;
   priceNow: number | null;
   capNow: number | null;
   priceAtOpen: number | null;
@@ -211,13 +220,17 @@ export function useTokenTabs({
   const [span, setSpan] = useState<TapeKey>("1h");
   // What is open over the page.
   const [small, setSmall] = useState<Small | null>(null);
-  const [tapped, setTapped] = useState<TokenThesis | null>(null);
+  const [tapped, setTapped] = useState<TokenThesis | null>(open?.kind === "page" ? open.thesis : null);
   const [buying, setBuying] = useState(false);
   const [seeding, setSeeding] = useState<SeedOn | null>(() =>
-    open?.kind === "market" ? seedOnAsset(asset, { side: open.side, days: open.days }) : null
+    open?.kind === "market" ? seedOnAsset(asset, { side: open.side, days: open.days }) : open?.kind === "seed" ? open.thesis : null
   );
   const [writing, setWriting] = useState(open?.kind === "thesis" ? open : null);
   const [seeded, setSeeded] = useState<Seeded | null>(null);
+  // With nothing of the page under it, a drawer that closes closes the page.
+  const alone = open?.kind === "seed";
+  const closeSeeding = () => (alone ? onClose() : setSeeding(null));
+  const closeSeeded = () => (alone ? onClose() : setSeeded(null));
 
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
   const sample = useMemo<SampleToken | null>(
@@ -249,7 +262,7 @@ export function useTokenTabs({
   const thesis = tapped === null ? null : (theses.theses.find((t) => t.id === tapped.id) ?? tapped);
   const market = useMarketBook({
     market: thesis?.market ?? tapped?.market ?? null,
-    author: thesis?.author.handle ?? "",
+    thesis,
     practice,
     opened,
     onTraded: theses.reload,
@@ -292,12 +305,13 @@ export function useTokenTabs({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.stopPropagation();
-      if (back === "seeded") setSeeded(null);
-      else setBuying(false);
+      if (back === "buying") setBuying(false);
+      else if (alone) onClose();
+      else setSeeded(null);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [back]);
+  }, [back, alone, onClose]);
 
   const own = tab === "thesis" ? undefined : bodies?.({
     now,
@@ -363,7 +377,7 @@ export function useTokenTabs({
         address: token.address,
         ticker: face.ticker,
         imageUrl: face.imageUrl,
-        onLink: (found, start) => onLink(found, { kind: "market", ...start }),
+        onLink: (to, start) => onLink(to, { kind: "market", ...start }),
       },
     [onLink, token.chain, token.address, face]
   );
@@ -412,7 +426,7 @@ export function useTokenTabs({
               if (market.sample) onShareToken();
               else void shareLink(market.market.question, `/prediction-markets?market=${encodeURIComponent(market.market.slug)}`);
             }}
-            onClose={() => setTapped(null)}
+            onClose={open?.kind === "page" ? onClose : () => setTapped(null)}
           />
         ) : null}
         {buying && market ? renderBuy({ market: market.market, confirm: market.buy }, () => setBuying(false)) : null}
@@ -440,10 +454,10 @@ export function useTokenTabs({
             }}
             onPosted={theses.reload}
             onTaken={() => {
-              setSeeding(null);
+              closeSeeding();
               theses.reload();
             }}
-            onClose={() => setSeeding(null)}
+            onClose={closeSeeding}
           />
         ) : null}
         {writing ? (
@@ -474,7 +488,7 @@ export function useTokenTabs({
             onClose={() => setWriting(null)}
           />
         ) : null}
-        {seeded ? renderSeeded(seeded, () => setSeeded(null)) : null}
+        {seeded ? renderSeeded(seeded, closeSeeded) : null}
         {small?.kind === "order" ? <PickSheet title="Sort theses" options={THESIS_ORDERS} value={order} onPick={setOrder} onClose={closeSmall} /> : null}
         {small?.kind === "trades" ? <PickSheet title="Show" options={TRADE_FILTERS} value={trades} onPick={setTrades} onClose={closeSmall} /> : null}
         {small?.kind === "split" ? <SplitSheet split={small.split} onClose={closeSmall} /> : null}

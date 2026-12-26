@@ -35,6 +35,19 @@ export function agoWords(at: number, now: number): string {
   return say(Math.floor(s / (365.25 * 86_400)), "year");
 }
 
+/** "7hrs ago", "3 days ago", "4mo ago": on a badge (the founder's own "Example
+ *  7hrs ago"). */
+export function agoShort(at: number, now: number): string {
+  const s = Math.max(0, Math.floor((now - at) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3_600) return `${Math.floor(s / 60)}min ago`;
+  const some = (n: number, unit: string) => `${n}${unit}${n === 1 ? "" : "s"} ago`;
+  if (s < 86_400) return some(Math.floor(s / 3_600), "hr");
+  if (s < 30 * 86_400) return some(Math.floor(s / 86_400), " day");
+  if (s < 365 * 86_400) return `${Math.max(1, Math.floor(s / (30.44 * 86_400)))}mo ago`;
+  return some(Math.floor(s / (365 * 86_400)), "yr");
+}
+
 /** "48", "1.2K": the count beside a heart, a reply, a repost. */
 export function countShort(n: number): string {
   if (n < 1_000) return String(Math.max(0, Math.round(n)));
@@ -421,4 +434,17 @@ export function textParts(text: string): TextPart[] {
   }
   add(text.slice(from));
   return out;
+}
+
+const SIZES: Readonly<Record<string, number>> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+
+/** Whether `words` have this dollar figure in them, as near as writing it round
+ *  leaves it: a market's question may be its poster's own, and then need not
+ *  say what it is decided on. */
+export function saysFigure(words: string, usd: number): boolean {
+  for (const [, figure, size] of words.matchAll(/\$\s?(\d[\d,]*(?:\.\d+)?|\.\d+)\s?([KMBT])?(?![a-z\d])/gi)) {
+    const said = Number(figure.replace(/,/g, "")) * (size ? SIZES[size.toUpperCase()] : 1);
+    if (Math.abs(said / usd - 1) < 0.03) return true;
+  }
+  return false;
 }

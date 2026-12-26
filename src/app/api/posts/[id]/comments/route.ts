@@ -7,6 +7,7 @@ import { getCurrentUser, requireUser } from "@/lib/auth";
 import { createNotification, fanoutMentions, fanoutNewPost } from "@/lib/notifications";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
 import { resolvePostGates } from "@/lib/creatorSubs";
+import { replyRestrictionFor } from "@/lib/replyAudience";
 import {
   blockedAuthorIdsFor,
   viewerMayOpenPost,
@@ -42,7 +43,7 @@ export async function GET(
   // same 404 the permalink and GET /api/posts/[id] give — never its replies.
   const parent = await prisma.post.findUnique({
     where: { id },
-    select: { authorId: true },
+    select: { authorId: true, replyAudience: true, body: true },
   });
   const viewer = await getCurrentUser().catch(() => null);
   if (!parent || !(await viewerMayOpenPost(parent.authorId, viewer?.id ?? null))) {
@@ -157,6 +158,9 @@ export async function GET(
       locked.has(c.id) ? { ...c, body: null, media: [], gated: true } : c
     ),
     nextCursor,
+    // With the first page: whether the author's "who can reply" setting leaves
+    // this reader out, for a thread that opens without the page's own read.
+    ...(cursor ? {} : { replyRestriction: await replyRestrictionFor(parent, viewer) }),
   });
 }
 

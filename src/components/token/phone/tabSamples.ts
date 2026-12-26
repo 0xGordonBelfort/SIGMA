@@ -18,6 +18,7 @@ import { thesisShares } from "@/lib/thesis/fee";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import { SAMPLE_HANDLES, sampleHolding, sampleThesis, unitOf, usdCompact, usdPrice } from "./phoneTokenMath";
+import { closesWords } from "./phoneTradeMath";
 import { sideAt, yesAt, type MarketBook, type MarketHold, type MarketSide, type MarketTrade, type OddsPoint } from "./tabMath";
 
 const MIN = 60_000;
@@ -137,19 +138,72 @@ interface Goal {
   ask: string;
 }
 
-function market(seed: keyof typeof OPEN_FOR, goal: Goal, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
+function market(mint: string, seed: keyof typeof OPEN_FOR, goal: Goal, yes: number, days: number, volumeUsd: number, traders: number, now: number): LiveThesisMarket {
+  const id = `demo-market-${mint}-${seed}`;
   return {
-    id: `demo-market-${seed}`,
-    slug: `demo-market-${seed}`,
+    id,
+    slug: id,
     question: `${goal.ask} in ${days} days?`,
     targetUsd: goal.usd,
     closesAt: now - OPEN_FOR[seed] + days * DAY,
     volumeUsd,
     traders,
     sides: [
-      { id: `demo-market-${seed}-yes`, label: "Yes", price: yes },
-      { id: `demo-market-${seed}-no`, label: "No", price: Math.round((1 - yes) * 1000) / 1000 },
+      { id: `${id}-yes`, label: "Yes", price: yes },
+      { id: `${id}-no`, label: "No", price: Math.round((1 - yes) * 1000) / 1000 },
     ],
+  };
+}
+/** What a sample market's odds and trades are drawn from. The two on a token's
+ *  own page are the same two on every token. */
+const drawnFrom = (id: string) => id.replace(/^demo-market-.+-(yes|no)$/, "demo-market-$1");
+
+/** What the theses in a list of sample markets say. */
+const LISTED = [
+  "Volume keeps climbing while price goes sideways. That is usually the tell.",
+  "Every pullback this week was bought inside the hour.",
+  "Too crowded up here. I think it rolls over before it gets there.",
+  "Nobody is watching this one yet. That changes when it clears the range.",
+  "The last two runs stopped at the same place. Third time it goes through.",
+  "Small position for me, sized for the idea being wrong.",
+  "The same wallets keep adding on every dip.",
+  "I would rather be early here than chase it later.",
+  "Late to it, and still think there is room.",
+  "Give it a week of closes above this level.",
+] as const;
+/** How long each stays open. */
+const LISTED_DAYS = [7, 3, 30, 1, 14, 7, 30, 3, 14, 7] as const;
+
+/** A sample market for a list of them, one a token: its own thesis, its own
+ *  odds, and the page it opens shows it as the list did. */
+export function listedSample(token: SampleToken, i: number, now: number): TokenThesis {
+  const u = (k: string) => unitOf(`${token.mint}:listed:${k}`);
+  const against = i % 3 === 2;
+  const t = sampleTheses(token, now)[against ? 1 : 0];
+  const handle = SAMPLE_HANDLES[(4 * i + 2) % SAMPLE_HANDLES.length];
+  const id = `demo-list-${token.mint}-${against ? "no" : "yes"}`;
+  const yes = Math.round(100 * (against ? 0.19 + 0.27 * u("odds") : 0.54 + 0.29 * u("odds"))) / 100;
+  const days = LISTED_DAYS[i % LISTED_DAYS.length];
+  const m = t.market as LiveThesisMarket;
+  return {
+    ...t,
+    id,
+    author: blank(id, handle, now).author,
+    text: LISTED[i % LISTED.length],
+    followed: i % 3 === 1,
+    market: {
+      ...m,
+      id,
+      slug: id,
+      question: m.question.replace(/ in \d+ days\?$/, ` in ${closesWords(days)}?`),
+      closesAt: t.at + days * DAY,
+      volumeUsd: Math.round((700 + 23_000 * u("volume") * u("volume")) / 10) * 10,
+      traders: 11 + Math.floor(60 * u("traders") * u("traders")),
+      sides: [
+        { id: `${id}-yes`, label: "Yes", price: yes },
+        { id: `${id}-no`, label: "No", price: Math.round(100 * (1 - yes)) / 100 },
+      ],
+    },
   };
 }
 
@@ -200,6 +254,7 @@ function swell(seed: string, at: number): number {
 export function sampleOdds(m: Pick<LiveThesisMarket, "id" | "sides">, now: number): OddsPoint[] {
   const own = seedOf(m);
   if (own) return [{ t: own.at, yes: 0.5 }];
+  const seed = drawnFrom(m.id);
   const span = OPEN_FOR[m.id.endsWith("-no") ? "no" : "yes"];
   const end = m.sides[0].price;
   const start = 0.5 - (end - 0.5) * 0.55;
@@ -216,8 +271,8 @@ export function sampleOdds(m: Pick<LiveThesisMarket, "id" | "sides">, now: numbe
     const v =
       early +
       (end - early) * run +
-      stir * Math.min(1, u / 0.12) * (0.8 * swell(`${m.id}:a`, u * 18) + 0.5 * swell(`${m.id}:d`, u * 7.3)) +
-      late * (0.007 * swell(`${m.id}:b`, ago / (9 * MIN)) + 0.004 * swell(`${m.id}:c`, ago / (2.8 * MIN)));
+      stir * Math.min(1, u / 0.12) * (0.8 * swell(`${seed}:a`, u * 18) + 0.5 * swell(`${seed}:d`, u * 7.3)) +
+      late * (0.007 * swell(`${seed}:b`, ago / (9 * MIN)) + 0.004 * swell(`${seed}:c`, ago / (2.8 * MIN)));
     return Math.min(0.97, Math.max(0.03, v));
   };
   const out: OddsPoint[] = [];
@@ -253,7 +308,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
   const opened = history[0]?.t ?? now;
   const span = now - opened;
   const yesNow = m.sides[0].price;
-  const u = (k: string, i: number) => unitOf(`${m.id}:${k}:${i}`);
+  const u = (k: string, i: number) => unitOf(`${drawnFrom(m.id)}:${k}:${i}`);
   const costAt = (side: MarketSide, t: number) => Math.min(0.99, Math.max(0.01, Math.round(sideAt(side, yesAt(history, t)) * 100) / 100));
   const names = [author, ...[...SAMPLE_HANDLES, ...CLOSED_HANDLES, "dexter", "mara"].filter((h) => h !== author)].slice(0, m.traders);
   const people = names.map((handle, i) => {
@@ -313,16 +368,18 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
     marketMint: token.perpMax !== undefined ? `perp:${mint}` : mint,
     ...over,
   });
-  /** A round level so many times today's. */
+  /** A round level so many times today's, and the way to it. */
   const goal = (times: number): Goal => {
     const level = round((priced ? price : cap) * times);
-    const ask = `Will ${token.ticker} trade above`;
+    const ask = `Will ${token.ticker} trade ${times < 1 ? "below" : "above"}`;
     return priced
       ? { usd: level, ask: `${ask} ${usdPrice(level).replace(/\.00$/, "")}` }
       : { usd: price * (level / cap), ask: `${ask} a ${usdCompact(level, 1)} market cap` };
   };
   const up = goal(1.22);
-  const far = goal(1.89);
+  // Yes agrees with the thesis: a short's is under its target.
+  const second = spot(1);
+  const far = goal(second.stance === "SHORT" ? 0.61 : 1.89);
   const perpEntry = price * 0.957;
   const shortEntry = price * 1.142;
   return [
@@ -334,17 +391,20 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       comments: 12,
       reposts: 5,
       diamonds: 348,
-      market: market("yes", up, 0.64, 7, 4_210, 38, now),
+      market: market(mint, "yes", up, 0.64, 7, 4_210, 38, now),
     }),
     row("b", SAMPLE_HANDLES[1], OPEN_FOR.no, {
-      ...spot(1),
-      text: "Bought the retest. If it loses that level I am out, no questions asked.",
+      ...second,
+      text:
+        second.stance === "SHORT"
+          ? "Sold the retest. If it takes that level back I am out, no questions asked."
+          : "Bought the retest. If it loses that level I am out, no questions asked.",
       targetUsd: far.usd,
       hearts: 17,
       comments: 9,
       reposts: 2,
       diamonds: 126,
-      market: market("no", far, 0.42, 30, 1_860, 21, now),
+      market: market(mint, "no", far, 0.42, 30, 1_860, 21, now),
     }),
     row("c", "dexter", 3 * DAY + 9 * HOUR, {
       text: "Funding just flipped and nobody is paying attention.",

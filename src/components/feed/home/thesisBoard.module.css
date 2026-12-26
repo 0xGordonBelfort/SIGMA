@@ -1,0 +1,138 @@
+/* The homepage's Thesis tab (ThesisBoard): one block for each market. */
+
+.market {
+  display: block;
+  width: 100%;
+  padding: 16px;
+  text-align: left;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.market:first-child {
+  padding-top: 4px;
+}
+
+.market:last-child {
+  border-bottom: 0;
+}
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+}
+
+.ask {
+  display: block;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #fff;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+
+/* One line at every width: it is drawn smaller on a narrower phone, and the
+   name gives way first. */
+.meta {
+  display: flex;
+  align-items: center;
+  gap: 0.75em;
+  margin-top: 5px;
+  font-size: clamp(9.5px, 3.08vw, 12px);
+  line-height: 16px;
+  font-weight: 500;
+  color: #8b8b95;
+  white-space: nowrap;
+}
+
+.meta > span {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.34em;
+}
+
+.meta > .who {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.who > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.meta svg {
+  width: 1.08em;
+  height: 1.08em;
+}
+
+.lev {
+  font-size: 0.84em;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.sides {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 13px;
+}
+
+.side {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.sideName {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  color: #fff;
+}
+
+/* As long as the side's percent. */
+.track {
+  display: block;
+  height: 3px;
+  margin-top: 5px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.track > i {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+}
+
+.times {
+  width: 52px;
+  text-align: right;
+  font-size: 14px;
+  line-height: 18px;
+  color: #a1a1ab;
+}
+
+.pill {
+  display: grid;
+  place-items: center;
+  width: 62px;
+  height: 32px;
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 700;
+}

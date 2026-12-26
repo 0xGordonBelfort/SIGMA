@@ -58,6 +58,11 @@ export function thesisMarketMint(subjectId: string): string | null {
   return subjectId || null;
 }
 
+/** The lists of open thesis markets (GET /api/theses/markets). `saved`: the
+ *  viewer's own, by the star on a market's page. */
+export const MARKET_LISTS = ["trending", "newest", "volume", "following", "ending", "saved"] as const;
+export type MarketList = (typeof MARKET_LISTS)[number];
+
 /** A market that is open on a thesis, as the token page draws it. */
 export interface LiveThesisMarket {
   id: string;

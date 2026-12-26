@@ -166,9 +166,8 @@ function mintedSupplyRaw(marketingAllocationBps: number): bigint {
  *
  * "Market cap" here is the fully diluted value, as the Robinhood twin's
  * `marketCapQuote()` (reserveQuote × totalSupply / reserveToken) and the
- * program's own "market-cap proxy" wording both are. The indexer's displayed
- * `marketCapUsd` is circulating × price, which excludes the pool's own
- * tokens — a display convention, not the trigger's.
+ * program's own "market-cap proxy" wording both are. The `marketCapUsd` on
+ * screen is the whole supply × price too, so the two are one kind of figure.
  *
  * Returns null when either figure is unusable; the pipeline refuses with
  * BIG_RED_NO_TARGET / BIG_RED_NO_RATE before anything is signed.

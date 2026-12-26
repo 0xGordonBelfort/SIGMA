@@ -394,7 +394,7 @@ export const BADGE_INFO: Record<
 > = {
   split: `The creator fee is divided at creation between the team wallet, the dev and holders — three whole-bps shares, locked, no setter. Holders are paid through Gold; one hour a day their share is waived and the trader keeps it. The ${TRADE_FEE_LABEL} total never rises.`,
   bigRed:
-    "The dev share of the creator fee funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split 20/80 to 80/20 as the creator set it. Fires at a target market cap or by hand from the dashboard; the team and holders shares are paid as usual.",
+    "The dev share of the creator fee funds a buyback pot: a buyback leg buys on the chart, then a liquidity leg thickens the pool, split between the two as the creator set it. Fires at a target market cap or by hand from the dashboard; the team and holders shares are paid as usual.",
   // Zero Capital (spec §8.1, F2; founder changes 2 and 3 of 2026-11-06).
   // Every figure is built from src/lib/zerocap/constants.ts — the grant is
   // exactly three percent of curve + grant (of the final supply only with no
@@ -405,7 +405,7 @@ export const BADGE_INFO: Record<
   // a program fact
   // stamped on the grant, not a creator choice, so no dollar figure appears;
   // "held", not "reaches": the level must survive the stamped window.
-  zeroCap: `The creator paid no SOL: ${GRANT_TOKENS_DISPLAY} tokens (${GRANT_SHARE_COPY} — exactly ${GRANT_SHARE_OF_FINAL_PCT.toFixed(0)}% of the curve's ${CURVE_SUPPLY_TOKENS / 1e9}B plus the grant; a marketing bucket dilutes both) were minted into a locked vault at creation — ${FINAL_SUPPLY_B_DISPLAY} in all with no bucket. The creator can claim them once the curve's market cap has held the unlock stamped on the grant for its window, or after graduation. The creator fee is split as on every launch; the ${TRADE_FEE_LABEL} total never rises.`,
+  zeroCap: `The creator made no opening buy: ${GRANT_TOKENS_DISPLAY} tokens (${GRANT_SHARE_COPY} — exactly ${GRANT_SHARE_OF_FINAL_PCT.toFixed(0)}% of the curve's ${CURVE_SUPPLY_TOKENS / 1e9}B plus the grant; a marketing bucket dilutes both) were minted into a locked vault at creation — ${FINAL_SUPPLY_B_DISPLAY} in all with no bucket. The creator can claim them once the curve's market cap has held the unlock stamped on the grant for its window, or after graduation. The creator fee is split as on every launch; the ${TRADE_FEE_LABEL} total never rises.`,
   // Pre-launch marketing (retitled 2026-10-17). Mode-neutral on purpose: an
   // Open or Whitelist campaign pays the wallets that earned by posting, a
   // Founder-curated one pays the creator's fixed slices — and both settle

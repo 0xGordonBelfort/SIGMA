@@ -1452,10 +1452,9 @@ export function tv2FmtK(v: number) {
 // Token supply used to convert market cap → price for the Price/MCap toggle (a
 // pump.fun-style 1B supply, matching CLOSE / 1_000_000_000 used for the popover).
 /** DEPRECATED fixture supply. The real divisor for market-cap→price is the
- *  indexer's own circulating supply (marketCapUsd / priceUsd) — a bonding-curve
- *  token mid-climb has far fewer than 1e9 tokens circulating, so dividing by
- *  this constant reported a price off by 1e9/circulating. Kept only as the
- *  fallback when the launch has no USD price at all. */
+ *  supply the indexer's own pair says (marketCapUsd / priceUsd), which a
+ *  pre-launch or a Zero Capital grant takes past 1e9. Kept only as the fallback
+ *  when the launch has no USD price at all. */
 export const TV2_SUPPLY = 1_000_000_000;
 // Price formatter for the toggle's Price mode — market caps of ~15–18K map to
 // sub-cent prices, so show 3 significant figures (e.g. 17.2K MC → 0.0000172).
@@ -1503,7 +1502,7 @@ function ChartPanel({
   ui: ChartUi;
   pair: string;
   rangeLabel: string;
-  /** Real circulating supply (marketCapUsd / priceUsd). */
+  /** The coin's real supply (marketCapUsd / priceUsd). */
   supply: number;
   /** False when the series is in RAW price units (no USD scale available) —
    *  the axis must not then claim to be a market cap. */
@@ -1788,7 +1787,7 @@ function ChartSection() {
   // The demo fixture has no trades to chart; only it falls back to the
   // procedural series. Real mints show a loading/empty/error state instead.
   const isDemo = TOKEN.mint === TV2_DEMO_TOKEN.launch.mint;
-  // Real circulating supply, from the indexer's own cap/price pair. Falls back
+  // The coin's real supply, from the indexer's own cap/price pair. Falls back
   // to the fixture constant only when there is no USD price to divide by.
   const supply =
     TOKEN.priceUsd > 0 && TOKEN.marketCapUsd > 0

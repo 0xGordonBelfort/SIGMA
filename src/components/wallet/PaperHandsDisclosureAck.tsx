@@ -55,14 +55,16 @@ export function PaperHandsDisclosureAckHost() {
       subtitle={`Your airdrop allocation of ${shortId(pending.mint)}`}
       ariaLabel="Paper-hands tax acknowledgement"
       onClose={() => settle(false)}
+      // Over the phone's sell screen (150), which waits for this answer.
+      layer="z-[190]"
     >
       <div className="space-y-3 text-[13px] leading-relaxed text-ink-300">
         {/* P7, verbatim — the same sentence the create form printed. */}
         <p className="font-bold text-white">{PAPER_HANDS_TAX_DISCLOSURE}</p>
         <p>
           The tax follows the launch&apos;s fee split: the team wallet and the dev share are paid,
-          and the holders&apos; share is burned. It applies only to the tokens you claimed from the
-          airdrop, for the period that starts at your first claim.
+          and the holders&apos; share is burned. It counts everything that leaves this wallet, coins
+          you bought too, for 7 days from your first claim.
         </p>
         <p className="text-ink-500">
           You&apos;ll see this once per token on this device. Confirming records that you&apos;ve read it;

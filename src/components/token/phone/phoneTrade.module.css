@@ -416,9 +416,10 @@ p.padAskLong {
   position: absolute;
   inset: 0;
   display: grid;
-  padding: 0 58px;
+  /* A drawer whose words are longer sets both (rewards/phone). */
+  padding: 0 var(--slide-end, 58px) 0 58px;
   place-items: center;
-  font-size: 18px;
+  font-size: var(--slide-words, 18px);
   font-weight: 600;
   color: #9899a3;
   text-align: center;
@@ -462,6 +463,16 @@ p.padAskLong {
 .slideReady.slideYes .slideThumb {
   background: #3ea6ff;
   color: #04203a;
+}
+
+/* Firing Big Red is its own red, on the desktop's button and here. */
+.slideRed .slideFill {
+  background: rgba(251, 59, 59, 0.2);
+}
+
+.slideReady.slideRed .slideThumb {
+  background: #fb3b3b;
+  color: #fff;
 }
 
 .slideBack .slideThumb,

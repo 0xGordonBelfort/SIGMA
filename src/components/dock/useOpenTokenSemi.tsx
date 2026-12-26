@@ -36,8 +36,9 @@ import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { Tv2TokenData } from "@/components/launchpad/tradeViewV2/tokenContext";
-import type { PhoneTokenPageProps } from "@/components/token/phone/PhoneTokenPage";
 import type { PageOpen } from "@/components/token/phone/TokenTabs";
+import { usePhonePages } from "@/components/token/phone/usePhonePages";
+import type { UniverseMarket } from "@/features/perps/hl/universe";
 
 type SemiViewProps = {
   token: Tv2TokenData;
@@ -67,8 +68,13 @@ export interface OpenTokenSemiOpts {
   open?: PageOpen;
 }
 
-export function useOpenTokenSemi(): {
+export function useOpenTokenSemi(
+  /** The phone's lists that have perps in them too: theirs (usePhonePages). */
+  perps?: readonly UniverseMarket[]
+): {
   openTokenSemi: (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => void;
+  /** The phone alone: a perps market's page. */
+  openPerp: (coin: string, open?: PageOpen) => void;
   /** Render once in the caller's tree — hosts the no-dock modal branch. */
   portal: ReactNode;
 } {
@@ -103,44 +109,18 @@ export function useOpenTokenSemi(): {
   // A pre-sale keeps the ticket: its buy is a different flow (commit, not
   // swap) that the page's Buy bar does not carry yet.
   const phone = usePhoneLayout();
-  // The page on screen is the last of these. There is a second only while a
-  // token has been linked in the first one's drawer (`opts.open`): back is then
-  // the first again.
-  const [phonePages, setPhonePages] = useState<readonly { id: number; token: Tv2TokenData; opts?: OpenTokenSemiOpts }[]>([]);
-  const [PhonePage, setPhonePage] = useState<ComponentType<PhoneTokenPageProps> | null>(null);
+  const { openToken, openPerp, portal: phonePage } = usePhonePages(perps);
 
   const dismiss = useCallback(() => {
     setModalTicket(null);
-    setPhonePages([]);
     close();
   }, [close]);
-  const leavePhonePage = useCallback(() => {
-    if (phonePages.length > 1) setPhonePages(phonePages.slice(0, -1));
-    else dismiss();
-  }, [phonePages, dismiss]);
 
   const openTokenSemi = useCallback(
     (launch: FakeSigmaLaunch, opts?: OpenTokenSemiOpts) => {
       const seq = ++openSeq.current;
       if (phone === true && launch.phase !== "presale") {
-        void (async () => {
-          const [pageMod, convMod, termMod] = await Promise.all([
-            import("@/components/token/phone/PhoneTokenPage"),
-            import("@/components/launchpad/entryToTv2Token"),
-            import("@/components/launchpad/terminalData"),
-          ]);
-          if (seq !== openSeq.current) return; // a newer tap superseded us
-          setPhonePage(() => pageMod.PhoneTokenPage);
-          const page = {
-            id: seq,
-            token: convMod.entryToTv2Token({
-              ...termMod.terminalEntryFromLaunch(launch, demo),
-              ...(opts?.aggregated != null ? { isSigma: !opts.aggregated } : {}),
-            }),
-            opts,
-          };
-          setPhonePages((was) => (opts?.open ? [...was.filter((p) => !p.opts?.open), page] : [page]));
-        })();
+        openToken(launch, opts);
         return;
       }
       void (async () => {
@@ -187,7 +167,7 @@ export function useOpenTokenSemi(): {
         }
       })();
     },
-    [dockAvailable, openInDock, openModal, close, dismiss, router, demo, phone]
+    [dockAvailable, openInDock, openModal, close, dismiss, router, demo, phone, openToken]
   );
 
   // ⚠️ THE MODAL BRANCH TAKES THE SAME TWO IDENTITIES THE DOCK BRANCH DOES
@@ -197,19 +177,9 @@ export function useOpenTokenSemi(): {
   // reads `chain:address`. An aggregated subject is titled "Token", the DEX
   // screener's external-pair modal's wording (LaunchpadPageLayout); a Sigma
   // launch keeps "Creator token".
-  const phonePage = phonePages.at(-1);
   const portal =
-    phonePage && PhonePage ? (
-      <PhonePage
-        // A fresh page for each token.
-        key={phonePage.id}
-        token={phonePage.token}
-        favoriteKey={phonePage.opts?.favoriteKey}
-        open={phonePage.opts?.open}
-        onLink={openTokenSemi}
-        onClose={leavePhonePage}
-        onLeave={dismiss}
-      />
+    phonePage !== null ? (
+      phonePage
     ) : modalOpen && modalTicket && SemiView ? (
       <TakeoverModalShell
         icon={<Coins size={14} />}
@@ -233,5 +203,5 @@ export function useOpenTokenSemi(): {
       </TakeoverModalShell>
     ) : null;
 
-  return { openTokenSemi, portal };
+  return { openTokenSemi, openPerp, portal };
 }

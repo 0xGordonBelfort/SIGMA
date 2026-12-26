@@ -165,6 +165,7 @@ import {
   CLAIM_GRACE_SECS,
   CURATED_WALLET_CAP_BPS,
   DEFAULT_WALLET_CAP_BPS,
+  GRIND_PULL_UTC_HOUR,
   MAX_SNAPSHOT_LEAVES,
   POLL_LAST_HOUR_EASTERN,
   thresholdWalletsForBps,
@@ -216,14 +217,7 @@ export const MAX_CONSECUTIVE_RATE_LIMITS = 3;
  *  mid-walk: its pages are saved and its hole recorded, its mark withheld. */
 export const ACCOUNT_PHASE_BUDGET_MS = 200_000;
 
-/** The grind pull's daily UTC hour (vercel.json `/api/grind/cron/pull`,
- *  pinned to this by verify-marketing §10b). OUTSIDE the poll's 23:00–04:00
- *  UTC window on both DST faces, so a hashtag snapshot never reads a board
- *  the pull is recomputing (2026-10-17; it ran at 03:00 UTC, the 11 PM EDT
- *  poll hour). 20:00 UTC is 4 PM EDT / 3 PM EST — the pull (≤ 300 s) is
- *  done hours before the first poll slot, and the day's posts up to then are
- *  in the snapshot. */
-export const GRIND_PULL_UTC_HOUR = 20;
+export { GRIND_PULL_UTC_HOUR };
 
 /* ── Row shapes (what the IO layer hands the planners) ───────────────── */
 

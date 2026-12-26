@@ -125,6 +125,8 @@ const READ_THROUGH = [
   "src/components/messages/ConversationThread.tsx",
   "src/components/onboarding/FollowFounderBanner.tsx",
   "src/components/org/BadgesModal.tsx",
+  "src/components/org/matrixPayment.ts",
+  "src/components/org/useMatrixPlan.ts",
   "src/components/post/ClipViewerModal.tsx",
   "src/components/post/CreateClipModal.tsx",
   "src/components/post/CreatePostModal.tsx",

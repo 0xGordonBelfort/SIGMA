@@ -39,7 +39,7 @@ import { deriveSigmaMarket, deriveSigmaQuoteConfig } from "@/lib/solana/programs
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
 import { classifyMarketDenomination } from "@/lib/launchpad/quoteDenomination";
 import { deriveDexPool, isDexConfigured } from "@/lib/solana/dexPrograms";
-import { decodePoolAccount } from "@/lib/solana/dexPoolDecode";
+import { decodeMintSupply, decodePoolAccount } from "@/lib/solana/dexPoolDecode";
 import { fetchSolUsd, SolOracleError } from "./solUsdOracle";
 
 const LAMPORTS_PER_SOL = 1_000_000_000n;
@@ -83,7 +83,6 @@ export async function runAggregateSweep(
       kind: true,
       status: true,
       graduatedAt: true,
-      circulatingRaw: true,
       raisedLamports: true,
       virtualSolLamports: true,
       virtualTokenRaw: true,
@@ -145,7 +144,6 @@ interface LaunchRow {
   /** Stamped when the row first learns of graduation; used to avoid
    *  re-stamping a row the sweep is correcting from chain. */
   graduatedAt: Date | null;
-  circulatingRaw: bigint;
   raisedLamports: bigint;
   virtualSolLamports: bigint;
   virtualTokenRaw: bigint;
@@ -408,13 +406,18 @@ export async function computePatch(
     if (Number.isFinite(priceUsd) && priceUsd > 0) {
       patch.lastPriceUsd = new Prisma.Decimal(priceUsd.toFixed(12));
 
-      // Market cap = circulating × priceUsd. circulatingRaw is
-      // in raw token units; same decimals conversion.
-      const circulatingWhole =
-        Number(launch.circulatingRaw) / 10 ** TOKEN_DECIMALS;
-      const marketCap = circulatingWhole * priceUsd;
-      if (Number.isFinite(marketCap) && marketCap >= 0) {
-        patch.marketCapUsd = new Prisma.Decimal(marketCap.toFixed(6));
+      // Market cap = the whole coin × price (founder 2026-12-25): every token
+      // the mint has, what the curve and the pool still hold included, and a
+      // pre-launch's or a Zero Capital grant's extra tokens too. It is what the
+      // contracts count (Big Red's automatic fire, the Zero Capital unlock, the
+      // large pool's fee line), so a coin reaches a cap on screen when it
+      // reaches it on chain. A mint that can't be read leaves the last cap alone.
+      const supply = await fetchMintSupply(launch.mint, connection);
+      if (supply !== null) {
+        const marketCap = (Number(supply) / 10 ** TOKEN_DECIMALS) * priceUsd;
+        if (Number.isFinite(marketCap)) {
+          patch.marketCapUsd = new Prisma.Decimal(marketCap.toFixed(6));
+        }
       }
     }
   } else if (priceSol === null && virtualToken === 0n) {
@@ -550,6 +553,19 @@ function reserveSpotPriceSol(
   if (!(tokensWhole > 0) || !Number.isFinite(solWhole)) return null;
   const priceSol = solWhole / tokensWhole;
   return Number.isFinite(priceSol) && priceSol > 0 ? priceSol : null;
+}
+
+/** Every token the mint has, in raw base units, or null when it can't be read.
+ *  Read each time and never assumed: a pre-launch or a Zero Capital grant is
+ *  minted on top of the curve's supply, and a burn takes some away. */
+async function fetchMintSupply(mint: string, connection: Connection): Promise<bigint | null> {
+  try {
+    const acc = await connection.getAccountInfo(new PublicKey(mint), "confirmed");
+    return acc ? decodeMintSupply(acc.data) : null;
+  } catch (e) {
+    console.warn(`[sweep] mint read for ${mint} failed (continuing):`, (e as Error).message);
+    return null;
+  }
 }
 
 /** Post-graduation spot price, SOL per whole token, from the sigma-dex

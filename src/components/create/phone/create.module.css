@@ -1,0 +1,695 @@
+/* The phone's create page. Its frame, rows and drawers are the dashboard's
+   (rewards.module.css, controls.module.css); what is here is the page's own:
+   the three things to launch, the chains, the contracts, and the face of what is
+   being made.
+
+   It lights up in the founder's order (2026-12-25): what you launch, then the
+   chain, then the contracts. A part whose turn has not come is greyed out and
+   says nothing. */
+
+.page {
+  padding-bottom: calc(118px + env(safe-area-inset-bottom));
+}
+
+.title {
+  margin: 8px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  line-height: 34px;
+}
+
+.step {
+  min-width: 0;
+  margin: 22px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.label {
+  margin: 0 0 9px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+/* ── one of a few, to pick ── */
+.tile {
+  position: relative;
+  display: flex;
+  box-sizing: border-box;
+  min-width: 0;
+  border: 1px solid #1f221f;
+  border-radius: 14px;
+  background: #0f110f;
+  color: #fff;
+  text-align: left;
+  transition:
+    opacity 0.28s ease,
+    filter 0.28s ease,
+    border-color 0.16s ease,
+    background-color 0.16s ease;
+  transition-delay: calc(var(--i, 0) * 45ms), calc(var(--i, 0) * 45ms), 0s, 0s;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tile:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+.tile:active {
+  background: #151815;
+}
+
+.on,
+.on:active {
+  border-color: rgba(77, 230, 251, 0.6);
+  background: linear-gradient(180deg, rgba(77, 230, 251, 0.16), rgba(77, 230, 251, 0.055));
+}
+
+/* Greyed out: its turn has not come, or it is not one to pick. */
+.dark {
+  opacity: 0.36;
+  filter: grayscale(1);
+}
+
+/* ── what you launch ── */
+.kinds {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.kind {
+  flex-direction: column;
+  justify-content: space-between;
+  height: 102px;
+  padding: 13px 12px 12px;
+}
+
+.kind svg {
+  flex: none;
+}
+
+.kindName {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  line-height: 18px;
+}
+
+.kindName span {
+  display: block;
+}
+
+.on.kind svg {
+  color: #4de6fb;
+}
+
+/* ── the chains ── */
+.chains {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.chain {
+  align-items: center;
+  gap: 10px;
+  height: 54px;
+  padding: 0 12px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.others {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.other {
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 38px;
+  border-radius: 11px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── the contracts ── */
+.contracts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.contract {
+  flex-direction: column;
+  min-height: 116px;
+  padding: 12px;
+}
+
+.contractWide {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+}
+
+/* A contract's mark, in its own colour. */
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+
+.gold {
+  background: rgba(252, 211, 77, 0.15);
+  color: #fcd34d;
+}
+
+.zero {
+  background: rgba(110, 231, 183, 0.14);
+  color: #6ee7b7;
+}
+
+.bag {
+  background: rgba(167, 139, 250, 0.17);
+  color: #b39dfb;
+}
+
+.red {
+  background: rgba(251, 59, 59, 0.18);
+  color: #ff6b6b;
+}
+
+.peg {
+  background: rgba(77, 230, 251, 0.14);
+  color: #4de6fb;
+}
+
+.contractName {
+  margin-top: 11px;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+}
+
+.contractLine {
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #9899a3;
+  text-wrap: balance;
+}
+
+.contractWide .contractName {
+  margin-top: 0;
+}
+
+.tick {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 7px;
+  background: #4de6fb;
+  color: #04222b;
+}
+
+/* What the pick can be set to, right under it. */
+.settings {
+  margin-top: 6px;
+}
+
+/* The thing itself, and all that can be set on it. */
+.itself {
+  transition:
+    opacity 0.28s ease,
+    filter 0.28s ease;
+}
+
+/* ── the face of it: its banner, its picture, its name ── */
+.face {
+  position: relative;
+}
+
+.banner {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 100%;
+  height: 118px;
+  border: 1px solid #1f221f;
+  border-radius: 14px;
+  background-color: #0b0d0b;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-position: 7px 7px;
+  background-size: 14px 14px;
+  color: #6b6c76;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.art {
+  position: absolute;
+  top: 72px;
+  left: 12px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 84px;
+  height: 84px;
+  border-radius: 16px;
+  background: #1a1d1a;
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+  color: #c9cad1;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.banner:focus-visible,
+.art:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+.banner img,
+.art img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ask {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Clear of the picture that stands on its left. */
+.banner .ask {
+  margin-left: 0;
+  transform: translateY(-8px);
+}
+
+.sending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+}
+
+.names {
+  min-height: 60px;
+  padding: 9px 0 0 110px;
+}
+
+.name,
+.ticker input,
+.about {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+}
+
+.name {
+  height: 28px;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 28px;
+}
+
+.ticker {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #6b6c76;
+}
+
+.ticker input {
+  height: 24px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  color: #c9cad1;
+}
+
+.about {
+  min-height: 48px;
+  margin-top: 14px;
+  resize: none;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 23px;
+  field-sizing: content;
+}
+
+.name::placeholder,
+.ticker input::placeholder,
+.about::placeholder {
+  color: #62646d;
+}
+
+/* The founder's rule for a box to write in (2026-12-24): a tap takes the greyed
+   words away and leaves a cursor. */
+.name:focus::placeholder,
+.ticker input:focus::placeholder,
+.about:focus::placeholder {
+  color: transparent;
+}
+
+.wrong {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+/* ── a collection's two figures ── */
+.figures {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.figure {
+  display: block;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 11px 12px 10px;
+  border: 1px solid #1f221f;
+  border-radius: 14px;
+  background: #0f110f;
+}
+
+.figure:focus-within {
+  border-color: rgba(77, 230, 251, 0.5);
+}
+
+.figureName {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 17px;
+  color: #6b6c76;
+}
+
+.figureRow {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  font-size: 20px;
+  font-weight: 600;
+  color: #6b6c76;
+}
+
+.figureRow input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.figureRow input::placeholder {
+  color: #62646d;
+}
+
+/* ── the foot: the next thing to do, and once there is nothing left, the way to
+   the launch. The Buy bar's own height, corners and green. ── */
+.foot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  padding: 34px 16px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent 0, #000 44px);
+  pointer-events: none;
+}
+
+.next {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  overflow: hidden;
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #161916;
+  color: #c9cad1;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.next:active {
+  background: #1e221e;
+}
+
+.next:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.go,
+.go:active {
+  border-color: transparent;
+  background: #4ade80;
+  color: #052e16;
+  font-weight: 700;
+}
+
+.go:active {
+  background: #5ee38f;
+}
+
+/* ── in the drawers ── */
+.slider {
+  display: grid;
+  gap: 8px;
+}
+
+.sliderHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.sliderHead span {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sliderHead i {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.sliderHead b {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+}
+
+.done {
+  width: 100%;
+  height: 48px;
+  margin-top: 4px;
+  border-radius: 14px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.done:active {
+  background: #5ee38f;
+}
+
+.done:disabled {
+  background: rgba(255, 255, 255, 0.07);
+  color: #6b6c76;
+}
+
+.drop {
+  justify-self: center;
+  align-self: center;
+  height: 32px;
+  padding: 0 14px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fb7185;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.windows {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.windows button {
+  font-size: 14px;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 12px;
+  background: var(--drawer-field);
+  color: #8b938b;
+}
+
+.field:focus-within {
+  border-color: rgba(77, 230, 251, 0.45);
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.field input::placeholder {
+  color: #62646d;
+}
+
+.field input:focus::placeholder {
+  color: transparent;
+}
+
+.hash {
+  font-size: 17px;
+  font-weight: 700;
+}
+
+/* The one picked for the team's share. */
+.person {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 48px;
+}
+
+.personWords {
+  flex: 1;
+  min-width: 0;
+}
+
+.personName {
+  display: block;
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personUnder {
+  display: block;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #6b6c76;
+}
+
+.list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 21px;
+  color: #c9cad1;
+  /* A token's address has no break in it. */
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile {
+    transition: none;
+  }
+}
+
+/* The narrowest phones: the two-word names keep their size and the paddings
+   give way. */
+@media (max-width: 349px) {
+  .kind,
+  .contract {
+    padding-right: 10px;
+    padding-left: 10px;
+  }
+
+  .chain {
+    padding: 0 10px;
+    font-size: 15px;
+  }
+}

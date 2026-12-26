@@ -30,16 +30,11 @@
 // run a supervised loop instead of Vercel Cron; both call the same builders.
 
 import { NextResponse } from "next/server";
-import {
-  ComputeBudgetProgram,
-  type Keypair,
-  PublicKey,
-  Transaction,
-  sendAndConfirmTransaction,
-} from "@solana/web3.js";
+import { type Keypair, PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { getConnection } from "@/lib/solanaConfig";
+import { sendBigRedFire } from "@/lib/solana/bigRedFire";
 import { parseSecretKey } from "@/lib/marketing/onchain/solana";
 import {
   appendBigRedFireHookAccounts,
@@ -65,8 +60,6 @@ const SCAN_LIMIT = 200;
 /** Stop starting new fires this far into the run so the last one can land
  *  and the response still goes out under maxDuration. */
 const TIME_BUDGET_MS = 45_000;
-/** Same figure as the dashboard's manual fire (useSigma.executeBigRed). */
-const FIRE_COMPUTE_UNITS = 600_000;
 
 function loadKeeper(): { keeper: Keypair | null; invalid: string | null } {
   const raw = process.env[KEEPER_ENV]?.trim();
@@ -203,11 +196,7 @@ async function runBigRed() {
       // A split market's record + team fee vault (DEX id) for the inner swaps
       // (review 2026-11-01). The creator's DEX vault is in the builder's tail.
       await appendBigRedSplitKeys(connection, ix, mint);
-      const tx = new Transaction().add(
-        ComputeBudgetProgram.setComputeUnitLimit({ units: FIRE_COMPUTE_UNITS }),
-        ix
-      );
-      const sig = await sendAndConfirmTransaction(connection, tx, [keeper], { commitment: "confirmed" });
+      const sig = await sendBigRedFire(connection, keeper, ix);
       fired++;
       firedMints.push(`${row.mint}:${sig}`);
       console.log(`[launchpad/cron/bigred] AUTO fired ${row.mint} ${sig}`);

@@ -126,6 +126,7 @@ export function ThesisAssetBubble({
   positionLabel = "Position",
   volumeUsd = null,
   under,
+  figures,
   narrow = false,
 }: {
   name: string;
@@ -148,6 +149,9 @@ export function ThesisAssetBubble({
   /** In the volume's place, on the reader's own open perps trade: the margin it
    *  stands on and what that has gained (features/perps/phone/PerpTradeCard). */
   under?: ReactNode;
+  /** In the place of Position and Profit, for a token that is nobody's post: the
+   *  phone timeline's "Discover" (feed/PhoneDiscover). */
+  figures?: readonly { label: string; text: string; colour?: string }[];
   /** The phone's shorter card: the figures stand closer, for the name's sake. */
   narrow?: boolean;
 }) {
@@ -166,25 +170,24 @@ export function ThesisAssetBubble({
       </span>
       <div className="flex flex-none flex-col items-end justify-between self-stretch">
         <dl className={cn("m-0 flex items-start gap-8", narrow && "gap-5")}>
-          <div className="flex flex-col items-end">
-            <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
-              {positionLabel}
-            </dt>
-            <dd className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white">
-              {fmtUsd(positionUsd)}
-            </dd>
-          </div>
-          <div className="flex flex-col items-end">
-            <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
-              Profit
-            </dt>
-            <dd
-              className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums"
-              style={{ color: profitColour }}
-            >
-              {fmtSignedUsd(profitUsd)}
-            </dd>
-          </div>
+          {(
+            figures ?? [
+              { label: positionLabel, text: fmtUsd(positionUsd) },
+              { label: "Profit", text: fmtSignedUsd(profitUsd), colour: profitColour },
+            ]
+          ).map((f) => (
+            <div key={f.label} className="flex flex-col items-end">
+              <dt className="text-[18px] font-medium leading-[24px]" style={{ color: MUTED }}>
+                {f.label}
+              </dt>
+              <dd
+                className="m-0 whitespace-nowrap text-[20px] font-bold leading-[28px] tabular-nums text-white"
+                style={f.colour ? { color: f.colour } : undefined}
+              >
+                {f.text}
+              </dd>
+            </div>
+          ))}
         </dl>
         {volumeUsd !== null ? (
           <span className="whitespace-nowrap text-[16px] font-medium leading-[20px] tabular-nums" style={{ color: MUTED }}>

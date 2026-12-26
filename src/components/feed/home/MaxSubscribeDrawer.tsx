@@ -1,7 +1,7 @@
 "use client";
 
 // MaxSubscribeDrawer — what the homepage's Max AI orb opens for someone who is
-// not subscribed.
+// not subscribed, and what the phone's dashboard opens for the plan.
 //
 // Founder 2026-12-22: "If the user isn't subscribed, the orb instead opens the
 // bottom-up subscribe drawer with the forty-nine dollar a month offer, same
@@ -17,8 +17,9 @@
 // What it does on the slide: it opens the plan page (/subscribe?plan=maxx).
 // There is no MAXX AI checkout yet — that page takes the waitlist until Stripe
 // goes live (docs/maxx-ai-one-subscription.md) — so nothing is charged from
-// here, and nothing here says otherwise. `from=orb` is the plan page's record
-// of where a join came from, as the slide's is `from=tour`.
+// here, and nothing here says otherwise. `from=orb` (or `from=dashboard`) is
+// the plan page's record of where a join came from, as the slide's is
+// `from=tour`.
 //
 // ── THE CHROME ──
 // The sign-in pass's own bottom sheet (signin/consent.module.css): full width,
@@ -31,10 +32,7 @@ import { createPortal } from "react-dom";
 import { MaxxBenefits } from "@/components/tour/MaxxBenefits";
 import s from "./home.module.css";
 
-/** The plan page, told this join came from the homepage's orb. */
-const SUBSCRIBE_HREF = "/subscribe?plan=maxx&from=orb";
-
-export function MaxSubscribeDrawer({ onClose }: { onClose: () => void }) {
+export function MaxSubscribeDrawer({ from = "orb", onClose }: { from?: "orb" | "dashboard"; onClose: () => void }) {
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
 
@@ -68,9 +66,9 @@ export function MaxSubscribeDrawer({ onClose }: { onClose: () => void }) {
         <MaxxBenefits
           headingId={headingId}
           headingRef={headingRef}
-          subscribeHref={SUBSCRIBE_HREF}
+          subscribeHref={`/subscribe?plan=maxx&from=${from}`}
           // The drawer goes as the plan page opens, so coming Back lands on the
-          // homepage and not on a drawer over it.
+          // page it was opened from and not on a drawer over it.
           onSubscribe={onClose}
         />
       </div>

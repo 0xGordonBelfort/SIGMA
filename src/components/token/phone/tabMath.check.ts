@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
 import {
   age,
+  agoShort,
   agoWords,
   capAtTrade,
   closedFigures,
@@ -19,6 +20,7 @@ import {
   orderTheses,
   cents,
   payout,
+  saysFigure,
   shareWords,
   sidePct,
   sideTally,
@@ -66,6 +68,21 @@ ok("a token's birthday in words", () => {
   assert.equal(agoWords(NOW - 200 * DAY, NOW), "6 months ago");
   assert.equal(agoWords(NOW - 800 * DAY, NOW), "2 years ago");
   assert.equal(agoWords(NOW - 5_000, NOW), "just now");
+});
+
+ok("how long ago, on a badge", () => {
+  assert.equal(agoShort(NOW - 7 * HOUR, NOW), "7hrs ago");
+  assert.equal(agoShort(NOW - HOUR, NOW), "1hr ago");
+  assert.equal(agoShort(NOW - 12 * MIN, NOW), "12min ago");
+  assert.equal(agoShort(NOW - 5_000, NOW), "just now");
+  assert.equal(agoShort(NOW + 5_000, NOW), "just now");
+  assert.equal(agoShort(NOW - DAY, NOW), "1 day ago");
+  assert.equal(agoShort(NOW - 29 * DAY, NOW), "29 days ago");
+  assert.equal(agoShort(NOW - 30 * DAY, NOW), "1mo ago");
+  assert.equal(agoShort(NOW - 142 * DAY, NOW), "4mo ago");
+  assert.equal(agoShort(NOW - 364 * DAY, NOW), "11mo ago");
+  assert.equal(agoShort(NOW - 365 * DAY, NOW), "1yr ago");
+  assert.equal(agoShort(NOW - 800 * DAY, NOW), "2yrs ago");
 });
 
 ok("counts and signed dollars", () => {
@@ -328,6 +345,24 @@ ok("the question a thesis's market asks", () => {
   assert.equal(ask({ stance: "SHORT", targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
   assert.equal(ask({ name: "NVDAc", targetUsd: 250 }), "Will NVDAc trade above $250 in 7 days?");
   assert.equal(ask({ stance: "SHORT", targetUsd: 250 }), "Will PONS trade below $250 in 7 days?");
+});
+
+ok("whether a question says what it is decided on", () => {
+  assert.ok(saysFigure("Will PONS trade above a $150M market cap in 7 days?", 150_000_000));
+  assert.ok(saysFigure("Will BTC trade above $60,000 in 3 days?", 60_000));
+  assert.ok(saysFigure("Does it hit $1.2b by Friday", 1_212_000_000), "as near as writing it round leaves it");
+  assert.ok(saysFigure("Will PEPE see $.0000125?", 0.0000125));
+  assert.ok(!saysFigure("Will PONS flip JUP this week?", 150_000_000));
+  assert.ok(!saysFigure("Will PONS trade above a $150M market cap?", 250_000_000), "another figure");
+  assert.ok(!saysFigure("Will PONS trade above $150?", 150_000_000), "the same figures at another size");
+  assert.ok(!saysFigure("$5 monthly beats $4", 5_000_000), "an M that begins a word is not millions");
+  // Every one the app writes itself does, at any size.
+  for (const cap of [450_000, 7_400_000_000, 987_654_321]) {
+    assert.ok(saysFigure(marketQuestion({ name: "X", stance: "LONG", days: 7, targetUsd: 1, targetCap: cap }), cap), String(cap));
+  }
+  for (const usd of [0.0000001234, 0.75, 13.1, 141, 60_000]) {
+    assert.ok(saysFigure(marketQuestion({ name: "X", stance: "SHORT", days: 7, targetUsd: usd, targetCap: null }), usd), String(usd));
+  }
 });
 
 ok("every question it writes is one the route takes", () => {

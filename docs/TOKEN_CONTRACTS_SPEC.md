@@ -271,7 +271,8 @@ instruction). Neither is built yet; the other thirteen await the founder.
 Solana contract is green (120 localnet passing, 53 specs incl. 12 firing + 6
 hooked-pool). EVM vault + factory exist, undeployed, zero Foundry tests. The
 product gap is closed in this pass:
-- **The split is a slider from 20/80 to 80/20** (bps 2000–8000, step 100,
+- **The split is a slider from 1% to 100% buyback** (bps 100–10000, step 100;
+  widened from 20/80–80/20 by the founder on 2026-12-25,
   default 5000) between BUYBACK and LIQUIDITY: the buyback leg buys on the
   chart against the thinner pool, then the liquidity leg thickens the pool right
   after, through our DEX, so sellers face a deeper book. The creator controls
@@ -722,7 +723,7 @@ every venue.
 ## 5. Database (additive; SQL file UNAPPLIED)
 
 `TokenLaunch`: `gold Boolean @default(false)`, `goldHourUtc Int?`,
-`bigRedBuybackBps Int?` (2000–8000 when set), `referralWallet String?`
+`bigRedBuybackBps Int?` (100–10000 when set; 2000–8000 until 2026-12-25), `referralWallet String?`
 (§1.6, server-verified before write), `quoteAssetKey String?` (the
 registry key of the paired asset — `src/lib/launchpad/quoteAssets.ts`; today
 NO column records the pair, so the stock badge has no data without it). Keep

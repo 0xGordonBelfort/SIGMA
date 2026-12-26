@@ -297,6 +297,21 @@ export function useMainnetMarketContext(coin: string | null) {
 // keeps the last good list; `state` is "error" only when none has arrived.
 const UNIVERSE_POLL_MS = 20_000;
 
+let lastMarkets: readonly UniverseMarket[] = [];
+
+/** The list as it was last read, or read now: for a page opened from somewhere
+ *  that keeps none of its own (token/phone/usePhonePages). Empty when it cannot
+ *  be read. */
+export async function warmPerpMarkets(): Promise<readonly UniverseMarket[]> {
+  if (lastMarkets.length === 0) {
+    const body = await fetch("/api/perps/universe")
+      .then((r) => (r.ok ? (r.json() as Promise<{ markets?: UniverseMarket[] }>) : null))
+      .catch(() => null);
+    if (lastMarkets.length === 0 && Array.isArray(body?.markets)) lastMarkets = body.markets;
+  }
+  return lastMarkets;
+}
+
 export function usePerpUniverse() {
   const [markets, setMarkets] = useState<UniverseMarket[]>([]);
   const [state, setState] = useState<LoadState>("loading");
@@ -322,6 +337,7 @@ export function usePerpUniverse() {
           got = true;
           gotComplete = complete;
           setMarkets(body.markets);
+          lastMarkets = body.markets;
           setHasCaps(body.markets.some((m) => m.marketCap !== null));
           setState("ready");
         }

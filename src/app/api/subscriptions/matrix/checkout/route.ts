@@ -30,9 +30,11 @@ import { resolveReferrer } from "@/lib/referral";
 import { appOrigin } from "@/lib/appOrigin";
 
 // Optional body — { referral } is the purchase-time referral entry
-// (code or @handle). The body may be absent entirely (legacy callers).
+// (code or @handle); { from: "dashboard" } is the phone's dashboard, which the
+// checkout then comes back to. The body may be absent entirely (legacy callers).
 const BodySchema = z.object({
   referral: z.string().max(40).nullable().optional(),
+  from: z.literal("dashboard").optional(),
 });
 
 export async function POST(req: Request) {
@@ -55,9 +57,14 @@ export async function POST(req: Request) {
   // INVALID entry is a 400 (never silently drop attribution the buyer
   // typed); the UI locks the field for a buyer who already has a referrer.
   let referralInput: string | null = null;
+  let back = "/settings?matrix=";
   try {
     const raw = await req.text();
-    if (raw) referralInput = BodySchema.parse(JSON.parse(raw)).referral ?? null;
+    if (raw) {
+      const body = BodySchema.parse(JSON.parse(raw));
+      referralInput = body.referral ?? null;
+      if (body.from) back = "/portfolio?page=4&matrix=";
+    }
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
@@ -147,8 +154,8 @@ export async function POST(req: Request) {
       // Guarded origin (src/lib/appOrigin.ts): a missing or dev-valued
       // NEXT_PUBLIC_APP_URL must not send a paying customer to
       // "undefined/…" or localhost after checkout.
-      success_url: `${appOrigin(req)}/settings?matrix=success`,
-      cancel_url: `${appOrigin(req)}/settings?matrix=cancel`,
+      success_url: `${appOrigin(req)}${back}success`,
+      cancel_url: `${appOrigin(req)}${back}cancel`,
     });
   } catch (err) {
     console.error("[matrix/checkout] stripe session create failed:", err);

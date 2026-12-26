@@ -563,14 +563,15 @@ export async function buildPreLaunchView(campaign: PreLaunchCampaign, chain: Cha
 
   // Desired vs chain — what the founder still has to sign (farmed only; a
   // curated allocation has no list, set_marketing_member refuses it). In
-  // Open, a staged APPROVED is never a pending write: adding is private-mode
-  // only. The founder's own wallet is never written (the program refuses).
+  // Open a staged APPROVED waits for nothing, since everybody may earn there —
+  // unless the chain holds the wallet REMOVED, which only the founder's write
+  // lifts. The founder's own wallet is never written (the program refuses).
   const pendingMemberWrites: PreLaunchView["pendingMemberWrites"] = [];
   if (!curated) {
     for (const d of dbRows) {
       if (allocation && d.wallet === allocation.founder) continue;
       const on = memberStatus.get(d.wallet) ?? "CLEARED";
-      if (d.status === "APPROVED" && campaign.mode === "WHITELIST" && on !== "APPROVED") {
+      if (d.status === "APPROVED" && on !== "APPROVED" && (campaign.mode === "WHITELIST" || on === "REMOVED")) {
         pendingMemberWrites.push({ wallet: d.wallet, status: "APPROVED" });
       } else if (d.status === "REMOVED" && on !== "REMOVED") {
         pendingMemberWrites.push({ wallet: d.wallet, status: "REMOVED" });
@@ -614,7 +615,9 @@ export async function buildPreLaunchView(campaign: PreLaunchCampaign, chain: Cha
       wouldBeCut,
       curated: curatedBlock,
     },
-    rows: [...rows.values()],
+    // Added and taken off again, with nothing earned and nothing on chain, is
+    // nobody's row (the staged row itself is never deleted).
+    rows: [...rows.values()].filter((r) => curated || r.desired !== "CLEARED" || r.points !== null || (r.onchain ?? "CLEARED") !== "CLEARED"),
     pendingMemberWrites,
   };
 }

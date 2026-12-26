@@ -165,6 +165,8 @@ const BIG_BUY_LAMPORTS = 2_000_000_000; // local — 2 SOL: the reflection that 
 const GRADUATION_BUY_LAMPORTS = 10_000_000_000; // local — 10 SOL per step toward the 85 SOL threshold
 const AMM_BUY_LAMPORTS = 500_000_000; // local — 0.5 SOL on the AMM: fee 6,500,000 → gross creator leg 2,500,000 · house 3,000,000 · lp 1,000,000
 const CU_LIMIT = 1_000_000; // local — launchpad → Token-2022 → gold hook (sync + two rows) is past the 200k default; the one marketing-bearing create (Gold CPI + allocation + vault + two mints) is the budget tests/marketing-bolt-on.ts runs at
+/** What the app asks for on a Big Red fire: src/lib/solana/bigRedFire.ts. */
+const APP_FIRE_COMPUTE_UNITS = 1_000_000;
 const HOUR_BOUNDARY_MARGIN_SECONDS = 75; // local — if the clock is this close to the top of the hour, wait for the next one before an "inside the hour" spec
 const MARKETING_BPS = 1_000; // local — the 10% slider, for the one launch here that carries the airdrop beside Gold
 const CAMPAIGN_WINDOW_SECONDS = 604_800; // local — the 7-day window the creation flow defaults to
@@ -1808,9 +1810,10 @@ describe("Big Red fires on a Gold-hooked split pool (0/40/10): the fire lands, a
     pushFeeVaults(ix, DEX_ID, brCreator.publicKey);
     const budget = ComputeBudgetProgram.setComputeUnitLimit({ units: CU_LIMIT });
 
-    // As the app sends a fire today (useSigma.executeBigRed, the Big Red cron,
-    // scripts/bigred-keeper.ts): ONE LEGACY transaction. Measure it; a legacy
-    // transaction past PACKET_DATA_SIZE cannot be sent at all.
+    // What the fire would weigh as a LEGACY transaction, which is how the app
+    // sent it until 2026-12-25: past PACKET_DATA_SIZE, so it could not be sent at
+    // all. The app now sends the version 0 form below (src/lib/solana/bigRedFire.ts;
+    // verify-launch-tx-budget §5 holds its size).
     const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash("confirmed");
     const legacy = new Transaction({ feePayer: cranker.publicKey, blockhash, lastValidBlockHeight }).add(budget, ix);
     const legacyBytes = 1 + 64 + legacy.serializeMessage().length; // one signature
@@ -1865,17 +1868,16 @@ describe("Big Red fires on a Gold-hooked split pool (0/40/10): the fire lands, a
         what: "Big Red AUTO fire (LEG A buyback + LEG B buy and LP add), Gold-hooked split pool",
         units,
         overDefault200k: units > 200_000,
-        overAppFireLimit600k: units > 600_000,
+        overAppFireLimit: units > APP_FIRE_COMPUTE_UNITS,
         source: fromLog !== null ? "program log" : `transaction meta (no program line in ${logs.length} log lines${truncated ? ", log truncated" : ""})`,
       })}`
     );
-    // Reported, not asserted against the app's 600k (useSigma's
-    // BIG_RED_FIRE_COMPUTE_UNITS, and FIRE_COMPUTE_UNITS in the cron and the
-    // keeper). The figure varies with each market's keys, in steps of 1,500 CU:
-    // one more PDA bump tried. A first fire, which also creates the four output
-    // ATAs, measured 539,658 in one full run and 614,658 in the next
-    // (2026-12-11). So 600k does not hold for every market; the app's limit is
-    // where that gets fixed.
+    // The app asks for this much (src/lib/solana/bigRedFire.ts
+    // BIG_RED_FIRE_COMPUTE_UNITS). The figure varies with each market's keys, in
+    // steps of 1,500 CU: one more PDA bump tried. A first fire, which also creates
+    // the four output ATAs, measured 539,658 in one full run and 614,658 in the
+    // next (2026-12-11), so the 600k it asked for until 2026-12-25 did not hold.
+    assert.isBelow(units, APP_FIRE_COMPUTE_UNITS, "the fire fits in the compute units the app asks for");
     assert.isTrue((await bal(creatorToken)) > 0n, "LEG A: bought tokens reached the creator");
     assert.isTrue((await bal(creatorLp, lpProgram)) > 0n, "LEG B: LP reached the creator");
     assert.isTrue((await lamports(vault)) < pot0, "the fire spent from the pot");

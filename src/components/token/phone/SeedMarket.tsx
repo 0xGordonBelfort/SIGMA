@@ -53,7 +53,7 @@ import { thesisSubjectId, type ThesisStance } from "@/lib/thesis/types";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { LinkChip, LinkTokenSheet } from "./LinkToken";
-import type { FoundToken } from "./linkable";
+import type { LinkTo } from "./linkable";
 import { NO_CONNECTION, lookUp } from "./lookUp";
 import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
 import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords } from "./phoneTradeMath";
@@ -335,9 +335,9 @@ export interface LinkedAs {
   imageUrl: string | null;
 }
 
-/** That, and what opens another token's page in its place. */
+/** That, and what opens another's page in its place. */
 export interface LinkedToken extends LinkedAs {
-  onLink: (found: FoundToken, start: MarketStart) => void;
+  onLink: (to: LinkTo, start: MarketStart) => void;
 }
 
 export const seedOnAsset = (asset: PromptAsset, start?: MarketStart): SeedOn => ({
@@ -432,6 +432,8 @@ export function SeedMarketSheet({
     thesis.start
   );
 
+  const link = (to: LinkTo) => linked?.onLink(to, { side: draft.side, days: draft.days });
+
   useEffect(() => {
     // The search listens for itself.
     if (searching) return;
@@ -525,11 +527,7 @@ export function SeedMarketSheet({
         />
       </div>
       {searching && linked ? (
-        <LinkTokenSheet
-          linked={linked}
-          onPick={(found) => linked.onLink(found, { side: draft.side, days: draft.days })}
-          onClose={() => setSearching(false)}
-        />
+        <LinkTokenSheet linked={linked} market onPick={link} onAsset={(perp) => link({ coin: perp.key })} onClose={() => setSearching(false)} />
       ) : null}
       {/* The seed screen and the chart stand outside the glass: the glass's
           blur would otherwise hold a full-screen sheet inside the drawer. */}

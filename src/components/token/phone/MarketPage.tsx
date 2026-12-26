@@ -119,7 +119,8 @@ export function MarketPage({
   /** The thesis it stands on, and every thesis on the token. */
   thesis: TokenThesis;
   theses: readonly TokenThesis[];
-  /** The token's picture. */
+  /** The token's picture as its own page's head has it: the rounded tile, and
+   *  the chain on its corner. */
   art: ReactNode;
   priceUsd: number | null;
   capUsd: number | null;
@@ -315,7 +316,6 @@ export function MarketPage({
     />
   );
   const drawer = quickly && !covered ? <MarketQuick market={market} sides={quickSides} cash={cash} onClose={() => setQuickOpen(false)} /> : null;
-  const picture = <div className={p.logo}>{art}</div>;
   /** The side in front and its move, at the right of the head. */
   const ahead = (
     <div className={cn(p.pinned, p.pinnedOn)}>
@@ -368,7 +368,7 @@ export function MarketPage({
             <button type="button" className={cn(p.back, p.expClose)} aria-label="Close the expanded chart" onClick={() => setExpanded(false)}>
               <X size={20} strokeWidth={2.4} />
             </button>
-            {picture}
+            {art}
             <div className={p.names}>
               <h1 className={cn(x.ask, askSize(market.question, "expanded"))}>{market.question}</h1>
             </div>
@@ -434,7 +434,7 @@ export function MarketPage({
             </div>
           </div>
           <div className={p.identity}>
-            {picture}
+            {art}
             <div className={p.names}>
               <h1 className={cn(x.ask, askSize(market.question, pinned ? "pinned" : "page"))}>{market.question}</h1>
             </div>

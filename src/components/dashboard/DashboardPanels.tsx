@@ -33,7 +33,7 @@ import {
 } from "@/lib/solana/programs";
 import { describeTxError } from "@/lib/solana/describeTxError";
 import { logsFromSendError, parseProgramErrorFromLogs } from "@/lib/solana/txErrorLogs";
-import { useEvmBigRed, type EvmBigRedRead } from "@/lib/evm/useEvmBigRed";
+import { useEvmBigRed, type EvmBigRedRead, type EvmBigRedView } from "@/lib/evm/useEvmBigRed";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { useEvmClaims, type EvmGoldRead, type EvmPoolBalance } from "@/lib/evm/useEvmClaims";
 import { CHAINS } from "@/lib/wallets/chains";
@@ -92,6 +92,7 @@ import {
   type CreatorSubsState,
 } from "@/app/(app)/settings/CreatorSubsCard";
 import type { DashboardTab } from "./DashboardTabs";
+import { sampleEngagement } from "@/lib/dashboard/engagement";
 import { CONTRACT_READ_BACK_LABEL, bigRedNotOffered, contractReadBack } from "@/lib/dashboard/readBack";
 import { ZeroCapGrantCard } from "@/components/dashboard/ZeroCapGrantCard";
 import { isGoldHourUtc, localHourLabel } from "@/components/launchpad/GoldHourPicker";
@@ -492,7 +493,7 @@ function TokenSelector({
  * for at launch; the chain's value is what fires. They agree unless a
  * configure was sent from outside the app, and the chain wins. */
 
-type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "sweep" | "redeem" | "withdraw" | "withdrawtokens" | "setpool";
+export type BigRedBusy = null | "fire" | "topup" | "reclaim" | "configure" | "pull" | "sweep" | "redeem" | "withdraw" | "withdrawtokens" | "setpool";
 
 function lamportsToSol(raw: string): number {
   return Number(BigInt(raw)) / 1e9;
@@ -671,18 +672,14 @@ export function BigRedPanel({
   );
 }
 
-function BigRedCard({
-  launch,
-  launches,
-  onSelect,
-  preview,
-}: {
-  launch: CreatorLaunchVM;
-  launches: CreatorLaunchVM[];
-  onSelect: (mint: string) => void;
-  /** True when the launch itself is demo data (DEMO_MODE) — the chain is not read. */
-  preview?: boolean;
-}) {
+/** What a press came back with. `did` names the press that worked. */
+type BigRedNotice = { kind: "ok"; did: Exclude<BigRedBusy, null>; text: string } | { kind: "err"; text: string } | null;
+
+/** Big Red's engine: what the chain holds, the one runner every press goes
+ *  through, and what each press sends. BigRedCard draws it for a desktop and
+ *  components/rewards/phone/BigRed.tsx for a phone; neither decides anything
+ *  about it. */
+export function useBigRed(launch: CreatorLaunchVM, preview?: boolean) {
   // ⚠️ launch.chain, NOT "solana". The pot is NATIVE-denominated — lamports on
   // Solana, wei on Robinhood — and a Robinhood pot converted at the SOL rate
   // is a fabricated figure. See src/lib/dashboard/types.ts potNative.
@@ -702,7 +699,7 @@ function BigRedCard({
   const [evmRead, setEvmRead] = useState<EvmBigRedRead | null>(null);
   const [loading, setLoading] = useState(!preview);
   const [busy, setBusy] = useState<BigRedBusy>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [notice, setNotice] = useState<BigRedNotice>(null);
   const [topUpInput, setTopUpInput] = useState("");
   const [splitDraft, setSplitDraft] = useState<number | null>(null);
 
@@ -750,18 +747,21 @@ function BigRedCard({
     void refresh();
   }, [refresh]);
 
-  /** Run one wallet action, then re-read the chain so the figures move. */
+  /** Run one wallet action, then re-read the chain so the figures move. True
+   *  once it went through. */
   const act = useCallback(
-    async (kind: Exclude<BigRedBusy, null>, fn: () => Promise<{ signature?: string; txHash?: string }>, done: string) => {
+    async (kind: Exclude<BigRedBusy, null>, fn: () => Promise<{ signature?: string; txHash?: string }>, done: string): Promise<boolean> => {
       setBusy(kind);
       setNotice(null);
       try {
         const r = await fn();
         const ref = r.signature ?? r.txHash ?? "";
-        setNotice({ kind: "ok", text: `${done}${ref ? ` · ${ref.slice(0, 8)}…` : ""}` });
+        setNotice({ kind: "ok", did: kind, text: `${done}${ref ? ` · ${ref.slice(0, 8)}…` : ""}` });
         await refresh();
+        return true;
       } catch (e) {
         setNotice({ kind: "err", text: describeActionError(e) });
+        return false;
       } finally {
         setBusy(null);
       }
@@ -769,10 +769,146 @@ function BigRedCard({
     [refresh]
   );
 
+  /** What the vault has waiting for it on Robinhood Chain, brought to it: all
+   *  of it, or only until it holds `enough`. */
+  const gather = async (v: EvmBigRedView, enough: bigint | null) => {
+    let has = v.balanceWei;
+    if (v.pool && v.poolClaimableWei > 0n && (enough === null || has < enough)) {
+      await evm.claimFromPool(v.vault);
+      has += v.poolClaimableWei;
+    }
+    if (v.claimableWei > 0n && (enough === null || has < enough)) {
+      await evm.pull(v.vault);
+      has += v.claimableWei;
+    }
+    return has;
+  };
+  /** Several transactions, one after the other: where one stops, what the ones
+   *  before it did is read again. */
+  const steps = async <T,>(run: () => Promise<T>): Promise<T> => {
+    try {
+      return await run();
+    } catch (e) {
+      void refresh();
+      throw e;
+    }
+  };
+
   const eligible = launch.phase !== "presale";
   // "Exactly one contract" (founder, 2026-10-17): a Gold Standard launch is
   // not offered Big Red here, though the chain would accept the arming.
   const readBack = contractReadBack(launch.features);
+  const onSolana = {
+    fire: () =>
+      act("fire", () => sigma.executeBigRed(new PublicKey(launch.mint)), "Fired — buyback and liquidity delivered to your wallet"),
+    topUp: (amount: bigint) => act("topup", () => sigma.topUpBigRed(new PublicKey(launch.mint), amount), "Pot topped up"),
+    reclaim: () => act("reclaim", () => sigma.reclaimBigRed(new PublicKey(launch.mint)), "Pot reclaimed to your wallet"),
+    /** The pot out, whatever Big Red is set to, and Big Red left as it is. */
+    withdraw: () =>
+      act("reclaim", () => sigma.reclaimBigRed(new PublicKey(launch.mint), { whileOn: true }), "Pot withdrawn to your wallet"),
+    configure: (enabled: boolean, buybackBps: number, targetSol: bigint) =>
+      act(
+        "configure",
+        async () => {
+          const r = await sigma.configureBigRed(new PublicKey(launch.mint), { enabled, buybackBps, targetSol });
+          // Mirror the chain onto the launch row so the AUTO keeper scans
+          // (or stops scanning) it. The route re-reads BigRedState itself;
+          // a failed sync is retried by the next configure, never fatal.
+          await fetch(`/api/launchpad/${launch.mint}/bigred`, { method: "POST" }).catch(() => undefined);
+          return r;
+        },
+        enabled ? "Big Red configured on chain" : "Big Red disabled on chain"
+      ),
+  };
+  const onRobinhood = {
+    // AUTO when the vault says its trigger is met: permissionless, and it
+    // closes the one-shot latch — the keeper's own call, from here as the
+    // fallback. Otherwise MANUAL, which is creator-only and leaves the
+    // latch alone.
+    fire: (vault: `0x${string}`, auto: boolean) =>
+      act(
+        "fire",
+        () => evm.fire(vault, { auto }),
+        auto ? "Fired the armed trigger — the vault bought back and seeded liquidity" : "Fired — the vault bought back and seeded liquidity"
+      ),
+    /** The creator's own fire. What is waiting is brought in first, as much of
+     *  it as one fire can spend. */
+    fireAll: (v: EvmBigRedView) =>
+      act(
+        "fire",
+        () =>
+          steps(async () => {
+            await gather(v, v.fireCapWei);
+            return evm.fire(v.vault, { auto: false });
+          }),
+        "Fired — the vault bought back and seeded liquidity"
+      ),
+    /** Everything the pot holds and has waiting, to the creator's wallet. */
+    withdrawAll: (v: EvmBigRedView) =>
+      act("withdraw", () => steps(async () => evm.withdrawQuote(v.vault, await gather(v, null))), "Pot withdrawn to your wallet"),
+    setPool: (vault: `0x${string}`, pool: `0x${string}`) => act("setpool", () => evm.setPool(vault, pool), "Pool connected — the vault can fire"),
+    topUp: (vault: `0x${string}`, wei: bigint) => act("topup", () => evm.topUp(vault, wei), "Vault topped up"),
+    pull: (vault: `0x${string}`) => act("pull", () => evm.pull(vault), "Accrued dev share pulled into the vault"),
+    sweepPool: (vault: `0x${string}`) => act("sweep", () => evm.claimFromPool(vault), "Pool-accrued dev share swept into the vault"),
+    withdraw: (vault: `0x${string}`, wei: bigint) => act("withdraw", () => evm.withdrawQuote(vault, wei), "Pot withdrawn to your wallet"),
+    withdrawTokens: (vault: `0x${string}`, raw: bigint) =>
+      act("withdrawtokens", () => evm.withdrawTokens(vault, raw), `Bought-back $${launch.ticker} withdrawn to your wallet`),
+    redeem: (vault: `0x${string}`, shares: bigint) => act("redeem", () => evm.removeLiquidityToCreator(vault, shares), "LP redeemed to your wallet"),
+  };
+  return {
+    usd,
+    isSolana,
+    walletAddress: isSolana ? sigma.walletAddress : evm.walletAddress,
+    read,
+    serverError,
+    evmRead,
+    loading,
+    busy,
+    notice,
+    topUpInput,
+    setTopUpInput,
+    splitDraft,
+    setSplitDraft,
+    refresh,
+    eligible,
+    readBack,
+    onSolana,
+    onRobinhood,
+  };
+}
+
+function BigRedCard({
+  launch,
+  launches,
+  onSelect,
+  preview,
+}: {
+  launch: CreatorLaunchVM;
+  launches: CreatorLaunchVM[];
+  onSelect: (mint: string) => void;
+  /** True when the launch itself is demo data (DEMO_MODE) — the chain is not read. */
+  preview?: boolean;
+}) {
+  const {
+    usd,
+    isSolana,
+    walletAddress,
+    read,
+    serverError,
+    evmRead,
+    loading,
+    busy,
+    notice,
+    topUpInput,
+    setTopUpInput,
+    splitDraft,
+    setSplitDraft,
+    refresh,
+    eligible,
+    readBack,
+    onSolana,
+    onRobinhood,
+  } = useBigRed(launch, preview);
   const headingShortMint = shortMintIfTickerRepeats(launch, launches);
 
   return (
@@ -874,30 +1010,15 @@ function BigRedCard({
           loading={loading}
           busy={busy}
           notice={notice}
-          walletAddress={sigma.walletAddress}
+          walletAddress={walletAddress}
           topUpInput={topUpInput}
           setTopUpInput={setTopUpInput}
           splitDraft={splitDraft}
           setSplitDraft={setSplitDraft}
-          onFire={() =>
-            act("fire", () => sigma.executeBigRed(new PublicKey(launch.mint)), "Fired — buyback and liquidity delivered to your wallet")
-          }
-          onTopUp={(amount) => act("topup", () => sigma.topUpBigRed(new PublicKey(launch.mint), amount), "Pot topped up")}
-          onReclaim={() => act("reclaim", () => sigma.reclaimBigRed(new PublicKey(launch.mint)), "Pot reclaimed to your wallet")}
-          onConfigure={(enabled, buybackBps, targetSol) =>
-            act(
-              "configure",
-              async () => {
-                const r = await sigma.configureBigRed(new PublicKey(launch.mint), { enabled, buybackBps, targetSol });
-                // Mirror the chain onto the launch row so the AUTO keeper scans
-                // (or stops scanning) it. The route re-reads BigRedState itself;
-                // a failed sync is retried by the next configure, never fatal.
-                await fetch(`/api/launchpad/${launch.mint}/bigred`, { method: "POST" }).catch(() => undefined);
-                return r;
-              },
-              enabled ? "Big Red configured on chain" : "Big Red disabled on chain"
-            )
-          }
+          onFire={onSolana.fire}
+          onTopUp={onSolana.topUp}
+          onReclaim={onSolana.reclaim}
+          onConfigure={onSolana.configure}
         />
       ) : (
         <RobinhoodBigRedCard
@@ -907,29 +1028,17 @@ function BigRedCard({
           loading={loading}
           busy={busy}
           notice={notice}
-          walletAddress={evm.walletAddress}
+          walletAddress={walletAddress as string | null}
           topUpInput={topUpInput}
           setTopUpInput={setTopUpInput}
-          onFire={(vault, auto) =>
-            // AUTO when the vault says its trigger is met: permissionless, and it
-            // closes the one-shot latch — the keeper's own call, from here as the
-            // fallback. Otherwise MANUAL, which is creator-only and leaves the
-            // latch alone.
-            act(
-              "fire",
-              () => evm.fire(vault, { auto }),
-              auto ? "Fired the armed trigger — the vault bought back and seeded liquidity" : "Fired — the vault bought back and seeded liquidity"
-            )
-          }
-          onSetPool={(vault, pool) => act("setpool", () => evm.setPool(vault, pool), "Pool connected — the vault can fire")}
-          onTopUp={(vault, wei) => act("topup", () => evm.topUp(vault, wei), "Vault topped up")}
-          onPull={(vault) => act("pull", () => evm.pull(vault), "Accrued dev share pulled into the vault")}
-          onSweepPool={(vault) => act("sweep", () => evm.claimFromPool(vault), "Pool-accrued dev share swept into the vault")}
-          onWithdraw={(vault, wei) => act("withdraw", () => evm.withdrawQuote(vault, wei), "Pot withdrawn to your wallet")}
-          onWithdrawTokens={(vault, raw) =>
-            act("withdrawtokens", () => evm.withdrawTokens(vault, raw), `Bought-back $${launch.ticker} withdrawn to your wallet`)
-          }
-          onRedeem={(vault, shares) => act("redeem", () => evm.removeLiquidityToCreator(vault, shares), "LP redeemed to your wallet")}
+          onFire={onRobinhood.fire}
+          onSetPool={onRobinhood.setPool}
+          onTopUp={onRobinhood.topUp}
+          onPull={onRobinhood.pull}
+          onSweepPool={onRobinhood.sweepPool}
+          onWithdraw={onRobinhood.withdraw}
+          onWithdrawTokens={onRobinhood.withdrawTokens}
+          onRedeem={onRobinhood.redeem}
         />
       )}
 
@@ -984,6 +1093,128 @@ function PreviewBigRedCard({ launch, usd }: { launch: CreatorLaunchVM; usd: Retu
 
 /* ── Solana ─────────────────────────────────────────────────────────────── */
 
+/** What a Solana launch's Big Red state means, and what it lets the reader do:
+ *  worked out once, for the card below and for the phone's drawer. */
+export function bigRedOnSolana({
+  launch,
+  view: v,
+  usd,
+  walletAddress,
+  splitDraft,
+  goldStandard,
+}: {
+  launch: CreatorLaunchVM;
+  view: NonNullable<BigRedReadPayload["view"]>;
+  usd: ReturnType<typeof useUsdDisplay>;
+  walletAddress: string | null;
+  /** The share picked and not saved; null while none is. */
+  splitDraft: number | null;
+  goldStandard: boolean;
+}) {
+  const isCreator = !!walletAddress && walletAddress === v.creator;
+  const isQuote = v.denomination === "quote";
+  // ⚠️ ON A QUOTE MARKET, "SOL" FIGURES ARE NOT SOL. On a pool with a PoolQuote
+  // the DEX counts `Pool.sol_reserves` in QUOTE BASE UNITS (sigma-dex
+  // state.rs: "rather than lamports"), and execute_big_red compares
+  // `target_sol` against that same field — so on a stock-paired market the
+  // trigger, the reserves, the pot and the fireable slice are ALL in the pair
+  // asset. The pot already said so; the trigger and the reserves printed
+  // lamportsToSol + "SOL" and fabricated a denomination on the flagship
+  // custom-pair markets. One formatter for every reserves-denominated figure,
+  // labelled with the registry symbol of the mint the QuoteConfig names (the
+  // chain's mint — the DB's quoteAssetKey is what the creator ASKED for, and
+  // the chain wins here as everywhere on this card), or the short mint when
+  // the registry does not know it. `fmtUnits` scales by the chain's decimals,
+  // so the magnitude stays right if the program ever admits a non-9dp quote.
+  const quoteMint = v.quote?.quoteMint ?? null;
+  const pairLabel = quoteMint
+    ? (quoteAssetsFor("solana").find((a) => a.address === quoteMint)?.symbol ??
+      `${quoteMint.slice(0, 4)}…${quoteMint.slice(-4)}`)
+    : "SOL";
+  const fmtInMarketUnit = (raw: string): string =>
+    isQuote ? `${fmtUnits(raw, v.quote?.decimals ?? 0)} ${pairLabel}` : fmtNative(lamportsToSol(raw), "SOL");
+  const chainBps = v.state.buybackBps;
+  // Never armed: disabled with buyback_bps 0 (the slider starts at 1%, so
+  // 0 is never picked: this is "no split was ever written", not a 0/100 split).
+  // A handed-over state also reads 0 but hides the split entirely. The draft
+  // is seeded at the default and the label never calls it "on chain".
+  const notArmed = !v.state.enabled && !v.state.handedOver && chainBps === 0;
+  const draftBps = splitDraft ?? (notArmed ? BIG_RED_BUYBACK_BPS_DEFAULT : chainBps);
+  const buyback = draftBps / 100;
+  const lp = 100 - buyback;
+  const potNative = isQuote ? null : lamportsToSol(v.pot.raw);
+  const fireableNative = isQuote ? null : lamportsToSol(v.pot.fireable);
+  const targetSol = BigInt(v.state.targetSol);
+  const autoArmed = targetSol > 0n && !v.state.autoFired;
+  // What every configure from this panel sends as `target_sol`. The AUTO latch
+  // is terminal: execute_big_red sets `auto_fired` and leaves `target_sol` as
+  // it was, and configure_big_red refuses `auto_fired && target_sol != 0`
+  // (BigRedAutoAlreadyFired) — so echoing the chain's stale target back would
+  // fail inside the program AFTER the creator has signed, and Disable failing
+  // also walls off Reclaim (which needs `!enabled` on a live pool). Zero loses
+  // nothing once the one-shot has fired; manual fires do not read the target.
+  const configureTargetSol = v.state.autoFired ? 0n : targetSol;
+  // What the chain's reserves figure MEANS as a cap at graduation-depth
+  // liquidity — read back from `target_sol`, not from the DB's typed cap, so
+  // a row armed under a stale conversion shows the trigger it actually has.
+  // The minted supply is the denominator and the VM carries no marketing bps,
+  // so a marketing launch withholds the figure rather than guessing.
+  const impliedCapUsd =
+    targetSol > 0n && !isQuote && usd.nativeUsd != null && !launch.features?.marketing
+      ? bigRedMcapUsdAtGraduationDepth({ targetLamports: targetSol, solUsd: usd.nativeUsd })
+      : null;
+
+  const canAuto = v.plan.canAutoFire;
+  const canManual = isCreator && v.plan.canManualFire;
+  const splitChanged = splitDraft !== null && splitDraft !== chainBps;
+  const splitInRange = draftBps >= BIG_RED_BUYBACK_BPS_MIN && draftBps <= BIG_RED_BUYBACK_BPS_MAX;
+  // Big Red redirects the DEV share (fee-split pivot, O3). A split launch can
+  // carry Gold (the holders share) AND Big Red; what it cannot do is redirect
+  // a dev share of 0 (the program refuses BigRedNothingToRedirect). A LEGACY
+  // Gold mint — no split columns on the row — is the retired create_launch_gold
+  // kind, which configure_big_red still refuses (GoldMarket). Disable stays
+  // available either way: it is the way back off a flag that landed before
+  // the refusal was wired, and it unblocks Reclaim.
+  const legacyGold = launch.features.devBps === undefined && Boolean(launch.features.gold || launch.features.goldenHour);
+  const devShareIsZero = launch.features.devBps === 0;
+  const enableBlocked = (legacyGold || devShareIsZero) && !v.state.enabled;
+  // The product rule over the chain's: a Gold Standard launch (holders > 0,
+  // or the legacy whole-leg Gold row above) is not OFFERED Big Red at all —
+  // the Enable button is withheld rather than greyed, and so is the top-up of
+  // a pot that cannot fire while Big Red is off (review spec#14).
+  // …and the chain's own: once the creator fees are handed to a fee sharing
+  // config, configure_big_red refuses every call (CreatorFeesHandedOver) and
+  // a pot could never fire, so arming, the split and the top-up are withheld
+  // with the reason. Reclaim stays — a pot left from before is still theirs.
+  const handedOver = v.state.handedOver;
+  const notOffered = (goldStandard || handedOver) && !v.state.enabled;
+  return {
+    isCreator,
+    isQuote,
+    pairLabel,
+    fmtInMarketUnit,
+    chainBps,
+    notArmed,
+    draftBps,
+    buyback,
+    lp,
+    potNative,
+    fireableNative,
+    targetSol,
+    autoArmed,
+    configureTargetSol,
+    impliedCapUsd,
+    canAuto,
+    canManual,
+    splitChanged,
+    splitInRange,
+    devShareIsZero,
+    enableBlocked,
+    handedOver,
+    notOffered,
+  };
+}
+
 function SolanaBigRedCard(props: {
   launch: CreatorLaunchVM;
   /** The read-back says Gold Standard: Big Red is not offered (no Enable, no
@@ -1000,7 +1231,7 @@ function SolanaBigRedCard(props: {
   onRetry: () => void;
   loading: boolean;
   busy: BigRedBusy;
-  notice: { kind: "ok" | "err"; text: string } | null;
+  notice: BigRedNotice;
   walletAddress: string | null;
   topUpInput: string;
   setTopUpInput: (v: string) => void;
@@ -1044,62 +1275,33 @@ function SolanaBigRedCard(props: {
   }
 
   const v = read.view;
-  const isCreator = !!walletAddress && walletAddress === v.creator;
-  const isQuote = v.denomination === "quote";
-  // ⚠️ ON A QUOTE MARKET, "SOL" FIGURES ARE NOT SOL. On a pool with a PoolQuote
-  // the DEX counts `Pool.sol_reserves` in QUOTE BASE UNITS (sigma-dex
-  // state.rs: "rather than lamports"), and execute_big_red compares
-  // `target_sol` against that same field — so on a stock-paired market the
-  // trigger, the reserves, the pot and the fireable slice are ALL in the pair
-  // asset. The pot already said so; the trigger and the reserves printed
-  // lamportsToSol + "SOL" and fabricated a denomination on the flagship
-  // custom-pair markets. One formatter for every reserves-denominated figure,
-  // labelled with the registry symbol of the mint the QuoteConfig names (the
-  // chain's mint — the DB's quoteAssetKey is what the creator ASKED for, and
-  // the chain wins here as everywhere on this card), or the short mint when
-  // the registry does not know it. `fmtUnits` scales by the chain's decimals,
-  // so the magnitude stays right if the program ever admits a non-9dp quote.
-  const quoteMint = v.quote?.quoteMint ?? null;
-  const pairLabel = quoteMint
-    ? (quoteAssetsFor("solana").find((a) => a.address === quoteMint)?.symbol ??
-      `${quoteMint.slice(0, 4)}…${quoteMint.slice(-4)}`)
-    : "SOL";
-  const fmtInMarketUnit = (raw: string): string =>
-    isQuote ? `${fmtUnits(raw, v.quote?.decimals ?? 0)} ${pairLabel}` : fmtNative(lamportsToSol(raw), "SOL");
-  const chainBps = v.state.buybackBps;
-  // Never armed: disabled with buyback_bps 0 (the program's 20–80 range
-  // excludes 0, so this is "no split was ever written", not a 0/100 split).
-  // A handed-over state also reads 0 but hides the split entirely. The draft
-  // is seeded at the default and the label never calls it "on chain".
-  const notArmed = !v.state.enabled && !v.state.handedOver && chainBps === 0;
-  const draftBps = props.splitDraft ?? (notArmed ? BIG_RED_BUYBACK_BPS_DEFAULT : chainBps);
-  const buyback = draftBps / 100;
-  const lp = 100 - buyback;
-  const potNative = isQuote ? null : lamportsToSol(v.pot.raw);
-  const fireableNative = isQuote ? null : lamportsToSol(v.pot.fireable);
-  const targetSol = BigInt(v.state.targetSol);
-  const autoArmed = targetSol > 0n && !v.state.autoFired;
-  // What every configure from this panel sends as `target_sol`. The AUTO latch
-  // is terminal: execute_big_red sets `auto_fired` and leaves `target_sol` as
-  // it was, and configure_big_red refuses `auto_fired && target_sol != 0`
-  // (BigRedAutoAlreadyFired) — so echoing the chain's stale target back would
-  // fail inside the program AFTER the creator has signed, and Disable failing
-  // also walls off Reclaim (which needs `!enabled` on a live pool). Zero loses
-  // nothing once the one-shot has fired; manual fires do not read the target.
-  const configureTargetSol = v.state.autoFired ? 0n : targetSol;
-  // What the chain's reserves figure MEANS as a cap at graduation-depth
-  // liquidity — read back from `target_sol`, not from the DB's typed cap, so
-  // a row armed under a stale conversion shows the trigger it actually has.
-  // The minted supply is the denominator and the VM carries no marketing bps,
-  // so a marketing launch withholds the figure rather than guessing.
-  const impliedCapUsd =
-    targetSol > 0n && !isQuote && usd.nativeUsd != null && !launch.features?.marketing
-      ? bigRedMcapUsdAtGraduationDepth({ targetLamports: targetSol, solUsd: usd.nativeUsd })
-      : null;
+  const {
+    isCreator,
+    isQuote,
+    pairLabel,
+    fmtInMarketUnit,
+    chainBps,
+    notArmed,
+    draftBps,
+    buyback,
+    lp,
+    potNative,
+    fireableNative,
+    targetSol,
+    autoArmed,
+    configureTargetSol,
+    impliedCapUsd,
+    canAuto,
+    canManual,
+    splitChanged,
+    splitInRange,
+    devShareIsZero,
+    enableBlocked,
+    handedOver,
+    notOffered,
+  } = bigRedOnSolana({ launch, view: v, usd, walletAddress, splitDraft: props.splitDraft, goldStandard: props.goldStandard });
 
   // Why each button is off — the program's gate, as its title.
-  const canAuto = v.plan.canAutoFire;
-  const canManual = isCreator && v.plan.canManualFire;
   const fireTitle = !walletAddress
     ? "Connect your Sigma wallet to fire"
     : canAuto
@@ -1116,28 +1318,6 @@ function SolanaBigRedCard(props: {
       : v.plan.reclaimable
         ? "Returns the pot (and any token or LP residue) to your wallet"
         : "The pot cannot be reclaimed while Big Red is enabled on a live pool — fire it, or disable Big Red first";
-  const splitChanged = props.splitDraft !== null && props.splitDraft !== chainBps;
-  const splitInRange = draftBps >= BIG_RED_BUYBACK_BPS_MIN && draftBps <= BIG_RED_BUYBACK_BPS_MAX;
-  // Big Red redirects the DEV share (fee-split pivot, O3). A split launch can
-  // carry Gold (the holders share) AND Big Red; what it cannot do is redirect
-  // a dev share of 0 (the program refuses BigRedNothingToRedirect). A LEGACY
-  // Gold mint — no split columns on the row — is the retired create_launch_gold
-  // kind, which configure_big_red still refuses (GoldMarket). Disable stays
-  // available either way: it is the way back off a flag that landed before
-  // the refusal was wired, and it unblocks Reclaim.
-  const legacyGold = launch.features.devBps === undefined && Boolean(launch.features.gold || launch.features.goldenHour);
-  const devShareIsZero = launch.features.devBps === 0;
-  const enableBlocked = (legacyGold || devShareIsZero) && !v.state.enabled;
-  // The product rule over the chain's: a Gold Standard launch (holders > 0,
-  // or the legacy whole-leg Gold row above) is not OFFERED Big Red at all —
-  // the Enable button is withheld rather than greyed, and so is the top-up of
-  // a pot that cannot fire while Big Red is off (review spec#14).
-  // …and the chain's own: once the creator fees are handed to a fee sharing
-  // config, configure_big_red refuses every call (CreatorFeesHandedOver) and
-  // a pot could never fire, so arming, the split and the top-up are withheld
-  // with the reason. Reclaim stays — a pot left from before is still theirs.
-  const handedOver = v.state.handedOver;
-  const notOffered = (props.goldStandard || handedOver) && !v.state.enabled;
   const notOfferedTitle = handedOver
     ? FEE_SHARING_BIG_RED_UNAVAILABLE_COPY
     : `Big Red isn't offered on a ${props.notOfferedLabel} launch`;
@@ -1226,7 +1406,7 @@ function SolanaBigRedCard(props: {
               disabled={busy !== null || !splitInRange}
               title={
                 !splitInRange
-                  ? "The split must stay between 20/80 and 80/20"
+                  ? "The buyback share must stay between 1% and 100%"
                   : v.state.autoFired
                     ? "configure_big_red with this split; the automatic trigger has already fired (one-shot), so it is written as cleared — manual fires continue"
                     : "configure_big_red with this split (the trigger is unchanged)"
@@ -1395,7 +1575,7 @@ function RobinhoodBigRedCard(props: {
   read: EvmBigRedRead | null;
   loading: boolean;
   busy: BigRedBusy;
-  notice: { kind: "ok" | "err"; text: string } | null;
+  notice: BigRedNotice;
   walletAddress: string | null;
   topUpInput: string;
   setTopUpInput: (v: string) => void;
@@ -1747,7 +1927,7 @@ function ContractRow({
   );
 }
 
-function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
+export function BigRedContractsCard({ chain }: { chain: CreatorLaunchVM["chain"] }) {
   const launchpadId = process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID || null;
   const dexId = process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID || null;
   const evmLaunchpad = launchpadAddress();
@@ -2453,14 +2633,11 @@ export function MembershipPanel({
  * read can come back empty: program id unset, a Robinhood launch (the EVM
  * twin owns its hour), a flagged launch with no config on chain yet. */
 
-export function GoldPanel({
-  launch,
-  preview,
-}: {
-  launch: CreatorLaunchVM;
-  /** True when the launch itself is demo data. */
-  preview?: boolean;
-}) {
+/** The panel's engine: what the chain holds, who may move the hour, and what a
+ *  save signs. GoldPanel below draws it for a desktop and
+ *  components/rewards/phone/GoldHour.tsx for a phone; neither drawing decides
+ *  any of it. `preview` is true when the launch itself is demo data. */
+export function useGoldHour(launch: CreatorLaunchVM, preview?: boolean) {
   // Gold = a holders share above 0, read through the ONE badge resolver
   // (the split, or a legacy whole-leg Gold/Golden Hour flag). Founder,
   // 2026-11-17: a token that isn't Gold gets no Gold panel at all — no stats,
@@ -2506,7 +2683,8 @@ export function GoldPanel({
   // Bumped by "Retry" after a failed chain read.
   const [readNonce, setReadNonce] = useState(0);
   const [saving, setSaving] = useState(false);
-  const [saveNote, setSaveNote] = useState<{ tone: "ok" | "err"; text: string } | null>(null);
+  // `short` is the phone's own wording, where it has one.
+  const [saveNote, setSaveNote] = useState<{ tone: "ok" | "err"; text: string; short?: string } | null>(null);
   // What Sigma's row holds (TokenLaunch.goldHourUtc). Starts from the prop
   // and moves only when the mirror PATCH succeeds, so a failed mirror leaves
   // a visible "Sync to Sigma" action instead of a silently stale column.
@@ -2593,20 +2771,6 @@ export function GoldPanel({
     };
   }, [launch.mint, configured, solana, preview, readNonce]);
 
-  // Not Gold: the panel is hidden entirely, before any chain read is shown.
-  if (!isGold) {
-    return (
-      <div className="space-y-3">
-        <GoldHeader launch={launch} preview={preview} />
-        <EmptyState
-          icon={<Coins size={22} />}
-          title="Gold isn't enabled on this launch"
-          body={`Gold is chosen at creation — the creator's fee leg reflects to ${solana ? "enrolled holders" : "holders, pro-rata by balance"}, and one UTC hour a day it isn't charged at all. It can't be switched on after launch.`}
-        />
-      </div>
-    );
-  }
-
   const chainHour = solana ? (snap?.config.hourUtc ?? null) : (evmGold?.hourUtc ?? null);
   // NO HOUR (the Gold config holds 255): the coin never discounts. Nothing
   // below may print 255 as a time, count down to it, draw its window or
@@ -2673,8 +2837,8 @@ export function GoldPanel({
       const r = await mirrorHour(chainHour);
       setSaveNote(
         r.ok
-          ? { tone: "ok", text: `Sigma's records now show ${fmtH(chainHour)}–${fmtH((chainHour + 1) % 24)} UTC.` }
-          : { tone: "err", text: `Not mirrored to Sigma's records: ${r.detail}` }
+          ? { tone: "ok", text: `Sigma's records now show ${fmtH(chainHour)}–${fmtH((chainHour + 1) % 24)} UTC.`, short: "Saved" }
+          : { tone: "err", text: `Not mirrored to Sigma's records: ${r.detail}`, short: "Couldn't show it yet. Try again." }
       );
     } finally {
       setSyncing(false);
@@ -2695,9 +2859,10 @@ export function GoldPanel({
         setSaveNote({
           tone: "err",
           text: `Hour set on chain (${txHash.slice(0, 10)}…) but not mirrored to Sigma's records: ${r.detail}. Use Sync to Sigma to retry.`,
+          short: "Saved. Your coin's page still shows the old hour.",
         });
       } else {
-        setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${txHash.slice(0, 10)}…)` });
+        setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${txHash.slice(0, 10)}…)`, short: "Saved" });
       }
     } catch (e) {
       setSaveNote({ tone: "err", text: describeActionError(e) });
@@ -2725,9 +2890,10 @@ export function GoldPanel({
         setSaveNote({
           tone: "err",
           text: `Hour set on chain (${sig.slice(0, 8)}…) but not mirrored to Sigma's records: ${r.detail}. Use Sync to Sigma to retry.`,
+          short: "Saved. Your coin's page still shows the old hour.",
         });
       } else {
-        setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${sig.slice(0, 8)}…)` });
+        setSaveNote({ tone: "ok", text: `Window saved: ${fmtH(hour)}–${fmtH(endHour)} UTC (${sig.slice(0, 8)}…)`, short: "Saved" });
       }
     } catch (e) {
       // The Gold program's own refusal, in words (describeTxError's row),
@@ -2745,6 +2911,43 @@ export function GoldPanel({
       setSaving(false);
     }
   };
+
+  return {
+    isGold, goldSplit, configured, solana, handedOver, hourLocked, tier, snap, readError, setReadNonce,
+    hour, setHour, setPickedFor, saving, saveNote, mirroredHour, syncing, fmtH, nowSecs, evmClaims,
+    evmGold, evmGoldError, chainHour, chainHasHour, chainNoHour, noHourForGood, noPick, dirty, endHour,
+    signer, chainCreator, hasChainRead, isCreator, syncToSigma, save,
+  };
+}
+
+export function GoldPanel({
+  launch,
+  preview,
+}: {
+  launch: CreatorLaunchVM;
+  /** True when the launch itself is demo data. */
+  preview?: boolean;
+}) {
+  const {
+    isGold, goldSplit, configured, solana, handedOver, hourLocked, tier, snap, readError, setReadNonce,
+    hour, setHour, setPickedFor, saving, saveNote, mirroredHour, syncing, fmtH, nowSecs, evmClaims,
+    evmGold, evmGoldError, chainHour, chainHasHour, chainNoHour, noHourForGood, noPick, dirty, endHour,
+    signer, chainCreator, hasChainRead, isCreator, syncToSigma, save,
+  } = useGoldHour(launch, preview);
+
+  // Not Gold: the panel is hidden entirely, before any chain read is shown.
+  if (!isGold) {
+    return (
+      <div className="space-y-3">
+        <GoldHeader launch={launch} preview={preview} />
+        <EmptyState
+          icon={<Coins size={22} />}
+          title="Gold isn't enabled on this launch"
+          body={`Gold is chosen at creation — the creator's fee leg reflects to ${solana ? "enrolled holders" : "holders, pro-rata by balance"}, and one UTC hour a day it isn't charged at all. It can't be switched on after launch.`}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
@@ -3090,13 +3293,6 @@ function GoldHeader({
  * shown ONLY under the viewer's demo switch and flagged Preview;
  * with it off they render "—" until that backend lands. */
 
-/** Deterministic per-mint pseudo-count so demo figures are stable. */
-function seeded(mint: string, salt: number, max: number): number {
-  let h = salt;
-  for (let i = 0; i < mint.length; i++) h = (h * 31 + mint.charCodeAt(i)) >>> 0;
-  return h % max;
-}
-
 export function EngagementPanel({ data }: { data: DashboardData }) {
   // The seeded social counters are invented numbers: demo only. Holders are
   // real either way.
@@ -3105,10 +3301,7 @@ export function EngagementPanel({ data }: { data: DashboardData }) {
     () =>
       data.launches.map((l) => ({
         launch: l,
-        hearts: demo ? seeded(l.mint, 7, 4200) + Math.round(l.holderCount * 1.4) : null,
-        replies: demo ? seeded(l.mint, 13, 900) + Math.round(l.holderCount * 0.3) : null,
-        reposts: demo ? seeded(l.mint, 29, 600) + Math.round(l.holderCount * 0.2) : null,
-        calls: demo ? seeded(l.mint, 41, 160) : null,
+        ...(demo ? sampleEngagement(l) : { hearts: null, replies: null, reposts: null, calls: null }),
       })),
     [data.launches, demo]
   );

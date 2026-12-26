@@ -1,25 +1,50 @@
-# MAXX AI: the one subscription
+# MAXX AI and Matrix: the two plans
 
-The founder's decision of 2026-12-20, recorded for the backend migration. The
-plan page and its waitlist are built. Checkout is not live yet.
+The founder's decision of 2026-12-20, as changed on 2026-12-25, recorded for the
+backend migration. The plan page and its waitlist are built. MAXX AI's checkout
+is not live yet; Matrix's is.
+
+## What changed on 2026-12-25
+
+- **Matrix stays, at $18 a month.** It is the personal plan: the green
+  checkmark, and the member's own paid subscription on their profile (which is
+  what the server already gives it, `canEnableCreatorSubs`).
+- **MAXX AI is $49 a month** and has everything Matrix has.
+- **Delta badges come with MAXX AI only:** three free, then $20 a month for each
+  one after them. They are greyed out for an account without it.
+- **Each plan has its own badge.** Matrix has the green checkmark. MAXX AI has a
+  black one with a white outline and a white check
+  (`src/components/verification/BlackCheck.tsx`), which an account with that
+  plan wears in place of the green one.
+- **The gold check leaves the plans.** It is kept for "a VC round affiliate
+  badge", which the founder means to expand later. Nothing about it is decided
+  or built, and an account that has the gold check today keeps it until the
+  migration.
+- The $99 organization plan and its $9 seats are the two that go.
+
+The phone's dashboard shows it this way (`src/components/rewards/phone/Plans.tsx`
+and `Matrix.tsx`). The desktop's storefront, Settings and `/renew` still sell the
+older three tiers.
 
 ## The plan
 
-MAXX AI, at $49 a month, becomes Sigma's one subscription. It includes:
+MAXX AI, at $49 a month, includes:
 
 - a custom harness for ChatGPT or Grok agentic trading;
 - MAXX AI signals on perpetuals, with proprietary confidence scores from
   real-time market data;
 - a copilot for live rooms;
-- the organizational gold checkmark;
-- three free Delta badges for team members, with more at $20 each from the
-  dashboard.
+- the black checkmark;
+- three free Delta badges for team members, with more at $20 a month each from
+  the dashboard;
+- everything in Matrix.
 
 ## What it replaces
 
-- The Matrix badge is retired.
-- The old $18 (Matrix) and $99 (organization gold check) tiers are replaced.
-- The vault scan discount is retargeted to the gold checkmark.
+- The old $99 organization tier (its gold check) and its $9 Delta seats are
+  replaced.
+- The vault scan discount was to follow the gold checkmark. With the gold check
+  off the plan, who gets the discount is open.
 
 ## The migration
 

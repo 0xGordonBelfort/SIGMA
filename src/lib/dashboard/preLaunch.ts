@@ -6,7 +6,9 @@
 // Founder, 2026-10-17 (docs/pre-launch-marketing-2026-10-17.md §1, §3.6):
 // "Open and private are switchable from the dashboard at any time. In public
 // mode you can only remove wallets, never add — the hashtag is the only entry.
-// In private mode, adding wallets is how the list gets built." The chain is
+// In private mode, adding wallets is how the list gets built." On 2026-12-25
+// the founder opened adding to both ("whitelist and open should have a search
+// bar to search for users to adds"). The chain is
 // the authority on membership and the enforced mode (§3.3); the server's rows
 // are staging. Everything below keeps those two apart.
 
@@ -171,9 +173,10 @@ export interface OnScreenWrites {
  * dashboard from the list it displays — a compromised or buggy server cannot
  * add a payee").
  *
- * `allowApprovals` is false while the list runs Open: "in public mode you can
- * only remove wallets, never add" (founder, 2026-10-17). An APPROVED write
- * staged by an Open → Whitelist flip goes out only as part of that flip.
+ * `allowApprovals` is false while the list runs Open, where an approval changes
+ * nothing: anybody may earn. One staged there goes out with the list if it
+ * turns to Whitelist — except over a removal the chain holds, which is signed
+ * as what it is, the removal lifted.
  */
 export function memberWritesOnScreen(
   d: PreLaunchDetailVM,
@@ -197,14 +200,45 @@ export function memberWritesOnScreen(
       withheld.push({ ...w, why: "does not match what this list shows" });
       continue;
     }
-    if (w.status === "APPROVED" && !opts.allowApprovals) {
-      withheld.push({ ...w, why: "the list runs Open, where wallets can only be removed" });
+    if (w.status === "APPROVED" && !opts.allowApprovals && row.onchain !== "REMOVED") {
+      withheld.push({ ...w, why: "the list runs Open, where nobody has to be approved" });
       continue;
     }
     if ((row.onchain ?? "CLEARED") === w.status) continue; // already on chain
     writes.push({ wallet: w.wallet, status: w.status });
   }
   return { writes, withheld };
+}
+
+/** What a list still has to have signed: the server's own rule
+ *  (preLaunchServer.buildPreLaunchView). In Open an approval waits for nothing,
+ *  unless the chain holds the wallet removed. */
+export function pendingFor(rows: readonly PreLaunchRowVM[], mode: PreLaunchMode): { wallet: string; status: PreLaunchMemberStatus }[] {
+  return rows.flatMap((r) =>
+    r.desired && r.desired !== (r.onchain ?? "CLEARED") && (r.desired !== "APPROVED" || mode === "WHITELIST" || r.onchain === "REMOVED")
+      ? [{ wallet: r.wallet, status: r.desired }]
+      : []
+  );
+}
+
+/** An Open list as it would start as a Whitelist: whoever has earned stands on
+ *  it, unless they were taken off. The route stages the same rows when the
+ *  switch is made (PATCH …/pre-launch); this is how they are shown before
+ *  anything is saved. */
+export function asWhitelist(d: PreLaunchDetailVM): PreLaunchDetailVM {
+  const rows = d.rows.map((r) =>
+    (r.points ?? 0) > 0 && (r.desired === null || r.desired === "CLEARED") && r.onchain !== "REMOVED" ? { ...r, desired: "APPROVED" as const } : r
+  );
+  return { ...d, campaign: { ...d.campaign, mode: "WHITELIST" }, rows, pendingMemberWrites: pendingFor(rows, "WHITELIST") };
+}
+
+/** How many wallets a whitelist would stand on once `writes` are signed: the
+ *  ones the chain has approved, less any being taken off, and the approvals
+ *  among them. At none the chain refuses the switch (MarketingWhitelistEmpty). */
+export function approvedAfter(d: PreLaunchDetailVM, writes: OnScreenWrites["writes"]): number {
+  const on = new Set(d.rows.filter((r) => r.onchain === "APPROVED").map((r) => r.wallet));
+  const now = d.campaign.gate?.approvedCount ?? 0;
+  return Math.max(0, writes.reduce((n, w) => n + (w.status === "APPROVED" ? 1 : on.has(w.wallet) ? -1 : 0), now));
 }
 
 /* ── Units ────────────────────────────────────────────────────────────── */
@@ -363,6 +397,7 @@ export function preLaunchRefusalCopy(code: string | null | undefined, mode?: Pre
       return "The window has closed — the list and the slices are frozen with the final snapshot.";
     case "RATE_LIMITED":
       return "Too many changes in a minute — wait a moment and try again.";
+    // An older server's refusal: an Open list could only be pruned.
     case "OPEN_MODE_REMOVE_ONLY":
       return "The list runs Open: the hashtag is the only way in — you can remove wallets, not add them.";
     // The participant routes act on the one wallet given (review [9],
@@ -371,7 +406,7 @@ export function preLaunchRefusalCopy(code: string | null | undefined, mode?: Pre
     case "NOT_A_PARTICIPANT":
       return mode === "CURATED"
         ? null
-        : "That wallet isn't on this campaign's board or list — in Open the hashtag is the only way in.";
+        : "That wallet isn't on this campaign's board or list.";
     // An Undo of a wallet that is not removed (here or on chain) — a second
     // tab already undid it, or the row was never removed.
     case "NOT_REMOVED":

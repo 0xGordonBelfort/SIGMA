@@ -3,7 +3,8 @@
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
-import { memo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   Heart,
   Megaphone,
@@ -82,6 +83,19 @@ const LaunchDetailModal = dynamic(
 );
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import { tunedInFor } from "@/lib/mock-content";
+// The phone's own card and page (the "On a phone" block inside the component).
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { Door, warmDoor } from "@/components/post/phone/door";
+import { EndedRoom } from "@/components/post/phone/EndedRoom";
+import { PhonePost } from "@/components/post/phone/PhonePost";
+import { PhonePostPage, type PageAt } from "@/components/post/phone/PhonePostPage";
+import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
+import { usePostThesis } from "@/components/post/phone/usePostThesis";
+import type { FirstReplies } from "@/components/post/phone/useReplies";
+import { countShort } from "@/components/token/phone/tabMath";
+import { ThesisCard } from "@/components/token/phone/ThesisTab";
+import x from "@/components/token/phone/tokenTabs.module.css";
+import type { PostThesis } from "@/lib/thesis/tokenTheses";
 // The viewer's demo switch (beta header toggle): fixture LIVE SPACE embeds
 // (and a post that is nothing but one), the seeded diamond count, the Q-card
 // market adapter and the TRADE-mode placeholder chart all follow it.
@@ -136,6 +150,11 @@ export interface LinkedStream {
         - TRADE         → graphic + low-opacity chart overlay
       Defaults to AUDIO when missing/null so old data renders sanely. */
   viewMode?: "AUDIO" | "STAGE" | "PODCAST" | "TRADE" | null;
+  /** UTC ISO, when it went live, and the most who listened at once: an ended
+      room's card on the phone says both (phone/EndedRoom). A sample has
+      neither. */
+  startedAt?: string | null;
+  peakListeners?: number | null;
 }
 
 export interface PostCardData {
@@ -265,6 +284,8 @@ export const PostCard = memo(function PostCard({
   pinnedHeader,
   onDeleted,
   onAuthorBlocked,
+  sample,
+  page,
 }: {
   post: PostCardData;
   /** Called when the user wants to quote this post — host should open the composer */
@@ -281,7 +302,13 @@ export const PostCard = memo(function PostCard({
    *  client-side feeds can drop EVERY card by that author. Without it the
    *  card falls back to `onDeleted` and removes only itself. */
   onAuthorBlocked?: (authorId: string) => void;
+  /** Phone only: the thesis a sample post stands for (Demo switch on). */
+  sample?: PostThesis;
+  /** Phone only: this is the post's own address, so the card is its page and
+   *  not a row of a list. */
+  page?: FirstReplies & { onBack: () => void };
 }) {
+  const phone = usePhoneLayout();
   // Edits made from the ⋮ menu (body + editedAt, disclosure, label, pin…).
   // Client-state feeds (FeedTabs) hold their post objects in useState and
   // router.refresh() never re-seeds them, so without this mirror a saved edit
@@ -349,7 +376,7 @@ export const PostCard = memo(function PostCard({
   // order is stable; a null mint is the hook's documented no-fetch input, and
   // `isQcard` is already false in embedded mode.
   const timelineCallout = useTimelineCallout({
-    mint: isQcard && quotedLaunch ? quotedLaunch.mint : null,
+    mint: isQcard && quotedLaunch && phone === false ? quotedLaunch.mint : null,
     username: post.author.username,
     nearIso: post.createdAt,
   });
@@ -416,6 +443,11 @@ export const PostCard = memo(function PostCard({
    *  bus then simply skips the creator leg. */
   const getCreatorRect = () =>
     creatorRef.current?.getBoundingClientRect() ?? null;
+  /** The same two on a phone, in the row and on the post's page. */
+  const rowGems = useRef<HTMLSpanElement>(null);
+  const rowHandle = useRef<HTMLSpanElement>(null);
+  const pageGems = useRef<HTMLSpanElement>(null);
+  const pageHandle = useRef<HTMLSpanElement>(null);
 
   function fireHeartReward(heartRect: DOMRect | null | undefined) {
     if (!rewards || !heartRect) return;
@@ -428,10 +460,15 @@ export const PostCard = memo(function PostCard({
     // comment on setReaction and src/lib/heartCooldown.ts).
     if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
       return;
+    const [gems, handle] = screen
+      ? [pageGems, pageHandle]
+      : phone
+        ? [rowGems, rowHandle]
+        : [diamondChipRef, creatorRef];
     rewards.rewardFromHeart({
       heartRect,
-      diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
-      creatorRect: creatorRef.current?.getBoundingClientRect() ?? null,
+      diamondRect: gems.current?.getBoundingClientRect() ?? null,
+      creatorRect: handle.current?.getBoundingClientRect() ?? null,
       amount: 1,
     });
   }
@@ -606,6 +643,45 @@ export const PostCard = memo(function PostCard({
     flashItemToast(message);
   }
 
+  // ── ON A PHONE ──
+  // Founder, 2026-12-25, of the picture of the approved card on the timeline:
+  // "the timeline thesis and token look via posts look like number 3 (all of
+  // them look this way)". Below `lg` the post is that row (post/phone), with
+  // this card's own state and actions behind its buttons. Where a tap goes, in
+  // the founder's words of the same day:
+  //   "if they click on the token graphic or thesis market it's supposed to
+  //    take them direct to the chart with that token or that market tee'd up
+  //    and ready to trade instantly"                               → door
+  //   "if they tap out the text it could let them view post and comments"
+  //                                                                → screen
+  //   "If the[y] click in comments … to [the] comment section with reply bar
+  //    ready to go"                             → screen, in the reply box
+  const under = usePostThesis({
+    post,
+    thesis: thesisRow,
+    launch: embedded ? null : quotedLaunch,
+    sample,
+    on: phone === true && !embedded,
+    real: !isFixturePost,
+  });
+  const { card, reload: reloadCard } = under;
+  const [screen, setScreen] = useState<PageAt | null>(page ? { at: "post", asked: 0 } : null);
+  const [door, setDoor] = useState<DoorAsk | null>(null);
+  const [repliesHere, setRepliesHere] = useState(0);
+  const replyBox = useRef<HTMLTextAreaElement>(null);
+  const closeDoor = useCallback(() => {
+    setDoor(null);
+    // It may have been bought there, or a market seeded.
+    reloadCard();
+  }, [reloadCard]);
+  const closeScreen = useCallback(() => setScreen(null), []);
+  const countReply = useCallback((by: 1 | -1) => setRepliesHere((n) => n + by), []);
+  const onPerp = card?.thesis.assetClass === "PERP";
+  const toOpen = under.seen && !card?.href;
+  useEffect(() => {
+    if (toOpen) warmDoor(onPerp);
+  }, [toOpen, onPerp]);
+
   // Whole-post backstop for the viewer's demo switch, after every hook
   // (hook order). LiveSpaceCardOverlay drops a fixture space's EMBED when
   // the switch is off, but a fixture post whose only content IS that embed
@@ -733,6 +809,286 @@ export const PostCard = memo(function PostCard({
     );
   }
 
+  // The parts of a post that a phone draws as a desktop does.
+  /* Disclosure + promotional pills — sit between the byline and the
+     body so they're impossible to miss. The Subscribers pill
+     marks readable subscriber-only posts (author / subscriber
+     view); gated viewers get the full lock card below instead. */
+  const pills =
+    (post.contentDisclosure && post.contentDisclosure !== "NONE") ||
+    post.promotionalLabel ||
+    (post.audience === "SUBSCRIBERS" && !post.gated) ? (
+      <div className="mt-1.5 flex flex-wrap gap-1.5">
+        {post.audience === "SUBSCRIBERS" && !post.gated && (
+          <DisclosurePill
+            icon={<Lock size={11} />}
+            label="Subscribers"
+            className="border-green-500/50 text-green-300 bg-green-500/10"
+          />
+        )}
+        {post.contentDisclosure === "SENSITIVE" && (
+          <DisclosurePill
+            icon={<Eye size={11} />}
+            label="Sensitive content"
+            className="border-amber-500/50 text-amber-300 bg-amber-500/10"
+          />
+        )}
+        {post.contentDisclosure === "AI_GENERATED" && (
+          <DisclosurePill
+            icon={<Sparkles size={11} />}
+            label="AI-generated"
+            className="border-violet-500/50 text-violet-300 bg-violet-500/10"
+          />
+        )}
+        {post.contentDisclosure === "GRAPHIC" && (
+          <DisclosurePill
+            icon={<AlertTriangle size={11} />}
+            label="Graphic content"
+            className="border-red-500/50 text-red-300 bg-red-500/10"
+          />
+        )}
+        {post.promotionalLabel && (
+          <DisclosurePill
+            icon={<DollarSign size={11} />}
+            label="Paid promotion · Disclosed by author"
+            className="border-ink-400 text-ink-200 bg-ink-800"
+          />
+        )}
+      </div>
+    ) : null;
+
+  /* Live-space share card */
+  const spaceCard = (onPhone = false) => !isQcard && post.stream && (
+    <LiveSpaceCardOverlay
+      phone={onPhone}
+      postedAt={post.createdAt}
+      stream={post.stream}
+      // Un-setting a reminder DELETES the auto-created reminder post
+      // server-side. When the deleted post IS this bubble, drop it the
+      // same way PostActionsMenu's delete does — otherwise it stays
+      // rendered and interactive over a row that no longer exists.
+      onReminderRemoved={
+        onDeleted
+          ? (deletedPostId) => {
+              if (deletedPostId === post.id) onDeleted(post.id);
+            }
+          : undefined
+      }
+    />
+  );
+
+  const media = !post.gated && !isQcard && post.media.length > 0 && (
+    <DisclosureMediaCover
+      disclosure={post.contentDisclosure}
+      className="mt-3 rounded-2xl overflow-hidden border border-ink-600 aspect-video"
+    >
+    <div
+      className={cn(
+        "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
+        post.media.length === 1 && "grid-cols-1",
+        post.media.length === 2 && "grid-cols-2",
+        post.media.length === 3 && "grid-cols-2",
+        post.media.length >= 4 && "grid-cols-2"
+      )}
+    >
+      {post.media.slice(0, 4).map((m) => (
+        <div
+          key={m.id}
+          className="relative bg-ink-800 aspect-video"
+        >
+          {m.kind === "video" ? (
+            <video
+              src={m.url}
+              poster={m.thumbnailUrl ?? undefined}
+              controls
+              playsInline
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <Image
+              src={m.url}
+              alt=""
+              fill
+              sizes="(max-width: 768px) 100vw, 600px"
+              className="object-cover"
+            />
+          )}
+        </div>
+      ))}
+    </div>
+    </DisclosureMediaCover>
+  );
+
+  const actionsMenu = (onPhone = false) => (
+    <PostActionsMenu
+      phone={onPhone}
+      postId={post.id}
+      authorId={post.author.id}
+      authorUsername={post.author.username}
+      isReply={!!post.parentPostId}
+      onPostUpdated={(next) =>
+        setLocalPatch((cur) => ({ ...(cur ?? {}), ...next }))
+      }
+      // Blocking is only offered on real rows (a fixture author
+      // has no User row for the block route to resolve).
+      onAuthorBlocked={
+        isFixturePost
+          ? undefined
+          : () => {
+              if (onAuthorBlocked) onAuthorBlocked(post.author.id);
+              else onDeleted?.(post.id);
+            }
+      }
+      body={post.body}
+      createdAt={post.createdAt}
+      viewerUserId={viewerUserId}
+      pinnedAt={post.pinnedAt}
+      highlightedAt={post.highlightedAt}
+      replyAudience={post.replyAudience}
+      contentDisclosure={post.contentDisclosure}
+      promotionalLabel={post.promotionalLabel}
+      // "View analytics" / "View interactions" both route to a
+      // /posts/[id]/… page that findUnique()s the id and
+      // notFound()s when it misses — so on a fixture post they
+      // are dead-end 404s. Same gate the Reply link uses.
+      analyticsAvailable={!isFixturePost}
+      // Bookmark moved OUT of the engagement row and into
+      // this menu (founder, 2026-08-03). Same toggle, same
+      // amber active state, same count — new home.
+      bookmarked={bookmarked}
+      bookmarkCount={bookmarkCount}
+      onToggleBookmark={toggleBookmark}
+      onDeleted={
+        onDeleted ? () => onDeleted(post.id) : undefined
+      }
+    />
+  );
+
+  // The phone's row, and the post's page over it. Both stand hidden beside the
+  // desktop's until the width is known (usePhoneLayout).
+  if (phone !== false) {
+    const comments = Math.max(0, initialCounts.comments + repliesHere);
+    // The same rule as the desktop's ◆: a thesis's own diamonds and the
+    // viewer's fresh heart. No number at zero, and none made up for a reply.
+    const gems = sample
+      ? sample.thesis.diamonds + (liked ? 1 : 0)
+      : thesisRow
+        ? thesisDiamondCount
+        : post.parentPostId
+          ? Number(liked)
+          : diamondCount;
+    const openScreen = (at: PageAt["at"]) => {
+      under.near.current?.querySelectorAll("video").forEach((v) => v.pause());
+      // Now, and not on the next render: a phone brings its keyboard up only
+      // for a box that is entered inside the tap itself.
+      flushSync(() => setScreen((was) => ({ at, asked: (was?.asked ?? 0) + 1 })));
+      if (at === "comments") replyBox.current?.focus({ preventScroll: true });
+    };
+    const enter = (to: DoorAsk["to"]) => () => {
+      if (!card) return;
+      if (card.href) router.push(card.href);
+      else setDoor({ to, card, launch: sample ? undefined : quotedLaunch ?? undefined });
+    };
+    const phonePost = (on: "row" | "page") => (
+      <PhonePost
+        post={post}
+        pinned={pinnedHeader}
+        rowRef={on === "row" || page ? under.near : undefined}
+        handleRef={on === "row" ? rowHandle : pageHandle}
+        pills={pills}
+        onOpen={on === "row" ? () => openScreen("post") : undefined}
+        acts={
+          <div className={x.acts}>
+            <ReactionButton
+              phone
+              liked={liked}
+              reactionEmoji={reactionEmoji}
+              count={likeCount}
+              onSetReaction={(e, rect) => void setReaction(e, rect)}
+              onClear={() => void clearReaction()}
+            />
+            <button type="button" className={x.act} aria-label={`Comments, ${comments}`} onClick={() => openScreen("comments")}>
+              <MessageCircle size={16} strokeWidth={2} aria-hidden="true" />
+              {comments > 0 && <span className="tabular-nums">{countShort(comments)}</span>}
+            </button>
+            <RepostMenu
+              phone
+              reposted={reposted}
+              count={repostCount}
+              onRepost={toggleRepost}
+              onQuote={() => handleQuoteRequest(post)}
+              canQuote={!isFixturePost}
+              onReact={() => setReactSource(reactionSourceFromPost(post))}
+            />
+            <span ref={on === "row" ? rowGems : pageGems} className={x.gems} data-gems="" aria-label={`${gems} diamonds`}>
+              <DiamondGlyph size={13} />
+              {gems > 0 && (
+                <span key={gems} className="sigma-count-pop tabular-nums">
+                  {countShort(gems)}
+                </span>
+              )}
+            </span>
+            {actionsMenu(true)}
+          </div>
+        }
+      >
+        {post.gated && <GatedContentWall post={post} />}
+        {card ? (
+          <ThesisCard
+            t={card.thesis}
+            priceUsd={card.priceUsd}
+            capUsd={card.capUsd}
+            always
+            shared={card.shared}
+            canSeed={!card.waiting}
+            on={{ onToken: enter("chart"), onMarket: enter("market"), onSeed: enter("seed") }}
+          />
+        ) : quotedMarket && isQcard ? (
+          <div className={x.postCard}>
+            <LivePredictionCard market={quotedMarket} compact />
+          </div>
+        ) : null}
+        {spaceCard(true)}
+        {!isQcard && post.quotedPost && <PostCard post={post.quotedPost} embedded />}
+        {media}
+        {on === "page" && <ReactionSummary reactions={reactions} viewerEmoji={reactionEmoji} />}
+      </PhonePost>
+    );
+    const onPhone = (
+      <>
+        {page ? null : phonePost("row")}
+        {/* Before the page under it, which holds the last scroll lock. */}
+        {door && <Door.Component ask={door} onGone={closeDoor} />}
+        {screen && (
+          <PhonePostPage
+            post={post}
+            page={screen}
+            replyBox={replyBox}
+            signedIn={!!viewerUserId}
+            sample={isFixturePost}
+            first={page}
+            onCount={countReply}
+            onClose={page ? page.onBack : closeScreen}
+            reply={(r, onGone) => <PostCard key={r.id} post={r} viewerUserId={viewerUserId} onDeleted={onGone} />}
+          >
+            {phonePost("page")}
+          </PhonePostPage>
+        )}
+        <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
+      </>
+    );
+    if (phone || page) return onPhone;
+    return (
+      <>
+        <div className="lg:hidden">{onPhone}</div>
+        <div className="max-lg:hidden">{onDesktop()}</div>
+      </>
+    );
+  }
+  return onDesktop();
+
+  // The desktop's card.
+  function onDesktop() {
   return (
     <article className="border-b border-ink-600 px-4 py-3 hover:bg-ink-800/30 transition">
       {!embedded && post.repostedBy && (
@@ -801,51 +1157,7 @@ export const PostCard = memo(function PostCard({
             </div>
           )}
 
-          {/* Disclosure + promotional pills — sit between the byline and the
-              body so they're impossible to miss. The Subscribers pill
-              marks readable subscriber-only posts (author / subscriber
-              view); gated viewers get the full lock card below instead. */}
-          {(post.contentDisclosure && post.contentDisclosure !== "NONE") ||
-          post.promotionalLabel ||
-          (post.audience === "SUBSCRIBERS" && !post.gated) ? (
-            <div className="mt-1.5 flex flex-wrap gap-1.5">
-              {post.audience === "SUBSCRIBERS" && !post.gated && (
-                <DisclosurePill
-                  icon={<Lock size={11} />}
-                  label="Subscribers"
-                  className="border-green-500/50 text-green-300 bg-green-500/10"
-                />
-              )}
-              {post.contentDisclosure === "SENSITIVE" && (
-                <DisclosurePill
-                  icon={<Eye size={11} />}
-                  label="Sensitive content"
-                  className="border-amber-500/50 text-amber-300 bg-amber-500/10"
-                />
-              )}
-              {post.contentDisclosure === "AI_GENERATED" && (
-                <DisclosurePill
-                  icon={<Sparkles size={11} />}
-                  label="AI-generated"
-                  className="border-violet-500/50 text-violet-300 bg-violet-500/10"
-                />
-              )}
-              {post.contentDisclosure === "GRAPHIC" && (
-                <DisclosurePill
-                  icon={<AlertTriangle size={11} />}
-                  label="Graphic content"
-                  className="border-red-500/50 text-red-300 bg-red-500/10"
-                />
-              )}
-              {post.promotionalLabel && (
-                <DisclosurePill
-                  icon={<DollarSign size={11} />}
-                  label="Paid promotion · Disclosed by author"
-                  className="border-ink-400 text-ink-200 bg-ink-800"
-                />
-              )}
-            </div>
-          ) : null}
+          {pills}
 
           {/* Locked content — the fetch layer stripped body/media for
               this viewer; render the lock wall in their place. The
@@ -1025,70 +1337,14 @@ export const PostCard = memo(function PostCard({
             </div>
           )}
 
-          {/* Live-space share card */}
-          {!isQcard && post.stream && (
-            <LiveSpaceCardOverlay
-              stream={post.stream}
-              // Un-setting a reminder DELETES the auto-created reminder post
-              // server-side. When the deleted post IS this bubble, drop it the
-              // same way PostActionsMenu's delete does — otherwise it stays
-              // rendered and interactive over a row that no longer exists.
-              onReminderRemoved={
-                onDeleted
-                  ? (deletedPostId) => {
-                      if (deletedPostId === post.id) onDeleted(post.id);
-                    }
-                  : undefined
-              }
-            />
-          )}
+          {spaceCard()}
 
           {/* Quoted post embed */}
           {!isQcard && post.quotedPost && (
             <PostCard post={post.quotedPost} embedded />
           )}
 
-          {!post.gated && !isQcard && post.media.length > 0 && (
-            <DisclosureMediaCover
-              disclosure={post.contentDisclosure}
-              className="mt-3 rounded-2xl overflow-hidden border border-ink-600 aspect-video"
-            >
-            <div
-              className={cn(
-                "mt-3 grid gap-1 rounded-2xl overflow-hidden border border-ink-600",
-                post.media.length === 1 && "grid-cols-1",
-                post.media.length === 2 && "grid-cols-2",
-                post.media.length === 3 && "grid-cols-2",
-                post.media.length >= 4 && "grid-cols-2"
-              )}
-            >
-              {post.media.slice(0, 4).map((m) => (
-                <div
-                  key={m.id}
-                  className="relative bg-ink-800 aspect-video"
-                >
-                  {m.kind === "video" ? (
-                    <video
-                      src={m.url}
-                      poster={m.thumbnailUrl ?? undefined}
-                      controls
-                      playsInline
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <Image
-                      src={m.url}
-                      alt=""
-                      fill
-                      sizes="(max-width: 768px) 100vw, 600px"
-                      className="object-cover"
-                    />
-                  )}
-                </div>
-              ))}
-            </div>
-            </DisclosureMediaCover>
-          )}
+          {media}
 
           {/* Reaction summary — Facebook-style chip row showing the
               top emojis people reacted with. The viewer's own emoji
@@ -1215,49 +1471,7 @@ export const PostCard = memo(function PostCard({
                 </span>
               </span>
               )}
-              {!embedded && (
-                <PostActionsMenu
-                  postId={post.id}
-                  authorId={post.author.id}
-                  authorUsername={post.author.username}
-                  isReply={!!post.parentPostId}
-                  onPostUpdated={(next) =>
-                    setLocalPatch((cur) => ({ ...(cur ?? {}), ...next }))
-                  }
-                  // Blocking is only offered on real rows (a fixture author
-                  // has no User row for the block route to resolve).
-                  onAuthorBlocked={
-                    isFixturePost
-                      ? undefined
-                      : () => {
-                          if (onAuthorBlocked) onAuthorBlocked(post.author.id);
-                          else onDeleted?.(post.id);
-                        }
-                  }
-                  body={post.body}
-                  createdAt={post.createdAt}
-                  viewerUserId={viewerUserId}
-                  pinnedAt={post.pinnedAt}
-                  highlightedAt={post.highlightedAt}
-                  replyAudience={post.replyAudience}
-                  contentDisclosure={post.contentDisclosure}
-                  promotionalLabel={post.promotionalLabel}
-                  // "View analytics" / "View interactions" both route to a
-                  // /posts/[id]/… page that findUnique()s the id and
-                  // notFound()s when it misses — so on a fixture post they
-                  // are dead-end 404s. Same gate the Reply link uses.
-                  analyticsAvailable={!isFixturePost}
-                  // Bookmark moved OUT of the engagement row and into
-                  // this menu (founder, 2026-08-03). Same toggle, same
-                  // amber active state, same count — new home.
-                  bookmarked={bookmarked}
-                  bookmarkCount={bookmarkCount}
-                  onToggleBookmark={toggleBookmark}
-                  onDeleted={
-                    onDeleted ? () => onDeleted(post.id) : undefined
-                  }
-                />
-              )}
+              {!embedded && actionsMenu()}
             </div>
           )}
         </div>
@@ -1273,6 +1487,7 @@ export const PostCard = memo(function PostCard({
       )}
     </article>
   );
+  }
 });
 
 /* ── GatedContentWall ──────────────────────────────────────────────
@@ -1509,7 +1724,10 @@ function RepostMenu({
   onQuote,
   canQuote = true,
   onReact,
+  phone = false,
 }: {
+  /** Drawn as the phone's row of actions has it (post/phone/PhonePost). */
+  phone?: boolean;
   reposted: boolean;
   count: number;
   onRepost: () => void;
@@ -1529,20 +1747,33 @@ function RepostMenu({
    *  place itself. */
   const menuRef = useRef<HTMLDivElement>(null);
   return (
-    <div className="relative" ref={anchorRef}>
-      <button
-        onClick={() => setOpen((v) => !v)}
-        aria-label="Repost"
-        className={cn(
-          "flex items-center gap-1.5 text-sm transition group",
-          reposted ? "text-green-400" : "text-ink-400 hover:text-green-400"
-        )}
-      >
-        <span className="h-8 w-8 rounded-full inline-flex items-center justify-center group-hover:bg-ink-800/60 transition">
-          <Repeat2 size={18} />
-        </span>
-        {count > 0 && <span className="text-xs">{formatNumber(count)}</span>}
-      </button>
+    <div className="relative" ref={anchorRef} style={phone ? { display: "flex", width: "21%" } : undefined}>
+      {phone ? (
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          aria-label="Repost"
+          className={cn(x.act, reposted && x.actAgain)}
+          style={{ width: "100%" }}
+        >
+          <Repeat2 size={17} strokeWidth={2} aria-hidden="true" />
+          {count > 0 && <span className="tabular-nums">{countShort(count)}</span>}
+        </button>
+      ) : (
+        <button
+          onClick={() => setOpen((v) => !v)}
+          aria-label="Repost"
+          className={cn(
+            "flex items-center gap-1.5 text-sm transition group",
+            reposted ? "text-green-400" : "text-ink-400 hover:text-green-400"
+          )}
+        >
+          <span className="h-8 w-8 rounded-full inline-flex items-center justify-center group-hover:bg-ink-800/60 transition">
+            <Repeat2 size={18} />
+          </span>
+          {count > 0 && <span className="text-xs">{formatNumber(count)}</span>}
+        </button>
+      )}
       {open && (
         <>
           {/* z-[200]/z-[210]: at z-30/z-40 the mobile bottom nav (z-[100])
@@ -1661,9 +1892,16 @@ function formatNumber(n: number): string {
  */
 export function LiveSpaceCardOverlay({
   stream,
+  phone = false,
+  postedAt = null,
   onReminderRemoved,
 }: {
   stream: LinkedStream;
+  /** The phone's timeline: an ended room is laid out as phone/EndedRoom. */
+  phone?: boolean;
+  /** When its post went up, which going live does by itself: how old a sample
+   *  room is. */
+  postedAt?: string | null;
   /** Fired after the viewer un-sets their reminder, with the id of the
    *  reminder post the server deleted (null when there wasn't one). */
   onReminderRemoved?: (deletedPostId: string | null) => void;
@@ -1735,14 +1973,31 @@ export function LiveSpaceCardOverlay({
     // the build flag, so every real replay shared as a post wore an
     // invented "N total tuned in" while /streams showed its real peak.
     // No demoOn check needed: the early return above already drops a
-    // fixture id when the viewer's switch is off. (LinkedStream carries
-    // no peakListenerCount yet; wiring it through src/lib/posts.ts is
-    // what would put the real number here.)
+    // fixture id when the viewer's switch is off. (The real number is
+    // `stream.peakListeners`; only the phone's card shows it so far.)
     const tunedInTotal = isEnded
       ? isDemoRoomId(stream.id)
         ? tunedInFor(stream.id)
         : null
       : listenerCount;
+
+    const clip = hasRecording ? (
+      <ClipButton
+        variant="blue"
+        compact
+        space={{
+          id: stream.id,
+          title: stream.title,
+          backgroundUrl: stream.backgroundUrl,
+          mode: stream.viewMode ?? "AUDIO",
+          host: {
+            username: primaryHost?.username ?? "host",
+            displayName: primaryHost?.displayName ?? null,
+            avatarUrl: primaryHost?.avatarUrl ?? null,
+          },
+        }}
+      />
+    ) : null;
 
     return (
       <>
@@ -1800,6 +2055,17 @@ export function LiveSpaceCardOverlay({
               : undefined
         }
       >
+        {phone && isEnded ? (
+          <EndedRoom
+            title={stream.title}
+            pictured={!!stream.backgroundUrl}
+            host={primaryHost}
+            startedAt={stream.startedAt === undefined ? postedAt : stream.startedAt}
+            tunedIn={tunedInTotal ?? stream.peakListeners ?? null}
+            clip={clip}
+          />
+        ) : (
+        <>
         <div
           className={
             stream.backgroundUrl
@@ -1963,25 +2229,11 @@ export function LiveSpaceCardOverlay({
                 the two recorded-space surfaces now render an identical
                 button. (ClipButton's `green` default is left alone, but
                 note it now has no call sites at all.) */}
-            {hasRecording && (
-              <ClipButton
-                variant="blue"
-                compact
-                space={{
-                  id: stream.id,
-                  title: stream.title,
-                  backgroundUrl: stream.backgroundUrl,
-                  mode: stream.viewMode ?? "AUDIO",
-                  host: {
-                    username: primaryHost?.username ?? "host",
-                    displayName: primaryHost?.displayName ?? null,
-                    avatarUrl: primaryHost?.avatarUrl ?? null,
-                  },
-                }}
-              />
-            )}
+            {clip}
           </div>
         </div>
+        </>
+        )}
       </LiveCardWrapper>
       {/* Full-recording playback — mounted only after a click. Same
           in-app viewer the /streams ReplayCards open (HlsVideo plays

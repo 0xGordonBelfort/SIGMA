@@ -27,6 +27,7 @@ export function SlideToConfirm({
   label,
   side,
   blue = false,
+  red = false,
   ready,
   busy,
   onConfirm,
@@ -36,6 +37,8 @@ export function SlideToConfirm({
   side: TradeSide;
   /** Blue in place of a buy's green: the Yes of a thesis market. */
   blue?: boolean;
+  /** Big Red's own red: the slide that fires its pot. */
+  red?: boolean;
   /** There is an order to confirm. */
   ready: boolean;
   /** The order is on its way: the thumb waits at the far end. */
@@ -94,13 +97,17 @@ export function SlideToConfirm({
     else if (!busy) onBlockedTap?.();
   };
 
-  const shown = busy ? trackOf() : dx;
+  const track = trackOf();
+  const shown = busy ? track : dx;
+  // It ends with the thumb, and at the far end with the bar itself.
+  const fill = shown > 0 ? shown + THUMB + INSET + (INSET * shown) / track : 0;
   return (
     <div
       ref={bar}
-      className={cn(s.slide, ready && s.slideReady, side === "sell" && s.slideSell, blue && s.slideYes, !dragging && s.slideBack)}
+      // On its way it keeps its colour: what was slid is what is happening.
+      className={cn(s.slide, (ready || busy) && s.slideReady, side === "sell" && s.slideSell, blue && s.slideYes, red && s.slideRed, !dragging && s.slideBack)}
     >
-      <div className={s.slideFill} style={{ width: shown > 0 ? shown + THUMB + INSET : 0 }} aria-hidden="true" />
+      <div className={s.slideFill} style={{ width: fill }} aria-hidden="true" />
       <div className={s.slideLabel} aria-hidden="true">
         {label}
       </div>

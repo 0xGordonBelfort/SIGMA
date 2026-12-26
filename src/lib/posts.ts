@@ -315,6 +315,10 @@ export interface ShapedPost {
     /** LiveKit room name — needed by the camera-preview component to mint
         a viewer token and subscribe to the right room. */
     roomName: string;
+    /** UTC ISO, when it went live, and the most who listened at once
+        (Stream.peakListenerCount): the phone's card of an ended room. */
+    startedAt: string | null;
+    peakListeners: number | null;
   } | null;
   /** Creator subscriptions (phase 3): the post's content audience.
    *  "SUBSCRIBERS" renders the small pill even for viewers who can
@@ -767,6 +771,10 @@ export async function shapePosts(
             cameraHostIdentity:
               listenerMap.get(linkedStream.id)?.cameraHostIdentity ?? null,
             roomName: linkedStream.roomName,
+            startedAt: linkedStream.startedAt
+              ? linkedStream.startedAt.toISOString()
+              : null,
+            peakListeners: linkedStream.peakListenerCount ?? null,
           }
         : null,
       quotedPost: p.quotedPostId ? quotedById.get(p.quotedPostId) ?? null : null,
