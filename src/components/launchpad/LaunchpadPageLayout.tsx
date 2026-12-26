@@ -132,7 +132,7 @@ import {
 } from "./PerpsComingSoonScribble";
 import dynamic from "next/dynamic";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
-import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { PERPS_ON_PHONE, SIGMA_PERPS } from "@/features/perps/config";
 import { PerpsFitPane } from "@/features/perps/PerpsFitPane";
 const PerpsTab = dynamic(
@@ -1040,6 +1040,11 @@ export function LaunchpadPageLayout({
   const createChainParam = searchParams.get("chain");
   useEffect(() => {
     if (!createParam) return;
+    // A phone has one create page, and every way in leads to it.
+    if ((createParam === "coin" || (createParam === "presale" && !PRESALES_SURFACED)) && phoneLayoutNow()) {
+      router.replace(createChainParam ? `/create?tab=coins&chain=${encodeURIComponent(createChainParam)}` : "/create");
+      return;
+    }
     setCreateChain(createChainParam === "robinhood" ? "robinhood" : "solana");
     let targetTab: LaunchpadTab = "dex";
     if (createParam === "coin") {

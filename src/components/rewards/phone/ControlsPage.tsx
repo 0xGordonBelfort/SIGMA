@@ -10,7 +10,7 @@
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { AlarmClock, ChartLine, Droplets, FileCode2, HandCoins, Megaphone, MessagesSquare, Split, Target } from "lucide-react";
+import { AlarmClock, ChartLine, Clock, Droplets, FileCode2, HandCoins, MessagesSquare, Split, Target } from "lucide-react";
 import type { PreLaunchSummary } from "@/components/dashboard/PreLaunchCampaignSection";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
@@ -48,7 +48,9 @@ const MARKS: Record<Control, ReactNode> = {
   pool: <Droplets size={20} />,
   split: <Split size={19} />,
   grant: <HandCoins size={20} />,
-  list: <Megaphone size={19} />,
+  // A plain clock (founder, 2026-12-25: "Make the pre-launch icon a clock
+  // instead of that call out bull horn"); the golden hour's is an alarm clock.
+  list: <Clock size={19} />,
   contracts: <FileCode2 size={19} />,
 };
 

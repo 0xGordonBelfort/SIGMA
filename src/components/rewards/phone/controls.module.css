@@ -94,9 +94,10 @@
   background: var(--drawer-field);
 }
 
+/* Three to a row set both sizes (launchpad/phone/launch.module.css). */
 .paneName {
   overflow: hidden;
-  font-size: 13px;
+  font-size: var(--pane-name, 13px);
   font-weight: 500;
   line-height: 17px;
   color: #9899a3;
@@ -107,7 +108,7 @@
 .paneFigure {
   overflow: hidden;
   margin-top: 4px;
-  font-size: 20px;
+  font-size: var(--pane-figure, 20px);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;

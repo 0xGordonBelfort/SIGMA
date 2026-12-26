@@ -159,7 +159,7 @@ export function BoostDrawer({ onInvite, onSubscription, onClose }: { onInvite: (
   return (
     <ChartSheet title="Boost your rewards" onClose={onClose} wide>
       {onInvite ? <SheetRow mark={<Gift size={19} />} name="Invite friends" under={`${PLAN_PAYS} of their subscription`} onClick={then(onInvite)} /> : null}
-      <SheetRow mark={<RocketMark size={17} />} name="Launch a token" under={LAUNCH_PAYS} onClick={then(() => router.push("/launchpad?create=coin"))} />
+      <SheetRow mark={<RocketMark size={17} />} name="Launch a token" under={LAUNCH_PAYS} onClick={then(() => router.push("/create"))} />
       <SheetRow mark={<BadgeDollarSign size={19} />} name="Price your subscription" under={`${SUB_KEEPS} of every payment`} onClick={then(onSubscription)} />
       <SheetRow mark={<Radio size={19} />} name="Go live" under={`${SUPER_CHAT_CREATOR_PCT}% of every super chat`} onClick={then(() => router.push("/streams/new"))} />
       <SheetRow mark={<Gem size={19} />} name="Open the Vault" under="Turn diamonds into NFTs" onClick={then(() => router.push("/diamonds"))} />

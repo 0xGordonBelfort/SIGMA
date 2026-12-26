@@ -39,7 +39,7 @@ function moveOf(launches: readonly CreatorLaunchVM[]): number | null {
 export function LaunchButton() {
   const router = useRouter();
   return (
-    <button type="button" className={s.go} onClick={() => router.push("/launchpad?create=coin")}>
+    <button type="button" className={s.go} onClick={() => router.push("/create")}>
       <RocketMark size={16} />
       Launch a token
     </button>

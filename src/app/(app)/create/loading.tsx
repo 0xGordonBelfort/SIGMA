@@ -14,8 +14,11 @@ export default function CreateLoading() {
     // (dock/constants.ts), so <main> is lg:overflow-hidden and a fallback
     // without lg:min-h-0 / flex-1 / overflow-y-auto is clipped at the fold
     // (the trap src/app/(app)/diamonds/loading.tsx documents).
-    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
-      <div className="mx-auto max-w-[920px] animate-pulse">
+    //
+    // On a phone the page's own black, over the app's bars as the page is
+    // (PhoneCreate): none of the desktop's cards are on it.
+    <div className="-mx-4 min-h-[calc(100dvh-60px)] bg-[#0e100e] px-4 py-4 max-lg:fixed max-lg:inset-0 max-lg:z-[110] max-lg:mx-0 max-lg:bg-black lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+      <div className="mx-auto max-w-[920px] animate-pulse max-lg:hidden">
         {/* Header */}
         <div className="mb-4">
           <div className="h-6 w-28 rounded-lg bg-[#1e221e]" />

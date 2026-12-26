@@ -11,7 +11,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { PublicKey } from "@solana/web3.js";
-import { AlarmClock, ArrowUpRight, ChartLine, Check, Copy, Droplets, HandCoins, Megaphone, Repeat2, Split, Target } from "lucide-react";
+import { AlarmClock, ArrowUpRight, ChartLine, Check, Clock, Copy, Droplets, HandCoins, Repeat2, Split, Target } from "lucide-react";
 import { copyText } from "@/components/token/phone/copyText";
 import type { CreatorLaunchVM } from "@/lib/dashboard/types";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
@@ -78,7 +78,7 @@ function onSolana(l: CreatorLaunchVM, { handedOver, listed, demo }: { handedOver
     if (handedOver && isFeeSharingProgramConfigured()) add("Fee sharing", sharingConfigPda(mint), <Split size={19} />);
     else if (splitFromFeatures(l.features)) add("Fee split", deriveLaunchSplit(mint)[0], <Split size={19} />);
     if (zeroCapGrantFromFeatures(l.features) !== null && (demo || isZerocapProgramConfigured())) add("Zero Capital grant", zerocapGrantPda(mint), <HandCoins size={20} />);
-    if (listed) add("Pre-launch", deriveMarketingVault(mint)[0], <Megaphone size={19} />);
+    if (listed) add("Pre-launch", deriveMarketingVault(mint)[0], <Clock size={19} />);
     add("Sigma launchpad", isSigmaConfigured() ? SIGMA_PROGRAM_ID : madeUp("launchpad"), <RocketMark size={19} />);
   }
   if (exchange) add("Sigma exchange", isDexConfigured() ? DEX_PROGRAM_ID : madeUp("exchange"), <Repeat2 size={20} />);
