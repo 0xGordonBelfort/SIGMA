@@ -105,10 +105,9 @@
   border-radius: 18px;
 }
 
-/* The back arrow, then the Limit order clock and the words TP/SL: the clock is
-   one of the tools' icons (their size, their weight, white) in the tools'
-   ground and border, round as the back arrow is, with the gap the tools keep
-   from the orb; the words stand in the same ground, as wide as they are. */
+/* The back arrow, then the alarm clock of the chart's orders: one of the tools'
+   icons (their size, their weight, white) in the tools' ground and border, round
+   as the back arrow is, with the gap the tools keep from the orb. */
 .barLeft {
   display: flex;
   align-items: center;
@@ -1239,6 +1238,10 @@
   width: 20px;
   height: 20px;
   color: #9899a3;
+}
+
+.rowIconOn {
+  color: #4de6fb;
 }
 
 .rowLabel {

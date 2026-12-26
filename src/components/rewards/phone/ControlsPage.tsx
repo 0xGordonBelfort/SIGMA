@@ -99,7 +99,7 @@ function controlsOf(l: CreatorLaunchVM, found: PreLaunchSummary | null, pool: Po
     { control: "split", under: splitState(l, pool.tier) },
     ...(zeroCapGrantFromFeatures(l.features) !== null ? [{ control: "grant" as const, under: grant }] : []),
     ...(l.preLaunch || found ? [{ control: "list" as const, under: l.preLaunch ? listState(l.preLaunch) : unstartedState(found?.claimEnd ?? null) }] : []),
-    { control: "contracts", under: l.chain === "solana" ? "Solana" : "Robinhood Chain" },
+    { control: "contracts", under: l.chain === "solana" ? "Solana" : "Robinhood" },
   ];
 }
 

@@ -28,13 +28,13 @@
 // What it shows is one market's own record, and its star, its buys and who the
 // reader follows are the reader's own (useMarketBook).
 //
-// ⚠️ The limit order clock and TP/SL hold their places in a development build
-// only (`orders`): their drawers count in percent of a token's price, and a
-// share never costs more than 99¢, so a market's need steps of their own. A
-// button with nothing behind it is not shown to anybody.
+// ⚠️ The alarm clock of a chart's orders holds its place in a development build
+// only (`orders`): its drawers count in percent of a token's price, and a share
+// never costs more than 99¢, so a market's need steps of their own. A button
+// with nothing behind it is not shown to anybody.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Activity, AlarmClock, ChartColumn, Check, ChevronLeft, ChevronsUpDown, History, Maximize2, Minimize2, Share, Star, X } from "lucide-react";
+import { Activity, ChartColumn, Check, ChevronLeft, ChevronsUpDown, History, Maximize2, Minimize2, Share, Star, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import type { ClosedHolder } from "@/lib/holders/types";
 import type { TapeKey } from "@/lib/marketTokens/tokenFeed";
@@ -50,6 +50,7 @@ import { fillWhen } from "./holderPosition";
 import { MarketBar, MarketQuick, useQuickSides } from "./MarketBuy";
 import { MarketChart, type MarketShow } from "./MarketChart";
 import { SIDE_COLOUR } from "./OddsWheel";
+import { OrderClock } from "./OrderMenu";
 import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "./pageParts";
 import { usdCompact, usdFull } from "./phoneTokenMath";
 import {
@@ -79,6 +80,7 @@ import p from "./phoneToken.module.css";
 import x from "./tokenTabs.module.css";
 
 type Tab = "holders" | "thesis" | "activity" | "about";
+const NO_ORDERS = { limit: false, tpsl: false };
 
 /** The question's size where it stands: whole wherever it can be, on two lines
  *  or, when it is a long one or its place is small, on three. */
@@ -406,21 +408,7 @@ export function MarketPage({
               <button type="button" className={p.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              {orders ? (
-                <>
-                  <button type="button" className={p.headTool} aria-label="Limit order" onClick={() => toast("Limit order opens here")}>
-                    <AlarmClock size={20} strokeWidth={2.2} />
-                  </button>
-                  <button
-                    type="button"
-                    className={cn(p.headTool, p.headWords)}
-                    aria-label="TP/SL, take profit and stop loss"
-                    onClick={() => toast("TP / SL opens here")}
-                  >
-                    TP/SL
-                  </button>
-                </>
-              ) : null}
+              {orders ? <OrderClock set={NO_ORDERS} onOpen={() => toast("Limit order and TP/SL open here")} /> : null}
             </div>
             <div className={p.barRight}>
               <div className={p.tools}>

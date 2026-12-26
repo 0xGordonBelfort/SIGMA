@@ -98,25 +98,23 @@
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
 //   the clock       (on sample tokens only, see ORDERS_PREVIEW) beside the
-//                   back arrow, drawn as the top bar's own icons are: the
-//                   Limit order drawer, one order per chart, a buy under
-//                   today's price or a sell over it, read as a price or a
-//                   market cap and set by a bar, a buy with its own take
-//                   profit and stop. Its bolt is the page's: on, "Set limit
-//                   order" takes the preset amount at once; off, it opens
-//                   the buy screen for the amount, and the slide sets it.
-//                   A fill slides a bubble across the top (OrderFilled).
-//   TP/SL           (the same) the words, right of the clock: the TP / SL
-//                   drawer, a take profit and a stop loss, each set by the
-//                   gain wanted on the position, with the price and market cap
-//                   it comes to in small print. Both stand on the expanded
-//                   chart too (founder, 2026-12-26: "Expanded chart can have
-//                   limit orders button and tp/sl").
-//                   The buy screen's "Add TP/SL" is the same drawer; set
-//                   there before anything is held, it waits for the buy.
-//                   Both are OrderDrawers; orderMath.ts has his words for
-//                   them, where he placed them, and what is behind an order
-//                   today.
+//                   back arrow, drawn as the top bar's own icons are. It opens
+//                   two rows to choose from (OrderMenu): a limit order, or
+//                   TP / SL. The expanded chart has a button for each.
+//     a limit order one per chart, a buy under today's price or a sell over
+//                   it, read as a price or a market cap and set by a bar, a
+//                   buy with its own take profit and stop. Its bolt is the
+//                   page's: on, "Set limit order" takes the preset amount at
+//                   once; off, it opens the buy screen for the amount, and
+//                   the slide sets it. A fill slides a bubble across the top
+//                   (OrderFilled).
+//     TP / SL       a take profit and a stop loss, each set by the gain wanted
+//                   on the position, with the price and market cap it comes to
+//                   in small print. The buy screen's "Add TP/SL" is the same
+//                   drawer; set there before anything is held, it waits for
+//                   the buy.
+//                   Both are OrderDrawers; orderMath.ts has the founder's
+//                   words for them, and what is behind an order today.
 //   the candle button
 //                   at the head of the range row, where TP/SL stood: how much
 //                   time one candle is, picked in its drawer (CandleSheet)
@@ -138,7 +136,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
-  AlarmClock,
   ArrowUp,
   ChartLine,
   Check,
@@ -153,7 +150,6 @@ import {
   Pencil,
   Share,
   Star,
-  Target,
   Trash2,
   TriangleAlert,
   X,
@@ -189,6 +185,7 @@ import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "./OrderDrawers";
+import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "./OrderMenu";
 import { OrderFilled } from "./OrderFilled";
 import { OrderNotes } from "./OrderNotes";
 import {
@@ -397,8 +394,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
   // The Position card of the holder whose drawer is open (PositionShare).
   const [sharing, setSharing] = useState(false);
-  // The chart's order drawer that is open: Limit order, or TP / SL.
-  const [orderSheet, setOrderSheet] = useState<"limit" | "tpsl" | null>(null);
+  // The chart's order drawer that is open: Limit order, TP / SL, or the choice
+  // between them.
+  const [orderSheet, setOrderSheet] = useState<OrderKind | "choose" | null>(null);
   // The limit order whose amount is being chosen on the buy screen, over the
   // drawer it was drawn up in; and the one that has just filled.
   const [sizing, setSizing] = useState<LimitPlan | null>(null);
@@ -1004,44 +1002,17 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
     </button>
   );
-  const openOrderSheet = (which: "limit" | "tpsl") => {
+  const openOrderSheet = (which: OrderKind | "choose") => {
     if (priceNow == null) toast("No price for this token yet");
     else setOrderSheet(which);
   };
-  // THE CHART'S TWO ORDER BUTTONS. Founder, 2026-12-23, of the clock: "put in
-  // the top left next to the back arrow, and ... reconfigure the look of that
-  // icon to match the icons on that eyeline to the left of the maxx AI orb"
-  // (an ALARM clock, by their word once the plain one stood there; it also
-  // keeps it apart from the tools' own clock face, Activity). 2026-12-26: "I
-  // want to move the tp/SL txt to sit top row to the right of limit orders
-  // button", and "Expanded chart can have limit orders button and tp/sl", which
-  // is a bullseye there: "Let's make [it] a bullseye Icon button". Each turns the
-  // page's cyan while this token has one kept, as the star turns yellow on a
-  // watched one. On sample tokens only, for now (ORDERS_PREVIEW).
-  const exitsSet = takeProfit !== null || stopLoss !== null;
-  const orderButtons = (onChart: boolean) =>
-    ordersOn ? (
-      <>
-        <button
-          type="button"
-          className={cn(onChart ? s.expTool : s.headTool, limitOrders.length > 0 && s.headToolOn)}
-          aria-label={limitOrders.length > 0 ? "Limit order, set" : "Limit order"}
-          aria-haspopup="dialog"
-          onClick={() => openOrderSheet("limit")}
-        >
-          <AlarmClock size={onChart ? 22 : 20} strokeWidth={2.2} />
-        </button>
-        <button
-          type="button"
-          className={cn(onChart ? s.expTool : cn(s.headTool, s.headWords), exitsSet && s.headToolOn)}
-          aria-label={exitsSet ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
-          aria-haspopup="dialog"
-          onClick={() => openOrderSheet("tpsl")}
-        >
-          {onChart ? <Target size={22} strokeWidth={2.2} /> : "TP/SL"}
-        </button>
-      </>
-    ) : null;
+  // THE CHART'S ORDERS (OrderMenu). The clock's place is the founder's,
+  // 2026-12-23: "put in the top left next to the back arrow, and ... reconfigure
+  // the look of that icon to match the icons on that eyeline to the left of the
+  // maxx AI orb" (an ALARM clock, by their word once the plain one stood there;
+  // it also keeps it apart from the tools' own clock face, Activity). On sample
+  // tokens only, for now (ORDERS_PREVIEW).
+  const ordersSet = { limit: limitOrders.length > 0, tpsl: takeProfit !== null || stopLoss !== null };
   const candleButton = <CandleButton size={candleSize} onOpen={() => setSheet("candles")} />;
   // The token page's range row: the candle button, the four windows, the chart
   // type, Toggle displays and the expanded chart. The holder drawer's is the
@@ -1231,6 +1202,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           onClose={() => setSheet(null)}
         />
       ) : null}
+      {orderSheet === "choose" ? <OrderMenu set={ordersSet} onPick={openOrderSheet} onClose={() => setOrderSheet(null)} /> : null}
       {orderSheet === "limit" && priceNow != null ? (
         <LimitOrderDrawer
           priceNow={priceNow}
@@ -1440,7 +1412,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           <div className={s.expRule} aria-hidden="true" />
           <div className={s.expTools}>
             {/* The reader's own orders: not on a holder's chart. */}
-            {holder ? null : orderButtons(true)}
+            {ordersOn && !holder ? <OrderButtons set={ordersSet} onPick={openOrderSheet} /> : null}
             <button type="button" className={s.expTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
               <MarksIcon />
             </button>
@@ -1475,7 +1447,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              {orderButtons(false)}
+              {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>

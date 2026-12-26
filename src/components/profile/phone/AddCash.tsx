@@ -83,8 +83,10 @@ export function Way({ mark, name, tag, under, open, onClick }: { mark: ReactNode
   );
 }
 
-/** Robinhood's alone, wherever it is offered: a list without it has no tag. */
-const Recommended = () => <span className={f.first}>Recommended</span>;
+/** Robinhood's alone, wherever it is offered: a list without it has no such
+ *  word. Grey text and no badge, midway between the name and its mark (founder,
+ *  2026-12-26). */
+const Recommended = () => <span className={f.first}>(Recommended)</span>;
 
 function Card({ name, tag, first, under, mark, busy, onClick }: { name: string; tag?: string; first?: boolean; under?: string; mark: ReactNode; busy?: boolean; onClick?: () => void }) {
   return (

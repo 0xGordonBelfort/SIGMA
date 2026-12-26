@@ -168,27 +168,23 @@
   white-space: nowrap;
 }
 
+/* Midway between the name and the mark, and not up against the name. */
 .first {
-  height: 17px;
-  margin-left: min(9px, 2.4vw);
-  padding: 0 min(5px, 1.3vw);
-  border-radius: 4px;
-  background: linear-gradient(180deg, #6eebfc, #34bde8);
-  font-size: min(11.5px, 3vw);
-  font-weight: 700;
+  margin: 0 auto;
+  font-size: min(13px, 3.4vw);
+  font-weight: 500;
   letter-spacing: 0;
   line-height: 17px;
-  color: #04222e;
-}
-
-/* In a name the gap is the name's own. */
-.name > .first {
-  margin-left: 0;
+  color: #82838d;
 }
 
 .plate {
   margin-left: auto;
   border-radius: 7px !important;
+}
+
+.first + .plate {
+  margin-left: 0;
 }
 
 /* ── what somebody's bell rings for ── */
