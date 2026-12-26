@@ -1,0 +1,11 @@
+{
+  "name": "sigma-e2e-bot",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bot": "tsx bot/run.ts"
+  },
+  "devDependencies": {
+    "playwright": "1.49.1"
+  }
+}
