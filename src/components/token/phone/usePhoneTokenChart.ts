@@ -26,6 +26,12 @@
 // that library has never heard of), spread over the window the reader picked.
 // `sample` says so. With the switch off those libraries return nothing.
 //
+// CANDLE SIZES (founder, 2026-12-26: the chart's candle button). The page asks
+// for each window in the size its reader picked, or in the window's own
+// (marketTokens/candleSizes), and both routes answer which size they drew
+// (`candle`). A caller that does not say (`sizes` left out: a holder's public
+// card) is answered as before there were sizes.
+//
 // LIVE (founder, 2026-12-23: "It should be moving up and down in real time").
 // While the page is in view LIVE re-reads its source every few seconds; the
 // other ranges read once. Two things make a new read MOVE the line:
@@ -54,13 +60,25 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import {
+  CANDLE_MS,
+  candleCount,
+  candleStart,
+  chartSpan,
+  drawnSize,
+  isCandleSize,
+  isSeconds,
+  ownSize,
+  type CandleSize,
+} from "@/lib/marketTokens/candleSizes";
 import { historyWindow } from "@/lib/marketTokens/priceHistory";
+import { TRADES_TTL_S } from "@/lib/marketTokens/tokenFeed";
 import { demoTokenChart } from "@/lib/terminal/demoTokenTables";
 import {
   RANGES,
   freshest,
   liveTick,
-  respread,
+  sampleCandles,
   scaleBy,
   scalePoints,
   withEnd,
@@ -80,9 +98,11 @@ const RETRY_MS = 4_000;
 const RETRIES = 5;
 
 /** How old an answer may be. An outside token's route keeps one for every
- *  viewer (historyWindow has how long, by window); a Sigma launch's is read
+ *  viewer (historyWindow has how long, by window and size; seconds can be cut
+ *  from its list of trades, kept as long as that is); a Sigma launch's is read
  *  off its trades as it is asked for. */
-const keptMs = (range: RangeKey, marketChain: string | null): number => (marketChain ? historyWindow(range, null).ttlS * 1_000 : 0);
+const keptMs = (range: RangeKey, marketChain: string | null, size: CandleSize | null): number =>
+  marketChain ? Math.max(historyWindow(range, null, size).ttlS, size && isSeconds(size) ? TRADES_TTL_S : 0) * 1_000 : 0;
 
 export interface PhoneTokenChart {
   /** The window's candles, oldest first. Empty: nothing traded in it. Null:
@@ -99,6 +119,9 @@ export interface PhoneTokenChart {
    *  worked out from them (the move beside the price, and the window it is
    *  named for). Null before the first read. */
   range: RangeKey | null;
+  /** And the size of candle they are. Null before the first read, and for a
+   *  caller that asked for none. */
+  candle: CandleSize | null;
   /** The token's value now: the freshest reading of any window. Null until
    *  one could be read. */
   today: TodayValue | null;
@@ -113,7 +136,7 @@ interface RawPoint {
   v?: number;
 }
 
-const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false, range: null, today: null };
+const NOTHING: PhoneTokenChart = { points: null, history: null, loading: true, sample: false, range: null, candle: null, today: null };
 
 /** How much of the sample shape each window shows: its latest part. The
  *  fixture library has one shape for a token, and drawn whole in every
@@ -137,8 +160,14 @@ export function usePhoneTokenChart(
    *  factor exactly (market cap for each dollar of price) and the line's end
    *  is the feed's own latest price. A Sigma launch's candles are in the
    *  indexer's own unit, and are hung from `lastValue` by their last close. */
-  lastPrice: number | null = null
+  lastPrice: number | null = null,
+  /** The candle size picked for this window (null: its own), and when the
+   *  token was made. */
+  sizes?: { picked: CandleSize | null; bornAt: number | null }
 ): PhoneTokenChart {
+  const sized = sizes !== undefined;
+  const picked = sizes?.picked ?? null;
+  const bornAt = sizes?.bornAt ?? null;
   const demo = useDemoMode();
   const [state, setState] = useState<PhoneTokenChart>(NOTHING);
   const seq = useRef(0);
@@ -167,7 +196,7 @@ export function usePhoneTokenChart(
     // it ticks about (null: not a sample), and how far apart its candles are.
     let ticking: ChartPoint[] = [];
     let sampleBase: number | null = null;
-    let sampleStep: number = spec.ms;
+    let sampleSize: CandleSize = ownSize(range, null, marketChain === null);
 
     const read = async (first: boolean) => {
       const id = ++seq.current;
@@ -175,6 +204,7 @@ export function usePhoneTokenChart(
       if (first) setState((s) => ({ ...s, loading: true }));
       let raw: RawPoint[] = [];
       let shown: number | null = null;
+      let candle: CandleSize | null = null;
       let answered = false;
       // Throttled, broken or out of reach: worth asking again. A refusal
       // (signed out, a token the route does not take) is not.
@@ -182,14 +212,15 @@ export function usePhoneTokenChart(
       const asked = Date.now();
       try {
         const url = marketChain
-          ? `/api/market-tokens/chart?${new URLSearchParams({ chain: marketChain, address: mint, range: spec.key }).toString()}`
-          : `/api/launchpad/${encodeURIComponent(mint)}/chart?range=${spec.param}&points=120`;
+          ? `/api/market-tokens/chart?${new URLSearchParams({ chain: marketChain, address: mint, range: spec.key, ...(picked ? { candle: picked } : {}) }).toString()}`
+          : `/api/launchpad/${encodeURIComponent(mint)}/chart?${sized ? `window=${spec.key}&candle=${picked ?? "auto"}` : `range=${spec.param}&points=120`}`;
         const res = await fetch(url, { cache: "no-store" });
         failed = res.status >= 500 || res.status === 429;
         if (res.ok) {
-          const json = (await res.json()) as { points?: RawPoint[]; shown?: number };
+          const json = (await res.json()) as { points?: RawPoint[]; shown?: number; candle?: unknown };
           raw = json.points ?? [];
           shown = typeof json.shown === "number" && json.shown > 0 ? json.shown : null;
+          candle = sized && isCandleSize(json.candle) ? json.candle : null;
           answered = true;
         }
       } catch {
@@ -219,7 +250,7 @@ export function usePhoneTokenChart(
         }
         const scaled = anchor.current?.key === anchorKey ? scaleBy(raw, anchor.current.k) : null;
         const value = scaled
-          ? know({ value: scaled[scaled.length - 1].c, asOf: asked - keptMs(spec.key, marketChain), sample: false })
+          ? know({ value: scaled[scaled.length - 1].c, asOf: asked - keptMs(spec.key, marketChain, candle), sample: false })
           : today.current.value;
         const history = scaled && value && !value.sample ? withEnd(scaled, value.value) : scaled;
         sampleBase = null;
@@ -229,6 +260,7 @@ export function usePhoneTokenChart(
           loading: false,
           sample: false,
           range: spec.key,
+          candle,
           today: value,
         });
         return;
@@ -239,7 +271,7 @@ export function usePhoneTokenChart(
         // point at the window's start, which the chart carries to this moment.
         const level: ChartPoint = { t: Date.now() - spec.ms, o: known.value, h: known.value, l: known.value, c: known.value, v: 0 };
         sampleBase = null;
-        setState({ points: [level], history: [level], loading: false, sample: false, range: spec.key, today: known });
+        setState({ points: [level], history: [level], loading: false, sample: false, range: spec.key, candle, today: known });
         return;
       }
       // The fixture library keys its candles by a day or more; any range
@@ -260,16 +292,22 @@ export function usePhoneTokenChart(
       }
       const scaled = standIn.length ? scalePoints(standIn, lastValue) : null;
       // The window's part of the shape: its end, which is today's value.
-      const part = scaled && scaled.length ? scaled.slice(-Math.max(SAMPLE_MIN, Math.round(scaled.length * SAMPLE_SHARE[spec.key]))) : null;
-      const shape = part && part.length ? respread(part, spec.ms, Date.now()) : [];
+      const part = scaled && scaled.length ? scaled.slice(-Math.max(SAMPLE_MIN, Math.round(scaled.length * SAMPLE_SHARE[spec.key]))) : [];
+      // In candles of the size picked, as many as the window holds; ALL of a
+      // token younger than that starts where the token did.
+      const age = bornAt !== null ? Date.now() - bornAt : null;
+      sampleSize = drawnSize(spec.key, picked, age, marketChain === null);
+      const step = CANDLE_MS[sampleSize];
+      const holds = candleCount(spec.key, sampleSize, age) ?? 1;
+      const count = spec.key === "all" && age !== null ? Math.max(2, Math.min(holds, Math.ceil(age / step))) : holds;
+      const shape = sampleCandles(part, count, step, candleStart(Date.now(), sampleSize), mint);
       sampleBase = shape.length > 0 ? shape[shape.length - 1].c : null;
-      sampleStep = shape.length > 1 ? spec.ms / (shape.length - 1) : spec.ms;
       // The shape ends on the figure the page opened with, which is no newer
       // than the page (`asOf` 0): where LIVE has ticked since, it ends there.
       const value = sampleBase != null ? know({ value: sampleBase, asOf: 0, sample: true }) : today.current.value;
       const points = value?.sample ? withEnd(shape, value.value) : shape;
       ticking = points;
-      setState({ points, history: points, loading: false, sample: points.length > 0, range: spec.key, today: value });
+      setState({ points, history: points, loading: false, sample: points.length > 0, range: spec.key, candle: sampleSize, today: value });
     };
 
     void read(true);
@@ -287,14 +325,14 @@ export function usePhoneTokenChart(
           const forming = ticking[ticking.length - 1];
           const next = liveTick(forming.c, sampleBase, Math.random());
           ticking =
-            now - forming.t >= sampleStep
+            now - forming.t >= CANDLE_MS[sampleSize]
               ? [
-                  ...ticking.filter((p) => p.t >= now - spec.ms * 1.1),
-                  { t: now, o: forming.c, h: Math.max(forming.c, next), l: Math.min(forming.c, next), c: next, v: 0 },
+                  ...ticking.filter((p) => p.t >= now - chartSpan("live", sampleSize, 0, null)),
+                  { t: candleStart(now, sampleSize), o: forming.c, h: Math.max(forming.c, next), l: Math.min(forming.c, next), c: next, v: 0 },
                 ]
               : [...ticking.slice(0, -1), { ...forming, h: Math.max(forming.h, next), l: Math.min(forming.l, next), c: next }];
           const value = know({ value: next, asOf: now, sample: true });
-          setState({ points: ticking, history: ticking, loading: false, sample: true, range: spec.key, today: value });
+          setState({ points: ticking, history: ticking, loading: false, sample: true, range: spec.key, candle: sampleSize, today: value });
         } else if (!reading && beat % Math.round(LIVE_EVERY_MS / LIVE_BEAT_MS) === 0) {
           void read(false);
         }
@@ -305,7 +343,7 @@ export function usePhoneTokenChart(
       if (timer != null) window.clearInterval(timer);
       if (retry != null) window.clearTimeout(retry);
     };
-  }, [mint, range, lastValue, lastPrice, demo, marketChain]);
+  }, [mint, range, lastValue, lastPrice, demo, marketChain, sized, picked, bornAt]);
 
   return state;
 }

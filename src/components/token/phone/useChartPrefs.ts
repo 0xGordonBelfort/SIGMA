@@ -4,7 +4,8 @@
 //
 //   sigma:token:chart              one record for every token: line or
 //                                  candles, the "Toggle displays" switches,
-//                                  and which indicators are picked
+//                                  which indicators are picked, and the candle
+//                                  size picked for each window (candleSizes)
 //   sigma:token:drawings:<mint>    the drawings on ONE token's chart
 // Both are `sigma:` keys, so they go with the account (clearUserLocalState).
 //
@@ -17,6 +18,7 @@ import { parseDrawings, type Drawing } from "./chartDrawings";
 import { INDICATORS, type IndicatorKey } from "./chartIndicators";
 import type { ChartShow, TradeMark } from "./TokenChart";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { CHART_WINDOWS, isCandleSize, type CandleSize, type ChartWindow } from "@/lib/marketTokens/candleSizes";
 import { demoTokenTrades } from "@/lib/terminal/demoTokenTables";
 
 const PREFS_KEY = "sigma:token:chart";
@@ -35,9 +37,11 @@ interface Prefs {
   candles: boolean;
   show: ChartShow;
   indicators: IndicatorKey[];
+  /** A window with no pick is drawn in its own size. */
+  sizes: Partial<Record<ChartWindow, CandleSize>>;
 }
 
-const DEFAULTS: Prefs = { candles: false, show: DEFAULT_SHOW, indicators: [] };
+const DEFAULTS: Prefs = { candles: false, show: DEFAULT_SHOW, indicators: [], sizes: {} };
 
 function readPrefs(): Prefs {
   try {
@@ -48,12 +52,18 @@ function readPrefs(): Prefs {
       if (typeof raw.show?.[key] === "boolean") show[key] = raw.show[key];
     }
     const known = new Set<string>(INDICATORS.map((i) => i.key));
+    const sizes: Prefs["sizes"] = {};
+    for (const window of CHART_WINDOWS) {
+      const size: unknown = raw.sizes?.[window];
+      if (isCandleSize(size)) sizes[window] = size;
+    }
     return {
       candles: raw.candles === true,
       show,
       indicators: Array.isArray(raw.indicators)
         ? (raw.indicators.filter((k) => typeof k === "string" && known.has(k)) as IndicatorKey[])
         : [],
+      sizes,
     };
   } catch {
     return DEFAULTS;
@@ -77,8 +87,11 @@ const save = (key: string, value: unknown) => {
 };
 
 export function useChartPrefs(mint: string) {
-  const [prefs, setPrefs] = useState<Prefs>(DEFAULTS);
-  const [drawings, setDrawings] = useState<Drawing[]>([]);
+  // Read as the page opens: a candle size that came a moment later would ask
+  // for the chart twice. (The pages this is for open on a tap, so none of it was
+  // drawn on the server first.)
+  const [prefs, setPrefs] = useState<Prefs>(readPrefs);
+  const [drawings, setDrawings] = useState<Drawing[]>(() => readDrawings(mint));
   useEffect(() => {
     setPrefs(readPrefs());
     setDrawings(readDrawings(mint));
@@ -99,6 +112,7 @@ export function useChartPrefs(mint: string) {
   const api = useMemo(
     () => ({
       setCandles: (candles: boolean) => write((p) => ({ ...p, candles })),
+      pickSize: (window: ChartWindow, size: CandleSize) => write((p) => ({ ...p, sizes: { ...p.sizes, [window]: size } })),
       toggleShow: (key: keyof ChartShow) => write((p) => ({ ...p, show: { ...p.show, [key]: !p.show[key] } })),
       /** Pick or drop an indicator. Picking one also switches the chart's
        *  indicators on: a pick that draws nothing reads as broken. */

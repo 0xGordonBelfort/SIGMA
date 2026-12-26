@@ -10,12 +10,16 @@ import {
   HISTORY_MAX,
   HISTORY_RANGES,
   HISTORY_RUNUP,
+  TRADES_LISTED,
   historyLimit,
   historyWindow,
   isHistoryRange,
   isTokenAddress,
   ohlcvPath,
   parseOhlcv,
+  quietBefore,
+  secondsFromTrades,
+  toSize,
   upToNow,
 } from "@/lib/marketTokens/priceHistory";
 import {
@@ -156,9 +160,21 @@ check("the four ranges, and nothing else, are ranges", HISTORY_RANGES.join() ===
   check("1H is sixty one-minute candles", hour.timeframe === "minute" && hour.aggregate === 1 && hour.limit === 60, hour);
   check("4H is forty-eight five-minute candles", historyWindow("4h", null).aggregate === 5 && historyWindow("4h", null).limit === 48, historyWindow("4h", null));
   const DAY = 86_400_000;
-  check("ALL follows the pool's age", historyWindow("all", 2 * DAY).timeframe === "hour" && historyWindow("all", 2 * DAY).aggregate === 1 && historyWindow("all", 20 * DAY).aggregate === 4 && historyWindow("all", 100 * DAY).aggregate === 12 && historyWindow("all", 400 * DAY).timeframe === "day", [historyWindow("all", 2 * DAY), historyWindow("all", 400 * DAY)]);
+  const all = [2, 9, 20, 100, 400].map((days) => historyWindow("all", days * DAY));
+  check("ALL follows the pool's age", all.map((w) => w.size).join() === "15m,1h,4h,12h,1d" && all.map((w) => `${w.aggregate}${w.timeframe}`).join() === "15minute,1hour,4hour,12hour,1day", all);
   check("ALL with an unknown age is treated as old", historyWindow("all", null).timeframe === "day", historyWindow("all", null));
   check("a call asks for the window and its run-up, under the ceiling", historyLimit(hour) === 60 + HISTORY_RUNUP && historyLimit({ ...hour, limit: 990 }) === HISTORY_MAX, [historyLimit(hour), historyLimit({ ...hour, limit: 990 })]);
+  // The candle button: a size the feed has is asked for, one it has not is joined.
+  const half = historyWindow("4h", null, "30m");
+  check("half hours are pairs of the feed's quarters", half.size === "30m" && half.aggregate === 15 && half.join === 2 && half.limit === 8 && historyLimit(half) === (8 + HISTORY_RUNUP) * 2, half);
+  const week = historyWindow("all", null, "1w");
+  check("weeks are sevens of its days", week.timeframe === "day" && week.join === 7 && historyLimit(week) === HISTORY_MAX, week);
+  const secs = historyWindow("1h", null, "30s");
+  check("an hour in thirty-second candles", secs.timeframe === "second" && secs.aggregate === 30 && secs.limit === 120, secs);
+  check("a size the window cannot hold is the window's own", historyWindow("1h", null, "1d").size === "1m" && historyWindow("all", 2 * DAY, "1w").size === "15m", historyWindow("1h", null, "1d"));
+  check("LIVE is read again every fifteen seconds at the most", historyWindow("live", null).ttlS === 15 && historyWindow("live", null, "1s").ttlS === 5, historyWindow("live", null).ttlS);
+  const before = ohlcvPath("eth", "0xPool", "0xToken", week, Date.UTC(2026, 5, 27));
+  check("the page before is asked for by the moment it ends", before.includes(`before_timestamp=${Date.UTC(2026, 5, 27) / 1000}`) && !ohlcvPath("eth", "0xPool", "0xToken", week).includes("before_timestamp"), before);
   const path = ohlcvPath("eth", "0xPool", "0xToken", hour);
   check("the token is always named in the call", path.startsWith("/networks/eth/pools/0xPool/ohlcv/minute?") && path.includes("token=0xToken") && path.includes("currency=usd") && path.includes("limit=260"), path);
   check("and so are the quiet minutes, or 1H is not an hour", path.includes("include_empty_intervals=true"), path);
@@ -181,6 +197,30 @@ check("the four ranges, and nothing else, are ranges", HISTORY_RANGES.join() ===
   const day = historyWindow("all", null);
   check("ALL in its own candle size", upToNow([{ ...candle(0, 3), t: "2026-12-21T00:00:00.000Z" }], day, now).map((p) => p.t.slice(0, 10)).join() === "2026-12-21,2026-12-22,2026-12-23,2026-12-24", "days");
   check("no candles is still no candles", upToNow([], hour, now).length === 0, "none");
+}
+{
+  // Joined, and carried on to now.
+  const now = Date.UTC(2026, 11, 24, 8, 44, 30);
+  const w = historyWindow("4h", null, "30m");
+  const q = (min: number, c: number) => ({ t: new Date(Date.UTC(2026, 11, 24, 7, min)).toISOString(), o: c, h: c + 1, l: c - 1, c, v: 5 });
+  const halves = toSize(upToNow([q(0, 10), q(15, 12), q(30, 9)], w, now), w);
+  check("two quarters make a half hour, up to the one forming", halves.map((p) => p.t.slice(11, 16)).join() === "07:00,07:30,08:00,08:30" && halves[0].o === 10 && halves[0].h === 13 && halves[0].l === 9 && halves[0].c === 12 && halves[0].v === 10 && halves[3].c === 9, halves);
+}
+{
+  // Seconds, cut from the pool's own trades.
+  const now = Date.UTC(2026, 11, 24, 8, 0, 0);
+  const sale = (ago: number, priceUsd: number, usd = 50) => ({ id: `${ago}`, side: "buy" as const, wallet: "w", usd, priceUsd, at: now - ago * 1_000 });
+  const w = historyWindow("1h", null, "30s");
+  const busy = Array.from({ length: TRADES_LISTED }, (_, i) => sale(i, 100 + (i % 7)));
+  const cut = secondsFromTrades(busy, w, now);
+  check("a busy pool's list is minutes long, and the chart starts where it does", cut.length === 11 && Date.parse(cut[0].t) === now - 300_000 && cut[cut.length - 1].c === 100 && !quietBefore(busy, w, now), [cut.length, cut[0]?.t]);
+  check("a rounded dust trade sets no price", secondsFromTrades([sale(5, 9_999, 0.01), ...busy], w, now).every((p) => p.h <= 106), "dust");
+  const calm = [sale(600, 11), sale(1_200, 10)];
+  check("a quiet day's list says nothing of what came before it", quietBefore(calm, w, now) && !quietBefore([...calm, sale(9_000, 9)], w, now), "quiet");
+  const minute = (ago: number, c: number) => ({ t: new Date(now - ago * 60_000).toISOString(), o: c, h: c, l: c, c, v: 1 });
+  const whole = secondsFromTrades(calm, w, now, [minute(40, 8), minute(30, 9), minute(15, 99)]);
+  check("that comes from its minute candles", whole.length === w.limit + HISTORY_RUNUP + 1 && whole[0].c === 9 && whole[whole.length - 1].c === 11 && whole.every((p) => p.c !== 99), [whole.length, whole[0]?.c]);
+  check("nothing traded all day: level at the last minute's price", secondsFromTrades([], w, now, [minute(40, 8), minute(3, 9)]).every((p) => p.c === 9), "level");
 }
 check("addresses are checked by shape before the database is asked", isTokenAddress("base", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf") && !isTokenAddress("base", "nope") && isTokenAddress("solana", "So11111111111111111111111111111111111111112") && !isTokenAddress("solana", "0xcbB7C0000aB88B473b1f5aFd9ef808440eed33Bf"), "shapes");
 

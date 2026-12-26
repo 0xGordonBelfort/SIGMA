@@ -98,23 +98,26 @@
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
 //   the clock       (on sample tokens only, see ORDERS_PREVIEW) beside the
-//                   back arrow, drawn as the top bar's own icons are: the
-//                   Limit order drawer, one order per chart, a buy under
-//                   today's price or a sell over it, read as a price or a
-//                   market cap and set by a bar, a buy with its own take
-//                   profit and stop. Its bolt is the page's: on, "Set limit
-//                   order" takes the preset amount at once; off, it opens
-//                   the buy screen for the amount, and the slide sets it.
-//                   A fill slides a bubble across the top (OrderFilled).
-//   TP/SL           (the same) the words, at the head of the range row, left
-//                   of LIVE: the TP / SL drawer, a take profit and a stop
-//                   loss, each set by the gain wanted on the position, with
-//                   the price and market cap it comes to in small print.
-//                   The buy screen's "Add TP/SL" is the same drawer; set
-//                   there before anything is held, it waits for the buy.
-//                   Both are OrderDrawers; orderMath.ts has his words for
-//                   them, where he placed them, and what is behind an order
-//                   today.
+//                   back arrow, drawn as the top bar's own icons are. It opens
+//                   two rows to choose from (OrderMenu): a limit order, or
+//                   TP / SL. The expanded chart has a button for each.
+//     a limit order one per chart, a buy under today's price or a sell over
+//                   it, read as a price or a market cap and set by a bar, a
+//                   buy with its own take profit and stop. Its bolt is the
+//                   page's: on, "Set limit order" takes the preset amount at
+//                   once; off, it opens the buy screen for the amount, and
+//                   the slide sets it. A fill slides a bubble across the top
+//                   (OrderFilled).
+//     TP / SL       a take profit and a stop loss, each set by the gain wanted
+//                   on the position, with the price and market cap it comes to
+//                   in small print. The buy screen's "Add TP/SL" is the same
+//                   drawer; set there before anything is held, it waits for
+//                   the buy.
+//                   Both are OrderDrawers; orderMath.ts has the founder's
+//                   words for them, and what is behind an order today.
+//   the candle button
+//                   at the head of the range row, where TP/SL stood: how much
+//                   time one candle is, picked in its drawer (CandleSheet)
 //   after a trade   TradeDone: the confetti screen with the diamonds earned,
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
@@ -133,7 +136,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
-  AlarmClock,
   ArrowUp,
   ChartLine,
   Check,
@@ -166,6 +168,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import { ArtImg } from "@/components/ui/ArtImg";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { useLocalFavorites } from "@/lib/launchpad/useLocalFavorites";
+import { chartSpan, drawnSize, moveName, windowOf, type CandleSize } from "@/lib/marketTokens/candleSizes";
 import { chainSign } from "@/lib/marketTokens/chainSign";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
@@ -174,6 +177,7 @@ import { holdPostTradePrompt, type PromptAsset, type PromptFill } from "@/lib/th
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { BuyKeypad } from "./BuyKeypad";
+import { CandleButton, CandleSheet } from "./CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "./chartDrawings";
 import { copyText } from "./copyText";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
@@ -181,6 +185,7 @@ import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "./OrderDrawers";
+import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "./OrderMenu";
 import { OrderFilled } from "./OrderFilled";
 import { OrderNotes } from "./OrderNotes";
 import {
@@ -280,7 +285,7 @@ function devPreview(name: string): string | null {
 const PRACTICE_SALE_ENTRY = 0.8;
 
 /** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
- *  the back arrow (Limit order) and the range row's "TP/SL" keep what is set
+ *  the back arrow (Limit order) and the "TP/SL" beside that keep what is set
  *  in the browser and draw it on the chart, and NOTHING FILLS IT: the app has
  *  no order to place for a spot asset yet (orderMath.ts has the whole of it).
  *  A control that cannot act is hidden until it can, by the founder's own rule
@@ -373,7 +378,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   const [range, setRange] = useState<RangeKey>("1h");
   const rangeBefore = useRef<RangeKey | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | null>(null);
+  const [sheet, setSheet] = useState<"displays" | "indicators" | "drawings" | "candles" | null>(null);
   const [tool, setTool] = useState<DrawingKind | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<TokenTab>("holders");
@@ -389,8 +394,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   const [holderShow, setHolderShow] = useState<ChartShow | null>(null);
   // The Position card of the holder whose drawer is open (PositionShare).
   const [sharing, setSharing] = useState(false);
-  // The chart's order drawer that is open: Limit order, or TP / SL.
-  const [orderSheet, setOrderSheet] = useState<"limit" | "tpsl" | null>(null);
+  // The chart's order drawer that is open: Limit order, TP / SL, or the choice
+  // between them.
+  const [orderSheet, setOrderSheet] = useState<OrderKind | "choose" | null>(null);
   // The limit order whose amount is being chosen on the buy screen, over the
   // drawer it was drawn up in; and the one that has just filled.
   const [sizing, setSizing] = useState<LimitPlan | null>(null);
@@ -418,7 +424,17 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // A token that did not launch on Sigma reads its candles from the board's
   // market feed, under the board's own name for its chain.
   const marketChain = d.isSigma ? null : launch.chain === "bnb" ? "bsc" : (launch.chain ?? null);
-  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen);
+  // Each window in the candle size its reader picked, where this token can be
+  // drawn in it (candleSizes): a launch from its own trades, an outside token
+  // from the market feed.
+  const prefs = useChartPrefs(mint);
+  const pickedSize = prefs.sizes[range] ?? null;
+  const bornAt = useMemo(() => {
+    const at = launch.launchedAt ? Date.parse(launch.launchedAt) : NaN;
+    return Number.isFinite(at) ? at : null;
+  }, [launch.launchedAt]);
+  const ageMs = bornAt !== null ? Math.max(0, Date.now() - bornAt) : null;
+  const chart = usePhoneTokenChart(mint, range, capAtOpen, marketChain, priceAtOpen, { picked: pickedSize, bornAt });
   // TODAY'S VALUE IS THE LINE'S END. The chart's series is hung from the
   // figures above once, and every later read moves its end as the source's
   // own latest close moves (usePhoneTokenChart, LIVE): the price and the
@@ -516,8 +532,19 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // range is being read, the move and its name are still the last one's, and
   // they change together when the new candles arrive.
   const shownSpec = RANGES.find((r) => r.key === chart.range) ?? spec;
-  const moveWindow = chartMove != null ? shownSpec.label.toLowerCase() : "24h";
-  const prefs = useChartPrefs(mint);
+  const drawnCandles = chart.points?.length ?? 0;
+  const moveWindow =
+    chartMove == null ? "24h" : chart.range && chart.candle ? moveName(chart.range, chart.candle, drawnCandles, ageMs) : shownSpec.label.toLowerCase();
+  // The size on the button: the one just picked, and what came where that was
+  // another (a pick this token turned out not to have two candles of).
+  const candleSize =
+    chart.range === range && chart.candle && !chart.loading ? chart.candle : drawnSize(range, pickedSize, ageMs, marketChain === null);
+  const pickCandle = (size: CandleSize) => {
+    const to = windowOf(size, range, ageMs);
+    if (to === null) return;
+    prefs.pickSize(to, size);
+    if (to !== range) setRange(to);
+  };
   // The levels the reader has set for this token on the target chart (with a
   // thesis or without one): where they would sell and where they would buy
   // back. Drawn on the chart in its own unit, market cap, in grey, under the
@@ -863,7 +890,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     points: chart.loading && !chart.points ? null : chart.points,
     history: chart.history,
     candles: prefs.candles,
-    spanMs: shownSpec.ms,
+    spanMs: chart.range && chart.candle ? chartSpan(chart.range, chart.candle, drawnCandles, ageMs) : shownSpec.ms,
     // LIVE, once its own candles are the ones on screen: the window ends now
     // and the line stops short of the right edge (TokenChart `live`).
     live: range === "live" && chart.range === "live",
@@ -975,31 +1002,25 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       <span className={s.statLabel}>{stat === "cap" ? "Market cap" : "24h volume"}</span>
     </button>
   );
-  // The token page's range row: the four windows, the chart type, Toggle
-  // displays and the expanded chart. The holder drawer's is the same row.
-  // `withOrders` puts "TP/SL" at its head, left of LIVE (founder, 2026-12-23:
-  // "instead of using the icon I want it to just be the text TP/SL and move
-  // it to sit left of the LIVE chart timeframe option"). It is written as the
-  // windows are and turns white while a take profit or a stop is kept. It is
-  // on the page's own row only, where orders are shown (ORDERS_PREVIEW): a
-  // holder's drawer is about THEIR trades, so its row has none.
-  const openOrderSheet = (which: "limit" | "tpsl") => {
+  const openOrderSheet = (which: OrderKind | "choose") => {
     if (priceNow == null) toast("No price for this token yet");
     else setOrderSheet(which);
   };
-  const pageRanges = (withOrders: boolean) => (
-    <div className={cn(s.ranges, withOrders && s.rangesLed)}>
-      {withOrders ? (
-        <button
-          type="button"
-          className={cn(s.range, (takeProfit || stopLoss) && s.rangeSet)}
-          aria-label={takeProfit || stopLoss ? "TP/SL, take profit and stop loss, set" : "TP/SL, take profit and stop loss"}
-          aria-haspopup="dialog"
-          onClick={() => openOrderSheet("tpsl")}
-        >
-          TP/SL
-        </button>
-      ) : null}
+  // THE CHART'S ORDERS (OrderMenu). The clock's place is the founder's,
+  // 2026-12-23: "put in the top left next to the back arrow, and ... reconfigure
+  // the look of that icon to match the icons on that eyeline to the left of the
+  // maxx AI orb" (an ALARM clock, by their word once the plain one stood there;
+  // it also keeps it apart from the tools' own clock face, Activity). On sample
+  // tokens only, for now (ORDERS_PREVIEW).
+  const ordersSet = { limit: limitOrders.length > 0, tpsl: takeProfit !== null || stopLoss !== null };
+  const candleButton = <CandleButton size={candleSize} onOpen={() => setSheet("candles")} />;
+  // The token page's range row: the candle button, the four windows, the chart
+  // type, Toggle displays and the expanded chart. The holder drawer's is the
+  // same row without the button (`own` false): that chart is about their
+  // trades, and is drawn in the size the page is.
+  const pageRanges = (own: boolean) => (
+    <div className={cn(s.ranges, own && s.rangesLed)}>
+      {own ? candleButton : null}
       {rangeButtons}
       <span className={s.divider} aria-hidden="true" />
       {chartTypeButton}
@@ -1167,6 +1188,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       {sheet === "indicators" ? (
         <IndicatorsSheet picked={prefs.indicators} onToggle={prefs.pickIndicator} onClose={() => setSheet(null)} />
       ) : null}
+      {sheet === "candles" ? (
+        <CandleSheet size={candleSize} can={(size) => windowOf(size, range, ageMs) !== null} onPick={pickCandle} onClose={() => setSheet(null)} />
+      ) : null}
       {sheet === "drawings" ? (
         <DrawingsSheet
           onPick={(kind) => {
@@ -1178,6 +1202,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           onClose={() => setSheet(null)}
         />
       ) : null}
+      {orderSheet === "choose" ? <OrderMenu set={ordersSet} onPick={openOrderSheet} onClose={() => setOrderSheet(null)} /> : null}
       {orderSheet === "limit" && priceNow != null ? (
         <LimitOrderDrawer
           priceNow={priceNow}
@@ -1375,7 +1400,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
             <TokenChart {...(holder ? holderChartProps : chartProps)} tool={tool} editable />
             {holder ? null : notesLine}
           </div>
-          <div className={cn(s.ranges, s.expRanges)}>
+          <div className={cn(s.ranges, s.rangesLed, s.expRanges)}>
+            {candleButton}
             {rangeButtons}
             <span className={s.divider} aria-hidden="true" />
             {chartTypeButton}
@@ -1385,6 +1411,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           </div>
           <div className={s.expRule} aria-hidden="true" />
           <div className={s.expTools}>
+            {/* The reader's own orders: not on a holder's chart. */}
+            {ordersOn && !holder ? <OrderButtons set={ordersSet} onPick={openOrderSheet} /> : null}
             <button type="button" className={s.expTool} aria-label="Toggle displays" aria-haspopup="dialog" onClick={() => setSheet("displays")}>
               <MarksIcon />
             </button>
@@ -1395,10 +1423,10 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
               aria-haspopup="dialog"
               onClick={() => setSheet("drawings")}
             >
-              <Pencil size={20} strokeWidth={2} fill="currentColor" />
+              <Pencil size={20} strokeWidth={2.2} />
             </button>
             <button type="button" className={s.expTool} aria-label="Indicators" aria-haspopup="dialog" onClick={() => setSheet("indicators")}>
-              <ChartLine size={22} strokeWidth={2} />
+              <ChartLine size={21} strokeWidth={2.2} />
             </button>
           </div>
           <div className={s.expFoot}>{buyBar}</div>
@@ -1419,28 +1447,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              {/* The Limit order clock (founder, 2026-12-23: "put in the top
-                  left next to the back arrow, and ... reconfigure the look of
-                  that icon to match the icons on that eyeline to the left of
-                  the maxx AI orb"). So: the tools' own icon, in their size and
-                  weight and white, in their ground and border, the back
-                  arrow's round. It turns the page's cyan while this token has
-                  a limit order kept, as the star turns yellow on a watched
-                  one. An ALARM clock, by his word once the plain one stood
-                  there ("should look more like an alarm clock"); it also
-                  keeps it apart from the tools' own clock face (Activity).
-                  On sample tokens only, for now (ORDERS_PREVIEW). */}
-              {ordersOn ? (
-                <button
-                  type="button"
-                  className={cn(s.headTool, limitOrders.length > 0 && s.headToolOn)}
-                  aria-label={limitOrders.length > 0 ? "Limit order, set" : "Limit order"}
-                  aria-haspopup="dialog"
-                  onClick={() => openOrderSheet("limit")}
-                >
-                  <AlarmClock size={20} strokeWidth={2.2} />
-                </button>
-              ) : null}
+              {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>
@@ -1512,7 +1519,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
         </section>
 
         <div className={s.bar2}>
-          {pageRanges(ordersOn)}
+          {pageRanges(true)}
           <div className={s.tabs} role="tablist">
             {tabs.map((t) => {
               // The open tab, where there is something to set: a tap opens it.

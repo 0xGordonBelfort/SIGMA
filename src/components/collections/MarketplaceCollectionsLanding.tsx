@@ -49,6 +49,7 @@ import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { setTrendingCategory } from "@/lib/launchpad/useTrendingCategory";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 /** The row GET /api/marketplace/collections actually sends — hand-mirrored,
  *  because that route builds its rows inline and exports no type, and the
@@ -582,6 +583,7 @@ function HeroEmpty({ state }: { state: "loading" | "empty" | "failed" }) {
       data-testid="hero-empty"
       className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center"
     >
+      <EmptyMark className="mb-6 lg:hidden" />
       {state === "failed" ? (
         <>
           <p className="text-[13px] font-semibold text-white">Couldn&apos;t load collections</p>

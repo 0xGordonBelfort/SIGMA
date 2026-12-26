@@ -4,27 +4,18 @@
 // list with nothing in it, the line of a read that did not come back, the rows
 // that stand in while a list is read, and the filter mark an open tab carries.
 
-import { SigmaMark } from "@/components/ui/SigmaMark";
+import { EMPTY_BOX, EMPTY_WORDS, EmptyList, EmptyMark } from "@/components/ui/EmptyList";
 import x from "./tokenTabs.module.css";
 
-/** A list with nothing in it: the greyed mark over one sentence (the founder's
- *  reference of 2026-12-24: "No one you follow is holding"). */
-export function EmptyList({ words }: { words: string }) {
-  return (
-    <div className={x.none}>
-      <span className={x.noneMark} aria-hidden="true">
-        <SigmaMark size={62} title="" />
-      </span>
-      <p className={x.noneWords}>{words}</p>
-    </div>
-  );
-}
+/** A list with nothing in it. */
+export { EmptyList };
 
 /** A read that got no answer. A tap reads again. */
 export function ReadAgain({ onAgain }: { onAgain: () => void }) {
   return (
-    <button type="button" className={x.again} onClick={onAgain}>
-      Couldn&rsquo;t load this. Tap to try again.
+    <button type="button" className={EMPTY_BOX} onClick={onAgain}>
+      <EmptyMark />
+      <span className={EMPTY_WORDS}>Couldn&rsquo;t load this. Tap to try again.</span>
     </button>
   );
 }

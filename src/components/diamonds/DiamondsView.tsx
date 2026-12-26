@@ -79,6 +79,7 @@ import type {
   BagWorkEligibility,
 } from "@/lib/bagwork/types";
 import { BagWorkPageLayout } from "@/components/bagwork/BagWorkPageLayout";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 /** ?tab= → DiamondTab, in ONE place.
  *
@@ -596,7 +597,8 @@ export function DiamondsView({
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-ink-800 bg-ink-900/40 py-16 text-center">
-                  <span className="text-ink-600">
+                  <EmptyMark className="mb-2 lg:hidden" />
+                  <span className="text-ink-600 max-lg:hidden">
                     <Gem size={40} />
                   </span>
                   {filtersActive ? (

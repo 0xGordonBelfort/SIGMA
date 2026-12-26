@@ -9,6 +9,7 @@ import { ArtImg } from "@/components/ui/ArtImg";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, UserBadge } from "@/components/org/BadgeIcon";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { EmptyMark } from "@/components/ui/EmptyList";
 import {
   demoSearchPeople,
   demoSearchSuggestions,
@@ -207,6 +208,7 @@ export function UserSearch({
           results.length === 0 &&
           tokens.length === 0 && (
             <div className="text-center text-ink-400 py-8 text-sm">
+              <EmptyMark className="mb-6 lg:hidden" />
               Nothing matches "{q}".
             </div>
           )}

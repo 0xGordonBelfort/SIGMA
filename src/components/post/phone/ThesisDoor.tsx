@@ -7,7 +7,7 @@
 //
 //   chart    the token's own page, with its Buy bar
 //   market   the market's page, over the token's
-//   seed     the blue sign: the drawer that seeds a market, and nothing under it
+//   seed     the dark sign: the drawer that seeds a market, and nothing under it
 //
 // Mounted by a tap and gone with what it opened. Loaded on its own (door.ts), so
 // a timeline does not carry the token pages.

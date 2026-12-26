@@ -15,7 +15,7 @@ function check(name: string, ok: boolean, got: unknown) {
 
 const every = depositNetworks(true);
 const live = depositNetworks();
-check("Robinhood Chain first, then Solana", every[0].chain === "robinhood" && every[1].chain === "solana" && every[0].name === "Robinhood Chain", every.map((n) => n.name));
+check("Robinhood first, by its name alone, then Solana", every[0].chain === "robinhood" && every[1].chain === "solana" && every[0].name === "Robinhood", every.map((n) => n.name));
 check("only where a deposit is counted: anywhere else it would never be their balance", live.every((n) => DEPOSIT_WATCHED_CHAINS.includes(n.chain) && MONEY_CHAINS.includes(n.chain)), live.map((n) => n.chain));
 check("every network that counts one is offered", DEPOSIT_WATCHED_CHAINS.filter((c) => MONEY_CHAINS.includes(c)).every((c) => live.some((n) => n.chain === c)), [DEPOSIT_WATCHED_CHAINS, live.map((n) => n.chain)]);
 check("the dollar is USDG on Robinhood Chain and USDC everywhere else", every.every((n) => n.coin === (n.chain === "robinhood" ? "USDG" : "USDC")), every.map((n) => [n.chain, n.coin]));

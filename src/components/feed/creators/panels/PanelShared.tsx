@@ -6,18 +6,25 @@
 
 import type { ReactNode } from "react";
 import { RotateCw, FlaskConical, Clock } from "lucide-react";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { EmptyList } from "@/components/ui/EmptyList";
 
 export function PanelEmpty({
   icon,
   title,
   body,
   action,
+  onPhone,
 }: {
   icon?: ReactNode;
   title: string;
   body?: string;
   action?: { label: string; icon?: ReactNode; onClick: () => void };
+  /** What a phone says instead of the title and the body. */
+  onPhone?: string;
 }) {
+  // A phone's empty lists all look the one way (ui/EmptyList).
+  if (usePhoneLayout()) return <EmptyList words={onPhone ?? title} under={onPhone ? undefined : body} action={action} />;
   return (
     <div className="flex h-full flex-col items-center justify-center gap-2 px-6 py-10 text-center">
       {icon && <span className="text-ink-500">{icon}</span>}

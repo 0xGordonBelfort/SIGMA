@@ -16,13 +16,14 @@ export interface DepositNetwork {
   plate: DexChain;
 }
 
-/** The founder's order (2026-12-24): Robinhood Chain first, then Solana. */
+/** The founder's order (2026-12-24): Robinhood first, then Solana. */
 const ORDER: readonly SigmaChain[] = ["robinhood", "solana", "ethereum", "bsc", "base"];
 
+/** Robinhood goes by its name alone, without "Chain" (founder, 2026-12-26). */
 export function depositNetworks(every = false): DepositNetwork[] {
   return ORDER.filter((c) => every || (DEPOSIT_WATCHED_CHAINS.includes(c) && MONEY_CHAINS.includes(c))).map((chain) => ({
     chain,
-    name: chain === "robinhood" ? "Robinhood Chain" : CHAINS[chain].label,
+    name: chain === "robinhood" ? "Robinhood" : CHAINS[chain].label,
     coin: STABLE_ASSETS[chain].symbol,
     plate: chain === "bsc" ? "bnb" : (chain as DexChain),
   }));

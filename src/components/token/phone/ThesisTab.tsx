@@ -23,18 +23,23 @@
 // one is in the lead. Like a percentage wheel". A perp keeps its side beside
 // the wheel: he asked for the multiplier there.
 //
-// THE MONEY SIGN is blue until there is a market and green from then on
-// (ThesisBubble MARKET_SIGN). Blue, it opens the way to seed one. Green, the
-// whole row opens the market.
+// THE MONEY SIGN is dark until there is a market and green from then on
+// (MarketSign). Dark, it opens the way to seed one. Green, the whole row opens
+// the market.
+//
+// NOBODY'S MARGIN is on a card here, nor where a trade would be liquidated:
+// "What I don't want is for others to see ppls margin metrics" (founder,
+// 2026-12-26). The reader's own open trade has both, on its own card
+// (features/perps/phone/PerpTradeCard).
 
 import { useMemo } from "react";
 import { Heart, MessageCircle, MoreHorizontal, Repeat2 } from "lucide-react";
-import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
-import { FitWidth, MARKET_SIGN, ThesisAssetBubble, ThesisMetricsCard } from "@/components/thesis/ThesisBubble";
+import { FitWidth, ThesisAssetBubble, ThesisMetricsCard } from "@/components/thesis/ThesisBubble";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { thesisFigures, type TokenThesis } from "@/lib/thesis/tokenTheses";
 import { cn } from "@/lib/utils";
+import { MarketSign, SIGN_GLOW } from "./MarketSign";
 import { OddsTag, oddsSpoken } from "./OddsWheel";
 import { age, countShort, marketOdds, metricText, orderTheses, textParts, type ThesisOrder } from "./tabMath";
 import { EmptyList, ReadAgain, WaitingRows } from "./TabParts";
@@ -56,7 +61,7 @@ export interface ThesisActions {
   onMore: (t: TokenThesis) => void;
   /** The market on it was tapped. */
   onMarket: (t: TokenThesis) => void;
-  /** The blue sign was tapped: nobody has seeded one yet. */
+  /** The dark sign was tapped: nobody has seeded one yet. */
   onSeed: (t: TokenThesis) => void;
 }
 
@@ -107,14 +112,13 @@ export function ThesisCard({
   /** A token somebody posted with no thesis of theirs on it: it takes no side,
    *  and there is nothing to seed a market on. */
   shared?: boolean;
-  /** False while the market that is open on it is still being read: no blue sign
+  /** False while the market that is open on it is still being read: no dark sign
    *  stands there until then. */
   canSeed?: boolean;
 }) {
   const f = thesisFigures(t, priceUsd, capUsd);
   const odds = t.market ? marketOdds(t.market) : null;
   const perp = t.assetClass === "PERP";
-  const sign = t.market ? MARKET_SIGN.live : MARKET_SIGN.none;
   const metrics = (
     <ThesisMetricsCard
       entryUsd={f.entry}
@@ -132,7 +136,9 @@ export function ThesisCard({
   const bubble = (
     <ThesisAssetBubble
       name={t.name}
-      ticker={t.assetClass === "MEME" ? `$${t.ticker.replace(/^\$/, "")}` : t.ticker}
+      // A perp by its coin alone, as the reader's own trade has it ("Bitcoin",
+      // "BTC"): the side under it says what it is.
+      ticker={t.assetClass === "MEME" ? `$${t.ticker.replace(/^\$/, "")}` : t.assetClass === "PERP" ? t.ticker.replace(/-PERP$/i, "") : t.ticker}
       imageUrl={t.imageUrl}
       chain={t.chain}
       assetClass={t.assetClass}
@@ -145,7 +151,7 @@ export function ThesisCard({
   );
   return (
     <div className={x.postCard}>
-      <FitWidth base={PHONE_CARD_BASE}>
+      <FitWidth base={PHONE_CARD_BASE} bleed={SIGN_GLOW}>
         <div className={x.pair}>
           {onToken ? (
             <button type="button" className={x.toChart} aria-label={`Open ${t.ticker || t.name}`} onClick={() => onToken(t)}>
@@ -164,18 +170,12 @@ export function ThesisCard({
                 onClick={() => on.onMarket(t)}
               >
                 {metrics}
-                <span className={x.sign} style={sign} aria-hidden="true">
-                  <HollowDollarIcon size={30} />
-                </span>
+                <MarketSign live />
               </button>
             ) : (
               <div className={x.under}>
                 {metrics}
-                {t.marketMint && !shared && canSeed ? (
-                  <button type="button" className={x.sign} style={sign} aria-haspopup="dialog" aria-label="Seed a market on this thesis" onClick={() => on.onSeed(t)}>
-                    <HollowDollarIcon size={30} />
-                  </button>
-                ) : null}
+                {t.marketMint && !shared && canSeed ? <MarketSign label="Seed a market on this thesis" onOpen={() => on.onSeed(t)} /> : null}
               </div>
             )
           ) : null}

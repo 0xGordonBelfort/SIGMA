@@ -67,6 +67,7 @@ import {
 import { useCardEngagement } from "@/components/cuecards/useCardEngagement";
 import { marketToCueVM } from "@/components/cuecards/adapters";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 export function PredictionMarketsPageLayout({
   markets,
@@ -507,7 +508,8 @@ export function PredictionMarketsPageLayout({
             onSearchChange={setSearchQuery}
           />
         )}
-        <div className="py-20 text-center space-y-3" data-testid={thesis ? "thesis-empty" : undefined}>
+        <EmptyMark className="pt-20 lg:hidden" />
+        <div className="py-20 text-center space-y-3 max-lg:pt-6" data-testid={thesis ? "thesis-empty" : undefined}>
           <p className="text-base font-bold text-white">
             {thesis ? "No thesis markets yet" : "No open markets yet"}
           </p>
@@ -619,6 +621,7 @@ export function PredictionMarketsPageLayout({
       {gridMarkets.length === 0 ? (
         <div className={cn(cardLayout === "grid" && "col-span-full")}>
           <div className="py-12 text-center text-sm text-ink-400">
+            <EmptyMark className="mb-6 lg:hidden" />
             No markets match your search yet.
           </div>
         </div>

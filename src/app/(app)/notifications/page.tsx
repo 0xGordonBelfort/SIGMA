@@ -24,6 +24,7 @@ import {
 } from "@/lib/demoNotifications";
 import Link from "next/link";
 import { NotificationRow } from "@/components/notifications/NotificationRow";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 /** Rows per page. Older pages are server-rendered through `?before=<ISO>`
  *  (keyset on createdAt) — NotificationRow pulls in server-only modules, so
@@ -193,7 +194,8 @@ export default async function NotificationsPage({
 
       {withMocks.length === 0 ? (
         <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-20 text-center">
-          <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-ink-800 text-ink-500">
+          <EmptyMark className="mb-6 lg:hidden" />
+          <span className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-ink-800 text-ink-500 max-lg:hidden">
             <Bell size={22} />
           </span>
           <p className="text-sm font-semibold text-white">You&rsquo;re all caught up</p>

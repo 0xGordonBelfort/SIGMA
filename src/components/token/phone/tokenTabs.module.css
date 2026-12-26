@@ -1,5 +1,5 @@
 /* The phone token page's tabs: the thesis list and a thesis market, Activity,
-   About, and what the Holders tab gained (its Closed list, its empty screen).
+   About, and what the Holders tab gained (its Closed list).
    The positions are the founder's references of 2026-12-24 measured at 393 px;
    the thesis card is his own board's, drawn by the shared pieces
    (components/thesis/ThesisBubble). Colours are Sigma's. */
@@ -9,38 +9,6 @@
   display: inline-block;
   margin-left: 8px;
   vertical-align: 1px;
-}
-
-.none {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 58px 24px 40px;
-}
-
-.noneMark {
-  color: #fff;
-  filter: grayscale(1) brightness(0.62);
-  opacity: 0.2;
-}
-
-.noneWords {
-  margin: 33px 0 0;
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 22px;
-  color: #6b6c76;
-  text-align: center;
-}
-
-.again {
-  display: block;
-  width: 100%;
-  padding: 60px 24px;
-  font-size: 15px;
-  line-height: 21px;
-  color: #9899a3;
-  text-align: center;
 }
 
 .waiting {
@@ -106,8 +74,14 @@ button.segShut {
   height: 28px;
   margin-right: 8px;
   margin-left: auto;
-  border: 1px solid #262a26;
   border-radius: 9px;
+}
+
+/* And its look, which is every money sign's until a market is seeded
+   (MarketSign). */
+.marketSign,
+.signIdle {
+  border: 1px solid #262a26;
   background: radial-gradient(90% 60% at 50% 100%, rgba(96, 165, 250, 0.2), rgba(96, 165, 250, 0) 100%);
   box-shadow: 0 5px 14px -4px rgba(96, 165, 250, 0.38);
   color: #6b6c76;
@@ -234,24 +208,39 @@ div.closedWhen {
   text-align: left;
 }
 
+/* As tall as the bubble beside it, with that bubble's corners. */
 .sign {
+  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
   box-sizing: border-box;
-  width: 44px;
-  height: 44px;
-  border-radius: 8px;
+  width: 51px;
+  height: 51px;
+  border-radius: 10px;
+}
+
+/* A card is drawn smaller by one factor: its hairline and its glow come out as
+   the chart page's. */
+.sign.signIdle {
+  border-width: 1.5px;
+  box-shadow: 0 7px 20px -6px rgba(96, 165, 250, 0.38);
+}
+
+button.sign::after {
+  content: "";
+  position: absolute;
+  inset: -4px -10px -10px -8px;
 }
 
 .odds {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 800;
-  line-height: 18px;
+  line-height: 20px;
   letter-spacing: 0.03em;
 }
 

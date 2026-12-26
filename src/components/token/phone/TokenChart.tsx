@@ -398,7 +398,8 @@ export function TokenChart({
     const line = points.map((p, i) => `${i === 0 ? "M" : "L"}${tx(p.t).toFixed(1)} ${vy(p.c).toFixed(1)}`).join(" ") + head;
     const area = `${line} L${end.toFixed(1)} ${plotBottom} L${tx(points[0].t).toFixed(1)} ${plotBottom} Z`;
     const slot = end / points.length;
-    const body = Math.max(1.5, Math.min(9, slot * 0.62));
+    // Never wider than its own place: 240 one-minute candles stand side by side.
+    const body = Math.max(Math.min(1.5, slot * 0.8), Math.min(9, slot * 0.62));
     const maxVol = points.reduce((m, p) => Math.max(m, p.v), 0);
     const step = ticks.length > 1 ? Math.abs(ticks[1] - ticks[0]) : max - min;
     return { min, max, ticks, step, tx, vy, last, up, tickUp, line, area, body, slot, maxVol, t0, t1, end, tEdge };

@@ -20,6 +20,7 @@ import { BountyCard, type BountyActionKind } from "./BountyCard";
 import { BountyActionModal, type ActionModalMode, type ActionModalPayload } from "./BountyActionModal";
 import { PostBountyModal } from "./PostBountyModal";
 import { SubmissionsModal } from "./SubmissionsModal";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 type Tab = "available" | "mine";
 type CurrencyFilter = "all" | BountyCurrency;
@@ -529,6 +530,7 @@ export function BagWorkPageLayout({
         <div className="min-w-0">
         {filtered.length === 0 ? (
           <div className="rounded-2xl border border-ink-700 bg-ink-900/40 px-6 py-16 text-center">
+            <EmptyMark className="mb-6 lg:hidden" />
             <p className="text-sm font-bold text-white">
               {tab === "mine" ? "You haven't posted or claimed anything yet" : "No bounties match your filters"}
             </p>

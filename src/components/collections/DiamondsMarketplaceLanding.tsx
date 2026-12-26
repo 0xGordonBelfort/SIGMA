@@ -42,6 +42,7 @@ import { CollectionShareMenu } from "./CollectionShareMenu";
 import { TrendingDiamondCard } from "./TrendingDiamondCard";
 import { useCollectionHeart } from "./useCollectionHeart";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { EmptyMark } from "@/components/ui/EmptyList";
 
 type SortKey = "price" | "floor" | "volume" | "minted" | "hearts";
 
@@ -829,6 +830,7 @@ export function DiamondsMarketplaceLanding({
         </table>
         {table.length === 0 ? (
           <p className="py-10 text-center text-sm text-ink-500">
+            <EmptyMark className="mb-6 lg:hidden" />
             {q ? "Nothing matches — clear the search." : "No collections listed yet — check back soon."}
           </p>
         ) : null}

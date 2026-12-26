@@ -47,6 +47,12 @@ export interface FeedTrade {
 
 const same = (a: string, b: string) => a === b || (a.startsWith("0x") && a.toLowerCase() === b.toLowerCase());
 
+/** Where a pool's trades are read, and how long one answer serves everyone. The
+ *  Activity tab and the chart's seconds ask by these, so one read is both's. */
+export const TRADES_TTL_S = 20;
+export const tradesPath = (network: string, pool: string, token: string): string =>
+  `/networks/${network}/pools/${encodeURIComponent(pool)}/trades?token=${encodeURIComponent(token)}`;
+
 export function parseTrades(json: unknown, token: string, per = 1): FeedTrade[] {
   const rows = obj(json)?.data;
   if (!Array.isArray(rows)) return [];

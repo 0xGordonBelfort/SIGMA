@@ -15,7 +15,7 @@ import {
   movePct,
   pctAbs,
   ratioNow,
-  respread,
+  sampleCandles,
   sampleHolding,
   sampleThesis,
   scaleBy,
@@ -117,8 +117,25 @@ check("holder count", countCompact(1_600) === "1.6K" && countCompact(188_402) ==
   check("times become milliseconds", scaled != null && scaled[0].t === Date.parse(raw[0].t), scaled?.[0].t);
   check("nothing to hang the series from", scalePoints(raw, null) === null && scalePoints(raw, 0) === null, [scalePoints(raw, null), scalePoints(raw, 0)]);
   check("no candles in, none out", (scalePoints([], 5) ?? [1]).length === 0, scalePoints([], 5));
-  const spread = respread(scaled ?? [], 3_600_000, 10_000_000);
-  check("sample candles end now and span the window", spread[1].t === 10_000_000 && spread[0].t === 10_000_000 - 3_600_000, spread.map((p) => p.t));
+}
+{
+  // The fixture library's kind of shape: some thirty candles, up 40% with a dip.
+  const shape = Array.from({ length: 31 }, (_, i) => {
+    const o = 100 + i + (i > 12 && i < 18 ? -9 : 0);
+    return { t: i, o, h: o * 1.02, l: o * 0.985, c: o + 1.3, v: 10 + (i % 4) };
+  });
+  const first = shape[0].o;
+  const final = shape[30].c;
+  for (const [count, step] of [[12, 300_000], [60, 60_000], [240, 15_000]] as const) {
+    const cut = sampleCandles(shape, count, step, 9_000_000_000, "mint");
+    check(`${count} sample candles, evenly spaced, the last one now`, cut.length === count && cut[count - 1].t === 9_000_000_000 && cut.every((p, i) => i === 0 || p.t - cut[i - 1].t === step), cut.length);
+    check(`${count}: the same move as the shape`, Math.abs(cut[0].o - first) < 1e-9 && Math.abs(cut[count - 1].c - final) < 1e-9, [cut[0].o, cut[count - 1].c]);
+    check(`${count}: each opens where the last closed, inside its own reach`, cut.every((p, i) => (i === 0 || p.o === cut[i - 1].c) && p.h >= Math.max(p.o, p.c) && p.l <= Math.min(p.o, p.c) && p.l > 0), cut.slice(0, 2));
+    check(`${count}: it stays by the shape's path`, Math.max(...cut.map((p) => p.h)) < 145 && Math.min(...cut.map((p) => p.l)) > 90, [Math.max(...cut.map((p) => p.h)), Math.min(...cut.map((p) => p.l))]);
+    check(`${count}: some go up, some go down`, cut.some((p) => p.c > p.o) && cut.some((p) => p.c < p.o), count);
+    check(`${count}: the same every time`, JSON.stringify(cut) === JSON.stringify(sampleCandles(shape, count, step, 9_000_000_000, "mint")), count);
+  }
+  check("no shape, no candles", sampleCandles([], 60, 60_000, 1, "mint").length === 0, "none");
 }
 check("the four ranges, in the reference's order", RANGES.map((r) => r.label).join() === "LIVE,1H,4H,ALL", RANGES.map((r) => r.label));
 check("a clock time inside a day", /\d{1,2}:\d{2}\s?(AM|PM)/.test(timeLabel(Date.UTC(2026, 11, 22, 23, 21), 3_600_000)), timeLabel(Date.UTC(2026, 11, 22, 23, 21), 3_600_000));

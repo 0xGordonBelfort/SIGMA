@@ -57,10 +57,10 @@
 //                 market's question is (SeedMarket.tsx says why). EVERY thesis has
 //                 the square, a stock's and a perp's too (founder,
 //                 2026-12-23: "You should always be able to add a market to
-//                 any thesis"; his 2026-12-07 list, item 1: "Anyone can
-//                 click a blue add-market icon on any thesis"). It is BLUE
-//                 here, as that list draws it and as the timeline's own icon
-//                 is until a market is live (ThesisBubble's ThesisMarketIcon).
+//                 any thesis"; the 2026-12-07 list, item 1: "Anyone can
+//                 click a blue add-market icon on any thesis"). It is DARK
+//                 with a low blue glow, as every money sign on the phone is
+//                 until a market is live (founder, 2026-12-26; MarketSign).
 //   Closes        in the market: a sliding bar from 24 hours to 30 days, a
 //                 day at a time (founder, 2026-12-23: "you should have a
 //                 sliding bar to pick between 24 hours and 30 days. As it
@@ -137,6 +137,7 @@ import { readTarget, targetWanted, type TargetUnit } from "./targetPick";
 import type { Seeded } from "./TradeDone";
 import { WordsField } from "./WordsField";
 import t from "./phoneTrade.module.css";
+import x from "./tokenTabs.module.css";
 
 const MAX_TEXT = 280;
 const SQUARE = "box-border inline-flex h-11 w-11 flex-none items-center justify-center rounded-[10px] border p-0";
@@ -631,9 +632,9 @@ export function ThesisDrawer({
             aria-label="Add a market"
             aria-haspopup="dialog"
             onClick={openMarket}
-            // As tall as the slide beside it, with the slide's corners. Blue:
-            // no market is attached yet (ThesisMarketIcon's own blue).
-            className={cn(SQUARE, "h-14 w-14 rounded-[14px] border-[#3e6693] bg-[#1c262c] text-[#60a5fa]")}
+            // As tall as the slide beside it, with the slide's corners. Dark:
+            // no market is attached yet (MarketSign).
+            className={cn("box-border inline-flex h-14 w-14 flex-none items-center justify-center rounded-[14px] p-0", x.signIdle)}
           >
             <HollowDollarIcon size={30} />
           </button>
