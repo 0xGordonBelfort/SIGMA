@@ -354,6 +354,15 @@
   margin-top: -8px;
 }
 
+.near {
+  margin: 0;
+  padding: 6px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
 .person {
   display: flex;
   align-items: center;
@@ -465,6 +474,10 @@
   font-size: 14px;
   font-weight: 700;
   color: #4de6fb;
+}
+
+.word.wordGreen {
+  color: #4ade80;
 }
 
 .wordDone {

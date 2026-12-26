@@ -10,6 +10,7 @@ import { usePathname } from "next/navigation";
 import { LeftSidebar } from "./LeftSidebar";
 import type { LinkedAccountRow } from "./AccountSwitcherFooter";
 import { BottomMobileNav } from "./BottomMobileNav";
+import { drawsOwnPhoneTop } from "./phoneTop";
 import { MobileTopBar } from "./MobileTopBar";
 import { MobileNavDrawer } from "./MobileNavDrawer";
 import { NavDrawerProvider } from "./NavDrawerContext";
@@ -199,14 +200,15 @@ export function AppShell({
   // /feed has no top bar on a phone: MobileTopBar self-suppresses there, and
   // the page's own Sigma + Tabs row was removed (founder 2026-12-22, see
   // FeedTabs). Nothing to stand clear of, so skip the 64px top padding on
-  // /feed and let the page start at the top.
+  // /feed and let the page start at the top. A profile's page starts there too:
+  // its cover runs up to the edge of the screen (phoneTop.ts has the list).
   /* pathnameOverride lands here too, not just on the width decision: the
      dock and fixed-pane branches are route-keyed as well, and a preview that
      was full-width but non-dock would be a THIRD layout that exists nowhere
      in production. One substitution, every route-keyed decision consistent. */
   const realPath = usePathname();
   const pathname = pathnameOverride ?? realPath;
-  const suppressMobileTopBar = pathname === "/feed";
+  const suppressMobileTopBar = drawsOwnPhoneTop(pathname);
   // Docking Station pages (feed-style surfaces) get the desktop
   // three-column treatment: nav | reading-width main | 520px dock.
   // Everything else keeps today's two-column layout untouched.

@@ -1,0 +1,154 @@
+/* Edit profile: the page's own top in small, over one pane of fields. */
+
+.cover {
+  position: relative;
+  height: 104px;
+  overflow: hidden;
+  border-radius: 16px;
+  background:
+    radial-gradient(90% 130% at 82% -10%, rgba(42, 167, 222, 0.34), rgba(42, 167, 222, 0) 70%),
+    linear-gradient(180deg, #14181a, #0b0d0c);
+}
+
+/* A camera, on what it changes. The file box is the whole of it. */
+.pick {
+  position: absolute;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+  color: #fff;
+}
+
+.pick input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  font-size: 0;
+}
+
+.pick:focus-within {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* The cover's own place in the drawer: 18 of padding, the handle, the title. */
+.pickCover {
+  top: 81px;
+  right: 26px;
+}
+
+.face {
+  position: relative;
+  display: block;
+  width: 74px;
+  margin: -37px 0 0 14px;
+  padding: 3px;
+  border-radius: 17px;
+  background: #0b0c0c;
+}
+
+.pickFace {
+  right: -7px;
+  bottom: -7px;
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+}
+
+.pickFace svg {
+  width: 14px;
+  height: 14px;
+}
+
+.fields {
+  overflow: hidden;
+  margin-top: 17px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding: 0 16px;
+}
+
+.field + .field {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.fieldTall {
+  align-items: flex-start;
+  padding-top: 14px;
+  padding-bottom: 10px;
+}
+
+.fieldName {
+  flex: none;
+  width: 78px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 23px;
+  color: #9899a3;
+}
+
+.at {
+  flex: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: #6b6c76;
+}
+
+.field input,
+.field textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 23px;
+  color: #fff;
+}
+
+.field input {
+  height: 50px;
+}
+
+.field textarea {
+  height: 69px;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.field textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.field input::placeholder,
+.field textarea::placeholder {
+  color: #6b6c76;
+}
+
+.state {
+  flex: none;
+  margin-left: 8px;
+  color: #9899a3;
+}
+
+.free {
+  color: #4ade80;
+}
+
+.taken {
+  color: #fb7185;
+}

@@ -1,0 +1,248 @@
+/* The people drawer: the search sheet's glass (token/phone/tokenTabs.module.css)
+   with the profile's own tabs and rows on it. */
+
+.grab {
+  display: block;
+  flex: none;
+  width: 100%;
+  margin: -10px 0 0;
+  padding: 10px 0 12px;
+}
+
+.grab > span {
+  display: block;
+}
+
+.kinds {
+  position: relative;
+  display: flex;
+  flex: none;
+}
+
+.kinds::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.08);
+  content: "";
+}
+
+.kind {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  height: 42px;
+  font-size: 15px;
+  font-weight: 650;
+  color: #6b6c76;
+}
+
+.kindOn {
+  color: #fff;
+}
+
+.kindOn::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #4de6fb, #2aa7de);
+  content: "";
+}
+
+.many {
+  font-weight: 500;
+  color: #6b6c76;
+}
+
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  height: 44px;
+  margin: 14px 0 8px;
+  padding: 0 4px 0 13px;
+  border-radius: 12px;
+  color: #8b938b;
+}
+
+.find input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: #fff;
+}
+
+.find input::placeholder {
+  color: #8b938b;
+}
+
+.find button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  height: 64px;
+  padding: 0 8px;
+}
+
+.who {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 21px;
+}
+
+.nameWords {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handle {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 14px;
+  line-height: 18px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.follow {
+  position: relative;
+  flex: none;
+  min-width: 84px;
+  height: 32px;
+  margin-left: 12px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: #4ade80;
+  background-origin: border-box;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #052e16;
+}
+
+.follow::after {
+  position: absolute;
+  inset: -7px 0;
+  content: "";
+}
+
+.followed {
+  border-color: rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: #fff;
+}
+
+.wait {
+  display: flex;
+  justify-content: center;
+  padding: 44px 0;
+  color: #8b938b;
+}
+
+.kind:focus-visible,
+.who:focus-visible,
+.follow:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* ── history: the same sheet with a title, three pills and days ── */
+.title {
+  margin: 0 0 14px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+
+.pills {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  padding-bottom: 12px;
+}
+
+.pill {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #9899a3;
+}
+
+.pillOn {
+  background: rgba(255, 255, 255, 0.1);
+  font-weight: 650;
+  color: #fff;
+}
+
+.days {
+  padding: 0 8px;
+}
+
+.day {
+  margin: 0;
+  padding: 14px 0 3px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.moveMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #d4d4d8;
+}
+
+.moveIn {
+  background: rgba(74, 222, 128, 0.13);
+  color: #4ade80;
+}

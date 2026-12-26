@@ -346,7 +346,7 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
     solBalance,
     // Until the SDK has loaded and Privy is ready, the snapshot's fundWallet
     // is the provider's no-op stub; hand out the marked inert one instead.
-    fundWallet: !privyReady || sdkStatus !== "loaded" ? INERT_FUND_WALLET : async () => {
+    fundWallet: !privyReady || sdkStatus !== "loaded" ? INERT_FUND_WALLET : async (what) => {
       if (!address) {
         // Privy's on-ramp needs a destination, so there is genuinely nothing
         // to open here — but the bare `return` used to make this the quietest
@@ -367,7 +367,7 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
         );
         return;
       }
-      await privyFundWallet(address);
+      await privyFundWallet(address, what);
       await loadBalances();
     },
     importExternalWallet: async () => {
@@ -388,13 +388,14 @@ export function useSigmaWallet(chain: SigmaChain = "solana"): SigmaWallet {
  * the rejection was uncaught and the click did nothing visible (e2e F2/F4).
  * Returns true when the on-ramp opened; false after toasting, so the caller
  * can fall back to the funding sheet's address (features/perps/FundsSheet).
+ * It buys SOL, or with `dollars` USDC.
  */
-export async function tryFundWallet(wallet: SigmaWallet): Promise<boolean> {
+export async function tryFundWallet(wallet: SigmaWallet, what?: { dollars?: boolean }): Promise<boolean> {
   if (!wallet.address) return false;
   // SDK not loaded / Privy not ready: nothing can open, so fall back quietly.
   if (wallet.fundWallet === INERT_FUND_WALLET) return false;
   try {
-    await wallet.fundWallet();
+    await wallet.fundWallet(what);
     return true;
   } catch (err) {
     console.warn("[sigma-wallet] fundWallet failed", err);

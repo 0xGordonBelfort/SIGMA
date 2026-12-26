@@ -28,6 +28,8 @@ export async function GET(
       bannerUrl: true,
       bio: true,
       isPrivate: true,
+      // The wallet its profile page shows, for sending to somebody by name.
+      walletAddress: true,
       _count: {
         select: {
           followers: true,
@@ -120,6 +122,7 @@ export async function GET(
       avatarUrl: user.avatarUrl,
       bannerUrl: user.bannerUrl,
       bio: user.bio,
+      walletAddress: user.walletAddress,
       isPrivate: user.isPrivate,
       postsHidden: !canSeePosts,
       followersCount: user._count.followers,

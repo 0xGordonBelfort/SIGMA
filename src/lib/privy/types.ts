@@ -60,8 +60,9 @@ export interface SigmaWalletSnapshot {
  *  snapshot so consumers can destructure `{ ready }` without pulling
  *  in callback identity. */
 export interface SigmaWalletActions {
-  /** Open Privy's Apple Pay / on-ramp funding flow. */
-  fundWallet: () => Promise<void>;
+  /** Open Privy's Apple Pay / on-ramp funding flow. It buys SOL, or with
+   *  `dollars` USDC: what a cash balance is made of. */
+  fundWallet: (what?: { dollars?: boolean }) => Promise<void>;
   /** Trigger Privy's "import existing wallet" UX (private key /
    *  mnemonic / WalletConnect handoff). */
   importExternalWallet: () => Promise<void>;

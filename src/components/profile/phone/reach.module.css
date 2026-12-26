@@ -1,0 +1,244 @@
+/* Reach, on the founder's reference of 2026-12-25 ("06-reach"). It covers the
+   screen as the dashboard's pages do (rewards/phone/rewards.module.css). */
+
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: #000;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.scroll {
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(8px + env(safe-area-inset-top)) 16px calc(48px + env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.back {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 13px;
+}
+
+.title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 34px;
+}
+
+.ranges {
+  display: flex;
+}
+
+.range {
+  position: relative;
+  height: 21px;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 21px;
+  color: #555b55;
+}
+
+.range::after {
+  position: absolute;
+  inset: -12px -3px;
+  content: "";
+}
+
+.rangeOn {
+  background: #1c1f1c;
+  color: #fff;
+}
+
+.label {
+  margin: 25px 0 0;
+  font-size: 14px;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.total {
+  margin: 4px 0 0;
+  font-size: 36px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 42px;
+}
+
+.since {
+  margin: 4px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.chart {
+  margin-top: 22px;
+}
+
+/* As tall in every window: a grid's rows are whole cubes, so it may stand a few
+   points short of the top. */
+.plot {
+  display: flex;
+  align-items: stretch;
+  min-height: 132px;
+}
+
+.grid {
+  position: relative;
+  align-self: flex-end;
+  flex: 1;
+  min-width: 0;
+  margin-right: 37px;
+}
+
+.cubes {
+  position: relative;
+  display: block;
+  width: 100%;
+  touch-action: pan-y;
+}
+
+.glow {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  overflow: visible;
+  opacity: 0.42;
+  filter: blur(9px);
+}
+
+.lit,
+.glow {
+  animation: light 0.45s ease-out;
+}
+
+@keyframes light {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lit,
+  .glow {
+    animation: none;
+  }
+}
+
+.scale {
+  position: absolute;
+  top: -5px;
+  right: -37px;
+  bottom: -5px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  width: 37px;
+  font-size: 10.5px;
+  line-height: 12px;
+  color: #555b55;
+  text-align: right;
+}
+
+.dates {
+  display: flex;
+  justify-content: space-between;
+  height: 14px;
+  margin: 15px 37px 0 0;
+  font-size: 10.5px;
+  line-height: 14px;
+  color: #6b6c76;
+}
+
+.reading {
+  margin: 0 auto;
+  font-size: 12px;
+}
+
+.reading b {
+  color: #fff;
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 21px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  height: 86px;
+  padding: 13px 12px 0;
+  border-radius: 13px;
+  background: #111411;
+}
+
+.tileName {
+  font-size: 12.5px;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.tileValue {
+  margin-top: 4px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.tileUnder {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.same {
+  color: #9899a3;
+}
+
+.always {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #6b6c76;
+}
+
+.wait {
+  height: 60vh;
+}
+
+.back:focus-visible,
+.range:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}

@@ -1,0 +1,499 @@
+/* The profile page on a phone. The founder's reference of 2026-12-25 measured
+   on a 393px-wide phone; what is Sigma's is the colours, the typeface and the
+   shape of the pictures (rounded squares).
+
+   One scale (the app-wide rule): --u is one pixel of a 390-wide page, never
+   more, so the rows that are full from side to side shrink as one on a
+   narrower phone and nothing in them wraps. */
+
+.root {
+  margin: 0 -1rem;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.fit {
+  container-type: inline-size;
+  position: relative;
+}
+
+/* On what is inside the box, never on the box: a length in its own width is
+   only known there. */
+.fit > * {
+  --u: min(1px, calc(100cqw / 390));
+  --inset: env(safe-area-inset-top, 0px);
+}
+
+/* ── the cover, and the buttons on it ── */
+.cover {
+  position: relative;
+  height: calc(120px + var(--inset));
+  overflow: hidden;
+  background: #101210;
+}
+
+/* Nobody's cover: the page's black, no taller than the buttons need. */
+.bare .cover {
+  height: calc(68px + var(--inset));
+  background: none;
+}
+
+.rounds {
+  position: absolute;
+  top: calc(26px + var(--inset));
+  right: 20px;
+  left: 20px;
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+}
+
+.theirs .rounds,
+.bare .rounds {
+  top: calc(16px + var(--inset));
+}
+
+.first {
+  margin-right: auto;
+}
+
+/* Every dark button here, the round ones on the cover and the squares, and the
+   tile beside two of them, wears the black and the edge of the trading page's top
+   buttons (token/phone .back). */
+.round,
+.pill,
+.square,
+.cashMark {
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: #090a09;
+  color: #fff;
+}
+
+.round {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+}
+
+/* On somebody else's page they stand together. */
+.pill {
+  display: flex;
+  height: 36px;
+  padding: 0 3px;
+  border-radius: 18px;
+}
+
+.inPill {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 34px;
+  border-radius: 15px;
+}
+
+/* A finger needs more than its height. */
+.inPill::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}
+
+/* The bell, once it is on. */
+.rung {
+  color: #facc15;
+}
+
+/* ── what stands on the cover's edge ── */
+.edge {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 60px;
+  margin-top: -30px;
+  padding: 0 16px;
+}
+
+.bare .edge {
+  margin-top: 0;
+}
+
+.face {
+  position: relative;
+  flex: none;
+  margin-right: auto;
+  border-radius: 12px;
+}
+
+.pencil {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: 2px solid #000;
+  border-radius: 10px;
+  background: #1c1f1c;
+  color: #fff;
+}
+
+/* The dark square buttons: Reach here, and the two on the cash card. */
+.square {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+}
+
+.reach {
+  width: 38px;
+  height: 38px;
+}
+
+.small {
+  width: 36px;
+  height: 36px;
+}
+
+.main {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 105px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  /* The buy button's green (founder, 2026-12-26: "Rewards button and follow
+     buttons are green"). */
+  background: #4ade80;
+  color: #052e16;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.main:active {
+  background: #5ee38f;
+}
+
+.short {
+  min-width: 80px;
+  font-size: 15px;
+}
+
+.round:focus-visible,
+.inPill:focus-visible,
+.square:focus-visible,
+.main:focus-visible,
+.face:focus-visible,
+.range:focus-visible,
+.count:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* ── who it is ── */
+.who {
+  padding: 8px 16px;
+  border-bottom: 1px solid #171a17;
+}
+
+.theirs .who {
+  padding: 12px 16px 14px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 22px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 26px;
+}
+
+.nameWords {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handle {
+  margin: 2px 0 0;
+  font-size: 16px;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.bio {
+  margin: 19px 0 0;
+  font-size: 16px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.theirs .bio {
+  margin-top: 10px;
+}
+
+/* These two rows are whole on one line between the page's margins, which stay
+   what they are on a narrower phone. */
+.counts,
+.facts {
+  --u: min(1px, calc((100cqw - 32px) / 358));
+}
+
+.counts {
+  display: flex;
+  align-items: center;
+  gap: calc(14 * var(--u) * var(--fit));
+  margin: 17px 0 0;
+  font-size: calc(13 * var(--u) * var(--fit));
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.theirs .counts {
+  margin-top: 15px;
+}
+
+.count {
+  position: relative;
+  flex: none;
+  color: #9899a3;
+}
+
+/* A finger needs more than eighteen pixels. */
+.count::after {
+  position: absolute;
+  inset: -11px -6px;
+  content: "";
+}
+
+.count b {
+  font-weight: 700;
+  color: #fff;
+}
+
+.count.mutual {
+  display: flex;
+  align-items: center;
+  gap: calc(5 * var(--u));
+}
+
+.mutualFaces {
+  display: inline-flex;
+  flex: none;
+}
+
+.mutualFaces > * + * {
+  margin-left: -7px;
+}
+
+.mutualFaces > * {
+  border: 1.5px solid #000;
+}
+
+.facts {
+  display: flex;
+  gap: calc(14 * var(--u) * var(--fit));
+  margin: 15px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: calc(12 * var(--u) * var(--fit));
+  line-height: 16px;
+  color: #9899a3;
+  white-space: nowrap;
+}
+
+.facts.four {
+  gap: calc(9 * var(--u) * var(--fit));
+}
+
+.theirs .facts {
+  margin-top: 17px;
+}
+
+.facts li {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(4 * var(--u) * var(--fit));
+}
+
+.facts .none {
+  color: #5d5e66;
+}
+
+.top {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5 * var(--u) * var(--fit));
+  font-size: calc(13 * var(--u) * var(--fit));
+  font-weight: 700;
+  color: #4de6fb;
+}
+
+.top svg {
+  flex: none;
+  width: calc(20 * var(--u) * var(--fit));
+  height: auto;
+}
+
+.facts li > svg {
+  flex: none;
+  width: calc(13 * var(--u) * var(--fit));
+  height: calc(13 * var(--u) * var(--fit));
+  color: #4b514b;
+}
+
+/* ── what it is worth ── */
+.worth {
+  position: relative;
+}
+
+.dots {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.worthTop {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 15px 13px 0;
+}
+
+.figure {
+  margin: 0;
+  font-size: calc(28 * var(--u) * var(--fit, 1));
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 34px;
+  white-space: nowrap;
+}
+
+.cents {
+  color: #52525b;
+}
+
+.move {
+  margin: 3px 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #6b6c76;
+  white-space: nowrap;
+}
+
+.ranges {
+  display: flex;
+  margin-top: 1px;
+}
+
+.range {
+  position: relative;
+  height: 20px;
+  margin-left: calc(6 * var(--u));
+  padding: 0 calc(6 * var(--u));
+  border-radius: 6px;
+  font-size: calc(12.5 * var(--u));
+  font-weight: 700;
+  line-height: 20px;
+  color: #555b55;
+}
+
+.range::after {
+  position: absolute;
+  inset: -13px calc(-3 * var(--u));
+  content: "";
+}
+
+.rangeOn {
+  background: #1c1f1c;
+  color: #fff;
+}
+
+.line {
+  position: relative;
+  display: block;
+  margin-top: 12px;
+  touch-action: pan-y;
+}
+
+/* ── cash ── */
+.cash {
+  display: flex;
+  align-items: center;
+  height: 65px;
+  margin: 11px 16px 0;
+  padding: 0 8px 0 9px;
+  border: 1px solid #1b1e1b;
+  border-radius: 20px;
+}
+
+.cashMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 47px;
+  height: 47px;
+  border-radius: 13px;
+  font-size: 21px;
+  font-weight: 600;
+}
+
+.cashWords {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin-left: 13px;
+}
+
+.cashName {
+  font-size: 14px;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.cashFigure {
+  overflow: hidden;
+  font-size: 17.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cash .square {
+  margin-left: 8px;
+}
+
+/* ── the trending carousel, in the reference's banner spot ── */
+.banner {
+  margin-top: 4px;
+  padding: 0 16px;
+}
+
+/* The carousel's own shape (feed/home/home.module.css) and the room it keeps
+   over and under itself. */
+.bannerSpot {
+  margin: 12px 0;
+  aspect-ratio: 358 / 150;
+}

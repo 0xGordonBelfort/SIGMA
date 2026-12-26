@@ -59,6 +59,9 @@ export function PersonSheet({
   busy,
   said,
   ask = ASK,
+  act = "Add",
+  green,
+  near,
   onPick,
   onClose,
 }: {
@@ -71,6 +74,13 @@ export function PersonSheet({
   /** Why the last one could not be added. */
   said?: string | null;
   ask?: string;
+  /** What a tap on somebody does. */
+  act?: string;
+  /** That word in the buy button's green, where it stands for a green button. */
+  green?: boolean;
+  /** Who to offer before anything is typed: a list's name, and the address
+   *  that answers it ({ users }). */
+  near?: { name: string; at: string };
   onPick: (p: Picked) => void;
   onClose: () => void;
 }) {
@@ -85,7 +95,9 @@ export function PersonSheet({
   }, [name]);
   const { data, loading, failed, reload } = useRead<{ users?: Account[] }>(rested ? `/api/users/search?q=${encodeURIComponent(rested)}&limit=12` : null);
   const keyboard = useKeyboardRoom();
-  const found = name && rested === name ? (data?.users ?? []) : [];
+  const close = useRead<{ users?: Account[] }>(near?.at ?? null);
+  const offered = near !== undefined && !name && !wallet && (close.data?.users?.length ?? 0) > 0;
+  const found = offered ? (close.data?.users ?? []) : name && rested === name ? (data?.users ?? []) : [];
   // The one just tapped, until the list has it.
   const [asked, setAsked] = useState<string | null>(null);
   const pick = (p: Picked) => {
@@ -102,8 +114,8 @@ export function PersonSheet({
         <Loader2 size={16} className="animate-spin" aria-label="Adding" />
       </span>
     ) : (
-      <span className={c.word} style={{ lineHeight: "36px" }}>
-        Add
+      <span className={cn(c.word, green && c.wordGreen)} style={{ lineHeight: "36px" }}>
+        {act}
       </span>
     );
 
@@ -165,6 +177,7 @@ export function PersonSheet({
                   {right({ wallet })}
                 </button>
               ) : null}
+              {offered ? <p className={c.near}>{near.name}</p> : null}
               {found.map((u) => {
                 const p = { userId: u.id, username: u.username, avatarUrl: u.avatarUrl };
                 return (
@@ -179,6 +192,11 @@ export function PersonSheet({
                 );
               })}
             </div>
+            {near && !typed && close.loading && !close.data ? (
+              <div className="flex justify-center py-10 text-[#8b938b]">
+                <Loader2 size={16} className="animate-spin" aria-label="Loading" />
+              </div>
+            ) : null}
             {!name || found.length > 0 ? null : failed ? (
               <ReadAgain onAgain={reload} />
             ) : loading || rested !== name ? (
