@@ -70,6 +70,9 @@ export function GoldHourPicker({
   traderFeeInHourLabel,
   /** The chain's total, e.g. "1.30%". */
   totalFeeLabel,
+  /** Whether these creator fees can ever be handed over to a share list, which
+   *  freezes the hour. Solana only. */
+  canHandOver = true,
   className,
 }: {
   value: number;
@@ -77,6 +80,7 @@ export function GoldHourPicker({
   disabled?: boolean;
   traderFeeInHourLabel: string;
   totalFeeLabel: string;
+  canHandOver?: boolean;
   className?: string;
 }) {
   // One id per MOUNT. The create form renders its contracts tree twice (the
@@ -121,7 +125,8 @@ export function GoldHourPicker({
         Every day from {labelFor(safeValue)} to {labelFor(end)}, the holders&apos; share
         isn&apos;t charged: traders pay {traderFeeInHourLabel} instead of {totalFeeLabel},
         and your team wallet and dev share are still paid. Sigma&apos;s and the liquidity
-        legs are unchanged. You can move the hour later from your dashboard, until you hand your creator fees over to a share list.
+        legs are unchanged. You can move the hour later from your dashboard
+        {canHandOver ? ", until you hand your creator fees over to a share list" : ""}.
       </p>
     </div>
   );

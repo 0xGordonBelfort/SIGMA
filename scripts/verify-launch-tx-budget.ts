@@ -37,6 +37,12 @@
 // the guarantee if they were ever added to the first buy — the referral pair,
 // the Big Red vault, a whitelist proof — against the worst real case.
 //
+// §5 holds two more transactions to the same limit (2026-12-25): Big Red's fire
+// (src/lib/solana/bigRedFire.ts), which only fits as v0 with the shared table on
+// a coin with the composite hook, over who sends it, a team share and a tip; and
+// the phone's one-slide withdraw while Big Red is on (off, take the pot home, on
+// again: useSigma.reclaimBigRed `whileOn`), which goes out as a legacy one.
+//
 // PINNED: the worst-case v0 size is a constant here. Any change to the launch's
 // accounts or data moves it and fails this gate on purpose: update the pin
 // deliberately, knowing the new cushion. A shape past 1,232 bytes fails always.
@@ -47,6 +53,7 @@
 // but use the cluster's real ids so the table's addresses are the real ones.
 process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID ||= "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma";
 process.env.NEXT_PUBLIC_SIGMA_GOLD_PROGRAM_ID ||= "9evqbGZ8hFJom8gjZR4yacEg6pSXZDkUBhzuEpZqpeaz";
+process.env.NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID ||= "dwxaow2gx8FP9XyYtqviqGiF3HpWdpcbvrKZcESigma";
 
 import { AddressLookupTableAccount, Keypair, PublicKey, type TransactionInstruction } from "@solana/web3.js";
 
@@ -70,6 +77,13 @@ const PINNED_WORST_LEGACY = 1331;
 const PINNED_WORST_HELD_V0 = 1191;
 /** The worst HELD launch without a Jito tip — 59 bytes of cushion. */
 const PINNED_WORST_HELD_NO_TIP_V0 = 1173;
+/** The worst Big Red fire, v0 with the table: the creator's own, on a coin with
+ *  a team share, with a tip. 8 bytes of cushion, so not one more account. The
+ *  shared table does not hold the DEX's own three addresses (program, config,
+ *  treasury); adding them would take 93 bytes off. */
+const PINNED_WORST_FIRE_V0 = 1224;
+/** The worst withdraw while Big Red is on, legacy, with a tip. */
+const PINNED_WORST_WITHDRAW = 1023;
 const SAMPLES = Number(process.env.BUDGET_SAMPLES ?? 25);
 
 let failures = 0;
@@ -363,6 +377,77 @@ async function main() {
   console.log(`worst held: ${worstHeld.v0} B (${PACKET - worstHeld.v0} B cushion) with a tip; ${worstHeldNoTip.v0} B (${PACKET - worstHeldNoTip.v0} B) without`);
   console.log(`worst held + one more account: ${heldPlusOne} B — ${heldPlusOne <= PACKET ? "fits" : `BREAKS by ${heldPlusOne - PACKET}`}`);
   console.log(`held shapes over ${PACKET} if the table lacks RecentBlockhashes: ${held.filter((h) => h.v0NoSysvar > PACKET).length}/${held.length}`);
+
+  // ── 5. Big Red's fire, and the withdraw that leaves it on ───────────────
+  // The fire is built the way its three senders build it: the instruction, the
+  // composite hook's rows for its two owner pairs, then the split's keys.
+  const F = await import("../src/lib/solana/bigRedFire");
+  const H = await import("../src/lib/gold/hookAccounts");
+  const D = await import("../src/lib/solana/dexPrograms");
+  const { TOKEN_2022_PROGRAM_ID } = await import("@solana/spl-token");
+  const prefixFor = (payer: PublicKey, tip: boolean) =>
+    L.executionBudgetInstructions(payer, { computeUnitPriceMicroLamports: 4_294_967_295, tipLamports: tip ? 1_000_000 : 0 }, () => tipAccounts[0]);
+  interface FireRow { name: string; legacy: number; v0: number }
+  const fires: FireRow[] = [];
+  for (const team of [false, true])
+    for (const by of ["creator", "keeper"] as const)
+      for (const tip of by === "creator" ? [false, true] : [false]) {
+        const name = `by the ${by} team=${+team} tip=${+tip}`;
+        const sizes = new Set<string>();
+        let row: FireRow | null = null;
+        for (let i = 0; i < SAMPLES; i++) {
+          const k = freshKeys();
+          const cranker = by === "creator" ? k.creator : Keypair.generate().publicKey;
+          const fire = P.buildExecuteBigRedInstruction({
+            mint: k.mint,
+            creator: k.creator,
+            cranker,
+            dexTreasury: Keypair.generate().publicKey,
+            tokenProgram: TOKEN_2022_PROGRAM_ID,
+            quote: null,
+          });
+          const [pool] = D.deriveDexPool(k.mint);
+          const [vault] = P.deriveBigRedVault(k.mint);
+          H.appendGoldHookAccounts(fire, k.mint, pool, k.creator);
+          H.appendGoldHookAccounts(fire, k.mint, vault, pool);
+          const teamBps = team ? 20 : 0;
+          const split = { teamWallet: k.team, teamBps, devBps: SPLIT.SPLIT_LEG_BPS_SOLANA - teamBps, holdersBps: 0 };
+          for (const m of P.launchSplitKeys(k.mint, split as Parameters<typeof P.launchSplitKeys>[1], undefined, D.DEX_PROGRAM_ID)) {
+            const have = fire.keys.find((x) => x.pubkey.equals(m.pubkey));
+            if (have) have.isWritable ||= m.isWritable;
+            else fire.keys.push(m);
+          }
+          // The keepers send no price and no tip; the app always sends a price.
+          const ixs = [...(by === "creator" ? prefixFor(cranker, tip) : []), ...F.bigRedFireInstructions(fire)];
+          const r = { name, legacy: measure(ixs, cranker, null), v0: measure(ixs, cranker, [table(A.sharedAltAddresses(k.treasury))]) };
+          sizes.add(`${r.legacy}/${r.v0}`);
+          row = r;
+        }
+        ok(sizes.size === 1, `fire ${name}: size depends on the keys (${[...sizes].join(", ")})`);
+        fires.push(row!);
+      }
+  for (const f of fires) {
+    ok(f.v0 <= PACKET, `fire ${f.name}: v0 ${f.v0} > ${PACKET} — Big Red cannot be fired`);
+    ok(f.legacy > PACKET, `fire ${f.name}: legacy ${f.legacy} fits now, so bigRedFire.ts's reason for v0 is out of date`);
+  }
+  const worstFire = fires.reduce((a, b) => (b.v0 > a.v0 ? b : a));
+  ok(worstFire.v0 === PINNED_WORST_FIRE_V0, `worst fire moved: ${worstFire.v0} (pinned ${PINNED_WORST_FIRE_V0}) ${worstFire.name} — update the pin deliberately`);
+
+  const withdraws = [false, true].map((tip) => {
+    const k = freshKeys();
+    const [vault] = P.deriveBigRedVault(k.mint);
+    const home = P.buildReclaimBigRedInstruction({ mint: k.mint, creator: k.creator, tokenProgram: TOKEN_2022_PROGRAM_ID, residue: { tokens: true, lp: true }, quote: null });
+    H.appendGoldHookAccounts(home, k.mint, vault, k.creator);
+    const set = (enabled: boolean) => P.buildConfigureBigRedInstruction({ mint: k.mint, creator: k.creator, enabled, buybackBps: 5_000, targetSol: 100_000_000_000n });
+    return measure([...prefixFor(k.creator, tip), set(false), home, set(true)], k.creator, null);
+  });
+  const worstWithdraw = Math.max(...withdraws);
+  ok(worstWithdraw <= PACKET, `the withdraw while on is ${worstWithdraw} > ${PACKET}`);
+  ok(worstWithdraw === PINNED_WORST_WITHDRAW, `worst withdraw moved: ${worstWithdraw} (pinned ${PINNED_WORST_WITHDRAW})`);
+
+  console.log(`\nBig Red's fire on a coin with the composite hook — ${fires.length} shapes × ${SAMPLES} key sets:`);
+  for (const f of fires) console.log(pad(f.name, 52), pad(`${f.legacy}${f.legacy > PACKET ? "*" : ""}`, 8), pad(String(f.v0), 6), PACKET - f.v0);
+  console.log(`withdraw while on (off, home, on again; legacy): ${withdraws[0]} B, ${worstWithdraw} B with a tip`);
 
   console.log(`\nverify-launch-tx-budget: ${checks - failures}/${checks} checks passed`);
   if (failures > 0) process.exit(1);

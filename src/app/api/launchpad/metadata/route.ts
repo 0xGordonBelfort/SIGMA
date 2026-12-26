@@ -34,7 +34,7 @@
 //     has nothing to reflect; the marketing allocation is whole percents 1–20
 //     over a window of 24 h–21 d — ONE rule (validateLaunchSplit), the same
 //     the form and the pipeline ran, re-run here before the row is written;
-//     bigRedBuybackBps 2000..8000 step 100; quoteAssetKey must be a Solana
+//     bigRedBuybackBps 100..10000 step 100; quoteAssetKey must be a Solana
 //     row of the quote-asset registry.
 //   • ZERO CAPITAL (docs/zero-capital-launch-2026-11-06.md §8.1): `zeroCapGrant`,
 //     when present, must be the program's one constant in base units
@@ -84,12 +84,12 @@ import { CLAIM_WINDOW_DEFAULT_SECS } from "@/lib/marketing/constants";
 import { MAX_ALLOCATION_BPS } from "@/lib/marketing/constants";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 
-// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
-// §1.3, D5): a slider from 20/80 to 80/20 in whole-percent steps. The program
-// admits a wider range; this is the range the product offers, so a value
-// outside it is a hand-built client, not a creator's choice.
-const BIG_RED_BUYBACK_BPS_MIN = 2000;
-const BIG_RED_BUYBACK_BPS_MAX = 8000;
+// Big Red's buyback/liquidity split, PRODUCT bounds (BIG_RED_BUYBACK_BPS_MIN in
+// lib/solana/programs.ts has the founder's words): a slider from 1% to all of
+// it on the chart, in whole-percent steps. 0 means no Big Red at all, so a
+// value outside this is a hand-built client, not a creator's choice.
+const BIG_RED_BUYBACK_BPS_MIN = 100;
+const BIG_RED_BUYBACK_BPS_MAX = 10_000;
 const BIG_RED_BUYBACK_BPS_STEP = 100;
 function isValidBigRedBuybackBps(v: unknown): v is number {
   return (
@@ -180,8 +180,8 @@ interface MetadataPostBody {
    *  mode. */
   bigRedMode?: "TARGET_MCAP" | "MANUAL";
   bigRedTargetMcapUsd?: number;
-  /** Big Red's buyback/liquidity split in bps, 2000–8000 step 100 (the
-   *  20/80 → 80/20 slider, D5). Mirrors the `buyback_bps` the client sends
+  /** Big Red's buyback/liquidity split in bps, 100–10000 step 100 (the
+   *  slider's own bounds, above). Mirrors the `buyback_bps` the client sends
    *  in configure_big_red; the chain's BigRedState is the authority for
    *  display once that lands. Optional so a bundle that predates the slider
    *  still records its launch (the column stays null, never 5000). */

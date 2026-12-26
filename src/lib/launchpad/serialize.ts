@@ -98,7 +98,7 @@ export interface LaunchCardData {
    *  column — readers show the chain's native coin and never backfill. The
    *  stock chip keys off isEquityQuote(quoteAssetKey) (quoteClass.ts). */
   quoteAssetKey: string | null;
-  /** Big Red's buyback/liquidity split in bps (2000–8000) as the creator
+  /** Big Red's buyback/liquidity split in bps (100–10000) as the creator
    *  picked it. null = Big Red off, or a row written before the split was
    *  recorded. NOT a default of 5000 — the chain's BigRedState.buyback_bps
    *  is the authority once configure_big_red lands. */

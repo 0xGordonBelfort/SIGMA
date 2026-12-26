@@ -57,15 +57,7 @@ import os from "node:os";
 import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import bs58 from "bs58";
-import {
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  LAMPORTS_PER_SOL,
-  PublicKey,
-  Transaction,
-  sendAndConfirmTransaction,
-} from "@solana/web3.js";
+import { Connection, Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 
 const repo = path.resolve(__dirname, "..");
 const RPC = process.env.SOLANA_RPC_URL ?? "http://127.0.0.1:8899";
@@ -152,9 +144,6 @@ function pinProgramEnv(): void {
   }
 }
 
-/** Same figure as the dashboard's manual fire and the cron. */
-const FIRE_COMPUTE_UNITS = 600_000;
-
 async function main() {
   pinProgramEnv();
   // Imported AFTER the env is pinned: the module resolves its ids at load.
@@ -163,6 +152,7 @@ async function main() {
   const { isPaperhandsProgramConfigured } = await import("../src/lib/marketing/pda");
   const { appendGoldHookAccounts, isGoldHookProgram } = await import("../src/lib/gold/hookAccounts");
   const { deriveDexPool } = await import("../src/lib/solana/dexPrograms");
+  const { sendBigRedFire } = await import("../src/lib/solana/bigRedFire");
   const { describeBigRedBlocker } = programs;
 
   if (!programs.isBigRedConfigured()) {
@@ -311,11 +301,7 @@ async function main() {
       // A split market's record + team fee vault (DEX id) for the inner swaps
       // (review 2026-11-01). The creator's DEX vault is in the builder's tail.
       await programs.appendBigRedSplitKeys(connection, ix, mint);
-      const tx = new Transaction().add(
-        ComputeBudgetProgram.setComputeUnitLimit({ units: FIRE_COMPUTE_UNITS }),
-        ix
-      );
-      const sig = await sendAndConfirmTransaction(connection, tx, [payer], { commitment: "confirmed" });
+      const sig = await sendBigRedFire(connection, payer, ix);
       console.log(`     ✓ execute_big_red (AUTO) ${sig}`);
       fired++;
     } catch (e) {

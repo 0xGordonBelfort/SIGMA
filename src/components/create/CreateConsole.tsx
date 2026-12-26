@@ -346,7 +346,7 @@ export function CreateConsole({
   // consulted only while holders > 0, NO_GOLD_HOUR is sent otherwise.
   const [goldHourUtc, setGoldHourUtc] = useState<number>(() => defaultGoldHourUtc());
   // Big Red's arming config (spec §1.3): Manual, or a USD market cap the
-  // pipeline converts to pool reserves at the live rate; buyback 20–80.
+  // pipeline converts to pool reserves at the live rate; buyback 1–100%.
   const [bigRed, setBigRed] = useState<BigRedDraft>({ mode: "MANUAL", targetMcap: "", buybackBps: 5000 });
   // The optional opening buy, bundled into the create (t35u); "" = none.
   const [firstBuySol, setFirstBuySol] = useState("");
@@ -1587,18 +1587,21 @@ export function CreateConsole({
                 }}
                 pairNotice={pairNotice}
               />
-              <MarketingBoltOn
-                on={marketingOn}
-                setOn={setMarketingOn}
-                pct={mktPct}
-                setPct={setMktPct}
-                windowIdx={mktWindow}
-                setWindowIdx={setMktWindow}
-                ticker={hashtag}
-                setHashtag={setHashtag}
-                hashtagPlaceholder={symbol.trim() || "PEPE"}
-              />
-              {marketingOn ? <GrindScoring hashtag={hashtag} /> : null}
+              {/* A Solana contract: under Robinhood it isn't offered. */}
+              {chain === "SOLANA" ? (
+                <MarketingBoltOn
+                  on={marketingOn}
+                  setOn={setMarketingOn}
+                  pct={mktPct}
+                  setPct={setMktPct}
+                  windowIdx={mktWindow}
+                  setWindowIdx={setMktWindow}
+                  ticker={hashtag}
+                  setHashtag={setHashtag}
+                  hashtagPlaceholder={symbol.trim() || "PEPE"}
+                />
+              ) : null}
+              {marketingOn && chain === "SOLANA" ? <GrindScoring hashtag={hashtag} /> : null}
             </>
           ) : null}
 
@@ -1715,7 +1718,7 @@ export function CreateConsole({
                           : solanaCoin && !firstBuyOk
                             ? "The opening buy must be a SOL amount, or left empty."
                             : solanaCoin && !timerOk
-                              ? `The program accepts a launch timer of up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours today — bring it down to launch, or wait for the longer window to ship on chain.`
+                              ? `A launch timer can be up to ${LAUNCH_TIMER_CHAIN_MAX_HOURS} hours. Bring it down to launch.`
                               : solanaCoin && !goldOk
                                 ? "Gold Standard needs a holders share above 0."
                                 : !nftFieldsOk
@@ -1850,12 +1853,12 @@ function CoinMechanics({
   }
   const rows: { label: string; value: string; note?: string }[] = [
     {
-      label: "You (creator)",
+      label: "Creator fee",
       value: info.fees.creator,
       note:
         chain === "ROBINHOOD"
-          ? "paid in ETH, never the token"
-          : "paid on every trade",
+          ? "divided by your split, in ETH"
+          : "divided by your split",
     },
     { label: "Liquidity providers", value: LP_LABEL },
     { label: "Sigma", value: info.fees.platform },
@@ -2986,7 +2989,7 @@ const CONTRACTS: {
   {
     id: "gold",
     name: "Gold Standard",
-    line: "Holder rewards — split your fee leg across dev, team and holders, waived one Golden Hour a day.",
+    line: "Holder rewards — split your fee leg across dev, team and holders. The holders' share is waived one Golden Hour a day.",
   },
   // Zero Capital — the line is built from src/lib/zerocap/constants.ts so the
   // figures it states (30,927,835 tokens, "3% of supply", $30K) are the chain's.
@@ -2999,7 +3002,7 @@ const CONTRACTS: {
   {
     id: "bigred",
     name: "Big Red",
-    line: "Your dev share is redirected into a buyback that fires at a target you set.",
+    line: "Your dev share goes into a buyback that fires at a target you set, or by hand.",
   },
 ];
 
@@ -3031,7 +3034,7 @@ type BigRedDraft = {
   mode: "TARGET_MCAP" | "MANUAL";
   /** USD market cap as typed; converted by the pipeline at the live rate. */
   targetMcap: string;
-  /** 2000–8000 (spec §1.3, D5). */
+  /** BIG_RED_BUYBACK_BPS_MIN..MAX. */
   buybackBps: number;
 };
 
@@ -3373,6 +3376,7 @@ function ContractStep({
                 onChange={setGoldHourUtc}
                 traderFeeInHourLabel={goldHourTradeFeeLabelFor(feeChain, splitBps)}
                 totalFeeLabel={tradeFeeLabelFor(feeChain)}
+                canHandOver={chain === "SOLANA"}
               />
             </div>
           ) : null}
@@ -3384,9 +3388,9 @@ function ContractStep({
         <div className="mt-3 rounded-lg border border-[#232723] bg-[#151815] p-2.5">
           <p className="text-[12.5px] leading-snug text-[#6f776f]">
             Big Red routes your dev share into a buyback that fires at a target
-            you set. On chain it is a buyback share plus that target; it must
-            work on every pool, including stock-paired ones. Armed in a second
-            transaction right after the launch.
+            you set, or whenever you fire it. It buys back first, then adds the
+            rest to the liquidity. Your fees go in until the coin graduates.
+            Turned on in a second transaction right after the launch.
           </p>
           <div className="mt-2.5 flex flex-wrap gap-2">
             {(
@@ -3826,9 +3830,9 @@ function MarketingBoltOn({
               How holders qualify
             </div>
             <p className="mt-1 text-[12px] leading-snug text-[#6f776f]">
-              The grind runs on X and on Sigma, and the scoring reads X only. A
-              holder has to authorise Sigma to pull their X activity from the
-              button on their profile, then tag{" "}
+              The grind runs on X and on Sigma, and the scoring reads X only.
+              Anyone who wants a share connects their X from the
+              button on their profile, then tags{" "}
               <span className="font-bold text-[#c7cec7]">
                 {ticker ? `#${ticker}` : "your hashtag"}
               </span>{" "}
@@ -3845,8 +3849,8 @@ function MarketingBoltOn({
               through your launch-time split") that drifted from the founder's
               "paid back to the creator", outside every copy gate. */}
           <p className="mt-2.5 border-t border-[#232723] pt-2.5 text-[12px] leading-snug text-[#6f776f]">
-            {PAPER_HANDS_TAX_DISCLOSURE} Holders see this when the allocation
-            lands, not only here.
+            {PAPER_HANDS_TAX_DISCLOSURE} Claimants see this before their
+            first sell, not only here.
           </p>
         </div>
       ) : null}

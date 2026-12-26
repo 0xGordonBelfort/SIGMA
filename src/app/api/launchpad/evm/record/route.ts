@@ -20,12 +20,13 @@ import { NO_GOLD_HOUR, SPLIT_LEG_BPS_EVM, validateLaunchSplit } from "@/lib/sola
 import { ACTIVE_EVM_CHAIN_ID } from "@/lib/launchpad/evmNetwork";
 import { LAUNCHPAD_SPLITS_ABI } from "@/lib/evm/launchpadSplitsAbi";
 
-// Big Red's buyback/liquidity split, PRODUCT bounds (docs/TOKEN_CONTRACTS_SPEC.md
-// §1.3, D5): the 20/80 → 80/20 slider in whole-percent steps. Same three
-// numbers the Solana metadata route enforces; the EVM vault takes the bps as a
-// constructor argument, so what is recorded here must be what was deployed.
-const BIG_RED_BUYBACK_BPS_MIN = 2000;
-const BIG_RED_BUYBACK_BPS_MAX = 8000;
+// Big Red's buyback/liquidity split, PRODUCT bounds (BIG_RED_BUYBACK_BPS_MIN in
+// lib/solana/programs.ts has the founder's words): the slider from 1% to all of
+// it on the chart, in whole-percent steps. Same three numbers the Solana
+// metadata route enforces; the EVM vault takes the bps as a constructor
+// argument, so what is recorded here must be what was deployed.
+const BIG_RED_BUYBACK_BPS_MIN = 100;
+const BIG_RED_BUYBACK_BPS_MAX = 10_000;
 const BIG_RED_BUYBACK_BPS_STEP = 100;
 
 /** 1B tokens × 10^18 — the ERC-20's whole supply in raw units, the upper bound
@@ -265,8 +266,8 @@ const Body = z.object({
   bigRedButton: z.boolean().optional().default(false),
   bigRedMode: z.enum(["TARGET_MCAP", "MANUAL"]).optional(),
   bigRedTargetMcapUsd: z.number().finite().positive().optional(),
-  /** Big Red's buyback/liquidity split in bps — the slider's 2000..8000 in
-   *  steps of 100 (D5). Optional so a bundle that predates the slider still
+  /** Big Red's buyback/liquidity split in bps — the slider's 100..10000 in
+   *  steps of 100. Optional so a bundle that predates the slider still
    *  records its launch; the column then stays null, never 5000. */
   bigRedBuybackBps: z
     .number()

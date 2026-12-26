@@ -54,6 +54,11 @@ export function dexTotalBps(largeCap: boolean): number {
  *  on chain: the program compares lamports, so this mirror does too. Mirror of
  *  programs/sigma-dex LARGE_TIER_MARKET_CAP_LAMPORTS; move both together. */
 export const LARGE_TIER_MARKET_CAP_LAMPORTS = 170_455_000_000_000n;
+/** That line in dollars at a SOL price, down to a whole million. Big Red's
+ *  automatic fire never goes through on a large pool, so this is the highest
+ *  market cap it can be set to. */
+export const largeTierLineUsd = (solUsd: number) =>
+  Math.floor(((Number(LARGE_TIER_MARKET_CAP_LAMPORTS) / 1e9) * solUsd) / 1e6) * 1e6;
 
 /** Is a pool at or above the large-tier line?
  *

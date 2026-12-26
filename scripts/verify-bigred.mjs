@@ -153,10 +153,13 @@ check(
 // only the boolean expression, so deleting `return;` (error shown, launch
 // proceeds anyway) or deleting the `!` (valid splits refused, invalid ones sent)
 // both left the matched substring byte-identical and the check green.
-// The bounds are the product's 20–80 slider (spec §1.3 / D5), NAMED from
-// programs.ts so the form and the chain builder cannot drift apart. The names
-// are pinned here and their declarations right after, because a regex on the
-// names alone would stay green if someone redefined MIN as 0.
+// The bounds are the product's slider, NAMED from programs.ts so the form and
+// the chain builder cannot drift apart. The names are pinned here and their
+// declarations right after, because a regex on the names alone would stay green
+// if someone redefined MIN as 0. Moved on purpose on 2026-12-25 (founder: the
+// pot "can be used and slammed all at once on the chart or they can divert it
+// however they want"): 20–80 became 1–100. Never 0 — both chains write "no Big
+// Red" as a buyback share of 0.
 check(
   /if \(bigRedButton && !\(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX\)\) \{\s*setError\([^)]*\);\s*return;\s*\}/.test(
     form
@@ -165,10 +168,19 @@ check(
 );
 const programsTs = strip(read("src/lib/solana/programs.ts"));
 check(
-  /export const BIG_RED_BUYBACK_BPS_MIN = 2_000;/.test(programsTs) &&
-    /export const BIG_RED_BUYBACK_BPS_MAX = 8_000;/.test(programsTs),
-  "and the bounds the guard names are DECLARED as the 20–80 slider (2_000 / 8_000)"
+  /export const BIG_RED_BUYBACK_BPS_MIN = 100;/.test(programsTs) &&
+    /export const BIG_RED_BUYBACK_BPS_MAX = 10_000;/.test(programsTs),
+  "and the bounds the guard names are DECLARED as the 1–100 slider (100 / 10_000)"
 );
+// The two launch routes keep their own copies (neither may import the web3
+// builders), so a creator's 100% must not be refused where it is recorded.
+for (const route of ["src/app/api/launchpad/metadata/route.ts", "src/app/api/launchpad/evm/record/route.ts"]) {
+  const src = strip(read(route));
+  check(
+    /const BIG_RED_BUYBACK_BPS_MIN = 100;/.test(src) && /const BIG_RED_BUYBACK_BPS_MAX = 10_000;/.test(src) && /const BIG_RED_BUYBACK_BPS_STEP = 100;/.test(src),
+    `${route} records the same range the slider offers`
+  );
+}
 
 console.log("\n── C1b. The EVM trigger is signed in the MARKET'S quote units ──");
 // `autoTriggerMarketCap` is immutable and the vault compares it against

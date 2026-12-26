@@ -158,6 +158,7 @@ import {
 // check agree on what a tag is only because all three use this).
 import { displayHashtag, HASHTAG_MAX_LENGTH, inspectHashtag } from "@/lib/marketing/hashtag";
 import { CURVE_CAPABILITY_COPY } from "@/lib/evm/curveCapabilities";
+import { largeTierLineUsd } from "@/lib/solana/dexPoolDecode";
 import { bigRedTargetDepthUsd } from "@/lib/launchpad/bigRed";
 // Every percentage on this screen is a LABEL derived from the tier table and
 // the split (verify-usd-surfaces §8a: a rendered rate is derived, never typed).
@@ -169,6 +170,7 @@ import {
   feeLabel,
   goldHourTradeFeeLabelFor,
   holdersFeeLabelFor,
+  lpFeeLabelFor,
   platformFeeLabelFor,
   splitSumIsValid,
   teamFeeLabelFor,
@@ -253,7 +255,7 @@ export interface LaunchCreateSubmitPayload {
   /** Big Red arming config — present only when Big Red is the pick (needs
    *  `split.devBps > 0`, O3). `targetMcapUsd` is set only in TARGET_MCAP mode
    *  (null in MANUAL); `buybackBps` is the buyback / liquidity split,
-   *  2000–8000. */
+   *  100–10000. */
   bigRed?: {
     mode: "TARGET_MCAP" | "MANUAL";
     targetMcapUsd: number | null;
@@ -365,14 +367,13 @@ function referralShapeMatchesChain(
     : REFERRAL_SOLANA_SHAPE.test(wallet);
 }
 
-// Big Red's buyback / liquidity split bounds (spec §1.3, D5): 20/80 to 80/20,
+// Big Red's buyback / liquidity split bounds: from 1% to all of it on the chart,
 // in bps, whole-percent steps — BIG_RED_BUYBACK_BPS_MIN/MAX, imported from the
 // pipeline so the slider renders the same bounds configure_big_red is checked
-// against. Both legs are real work — the buyback leg buys on the chart, the
-// liquidity leg thickens the pool right after — so neither may be starved to
-// nothing, which is why the range is not 0–100. The chain is configured with
-// exactly this number (configure_big_red / the curve's bigRedBuybackBps), and
-// on Robinhood it is immutable once set.
+// against. The buyback leg buys on the chart, the liquidity leg thickens the
+// pool right after. The chain is configured with exactly this number
+// (configure_big_red / the curve's bigRedBuybackBps), and on Robinhood it is
+// immutable once set.
 /** The slider opens on an even split, in PERCENT (the control's unit). */
 const BIG_RED_BUYBACK_DEFAULT_PCT = "50";
 
@@ -885,8 +886,8 @@ export function LaunchCreateInline({
    * control they never saw, and a stale 0 there produced a market with no vault
    * at all while the toggle read on.
    *
-   * 20–80 (spec §1.3): the share of each firing spent buying the coin back on
-   * the chart; the rest thickens the pool right after. Opens on 50. */
+   * 1–100: the share of each firing spent buying the coin back on the chart;
+   * the rest thickens the pool right after. Opens on 50. */
   const [bigRedBuybackPct, setBigRedBuybackPct] = useState(BIG_RED_BUYBACK_DEFAULT_PCT);
   /** Pre-launch marketing (docs/marketing-pivot-2026-10-11.md §4.1, retitled
    *  and given its three modes by the founder 2026-10-17 —
@@ -1195,6 +1196,8 @@ export function LaunchCreateInline({
   // contract control hangs from. A fixed-raise presale has no curve — no trade
   // fee to divide, nothing to arm — so no contract applies to it (§3.10 item 2).
   const [contractPick, setContractPick] = useState<ContractPick | null>(null);
+  /** Whether the launch can carry the creator's own first buy (handleSubmit). */
+  const firstBuyEligible = !isPresale && !pairMarket && contractPick !== "zerocap";
   /** Why a pick was cleared without the creator clearing it. Shown in step 1
    *  until they pick again or change chain. */
   const [pickNotice, setPickNotice] = useState<string | null>(null);
@@ -2388,7 +2391,7 @@ export function LaunchCreateInline({
     // this guards the state, not the control (a `disabled` or `min`/`max`
     // attribute is a DOM affordance, not a gate).
     if (bigRedButton && !(bigRedBuybackBps >= BIG_RED_BUYBACK_BPS_MIN && bigRedBuybackBps <= BIG_RED_BUYBACK_BPS_MAX)) {
-      setError("Big Red's buyback share must be between 20% and 80%.");
+      setError("Big Red's buyback share must be between 1% and 100%.");
       return;
     }
     // A target mode with no target would reach the chain as target 0 — which
@@ -2476,13 +2479,13 @@ export function LaunchCreateInline({
 
     // ── THE FIRST-BUY QUESTION, LAST, BEFORE ANYTHING IS SIGNED ──
     // Asked only where a first buy can land: a fair launch (a presale has no
-    // curve to buy) and a SOL-paired market (a pair market's buy is buy_v2 in
-    // the pair asset — FIRST_BUY_ON_PAIR_MARKET). A launch timer no longer
+    // curve to buy), a SOL-paired market (a pair market's buy is buy_v2 in
+    // the pair asset — FIRST_BUY_ON_PAIR_MARKET) and not Zero Capital, whose
+    // create carries none (launchPipeline sends 0). A launch timer no longer
     // excludes it (founder 2026-11-06): the creator's buy bundled with the
     // create is the one buy the program admits before the open. Everywhere
     // else the launch goes ahead with 0, exactly as before. Cancel returns
     // here with nothing created; Skip and Buy & Create re-enter with the answer.
-    const firstBuyEligible = !isPresale && !pairMarket;
     if (firstBuyChoice === undefined && firstBuyEligible) {
       setFirstBuyOpen(true);
       return;
@@ -2742,15 +2745,17 @@ export function LaunchCreateInline({
   }
 
   /** The Step 1 fee sentence, from the split: "0.10% to your team wallet ·
-   *  0.20% to you · 0.20% to holders · 0.60% to Sigma". Every figure is a
+   *  0.20% to you · 0.20% to holders · 0.20% to liquidity · 0.60% to Sigma",
+   *  and "to Big Red" for the creator's share under that pick. Every figure is a
    *  label from fees.ts's split helpers, which divide THIS chain's leg by the
    *  sliders' ratio; zero shares are omitted so the sentence states only what
    *  is paid. */
   const splitFeeCopy = (() => {
     const parts: string[] = [];
     if (split.teamBps > 0) parts.push(`${teamFeeLabelFor(launchChain, split)} to your team wallet`);
-    if (split.devBps > 0) parts.push(`${devFeeLabelFor(launchChain, split)} to you`);
+    if (split.devBps > 0) parts.push(`${devFeeLabelFor(launchChain, split)} to ${contractPick === "bigred" ? "Big Red" : "you"}`);
     if (split.holdersBps > 0) parts.push(`${holdersFeeLabelFor(launchChain, split)} to holders`);
+    parts.push(`${lpFeeLabelFor(launchChain)} to liquidity`);
     parts.push(`${platformFeeLabel} to Sigma`);
     return parts.join(" · ");
   })();
@@ -3125,8 +3130,8 @@ export function LaunchCreateInline({
                     any of them. Stated once, up front, so no control has to
                     repeat the arithmetic — and none can misstate it. */}
                 <p className="px-0.5 text-[11px] leading-snug text-ink-500">
-                  The {tradeFeeLabel} total trading fee never changes. This divides its{" "}
-                  {feeLabel(leg)} creator leg between your team wallet, you and your holders, in
+                  This divides the {feeLabel(leg)} creator leg of the {tradeFeeLabel} trading
+                  fee between your team wallet, you and your holders, in
                   whole basis points that must add up to {leg}. Sigma&apos;s share and the
                   liquidity leg are untouched, and the division can&apos;t be changed after
                   launch.
@@ -3156,7 +3161,7 @@ export function LaunchCreateInline({
                   devNote={
                     contractPick === "bigred"
                       ? "Redirected into Big Red's vault — this is the share Big Red buys back with."
-                      : "Your share, paid to you on every trade."
+                      : "Your share of every trade, yours to claim."
                   }
                   accent={A}
                 />
@@ -3200,7 +3205,7 @@ export function LaunchCreateInline({
                     </div>
                     <p className="mt-1.5 text-[11px] leading-snug text-ink-400">
                       Your holders&apos; {holdersFeeLabelFor(launchChain, split)} is reflected to
-                      them through Gold on every trade. Pick one hour a day in which that
+                      them through Gold on every trade{isRobinhood ? "" : ", from the moment each one signs up"}. Pick one hour a day in which that
                       holders share only is waived — traders pay{" "}
                       {goldHourTradeFeeLabelFor(launchChain, split)} instead of {tradeFeeLabel}{" "}
                       in it, and your team wallet and dev share are still paid.
@@ -3210,6 +3215,7 @@ export function LaunchCreateInline({
                       onChange={setGoldHourUtc}
                       traderFeeInHourLabel={goldHourTradeFeeLabelFor(launchChain, split)}
                       totalFeeLabel={tradeFeeLabel}
+                      canHandOver={!isRobinhood}
                       className="mt-3"
                     />
                   </div>
@@ -3251,9 +3257,9 @@ export function LaunchCreateInline({
                       the moment of launch and unlock once the coin&apos;s market cap has held about $
                       {UNLOCK_MCAP_USD.toLocaleString("en-US")} for a window — a launch opens near $3K, so the grant
                       is frozen first. Arm the hold and claim it from your dashboard&apos;s My launches tab
-                      (the card there reads the lock and the chain&apos;s clock off chain); a sell below the
-                      challenge level inside the window resets the hold; no paper-hands tax applies to it. Curve pricing, graduation and the fee split are exactly
-                      Gold Standard&apos;s — curve holders own {CURVE_SHARE_OF_FINAL_PCT.toFixed(1)}% of
+                      (the card there reads the lock and the chain&apos;s clock off chain); while it is below the
+                      challenge level inside the window, anyone can reset the hold; no paper-hands tax applies to it. Curve pricing, graduation and the fee split are exactly
+                      Gold Standard&apos;s — the curve and its pool get {CURVE_SHARE_OF_FINAL_PCT.toFixed(1)}% of
                       the final supply instead of all of it (before any marketing bucket, which dilutes
                       the curve and the grant alike).
                     </p>
@@ -3293,7 +3299,7 @@ export function LaunchCreateInline({
                     <p className="mt-1.5 mb-3 text-[11px] leading-snug text-ink-400">
                       Big Red redirects your dev share{isRobinhood ? "" : " after launch"} —{" "}
                       {devFeeLabelFor(launchChain, split)} of every trade goes to the vault
-                      instead of you. Each firing has two legs, in order: the buyback leg buys
+                      instead of you{isRobinhood ? "" : ", until the coin graduates"}. Each firing has two legs, in order: the buyback leg buys
                       your coin on the chart against the pool, then the liquidity leg thickens
                       the pool right after through Sigma&apos;s DEX, so sellers face a deeper
                       book. You control the bought tokens; the LP position is yours and shows in
@@ -3673,9 +3679,10 @@ export function LaunchCreateInline({
                 <p className="text-[11px] text-ink-500 leading-snug">
                   Trading stays closed until the timer ends — enforced
                   on-chain: every buy and sell is refused before then,
-                  including ones sent directly to the program. The only
-                  exception is your own first buy, made in the same
-                  transaction as the launch.
+                  including ones sent directly to the program.
+                  {firstBuyEligible
+                    ? " The only exception is your own first buy, made in the same transaction as the launch."
+                    : ""}
                 </p>
               </div>
             </Collapsible>
@@ -3977,9 +3984,9 @@ export function LaunchCreateInline({
                   </p>
                   <p>
                     Claimants who sell more than their free share of the allocation in any
-                    24-hour window pay the paper-hands tax, which routes to your team wallet and
-                    dev share by the same split you chose in step 1 — one rule for all
-                    creator-bound money.
+                    24-hour window pay the paper-hands tax for 7 days after their first claim. It
+                    goes to your team wallet and dev share by the split you chose in step 1, and
+                    the holders&apos; part is burned.
                   </p>
                 </div>
               }
@@ -4053,9 +4060,9 @@ export function LaunchCreateInline({
 
                 {marketingFarmed && (
                   <p className="rounded-lg border border-ink-700/70 bg-ink-950/40 px-2.5 py-2 text-[11px] leading-snug text-ink-300">
-                    Open and Whitelist are switchable from your dashboard at any time. In Open you
-                    can remove wallets but never add — the hashtag is the only way in. In
-                    Whitelist, adding wallets is how the list gets built.
+                    Open and Whitelist are switchable from your dashboard until the window closes. In Open,
+                    anyone posting the hashtag can earn. In Whitelist, only the wallets you add
+                    can.
                   </p>
                 )}
 
@@ -5359,7 +5366,7 @@ function CuratedSliceTable({
         {overAllocation
           ? `That is more than your ${bpsPctLabel(allocationBps)} allocation — lower a slice or raise the allocation above.`
           : totalBps < allocationBps
-            ? `The ${bpsPctLabel(allocationBps - totalBps)} of supply you don't assign burns after the window.`
+            ? `The ${bpsPctLabel(allocationBps - totalBps)} of supply you don't assign burns once claims close.`
             : "Every token of the allocation is assigned."}
       </p>
     </div>
@@ -5804,7 +5811,7 @@ function ReferralPartnerField({
               color: "rgb(203,213,225)",
             }}
           >
-            {teamFeeLabel} of your creator fee goes to this team wallet on every trade, for
+            {teamFeeLabel} of every trade goes to this team wallet, for
             the life of the market — the total trading fee and every other leg are
             unchanged. The wallet needs a verified Sigma profile with a wallet on this
             chain, and cannot be changed after launch.
@@ -5815,7 +5822,7 @@ function ReferralPartnerField({
   );
 }
 
-/** Big Red's buyback / liquidity split — the 20–80 slider (spec §1.3, D5).
+/** Big Red's buyback / liquidity split — the slider (BIG_RED_BUYBACK_BPS_MIN).
  *
  *  Its own component so the input's id comes from `useId` (it was minted per
  *  mount while the Big Red controls were mounted twice; step 1 mounts them
@@ -5876,8 +5883,9 @@ function BigRedSplitControl({
       </div>
       <p className="mt-1 text-[11px] leading-snug text-ink-500">
         {bigRedBuybackPct}% of each firing buys your coin back on the chart
-        {liquidityPct != null ? `; the other ${liquidityPct}%` : "; the rest"} is added to the
-        pool right after, so sellers face a deeper book.{" "}
+        {liquidityPct === 0
+          ? "."
+          : `${liquidityPct != null ? `; the other ${liquidityPct}%` : "; the rest"} is added to the pool right after, so sellers face a deeper book.`}{" "}
         {isRobinhood
           ? "Fixed permanently when the market is created."
           : "Set on chain right after your launch, in a second transaction you sign."}
@@ -6060,6 +6068,8 @@ function BigRedConfig({
                   : solUsdAvailable
                     ? "Type a cap to see what the vault stores."
                     : `Needs the live ${evmQuote?.symbol ?? "quote"}/USD rate to convert the target.`))
+              : solUsd != null && targetNum > largeTierLineUsd(solUsd)
+              ? `Big Red only fires itself under $${largeTierLineUsd(solUsd) / 1e6}M on Solana. Pick a lower cap, or Manual trigger.`
               : previewDepthUsd !== null
               ? `Stored on chain as the pool depth a $${targetNum.toLocaleString()} cap (fully diluted) means at graduation-depth liquidity — about $${Math.round(previewDepthUsd).toLocaleString()} on the pool's paired side at today's rate.`
               : solUsdAvailable
