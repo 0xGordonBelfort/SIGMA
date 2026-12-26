@@ -28,6 +28,7 @@
 // any nonexistent account. That is deliberate — the alternative is faking
 // writes.
 
+import type { ComponentProps } from "react";
 import { ProfileHeader } from "@/app/(app)/profile/[username]/ProfileHeader";
 import {
   ProfileTabs,
@@ -52,6 +53,46 @@ import {
   type DemoProfileIdentity,
 } from "@/lib/profile-demo";
 
+/** A sample person as both layouts of the profile take one. */
+export function personaPerson(identity: DemoProfileIdentity, demo: boolean): ComponentProps<typeof ProfileHeader>["user"] {
+  const { stats } = identity;
+  const { mutualFollowers, mutualCount } = demoMutualFollowers(identity.username, demo);
+  return {
+    id: identity.id,
+    username: identity.username,
+    displayName: identity.displayName,
+    bio: identity.bio,
+    websiteUrl: identity.websiteUrl,
+    avatarUrl: identity.avatarUrl,
+    bannerUrl: identity.bannerUrl,
+    // Null on purpose — a persona has no wallet on file, so the
+    // WalletMenu renders nothing rather than an invented address.
+    walletAddress: identity.walletAddress,
+    bitcoinAddress: identity.bitcoinAddress,
+    ethereumAddress: identity.ethereumAddress,
+    dogecoinAddress: identity.dogecoinAddress,
+    createdAt: identity.createdAt,
+    referralCount: stats.referralCount,
+    streamCount: stats.streamCount,
+    postCount: stats.postCount,
+    subscriberCount: stats.subscriberCount,
+    badges: identity.badges,
+    followersCount: stats.followersCount,
+    followingCount: stats.followingCount,
+    viewerFollows: false,
+    notifyOn: "NONE",
+    mutualFollowers,
+    mutualCount,
+    points: stats.points,
+    communities: identity.communities,
+    // Personas have no X account on file; null keeps the X tile
+    // hidden rather than inventing a handle.
+    xHandle: null,
+    portfolio: demoProfilePortfolio(identity.username, demo),
+    trading: demoProfileTrading(identity.username, demo),
+  };
+}
+
 export function DemoPersonaProfile({
   identity,
   tab,
@@ -65,12 +106,6 @@ export function DemoPersonaProfile({
    *  flag. Passed to every fixture below. */
   demo: boolean;
 }) {
-  const { stats } = identity;
-  const { mutualFollowers, mutualCount } = demoMutualFollowers(
-    identity.username,
-    demo
-  );
-
   const author = {
     id: identity.id,
     username: identity.username,
@@ -110,40 +145,7 @@ export function DemoPersonaProfile({
         style={{ scrollbarWidth: "none" }}
       >
         <ProfileHeader
-          user={{
-            id: identity.id,
-            username: identity.username,
-            displayName: identity.displayName,
-            bio: identity.bio,
-            websiteUrl: identity.websiteUrl,
-            avatarUrl: identity.avatarUrl,
-            bannerUrl: identity.bannerUrl,
-            // Null on purpose — a persona has no wallet on file, so the
-            // WalletMenu renders nothing rather than an invented address.
-            walletAddress: identity.walletAddress,
-            bitcoinAddress: identity.bitcoinAddress,
-            ethereumAddress: identity.ethereumAddress,
-            dogecoinAddress: identity.dogecoinAddress,
-            createdAt: identity.createdAt,
-            referralCount: stats.referralCount,
-            streamCount: stats.streamCount,
-            postCount: stats.postCount,
-            subscriberCount: stats.subscriberCount,
-            badges: identity.badges,
-            followersCount: stats.followersCount,
-            followingCount: stats.followingCount,
-            viewerFollows: false,
-            notifyOn: "NONE",
-            mutualFollowers,
-            mutualCount,
-            points: stats.points,
-            communities: identity.communities,
-            // Personas have no X account on file; null keeps the X tile
-            // hidden rather than inventing a handle.
-            xHandle: null,
-            portfolio: demoProfilePortfolio(identity.username, demo),
-            trading: demoProfileTrading(identity.username, demo),
-          }}
+          user={personaPerson(identity, demo)}
           isOwner={false}
         />
 

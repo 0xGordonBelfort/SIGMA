@@ -12,11 +12,13 @@
 // two would not double-stack. The founder removed that row on 2026-12-22
 // ("Remove the top header strip entirely … That real estate goes back to the
 // feed"), so /feed has NO top bar on a phone, on purpose: its page starts at
-// the balance header. Do not bring this bar back there to "fill the gap".
+// the balance header. Do not bring this bar back there to "fill the gap". A
+// profile has none either: its cover starts at the top (phoneTop.ts).
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { MessageCircle } from "lucide-react";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { drawsOwnPhoneTop } from "./phoneTop";
 import { BetaHeaderControls } from "@/components/beta/BetaHeaderControls";
 
 export function MobileTopBar({
@@ -25,7 +27,7 @@ export function MobileTopBar({
   onOpenDrawer: () => void;
 }) {
   const pathname = usePathname();
-  if (pathname === "/feed") return null;
+  if (drawsOwnPhoneTop(pathname)) return null;
 
   return (
     <header className="lg:hidden fixed top-0 inset-x-0 z-30 bg-ink-800 backdrop-blur border-b border-ink-700 h-14 flex items-center justify-between px-4">

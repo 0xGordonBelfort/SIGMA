@@ -16,6 +16,8 @@
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
 
+import { ProfileWaiting } from "@/components/profile/phone/Waiting";
+
 /** One post-row placeholder — mirrors PostCard's avatar + byline + body
  *  geometry so the timeline doesn't jump when real posts arrive. */
 function PostRowSkeleton() {
@@ -31,10 +33,22 @@ function PostRowSkeleton() {
   );
 }
 
+// Two screens, one of them drawn: under 1024px the phone's own profile.
 export default function ProfileLoading() {
   return (
+    <>
+      <div className="lg:hidden">
+        <ProfileWaiting />
+      </div>
+      <DesktopLoading />
+    </>
+  );
+}
+
+function DesktopLoading() {
+  return (
     // `-mx-4` matches the page wrapper so the full-bleed strips line up.
-    <div className="-mx-4 animate-pulse">
+    <div className="-mx-4 animate-pulse max-lg:hidden">
       {/* ── Trending-carousel strip ghost (round 32 amended order: the
           carousel LEADS, directly under the fixed shell bar). ── */}
       <div className="flex gap-2 overflow-hidden">

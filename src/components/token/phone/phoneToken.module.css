@@ -1072,6 +1072,30 @@
   text-align: center;
 }
 
+.cardBack {
+  position: absolute;
+  top: 29px;
+  left: 9px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: #9899a3;
+}
+
+/* Beside the arrow the longest title stays clear of it on the smallest phone. */
+.cardBack + .cardTitle {
+  font-size: min(18px, 4.6vw);
+}
+
+.cardUnder {
+  margin: 9px 0 0;
+  font-size: 14px;
+  line-height: 18px;
+  color: #9899a3;
+  text-align: center;
+}
+
 .cardRows {
   display: flex;
   flex-direction: column;

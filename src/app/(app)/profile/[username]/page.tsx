@@ -77,7 +77,14 @@ import {
   demoMutualFollowers,
   demoStatsForRealUser,
 } from "@/lib/profile-demo";
-import { DemoPersonaProfile } from "@/components/profile/DemoPersonaProfile";
+import { DemoPersonaProfile, personaPerson } from "@/components/profile/DemoPersonaProfile";
+import { PhoneProfile } from "@/components/profile/phone/PhoneProfile";
+import { phoneStart } from "@/components/profile/phone/start";
+import type { ProfilePerson } from "@/components/profile/phone/types";
+import { inTopHundred } from "@/components/profile/phone/worthMath";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { getRankedLeaderboard } from "@/lib/points-leaderboard";
 import type { ProfileCommunity } from "@/components/profile/ProfileCommunities";
 import {
   isPinTableMissing,
@@ -212,11 +219,28 @@ export default async function ProfilePage({
     const persona = demoPersonaProfile(username, demo);
     if (persona) {
       return (
-        <DemoPersonaProfile
-          identity={persona}
-          tab={tab}
-          viewerUserId={me?.id ?? null}
-          demo={demo}
+        <TwoLayouts
+          likelyPhone={await likelyPhone()}
+          desktop={
+            <DemoPersonaProfile
+              identity={persona}
+              tab={tab}
+              viewerUserId={me?.id ?? null}
+              demo={demo}
+            />
+          }
+          phone={
+            <PhoneProfile
+              person={personaPerson(persona, demo)}
+              isOwner={false}
+              viewerUserId={me?.id ?? null}
+              viewerCashUsd={me ? (demoProfilePortfolio(me.username, demo)?.cashUsd ?? null) : null}
+              closed={null}
+              startOn={phoneStart(rawTab)}
+              demo={demo}
+              topHundred
+            />
+          }
         />
       );
     }
@@ -244,6 +268,7 @@ export default async function ProfilePage({
     ...(before ? { createdAt: { lt: before } } : {}),
   };
   const postInclude = feedPostInclude(me?.id ?? null);
+  const onPhone = await likelyPhone();
 
   // Run the parallel queries we need for the page — every lookup that
   // only depends on `user`/`me`/`tab` (pinned post, mutual count,
@@ -262,6 +287,7 @@ export default async function ProfilePage({
     postCount,
     subscriberCount,
     promotedCommunities,
+    topHundred,
   ] = await Promise.all([
     prisma.follow.count({ where: { followingId: user.id } }),
     prisma.follow.count({ where: { followerId: user.id } }),
@@ -365,6 +391,14 @@ export default async function ProfilePage({
     readProfileCommunities(user.id).then((real) =>
       real.length > 0 ? real : demoProfileCommunities(username, demo)
     ),
+    // The phone's "Top 100": the board /leaderboard shows, from the read this
+    // page's layout makes anyway.
+    onPhone
+      ? getRankedLeaderboard().then(
+          (board) => inTopHundred(board, user.id),
+          () => false
+        )
+      : false,
     // The hearts counter that used to close this list — one like-row count
     // per profile render — is GONE with the display it fed (founder
     // 2026-10-06). Nothing else on this page reads a lifetime reaction
@@ -450,6 +484,11 @@ export default async function ProfilePage({
   // resolved from data we are already holding.
   const canSeePosts =
     (!user.isPrivate || isOwner || !!viewerFollow) && !blockedEitherWay;
+  const postsClosedWords = viewerBlockedOwner
+    ? `You blocked @${user.username}. Unblock them in Settings to see their posts.`
+    : blockedEitherWay
+      ? `You can't see @${user.username}'s posts.`
+      : `This account is private. Only people already following @${user.username} can see their posts.`;
   const visibleRows: typeof postsRows = canSeePosts ? postsRows : [];
   const visiblePinnedRow = canSeePosts ? pinnedRow : null;
 
@@ -773,7 +812,45 @@ export default async function ProfilePage({
         )
       : [];
 
-  return (
+  // The person, once, for both layouts.
+  const person: ProfilePerson = {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    bio: user.bio,
+    websiteUrl: user.websiteUrl,
+    avatarUrl: user.avatarUrl,
+    bannerUrl: user.bannerUrl,
+    walletAddress: user.walletAddress,
+    bitcoinAddress: user.bitcoinAddress,
+    ethereumAddress: user.ethereumAddress,
+    dogecoinAddress: user.dogecoinAddress,
+    createdAt: user.createdAt.toISOString(),
+    // Every `shown*` below is the REAL column unless it is 0 AND
+    // the viewer's demo switch is on — see the zeroFill block above.
+    // Switch off ⇒ each one is the real value.
+    referralCount: shownReferrals,
+    streamCount: shownStreams,
+    postCount: shownPostCount,
+    subscriberCount: shownSubscribers,
+    badges: ownerBadges,
+    followersCount: shownFollowers,
+    followingCount: shownFollowing,
+    viewerFollows: !!viewerFollow,
+    notifyOn: viewerFollow?.notifyOn ?? "NONE",
+    mutualFollowers: hasDemoMutuals
+      ? demoMutuals!.mutualFollowers
+      : mutualFollowers,
+    mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
+    points: shownPoints,
+    communities: promotedCommunities,
+    xHandle:
+      user.xAccount && !user.xAccount.revokedAt ? user.xAccount.handle : null,
+    portfolio,
+    trading,
+  };
+
+  const desktop = (
     // Round 33 (item 1): FIXED PANES — this root joins AppShell's
     // desktop height chain; the carousel below pins directly under the
     // fixed shell bar and everything after it (banner, identity, tabs,
@@ -798,42 +875,7 @@ export default async function ProfilePage({
       >
       <ProfileHeader
         ownerOnboardedByFlag={ownerOnboardedByFlag}
-        user={{
-          id: user.id,
-          username: user.username,
-          displayName: user.displayName,
-          bio: user.bio,
-          websiteUrl: (user as any).websiteUrl ?? null,
-          avatarUrl: user.avatarUrl,
-          bannerUrl: user.bannerUrl,
-          walletAddress: user.walletAddress,
-          bitcoinAddress: user.bitcoinAddress,
-          ethereumAddress: user.ethereumAddress,
-          dogecoinAddress: (user as any).dogecoinAddress ?? null,
-          createdAt: user.createdAt.toISOString(),
-          // Every `shown*` below is the REAL column unless it is 0 AND
-          // the viewer's demo switch is on — see the zeroFill block above.
-          // Switch off ⇒ each one is the real value.
-          referralCount: shownReferrals,
-          streamCount: shownStreams,
-          postCount: shownPostCount,
-          subscriberCount: shownSubscribers,
-          badges: ownerBadges,
-          followersCount: shownFollowers,
-          followingCount: shownFollowing,
-          viewerFollows: !!viewerFollow,
-          notifyOn: viewerFollow?.notifyOn ?? "NONE",
-          mutualFollowers: hasDemoMutuals
-            ? demoMutuals!.mutualFollowers
-            : mutualFollowers,
-          mutualCount: hasDemoMutuals ? demoMutuals!.mutualCount : mutualCount,
-          points: shownPoints,
-          communities: promotedCommunities,
-          xHandle:
-            user.xAccount && !user.xAccount.revokedAt ? user.xAccount.handle : null,
-          portfolio,
-          trading,
-        }}
+        user={person}
         isOwner={isOwner}
       />
 
@@ -1008,12 +1050,8 @@ export default async function ProfilePage({
           if (renderable.length === 0 && !shapedPinned) {
             return (
               <div className="px-6 py-16 text-center text-ink-400">
-                {viewerBlockedOwner ? (
-                  `You blocked @${user.username}. Unblock them in Settings to see their posts.`
-                ) : blockedEitherWay ? (
-                  `You can't see @${user.username}'s posts.`
-                ) : !canSeePosts ? (
-                  `This account is private. Only people already following @${user.username} can see their posts.`
+                {!canSeePosts ? (
+                  postsClosedWords
                 ) : before ? (
                   "No older posts."
                 ) : (
@@ -1047,5 +1085,25 @@ export default async function ProfilePage({
       </div>
       </div>
     </div>
+  );
+
+  return (
+    <TwoLayouts
+      likelyPhone={onPhone}
+      desktop={desktop}
+      phone={
+        <PhoneProfile
+          person={person}
+          isOwner={isOwner}
+          viewerUserId={me?.id ?? null}
+          viewerCashUsd={me && !isOwner ? (demoProfilePortfolio(me.username, demo)?.cashUsd ?? null) : null}
+          closed={canSeePosts ? null : postsClosedWords}
+          startOn={phoneStart(rawTab)}
+          demo={demo}
+          topHundred={topHundred}
+          onboardedByFlag={ownerOnboardedByFlag}
+        />
+      }
+    />
   );
 }

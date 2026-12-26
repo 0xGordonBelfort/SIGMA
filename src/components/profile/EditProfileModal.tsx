@@ -104,13 +104,7 @@ type HandleState =
 
 const HANDLE_DEBOUNCE_MS = 400;
 
-export function EditProfileModal({
-  username,
-  initial,
-  onboardedByFlag = false,
-  onClose,
-  onSaved,
-}: {
+export interface ProfileEditorProps {
   username: string;
   initial: EditableProfile;
   /** The account finished the profile steps (app_metadata.sigma_onboarded,
@@ -119,8 +113,12 @@ export function EditProfileModal({
   onboardedByFlag?: boolean;
   onClose: () => void;
   onSaved: (next: EditableProfile) => void;
-}) {
-  const [mounted, setMounted] = useState(false);
+}
+
+/** The editor without its looks: what is staged, what the server says of the
+ *  handle, and the save. This window's, and the phone's drawer's
+ *  (profile/phone/EditProfile). */
+export function useProfileEditor({ username, initial, onboardedByFlag = false, onClose, onSaved }: ProfileEditorProps) {
   // Handles are stored lowercase server-side (auth.ts provisioning, the
   // signup form and PATCH /api/me all lowercase), so the baseline is too —
   // otherwise a purely cosmetic case difference would read as a change.
@@ -138,23 +136,6 @@ export function EditProfileModal({
   const [uploading, setUploading] = useState<"avatar" | "banner" | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const avatarInputRef = useRef<HTMLInputElement>(null);
-  const bannerInputRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => setMounted(true), []);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [onClose]);
 
   const handleChanged = handle !== initialHandle;
 
@@ -390,6 +371,79 @@ export function EditProfileModal({
       setSaving(false);
     }
   }
+
+  return {
+    initialHandle,
+    handle,
+    setHandle,
+    handleState,
+    displayName,
+    setDisplayName,
+    bio,
+    setBio,
+    website,
+    setWebsite,
+    avatarUrl,
+    bannerUrl,
+    setBannerUrl,
+    uploading,
+    saving,
+    error,
+    bannerLocked,
+    bioLocked,
+    bioCleared,
+    handleBlocksSave,
+    hasChanges,
+    handleFile,
+    handleSave,
+  };
+}
+
+export function EditProfileModal(props: ProfileEditorProps) {
+  const { username, onClose } = props;
+  const [mounted, setMounted] = useState(false);
+  const {
+    initialHandle,
+    handle,
+    setHandle,
+    handleState,
+    displayName,
+    setDisplayName,
+    bio,
+    setBio,
+    website,
+    setWebsite,
+    avatarUrl,
+    bannerUrl,
+    setBannerUrl,
+    uploading,
+    saving,
+    error,
+    bannerLocked,
+    bioLocked,
+    bioCleared,
+    handleBlocksSave,
+    hasChanges,
+    handleFile,
+    handleSave,
+  } = useProfileEditor(props);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+  const bannerInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => setMounted(true), []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [onClose]);
 
   if (!mounted) return null;
 

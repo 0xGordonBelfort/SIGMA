@@ -1,0 +1,678 @@
+/* Adding cash, on the founder's references of 2026-12-25 (03, 04, 05, 09, 10),
+   standing on the drawers' own glass (globals.css --drawer-*). */
+
+/* ── which way ── */
+.ways {
+  margin: 11px 3px 29px;
+}
+
+.way {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 42px;
+  text-align: left;
+  color: #fff;
+}
+
+.way + .way {
+  margin-top: 31px;
+}
+
+.cards {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 23px;
+}
+
+.cards + .way {
+  margin-top: 19px;
+}
+
+.tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 9px;
+  background: var(--drawer-field);
+}
+
+.dollar {
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+}
+
+.tile + .words {
+  margin-left: 12px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+  white-space: nowrap;
+}
+
+.under {
+  display: block;
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: min(12.5px, 3.2vw);
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag {
+  flex: none;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.09);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 17px;
+  color: #a3a4ad;
+}
+
+.arrow {
+  flex: none;
+  margin-left: 10px;
+  color: #6b6c76;
+}
+
+.card {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 70px;
+  padding: 0 16px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  text-align: left;
+}
+
+.cardShort {
+  height: 54px;
+  border-radius: 13px;
+}
+
+.exchanges {
+  gap: 11px;
+}
+
+.logo {
+  border-radius: 6.5px !important;
+}
+
+.cardMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 22px;
+  margin-left: 12px;
+}
+
+.pay {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.06em;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.apple {
+  flex: none;
+  margin-top: -0.12em;
+}
+
+/* ── which network ── */
+.networks {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  margin: 9px 0 33px;
+}
+
+.network {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 54px;
+  padding: 0 14px 0 16px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: min(17px, 4.6vw);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.first {
+  height: 17px;
+  margin-left: min(9px, 2.4vw);
+  padding: 0 min(5px, 1.3vw);
+  border-radius: 4px;
+  background: linear-gradient(180deg, #6eebfc, #34bde8);
+  font-size: min(11.5px, 3vw);
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 17px;
+  color: #04222e;
+}
+
+/* In a name the gap is the name's own. */
+.name > .first {
+  margin-left: 0;
+}
+
+.plate {
+  margin-left: auto;
+  border-radius: 7px !important;
+}
+
+/* ── what somebody's bell rings for ── */
+.rings {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 9px 0 31px;
+}
+
+.ring {
+  display: flex;
+  align-items: center;
+  min-height: 62px;
+  padding: 0 9px 0 16px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  text-align: left;
+}
+
+/* ── where it goes ── */
+.where {
+  margin-top: 5px;
+}
+
+.box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 76px;
+  padding: 0 8px 0 16px;
+  border-radius: 15px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.box textarea {
+  flex: 1;
+  min-width: 0;
+  height: 46px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 23px;
+  color: #fff;
+  resize: none;
+  overflow-wrap: anywhere;
+}
+
+.box textarea::placeholder {
+  color: #6b6c76;
+}
+
+/* The greyed words stand in the middle of the two lines. */
+.box textarea:placeholder-shown {
+  height: 23px;
+}
+
+.paste {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.problem {
+  min-height: 18px;
+  margin: 10px 16px 0;
+  font-size: 13.5px;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+.where .copy {
+  margin-top: 12px;
+}
+
+/* What the address itself says. */
+.on {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 14px 0 4px;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #c9cad1;
+}
+
+.onPlate {
+  border-radius: 5.5px !important;
+}
+
+.ask {
+  margin: 16px 0 10px;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #c9cad1;
+  text-align: center;
+}
+
+.nets {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.net {
+  display: flex;
+  align-items: center;
+  gap: min(8px, 2vw);
+  min-width: 0;
+  height: 46px;
+  padding: 0 min(12px, 2.6vw);
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+  font-size: min(14.5px, 3.7vw);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #fff;
+  white-space: nowrap;
+}
+
+.netOn {
+  border-color: #4de6fb;
+  background: rgba(77, 230, 251, 0.1);
+}
+
+/* ── the apps that can be connected ── */
+.apps {
+  margin: 13px 3px 22px;
+}
+
+.app {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 42px;
+  color: #fff;
+  text-align: left;
+}
+
+.app + .app {
+  margin-top: 19px;
+}
+
+.appTile {
+  overflow: hidden;
+}
+
+.appTile img {
+  width: auto;
+  height: 22px;
+}
+
+.appTile > span img,
+.appTile > span {
+  width: 100%;
+  height: 100%;
+}
+
+.appOff .appTile,
+.appOff .words,
+.appOff .appAct {
+  opacity: 0.32;
+}
+
+.appAct {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 84px;
+  height: 32px;
+  margin-left: 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.appOn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin-left: 12px;
+  font-size: 14px;
+  font-weight: 650;
+  color: #4ade80;
+}
+
+.appSaid {
+  margin: 20px 0 0;
+  font-size: 14px;
+  line-height: 19px;
+  color: #fb7185;
+  text-align: center;
+}
+
+.boxOne {
+  min-height: 56px;
+}
+
+.box input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: #fff;
+}
+
+.box input::placeholder {
+  color: #6b6c76;
+}
+
+.copy.quiet {
+  border: 1px solid var(--drawer-line);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+}
+
+/* ── how much: the buy screen (phoneTrade.module.css), with a way back ── */
+.padTop {
+  flex: none;
+  height: 21px;
+}
+
+.padBack {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 48px;
+  margin: 0 4px 0 -12px;
+  color: #9899a3;
+}
+
+.padSaid {
+  max-width: 300px;
+  color: #fb7185;
+  text-align: center;
+  font-size: 15.5px;
+}
+
+/* ── it has left ── */
+.sent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 9px;
+}
+
+.sentMark {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  background: rgba(74, 222, 128, 0.14);
+  color: #4ade80;
+}
+
+.sentFigure {
+  margin: 18px 0 0;
+  font-size: 34px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 40px;
+}
+
+.sentWords {
+  margin: 4px 0 10px;
+  font-size: 15px;
+  line-height: 20px;
+  color: #9899a3;
+  text-align: center;
+}
+
+/* ── the address ── */
+.address {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 5px;
+}
+
+/* A camera wants dark on light, with an edge around it. */
+.code {
+  display: block;
+  width: 208px;
+  height: 208px;
+  border-radius: 16px;
+  background: #fff;
+}
+
+.codeWait {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.chars {
+  width: 100%;
+  max-width: 292px;
+  margin: 18px 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 21px;
+  color: #d4d4d8;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 48px;
+  margin-top: 20px;
+  border-radius: 13px;
+  background: linear-gradient(180deg, #6eebfc, #34bde8);
+  font-size: 16px;
+  font-weight: 700;
+  color: #04222e;
+}
+
+.copy:disabled {
+  opacity: 0.35;
+}
+
+.other {
+  height: 44px;
+  margin: 4px 0 -10px;
+  padding: 0 16px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #9899a3;
+}
+
+/* ── a token bought with Apple Pay: a sheet the height of the screen ── */
+.full {
+  position: fixed;
+  inset: 0;
+  z-index: 143;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  padding-top: env(safe-area-inset-top);
+  animation: up 0.24s ease-out;
+}
+
+@keyframes up {
+  from {
+    transform: translateY(40px);
+    opacity: 0;
+  }
+}
+
+.fullHandle {
+  position: relative;
+  flex: none;
+  align-self: center;
+  width: 36px;
+  height: 5px;
+  margin-top: 12px;
+  border-radius: 3px;
+  background: #4b514b;
+}
+
+.fullHandle::after {
+  position: absolute;
+  inset: -12px -60px -16px;
+  content: "";
+}
+
+.fullTitle {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  margin: 20px 16px 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.find {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 11px;
+  height: 56px;
+  margin: 13px 16px 0;
+  padding: 0 15px;
+  border: 1px solid #1e211e;
+  border-radius: 14px;
+  background: #111411;
+  color: #9899a3;
+}
+
+.find input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16.5px;
+  font-weight: 500;
+  color: #fff;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.find input::placeholder {
+  color: #9899a3;
+}
+
+.find input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.fullList {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 12px;
+  padding: 0 16px calc(32px + env(safe-area-inset-bottom));
+  scrollbar-width: none;
+}
+
+.fullList::-webkit-scrollbar {
+  display: none;
+}
+
+.toCash .name {
+  flex: 1;
+  margin-left: 12px;
+}
+
+.toCashMark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 11px;
+  background: #151815;
+  font-size: 21px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .full {
+    animation: none;
+  }
+}
+
+.way:focus-visible,
+.card:focus-visible,
+.network:focus-visible,
+.copy:focus-visible,
+.fullHandle:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}

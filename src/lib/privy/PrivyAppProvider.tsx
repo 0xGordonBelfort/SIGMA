@@ -206,7 +206,7 @@ export type PrivySnapshot = {
   wallets: PrivyWalletEntry[];
   /** Every wallet Privy has linked to this user, both chains. See the type. */
   linkedWallets: PrivyLinkedWallet[];
-  fundWallet: (address?: string) => Promise<void>;
+  fundWallet: (address?: string, what?: { dollars?: boolean }) => Promise<void>;
   importWallet: () => Promise<void>;
   connectWallet: () => Promise<void>;
 

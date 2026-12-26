@@ -543,7 +543,7 @@ function SnapshotPublisher({
   // call sites catch them, toast, and fall back to the funding sheet's
   // send-crypto address. A non-Solana address is refused rather than sent to
   // the EVM on-ramp (see the bsc/robinhood mainnet-fallback caveat above).
-  const stableFundWallet = useCallback(async (addr?: string) => {
+  const stableFundWallet = useCallback(async (addr?: string, what?: { dollars?: boolean }) => {
     const address = addr ?? solanaAddrRef.current;
     if (!address) throw new Error("FUND_NO_ADDRESS");
     if (address.startsWith("0x")) throw new Error("FUND_SOLANA_ONLY");
@@ -552,7 +552,8 @@ function SnapshotPublisher({
     // only ever reads on devnet.
     await actionsRef.current.solanaFundWallet({
       address,
-      options: { chain: PRIVY_SOLANA_FUND_CHAIN },
+      // Without an asset it buys SOL, which a cash balance does not count.
+      options: { chain: PRIVY_SOLANA_FUND_CHAIN, ...(what?.dollars ? { asset: "USDC" as const } : {}) },
     });
   }, []);
   const stableImportWallet = useCallback(async () => {

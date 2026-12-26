@@ -86,6 +86,7 @@ import { DEX_HOME_EVENT, DEX_VIEW_EVENT, askHomeView, type DexView } from "@/com
 import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
 import { useThesisCompose, warmPhoneThesis } from "@/components/thesis/ThesisComposeContext";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { LaurelStar } from "@/components/ui/LaurelStar";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { cn } from "@/lib/utils";
 import s from "./bottomNav.module.css";
@@ -450,7 +451,7 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
             aria-current={here(pathname.startsWith("/leaderboard"))}
             className={s.item}
           >
-            <LaurelStarIcon />
+            <LaurelStar />
           </Link>
           <Link
             href="/notifications"
@@ -595,38 +596,6 @@ function HomeIcon() {
     >
       <path d="M4.5 10.2L12 4.2l7.5 6V19a1.6 1.6 0 0 1-1.6 1.6H6.1A1.6 1.6 0 0 1 4.5 19z" />
       <path d="M9.8 20.6v-5.2h4.4v5.2" />
-    </svg>
-  );
-}
-
-/** Leaderboards: a star between two laurel branches. The branches stand at its
- *  left and right like brackets and stay apart at the foot (founder,
- *  2026-12-22: "a bigger star with feathers wrapping left and right sides, not
- *  a V at the bottom"). One side is drawn; the other is its mirror. */
-function LaurelStarIcon() {
-  const side = (
-    <>
-      <path d="M9.35 22.77A11.90 11.90 0 0 1 9.35 3.03" fill="none" strokeWidth="1.35" strokeLinecap="round" />
-      <ellipse cx="6.12" cy="21.8" rx="1.4" ry="2.5" transform="rotate(-72 6.12 21.8)" />
-      <ellipse cx="3.35" cy="17.01" rx="1.4" ry="2.5" transform="rotate(-48 3.35 17.01)" />
-      <ellipse cx="2.77" cy="11.51" rx="1.4" ry="2.5" transform="rotate(-24 2.77 11.51)" />
-      <ellipse cx="4.48" cy="6.25" rx="1.4" ry="2.5" transform="rotate(0 4.48 6.25)" />
-      <ellipse cx="9.23" cy="2.87" rx="1.29" ry="2.38" transform="rotate(50 9.23 2.87)" />
-    </>
-  );
-  return (
-    <svg
-      width="32"
-      height="26"
-      viewBox="0 0 32 26"
-      aria-hidden="true"
-      fill="currentColor"
-      stroke="currentColor"
-      strokeWidth="0"
-    >
-      <path d="M16.00 4.90 L18.00 10.15 L23.61 10.43 L19.23 13.95 L20.70 19.37 L16.00 16.30 L11.30 19.37 L12.77 13.95 L8.39 10.43 L14.00 10.15z" strokeWidth="0.9" strokeLinejoin="round" />
-      <g>{side}</g>
-      <g transform="matrix(-1 0 0 1 32 0)">{side}</g>
     </svg>
   );
 }

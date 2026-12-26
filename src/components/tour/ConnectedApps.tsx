@@ -48,19 +48,17 @@ import {
   type ConnectedAppsState,
   type KeyProvider,
   type KeyStatus,
-  type KeyStorage,
 } from "@/lib/connected-apps/providers";
+import { parseState } from "@/lib/connected-apps/client";
 import s from "./tour.module.css";
 import { MAXX_SUBSCRIBE_HREF } from "./MaxxBenefits";
-import { KeyModal, isKeyStatus } from "./KeyModal";
+import { KeyModal } from "./KeyModal";
 
 /** The X link, coming back to Home, where the tour picks up on this slide. */
 const X_CONNECT_HREF = `/api/x/connect?next=${encodeURIComponent("/feed")}`;
 const X_UNAVAILABLE = "X linking isn\u2019t available on this deployment yet.";
 /** ChatGPT's OAuth is not wired yet: the tap's error state, in X's words. */
 const CHATGPT_UNAVAILABLE = "ChatGPT linking isn\u2019t available on this deployment yet.";
-
-const STORAGE_VALUES: ReadonlySet<string> = new Set<KeyStorage>(["ready", "not_migrated", "no_key"]);
 
 export interface ConnectedAppsProps {
   headingId: string;
@@ -74,32 +72,6 @@ export interface ConnectedAppsProps {
   /** The slide's latest state, so the tour can hand it back when the slide
    *  is shown again (it is unmounted on the other slides). */
   onStateChange?: (state: ConnectedAppsState) => void;
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
-}
-
-/** GET /api/me/connected-apps's answer, rebuilt from the contract's fields
- *  only, or null when it is not in that shape. */
-function parseState(v: unknown): ConnectedAppsState | null {
-  if (!isRecord(v)) return null;
-  const { unlocked, x, storage, keys } = v;
-  if (typeof unlocked !== "boolean" || !isRecord(x) || !isRecord(keys)) return null;
-  const { configured, connected } = x;
-  if (typeof configured !== "boolean" || typeof connected !== "boolean") return null;
-  if (typeof storage !== "string" || !STORAGE_VALUES.has(storage)) return null;
-  const { grok, claude } = keys;
-  if (!isKeyStatus(grok) || !isKeyStatus(claude)) return null;
-  return {
-    unlocked,
-    x: { configured, connected },
-    storage: storage as KeyStorage,
-    keys: {
-      grok: { connected: grok.connected, hint: grok.hint },
-      claude: { connected: claude.connected, hint: claude.hint },
-    },
-  };
 }
 
 /** The X round trip's failure in the app's own words (XConnectButton). A

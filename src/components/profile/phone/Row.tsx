@@ -1,0 +1,81 @@
+"use client";
+
+// One line of a profile's list: a picture, two lines about it, two on the
+// right. A position, open or closed, and a trade are all this row.
+
+import type { ReactNode } from "react";
+import { ThesisAssetArt } from "@/components/thesis/ThesisBubble";
+import { pctAbs } from "@/components/token/phone/phoneTokenMath";
+import { cn } from "@/lib/utils";
+import type { Held } from "./book";
+import t from "./lists.module.css";
+
+export function Moved({ pct }: { pct: number }) {
+  const up = pct >= 0;
+  return (
+    <>
+      <span className={cn(t.tri, up ? t.triUp : t.triDown)} role="img" aria-label={up ? "Up" : "Down"} />
+      {pctAbs(pct)}
+    </>
+  );
+}
+
+export function Row({
+  on,
+  name,
+  beside,
+  under,
+  value,
+  tone,
+  move,
+  onOpen,
+}: {
+  on: Held;
+  name: ReactNode;
+  beside?: ReactNode;
+  under: ReactNode;
+  value: ReactNode;
+  tone?: "up" | "down";
+  move?: ReactNode;
+  onOpen?: () => void;
+}) {
+  const inside = (
+    <>
+      <ThesisAssetArt name={on.name} ticker={on.ticker} imageUrl={on.imageUrl} chain={on.chain} assetClass={on.assetClass} size={48} plate={19} radius={11} />
+      <span className={t.rowWords}>
+        <span className={t.rowTop}>
+          <span className={t.rowName}>{name}</span>
+          {beside}
+        </span>
+        <span className={t.rowSub}>{under}</span>
+      </span>
+      <span className={t.rowRight}>
+        <span className={cn(t.rowValue, tone === "up" && t.up, tone === "down" && t.down)}>{value}</span>
+        {move ? <span className={t.rowMove}>{move}</span> : null}
+      </span>
+    </>
+  );
+  return onOpen ? (
+    <button type="button" className={t.row} onClick={onOpen}>
+      {inside}
+    </button>
+  ) : (
+    <div className={t.row}>{inside}</div>
+  );
+}
+
+export function WaitRows({ rows = 5 }: { rows?: number }) {
+  return (
+    <div role="status" aria-label="Loading">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className={t.wait} style={{ opacity: 1 - i * 0.17 }}>
+          <span className={t.waitPic} />
+          <span className={t.waitLines}>
+            <span className={t.waitLine} style={{ width: `${34 - (i % 3) * 6}%` }} />
+            <span className={t.waitLine} style={{ width: `${46 - (i % 2) * 11}%` }} />
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}

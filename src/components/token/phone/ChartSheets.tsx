@@ -15,7 +15,7 @@
 // there is nothing further to open and the link is not drawn.
 
 import { useEffect, type ReactNode } from "react";
-import { ChartColumn, ChartLine, Check, Equal, Flag, Minus, Pencil, RectangleHorizontal, Ruler, Slash } from "lucide-react";
+import { ChartColumn, ChartLine, Check, ChevronLeft, Equal, Flag, Minus, Pencil, RectangleHorizontal, Ruler, Slash } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { DRAWING_TOOLS, type DrawingKind } from "./chartDrawings";
 import { INDICATORS, type IndicatorKey } from "./chartIndicators";
@@ -30,12 +30,18 @@ export function ChartSheet({
   onClose,
   children,
   wide,
+  onBack,
+  under,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   /** A little wider inside: the order drawers' bars need the length. */
   wide?: boolean;
+  /** A drawer of several steps: the arrow beside the title. */
+  onBack?: () => void;
+  /** The line under the title. */
+  under?: ReactNode;
 }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -52,7 +58,13 @@ export function ChartSheet({
       <div className={s.cardScrim} onClick={onClose} aria-hidden="true" />
       <div className={cn(s.card, wide && s.cardOrders)} role="dialog" aria-modal="true" aria-label={title}>
         <div className={s.cardHandle} aria-hidden="true" />
+        {onBack ? (
+          <button type="button" className={s.cardBack} aria-label="Back" onClick={onBack}>
+            <ChevronLeft size={21} strokeWidth={2.2} />
+          </button>
+        ) : null}
         <h2 className={s.cardTitle}>{title}</h2>
+        {under ? <p className={s.cardUnder}>{under}</p> : null}
         <div className={s.cardRows}>{children}</div>
       </div>
     </>
