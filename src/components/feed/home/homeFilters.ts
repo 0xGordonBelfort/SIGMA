@@ -48,6 +48,7 @@ import { useSyncExternalStore } from "react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import {
   CHAIN_SCOPE_LABEL,
+  CHAIN_SCOPES,
   DEX_BOARD_TAB,
   PROTOCOLS,
   PROTOCOL_BY_KEY,
@@ -373,6 +374,11 @@ export function launchpadLabel(protocols: FilterSet["protocols"]): string {
 }
 
 export const networkLabel = (network: ChainScope): string => CHAIN_SCOPE_LABEL[network];
+
+/** The desktop selector's own networks, Robinhood ahead of Solana here (founder,
+ *  2026-12-26: "put Robinhood and solana first" and second). */
+const rank = (network: ChainScope): number => (network === "all" ? 0 : network === "robinhood" ? 1 : 2);
+export const NETWORKS = [...CHAIN_SCOPES].sort((a, b) => rank(a.key) - rank(b.key));
 
 /** The draft the sheet opens on: the preset in use, copied. */
 export function draftOf(state: SigmaFiltersState): FilterConfig {

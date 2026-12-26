@@ -63,13 +63,14 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
   }, []);
 
   const read = useCallback(async (): Promise<ClaimPart[] | null> => {
-    const parts: ClaimPart[] = [];
+    const solana: ClaimPart[] = [];
+    const robinhood: ClaimPart[] = [];
     let answered = false;
     if (configured && walletAddress) {
       for (const v of await readFeeVaults()) {
         answered = true;
         if (v.claimable <= 0n) continue;
-        parts.push({
+        solana.push({
           key: v.venue,
           name: v.venue === "launchpad" ? "Launch fees" : "Pool fees",
           paid: { cents: 0, sol: Number(v.claimable) / LAMPORTS, eth: 0 },
@@ -86,7 +87,7 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
       const curve = await readCurveClaimable(evmWallet);
       answered = true;
       if (curve > 0n) {
-        parts.push({
+        robinhood.push({
           key: "robinhood",
           name: "Launch fees, Robinhood",
           paid: { cents: 0, sol: 0, eth: Number(curve) / WEI },
@@ -99,7 +100,7 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
         // A pool paired in another asset pays in it: the dashboard's desktop
         // card claims that one, in its own unit.
         if (!pool || pool.claimableRaw <= 0n || pool.quote.toLowerCase() !== NATIVE) continue;
-        parts.push({
+        robinhood.push({
           key: pool.pool,
           name: `$${ticker} pool fees`,
           paid: { cents: 0, sol: 0, eth: Number(pool.claimableRaw) / WEI },
@@ -108,7 +109,7 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
         });
       }
     }
-    return answered ? parts : null;
+    return answered ? [...robinhood, ...solana] : null;
   }, [configured, walletAddress, readFeeVaults, claimFeeVault, available, evmWallet, readCurveClaimable, readPoolClaimable, claimCurve, claimPool, mints, settle]);
 
   const tell = useRef(onRead);

@@ -41,7 +41,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
-import { CHAIN_SCOPES, DEX_BOARD_TAB, type ProtocolKey, type RangeFieldKey } from "@/lib/filters/fields";
+import { DEX_BOARD_TAB, type ProtocolKey, type RangeFieldKey } from "@/lib/filters/fields";
 import { withRange, type FilterConfig, type FilterSet, type Range } from "@/lib/filters/model";
 import { rangeError } from "@/lib/filters/predicate";
 import { applyConfig, useSigmaFilters } from "@/lib/filters/sigmaFilters";
@@ -52,6 +52,7 @@ import {
   AGE_PRESETS,
   DEFAULT_SORT,
   LAUNCHPADS,
+  NETWORKS,
   SORT_OPTIONS,
   SORT_WINDOWS,
   ageLabel,
@@ -270,7 +271,7 @@ export function HomeFiltersSheet({
       </>
     ) : page === "network" ? (
       <div className={s.options} role="radiogroup" aria-label="Network">
-        {CHAIN_SCOPES.map(({ key, label }) => (
+        {NETWORKS.map(({ key, label }) => (
           <button
             key={key}
             type="button"
