@@ -10,23 +10,25 @@
 // The five rows follow his list, in the canvas's row style (gen.py MAXX_ROWS,
 // GOLD_CHECK, DELTA_GLYPH): the ChatGPT or Grok harness; MAXX AI signals on
 // perpetuals with proprietary confidence scores from real-time market data (no
-// data source is ever named); the live room copilot; the organizational gold
-// checkmark; three free Delta badges for team members, more at $20 a month each
-// from the dashboard. Subscribe opens /subscribe?plan=maxx&from=tour, whose
-// coming-soon state takes the waitlist until Stripe checkout goes live.
+// data source is ever named); the live room copilot; a checkmark (the gold one
+// then, the plan's own black one since 2026-12-25: lib/maxx-plan.ts); three free
+// Delta badges for team members, more at $20 a month each from the dashboard.
+// Subscribe opens /subscribe?plan=maxx&from=tour, whose coming-soon state takes
+// the waitlist until Stripe checkout goes live.
 //
 // BACKEND CONSOLIDATION NOTE (founder, 2026-12-20, attached to this slide;
 // recorded in docs/maxx-ai-one-subscription.md):
 //   - the old $99 organization tier is replaced by this $49 plan;
 //   - the $18 Matrix plan, retired that day, is back since 2026-12-25 with the
 //     green checkmark and a creator's own subscription;
-//   - the vault scan discount is retargeted to the gold checkmark;
+//   - the vault scan discount was to follow the gold checkmark, which has since
+//     left this plan: where it goes is open;
 //   - 482 surfaces are flagged for the migration pass.
 // Checkout flips live on /subscribe when that migration lands; nothing on this
 // slide changes then.
 import Link from "next/link";
 import type { ReactNode, Ref } from "react";
-import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
+import { BlackCheck } from "@/components/verification/BlackCheck";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import s from "./tour.module.css";
 import { MAXX_BENEFITS, MAXX_PRICE } from "@/lib/maxx-plan";
@@ -91,9 +93,9 @@ const ROWS: ReadonlyArray<{ icon: ReactNode; title: string; body: string }> = [
     ...MAXX_BENEFITS.copilot,
   },
   {
-    // The app's own gold check (VerifiedCheck), at 20px.
-    icon: <VerifiedCheck size={20} title="" />,
-    ...MAXX_BENEFITS.goldCheck,
+    // The plan's own badge, at 20px.
+    icon: <BlackCheck size={20} title="" />,
+    ...MAXX_BENEFITS.blackCheck,
   },
   {
     // The Sigma mark for the Delta badges (founder, 2026-12-20), 18px tall

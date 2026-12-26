@@ -13,6 +13,7 @@ import { MaxSubscribeDrawer } from "@/components/feed/home/MaxSubscribeDrawer";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 import { MaxOrb } from "@/components/max/MaxOrb";
+import { BlackCheck } from "@/components/verification/BlackCheck";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { keptPayment } from "@/components/org/matrixPayment";
 import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
@@ -125,16 +126,21 @@ export function AudiencePage({ creator, founderTools }: { creator: DashboardData
         <h2 className={s.listTitle}>Plan</h2>
       </div>
       <div className={s.rows}>
-        <DoorRow
-          mark={<HollowCheckSeal size={21} strokeWidth={2.2} className="text-[#4ade80]" />}
-          name="Matrix"
-          under={team ? "Included with MAXX AI" : !matrix ? MATRIX_PRICE : matrix.cancelPending ? `Ends ${planDay(matrix.currentPeriodEnd)}` : `Your plan · $${matrix.priceUsd} a month`}
-          onClick={team ? undefined : () => setDrawer("matrix")}
-          dialog
-        />
+        {/* Not for an account with MAXX AI: that plan has all of this one, and a
+            badge of its own. */}
+        {team ? null : (
+          <DoorRow
+            mark={<HollowCheckSeal size={21} strokeWidth={2.2} className="text-[#4ade80]" />}
+            name="Matrix"
+            under={!matrix ? MATRIX_PRICE : matrix.cancelPending ? `Ends ${planDay(matrix.currentPeriodEnd)}` : `Your plan · $${matrix.priceUsd} a month`}
+            onClick={() => setDrawer("matrix")}
+            dialog
+          />
+        )}
         <DoorRow
           mark={<MaxOrb size={26} frozen />}
           name="MAXX AI"
+          badge={<BlackCheck size={18} title="Black checkmark" />}
           under={!team ? MAXX_PRICE : ends ? `Ends ${planDay(until)}` : `Your plan · $${maxxUsd(team.length)} a month`}
           onClick={() => setDrawer(team ? "maxx" : "offer")}
           dialog

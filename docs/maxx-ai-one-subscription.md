@@ -12,6 +12,14 @@ is not live yet; Matrix's is.
 - **MAXX AI is $49 a month** and has everything Matrix has.
 - **Delta badges come with MAXX AI only:** three free, then $20 a month for each
   one after them. They are greyed out for an account without it.
+- **Each plan has its own badge.** Matrix has the green checkmark. MAXX AI has a
+  black one with a white outline and a white check
+  (`src/components/verification/BlackCheck.tsx`), which an account with that
+  plan wears in place of the green one.
+- **The gold check leaves the plans.** It is kept for "a VC round affiliate
+  badge", which the founder means to expand later. Nothing about it is decided
+  or built, and an account that has the gold check today keeps it until the
+  migration.
 - The $99 organization plan and its $9 seats are the two that go.
 
 The phone's dashboard shows it this way (`src/components/rewards/phone/Plans.tsx`
@@ -26,7 +34,7 @@ MAXX AI, at $49 a month, includes:
 - MAXX AI signals on perpetuals, with proprietary confidence scores from
   real-time market data;
 - a copilot for live rooms;
-- the organizational gold checkmark;
+- the black checkmark;
 - three free Delta badges for team members, with more at $20 a month each from
   the dashboard;
 - everything in Matrix.
@@ -35,7 +43,8 @@ MAXX AI, at $49 a month, includes:
 
 - The old $99 organization tier (its gold check) and its $9 Delta seats are
   replaced.
-- The vault scan discount is retargeted to the gold checkmark.
+- The vault scan discount was to follow the gold checkmark. With the gold check
+  off the plan, who gets the discount is open.
 
 ## The migration
 

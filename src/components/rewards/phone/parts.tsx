@@ -70,6 +70,7 @@ export function Box({ name, figure, under }: { name: string; figure: ReactNode; 
 export function DoorRow({
   mark,
   name,
+  badge,
   under,
   onClick,
   dialog = false,
@@ -77,6 +78,8 @@ export function DoorRow({
 }: {
   mark: ReactNode;
   name: string;
+  /** A badge beside the name, as it stands beside a person's. */
+  badge?: ReactNode;
   under?: ReactNode;
   /** A row without it opens nothing, and has no arrow. */
   onClick?: () => void;
@@ -90,7 +93,10 @@ export function DoorRow({
         {mark}
       </span>
       <span className={s.rowWords}>
-        <span className={cn(s.rowName, "block")}>{name}</span>
+        <span className={cn(s.rowName, badge ? "flex items-center gap-[6px]" : "block")}>
+          {name}
+          {badge}
+        </span>
         {under ? <span className={cn(s.rowUnder, "block")}>{under}</span> : null}
       </span>
       {onClick ? <ChevronRight className={s.sheetChevron} size={18} aria-hidden="true" /> : null}
