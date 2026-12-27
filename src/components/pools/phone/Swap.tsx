@@ -6,8 +6,8 @@
 // four shares of what is held, and the slide. Founder, 2026-08-17, of the pool's own
 // form: "the two token inputs side by side with a plus sign in the middle". A tap on
 // the amount brings the same thing up as THE BUY SCREEN'S DRAWER, with its keys, over
-// the whole page (founder, 2026-12-26, of the room the carousel takes: "the drawer can
-// open to cover all the tokens if needed").
+// the whole page (founder, 2026-12-26: "the drawer can open to cover all the tokens if
+// needed").
 //
 // Cash is SOL or ETH, by the network of the coin on the other side, and it is only ever
 // drawn as dollars. Two coins trade with each other on one network, so a coin of the

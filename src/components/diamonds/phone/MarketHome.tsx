@@ -4,17 +4,18 @@
 //
 // Founder, 2026-12-26: "we are [going to] use this same design look for the diamond nft
 // marketplace and vault. The three main options below the [carousel] will be: Diamonds,
-// Collectibles and Vault". So it is Swap's page: the front page's carousel at its own
-// size, three equal tabs, and under each the DEX page's row of pills and its rows.
+// Collectibles and Vault". So it is Swap's page: the front page's header and carousel,
+// three equal tabs, and under each the DEX page's row of pills and its rows. The Vault
+// takes the page, as Swap does, and has no carousel (pools/phone/PageTop.tsx).
 //
 // `?tab=` opens on a tab, by the desktop's names for them too; `?one=` on that thing's
 // own page, with `&open=` its drawer.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import h from "@/components/feed/home/home.module.css";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
-import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
+import { PageTop } from "@/components/pools/phone/PageTop";
 import p from "@/components/pools/phone/pools.module.css";
 import { WaitingRows } from "@/components/token/phone/TabParts";
 import { AuctionPage } from "./AuctionPage";
@@ -46,17 +47,16 @@ function keep(changes: Record<string, string | null>) {
   window.history.replaceState(null, "", url);
 }
 
-export function MarketHome() {
+/** `maxUnlocked`: the server's answer for the orb, as on the front page. */
+export function MarketHome({ maxUnlocked }: { maxUnlocked: boolean }) {
   const params = useSearchParams();
   const now = useNow();
   const [tab, setTab] = useState<Tab>(tabOf(params.get("tab")));
-  const [up, setUp] = useState(false);
-  useEffect(() => setUp(true), []);
   return (
     <>
       <PhoneGround />
       <div className={p.page}>
-        <div className={p.bannerSpot}>{up ? <TrendingBanners /> : null}</div>
+        <PageTop banners={tab !== "vault"} maxUnlocked={maxUnlocked} />
         <div className={p.head} role="tablist" aria-label="Marketplace">
           {TABS.map(([key, label]) => (
             <button

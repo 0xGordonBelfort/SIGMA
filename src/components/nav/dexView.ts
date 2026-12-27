@@ -19,8 +19,8 @@
 //
 // THREE ANNOUNCEMENTS, made by the bar before it navigates:
 //   • DEX_VIEW_EVENT (detail: the DexView) for Swap. Its page can already be up
-//     on the pools, where a push to /swap would change nothing: it goes back to
-//     Swap.
+//     on another of its tabs, where a push to /swap would change nothing: it goes
+//     back to the pools, where that page lands.
 //   • DEX_HOME_EVENT for the other three. FeedTabs listens: the homepage can
 //     already be up on its Feed or Thesis surface (a sideways swipe moves
 //     between them), where a push to /feed would change nothing. It goes back to

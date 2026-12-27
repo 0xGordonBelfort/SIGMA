@@ -2,23 +2,22 @@
 
 // Swap, Pools and My pools on a phone, one page of the Sigma button.
 //
-// Founder, 2026-12-26, of the drawing: "I like the ui designs I would just edit
-// one thing. [P]ut the trending [carousel] above swap pools and my pools, just
-// like we have it on the front dex page with tokens perps and thesis". So the
-// carousel is that page's own, at its own size, and the page scrolls as that one
-// does. The room it takes comes off the keypad: "Just like we do the main dex
-// screen and the drawer can open to cover all the tokens if needed" (Swap.tsx).
+// Founder, 2026-12-26, of the drawing: "[P]ut the trending [carousel] above swap
+// pools and my pools, just like we have it on the front dex page with tokens
+// perps and thesis"; and that night, with that page's header over it as well:
+// "Swap should be full page. Pools and my pools the [carousel] can [come] back
+// into view. Make them land on pools in the middle by default" (PageTop.tsx).
 //
 // `?tab=` opens on a tab; `?pool=` on that pool (its address, or a sample's
 // ticker), with `&open=add` or `out`; `?from=` and `?to=` set the two sides of a
-// swap.
+// swap, and open on it.
 
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import h from "@/components/feed/home/home.module.css";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
-import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { DEX_VIEW_EVENT, type DexView } from "@/components/nav/dexView";
+import { PageTop } from "./PageTop";
 import { MyPools, PoolsList } from "./PoolLists";
 import { PoolPage } from "./PoolPage";
 import { Swap } from "./Swap";
@@ -33,15 +32,6 @@ const TABS = [
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
-/** The homepage's carousel, as a profile has it: it starts on the phone, whose
- *  list the server does not have. Its place is kept until that list is here, so
- *  the tabs under it stay where they are. */
-function Carousel() {
-  const [up, setUp] = useState(false);
-  useEffect(() => setUp(true), []);
-  return <div className={p.bannerSpot}>{up ? <TrendingBanners /> : null}</div>;
-}
-
 /** The address keeps the tab and the pool that are open. */
 function keep(changes: Record<string, string | null>) {
   const url = new URL(window.location.href);
@@ -52,18 +42,20 @@ function keep(changes: Record<string, string | null>) {
   window.history.replaceState(null, "", url);
 }
 
-/** `samples`: the preview page's own, with the Demo switch off as well. */
-export function PoolsHome({ samples = false }: { samples?: boolean }) {
+/** `samples`: the preview page's own, with the Demo switch off as well.
+ *  `maxUnlocked`: the server's answer for the header's orb. */
+export function PoolsHome({ samples = false, maxUnlocked }: { samples?: boolean; maxUnlocked: boolean }) {
   const params = useSearchParams();
   const market = usePools(samples);
-  const [tab, setTab] = useState<Tab>(TABS.find(([key]) => key === params.get("tab"))?.[0] ?? "swap");
+  const pair = params.get("from") !== null || params.get("to") !== null;
+  const [tab, setTab] = useState<Tab>(TABS.find(([key]) => key === params.get("tab"))?.[0] ?? (pair ? "swap" : "pools"));
   // Once it has been opened, Swap stays as it was behind the other two.
   const [swapped, setSwapped] = useState(tab === "swap");
   if (tab === "swap" && !swapped) setSwapped(true);
-  // The bottom bar's Swap, with this page up already.
+  // The bottom bar's door, with this page up already: it lands where it always does.
   useEffect(() => {
     const onDoor = (e: Event) => {
-      if ((e as CustomEvent<DexView>).detail === "swap") setTab("swap");
+      if ((e as CustomEvent<DexView>).detail === "swap") setTab("pools");
     };
     window.addEventListener(DEX_VIEW_EVENT, onDoor);
     return () => window.removeEventListener(DEX_VIEW_EVENT, onDoor);
@@ -92,7 +84,7 @@ export function PoolsHome({ samples = false }: { samples?: boolean }) {
     <>
       <PhoneGround />
       <div className={p.page}>
-        <Carousel />
+        <PageTop banners={tab !== "swap"} maxUnlocked={maxUnlocked} />
         <div className={p.head} role="tablist" aria-label="Swap and pools">
           {TABS.map(([key, label]) => (
             <button

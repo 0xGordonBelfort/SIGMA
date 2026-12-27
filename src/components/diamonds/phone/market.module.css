@@ -338,7 +338,7 @@
 
 /* On a short phone it gives way, so the slide stays above the bar. */
 .trio {
-  --tall: clamp(96px, calc(100dvh - 568px), 172px);
+  --tall: clamp(96px, calc(100dvh - 500px), 172px);
 
   position: relative;
   display: grid;
@@ -376,8 +376,16 @@
   margin: 0 -34px;
 }
 
-.odds {
-  margin: 0 16px;
+/* No bubble round them (founder, 2026-12-26). */
+.odds.odds {
+  margin: 2px 16px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.odds.odds > div {
+  border: 0;
 }
 
 .finds {

@@ -7,7 +7,7 @@
 }
 
 /* At least the screen, less the room the bottom bar is given: Swap fills what
-   the carousel and the tabs leave. */
+   the header and the tabs leave. */
 .page {
   display: flex;
   min-height: calc(100dvh - 6.5rem - env(safe-area-inset-bottom));
@@ -17,8 +17,41 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The carousel's place, with the room it keeps over and under itself
-   (home.module.css .banners, .card). */
+.top {
+  flex: none;
+}
+
+/* The carousel folds away for a tab that takes the page, and opens again. */
+.banners {
+  display: grid;
+  grid-template-rows: 1fr;
+  margin: 0 -16px;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.2s ease,
+    visibility 0.28s;
+}
+
+.banners > div {
+  min-height: 0;
+  padding: 0 16px;
+  overflow: hidden;
+}
+
+.bannersAway {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .banners {
+    transition: none;
+  }
+}
+
+/* Its place, with the room it keeps over and under itself (home.module.css
+   .banners, .card). */
 .bannerSpot {
   display: flex;
   flex: none;
