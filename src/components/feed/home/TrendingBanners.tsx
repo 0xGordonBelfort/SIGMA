@@ -116,7 +116,7 @@ export function TrendingBanners({
   // by the same rule PageRailAlternator states.
   const demo = useDemoMode();
 
-  const { columns: feedColumns } = useTerminalColumns("trending", {
+  const { columns: feedColumns, loading } = useTerminalColumns("trending", {
     seedFromLastGood: true,
   });
   const mockColumns = useMemo(
@@ -232,10 +232,12 @@ export function TrendingBanners({
   );
 
   if (count === 0) {
-    // The rail's own empty line, in the rail's own place. No fixtures.
+    // The rail's own empty line, in the rail's own place. No fixtures. It is only said
+    // once the board has answered: until then nobody knows that nothing is trending.
+    const asking = loading && !columnsOverride;
     return (
       <div className="flex items-center justify-center py-6">
-        <p className="text-[12px] text-ink-500">{RAIL_EMPTY_COPY}</p>
+        <p className="text-[12px] text-ink-500">{asking ? "\u00a0" : RAIL_EMPTY_COPY}</p>
       </div>
     );
   }
