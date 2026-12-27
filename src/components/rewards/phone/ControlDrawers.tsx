@@ -151,11 +151,9 @@ function PoolBody({ launch, demo, pool }: BodyProps & { pool: PoolOnPage }) {
         <Fact name="Launch liquidity" value="Locked" />
         <Fact name="Your liquidity" value={mine === null ? "—" : mine > 0 ? usdFull(mine) : "None"} />
       </div>
-      {launch.chain === "solana" ? (
-        <Link href={`/launchpad?liquidityPool=${encodeURIComponent(launch.mint)}`} className={s.go}>
-          Add or withdraw
-        </Link>
-      ) : null}
+      <Link href={`/swap?tab=pools&pool=${encodeURIComponent(launch.mint)}`} className={s.go}>
+        Add or withdraw
+      </Link>
     </>
   );
 }

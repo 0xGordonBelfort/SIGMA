@@ -1,104 +1,73 @@
-// The pools of the drawing (app/pools-preview). The coins are real, with the
-// board's own pictures and prices; the pools they stand in are made up, but for
-// what follows from them: the fees and the APR are worked out as fees.ts works
-// them out for a real one.
+// The Demo switch's own pools: its sample launches that have left their curve, the
+// ones the DEX page lists as Graduated, some of them on Robinhood and the rest on
+// Solana.
+//
+// Founder, 2026-12-26: "we only offer standard liquidity apr and it's through our
+// own sigma dex. And it is only with tokens that launch with sigma." So a pool is
+// one launch and its network's own coin, at the one fee and the one APR fees.ts
+// works out.
 
-import { DEX_CHAIN_META, type DexChain } from "@/components/launchpad/dexScreenerData";
-import { DEX_LP_FEE_BPS, lpAprPct } from "@/lib/launchpad/fees";
+import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
+import { getSigmaPools, getSigmaPositions } from "@/components/launchpad/liquidityMock";
+import { terminalColumns } from "@/components/launchpad/terminalData";
 import type { ChartPoint } from "@/components/token/phone/phoneTokenMath";
+import { FEE_TIERS, resolveDexTier } from "@/lib/launchpad/fees";
+import { inDollars, units } from "./poolMath";
+import { HOMES, type Pool, type PoolCoin, type PoolHome } from "./types";
 
-export interface PoolCoin {
-  key: string;
-  ticker: string;
-  name: string;
-  imageUrl: string | null;
-  chain: DexChain;
-  priceUsd: number;
-  capUsd: number;
-  movePct: number | null;
-  /** What the reader holds of it. */
-  heldUsd: number;
-}
+export const SAMPLE_CASH_USD = 1_040;
+/** What SOL and ETH cost where no price can be read. */
+const PRICE: Record<PoolHome, number> = { robinhood: 3_100, solana: 152 };
+/** The fixtures name no network. */
+const ON_ROBINHOOD = new Set(["GIGA", "AI16Z", "PNUT", "SPX", "CHILLGUY", "RETARDIO", "BOME"]);
+const HELD: Record<string, number> = { GOAT: 640.25, WIF: 1_204, BONK: 218.9, PNUT: 412.6 };
 
-export interface PairCoin {
-  ticker: "ETH" | "SOL";
-  name: string;
-  imageUrl: string | null;
-  priceUsd: number;
-}
+/** A sample's art is its emoji's picture (launchpad/TokenGraphic has the rule: a
+ *  sample's `imageUrl` is its creator's face, never the coin). */
+const emojiArt = (emoji: string) =>
+  `https://cdn.jsdelivr.net/gh/twitter/twemoji@14.0.2/assets/svg/${[...emoji]
+    .map((c) => (c.codePointAt(0) ?? 0).toString(16))
+    .filter((point) => point !== "fe0f")
+    .join("-")}.svg`;
 
-export interface Pool {
-  coin: PoolCoin;
-  /** What the coin is paired with: its network's own coin. */
-  pair: PairCoin;
-  usd: number;
-  volumeUsd: number;
-  feesUsd: number;
-  aprPct: number;
-  /** The reader's part of it. */
-  mineUsd: number;
-  at: number;
-}
-
-interface BoardRow {
-  chain: string;
-  tokenAddress: string;
-  symbol: string;
-  name: string;
-  imageUrl: string | null;
-  priceUsd: number | null;
-  marketCapUsd: number | null;
-  change24hPct: number | null;
-}
-
-/** [chain, ticker, in the pool, traded in a day, held, in the pool of the reader's]. */
-const MADE: readonly (readonly [DexChain, string, number, number, number, number])[] = [
-  ["robinhood", "PONS", 1_240_000, 922_000, 0, 2_318.4],
-  ["robinhood", "CASHCAT", 486_000, 312_000, 640.25, 0],
-  ["solana", "SOLC", 690_000, 451_000, 0, 0],
-  ["solana", "Bonk", 2_150_000, 1_241_000, 218.9, 0],
-  ["robinhood", "AI", 372_000, 149_000, 1_204, 96.18],
-  ["solana", "JUP", 3_420_000, 1_629_000, 0, 0],
-  ["solana", "Imagine", 128_000, 43_000, 0, 540.07],
-  ["solana", "RAY", 1_760_000, 522_000, 0, 0],
-  ["solana", "Pyon", 74_000, 16_000, 0, 0],
-];
-
-export const CASH_USD = 1_040;
-
-export async function readPools(): Promise<Pool[]> {
-  const res = await fetch("/api/market-tokens", { cache: "no-store" });
-  const body = (await res.json()) as { tokens?: BoardRow[] };
-  const rows = body.tokens ?? [];
-  const network = (ticker: PairCoin["ticker"], name: string, listed: string): PairCoin => {
-    const row = rows.find((r) => r.symbol === listed && (r.marketCapUsd ?? 0) > 1e9);
-    return { ticker, name, imageUrl: row?.imageUrl ?? null, priceUsd: row?.priceUsd ?? 0 };
-  };
-  const pairs = { solana: network("SOL", "Solana", "SOL"), robinhood: network("ETH", "Ethereum", "WETH") };
-  return MADE.flatMap(([chain, symbol, usd, volumeUsd, heldUsd, mineUsd], i) => {
-    const row = rows.find((r) => r.chain === chain && r.symbol === symbol);
-    if (!row?.priceUsd || !(chain in DEX_CHAIN_META)) return [];
+export function samplePools(prices: Readonly<Record<PoolHome, number | null>>): Pool[] {
+  const launches = new Map<string, FakeSigmaLaunch>(terminalColumns("dex").graduated.map((one) => [one.launch.mint, one.launch]));
+  const mine = new Map(getSigmaPositions(true).map((one) => [one.pool.mint, one.myValueUsd]));
+  return getSigmaPools(true).flatMap((pool) => {
+    const launch = launches.get(pool.mint);
+    if (!launch) return [];
+    const home: PoolHome = ON_ROBINHOOD.has(pool.ticker) ? "robinhood" : "solana";
+    const { decimals, coinDecimals } = HOMES[home];
+    const nativeUsd = prices[home] ?? PRICE[home];
+    const shares = units(pool.tvlUsd, 9);
+    const feeBps = (home === "robinhood" ? FEE_TIERS.dex_evm : resolveDexTier(launch.marketCapUsd)).totalBps;
+    const coin: PoolCoin = {
+      key: pool.mint,
+      home,
+      sample: true,
+      pooled: true,
+      ticker: pool.ticker,
+      name: pool.name,
+      imageUrl: launch.logoUrl ?? emojiArt(launch.emoji),
+      priceUsd: launch.priceUsd,
+      capUsd: launch.marketCapUsd,
+      feeBps,
+      held: units((HELD[pool.ticker] ?? 0) / launch.priceUsd, coinDecimals),
+      heldUsd: null,
+      launch: { ...launch, chain: home },
+    };
+    const sides = {
+      native: units(pool.tvlUsd / 2 / nativeUsd, decimals),
+      coin: units(pool.tvlUsd / 2 / launch.priceUsd, coinDecimals),
+      shares,
+      feeBps,
+    };
+    const part = (mine.get(pool.mint) ?? 0) / pool.tvlUsd;
     return [
-      {
-        coin: {
-          key: `${chain}:${row.tokenAddress}`,
-          ticker: symbol.toUpperCase(),
-          name: row.name,
-          imageUrl: row.imageUrl,
-          chain,
-          priceUsd: row.priceUsd,
-          capUsd: row.marketCapUsd ?? 0,
-          movePct: row.change24hPct,
-          heldUsd,
-        },
-        pair: chain === "robinhood" ? pairs.robinhood : pairs.solana,
-        usd,
-        volumeUsd,
-        feesUsd: (volumeUsd * DEX_LP_FEE_BPS) / 10_000,
-        aprPct: lpAprPct(volumeUsd, usd, DEX_LP_FEE_BPS),
-        mineUsd,
-        at: (i * 7) % 9,
-      },
+      inDollars(
+        { coin, id: pool.id, address: null, sides, mine: units(pool.tvlUsd * part, 9), volumeUsd: pool.volume24hUsd, bornAt: Date.parse(launch.launchedAt) },
+        nativeUsd
+      ),
     ];
   });
 }
@@ -106,6 +75,7 @@ export async function readPools(): Promise<Pool[]> {
 /** An hour of a coin's price, ending where it stands. */
 export function sampleHour(coin: PoolCoin, now: number): ChartPoint[] {
   const count = 60;
+  const price = coin.priceUsd ?? 0;
   let seed = [...coin.key].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7);
   const rand = () => {
     seed = (seed * 1_664_525 + 1_013_904_223) >>> 0;
@@ -115,8 +85,8 @@ export function sampleHour(coin: PoolCoin, now: number): ChartPoint[] {
   for (let i = 1; i < count; i++) walk.push(walk[i - 1] * (1 + (rand() - 0.46) * 0.013));
   const last = walk[count - 1];
   return walk.map((v, i) => {
-    const c = (v / last) * coin.priceUsd;
-    const o = i === 0 ? c : (walk[i - 1] / last) * coin.priceUsd;
+    const c = (v / last) * price;
+    const o = i === 0 ? c : (walk[i - 1] / last) * price;
     return { t: now - (count - 1 - i) * 60_000, o, c, h: Math.max(o, c) * 1.0015, l: Math.min(o, c) * 0.9985, v: 1 + rand() };
   });
 }

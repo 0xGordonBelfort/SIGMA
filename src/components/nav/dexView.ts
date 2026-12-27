@@ -13,15 +13,14 @@
 // (features/perps/phone, its drawings approved 2026-12-24; feed/home/
 // ThesisBoard, the founder's order of 2026-12-25).
 //
-// Swap still opens on the DEX page (/launchpad), a view that page holds in
-// state. The founder takes these pages one at a time ("we are going to edit
-// those pages surgically one by one for this mobile layout").
+// SWAP IS A PAGE OF ITS OWN, /swap, with the pools beside it (components/pools/
+// phone, 2026-12-26). A desktop keeps both on the DEX page (/launchpad), whose
+// address opens them (?swap=1, ?liquidityPool=).
 //
 // THREE ANNOUNCEMENTS, made by the bar before it navigates:
-//   • DEX_VIEW_EVENT (detail: the DexView) for Swap. LaunchpadPageLayout
-//     listens: it is what lets a tap on Swap open that view without a round
-//     trip, and a tap on a tab close it. Arriving from another page, the
-//     address does the same job (?tab=, and ?swap=1 for Swap).
+//   • DEX_VIEW_EVENT (detail: the DexView) for Swap. Its page can already be up
+//     on the pools, where a push to /swap would change nothing: it goes back to
+//     Swap. LaunchpadPageLayout hears it too, for its own Swap view.
 //   • DEX_HOME_EVENT for the other three. FeedTabs listens: the homepage can
 //     already be up on its Feed or Thesis surface (a sideways swipe moves
 //     between them), where a push to /feed would change nothing. It goes back to

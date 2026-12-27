@@ -14,26 +14,19 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { usePathname } from "next/navigation";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
-import { ArtImg } from "@/components/ui/ArtImg";
-import { ChainCorner } from "@/components/ui/ChainCorner";
-import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
-import { chainSign } from "@/lib/marketTokens/chainSign";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
-import { BuyKeypad } from "./BuyKeypad";
+import { CashSeedPad } from "./CashSeedPad";
 import { CreateThesisSheet } from "./CreateThesisSheet";
 import type { FoundToken } from "./linkable";
 import { PERPS_URL, type PerpsAnswer } from "./LinkToken";
-import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "./phoneTradeMath";
 import { practiceOn } from "./practice";
 import { ScrollLock } from "./ScrollLock";
 import type { SeedPad } from "./SeedMarket";
 import { subjectThesesUrl } from "./tabToken";
 import type { ThesisStart } from "./ThesisDrawer";
 import { TradeDone, type Seeded } from "./TradeDone";
-import type { PhoneTrade } from "./usePhoneTrade";
 import { useRead } from "./useRead";
-import t from "./phoneTrade.module.css";
 
 /** A perp's price is read again this often while one is linked. */
 const PERPS_MS = 20_000;
@@ -102,9 +95,6 @@ function Linking({ onAsset, onClose, ...alone }: LinkingProps) {
   );
 }
 
-/** A seed is not a trade of the token on the screen. */
-const NOT_A_TRADE = async () => ({ status: "handled" }) as const;
-
 function Alone({ asset, start, still, onToken, onAsset, onClose }: LinkingProps & { onToken: (found: FoundToken, start: ThesisStart) => void }) {
   const [practice] = useState(practiceOn);
   const [seeded, setSeeded] = useState<Seeded | null>(null);
@@ -115,36 +105,8 @@ function Alone({ asset, start, still, onToken, onAsset, onClose }: LinkingProps 
   const { balance } = useLedgerBalance({ enabled: asset !== null });
   const cash = balance ? microUsdToDisplay(balance.available) : null;
 
-  const seedPad: SeedPad = ({ onClose: closeSeed, confirm }) => {
-    if (!asset) return null;
-    const trade: PhoneTrade = {
-      kind: "stock",
-      gate: () => null,
-      availableUsd: cash,
-      maxBuyUsd: cash,
-      heldTokens: null,
-      heldUsd: null,
-      canSell: false,
-      deposit: () => openFundingSheet(),
-      buy: NOT_A_TRADE,
-      sell: NOT_A_TRADE,
-    };
-    return (
-      <BuyKeypad
-        side="buy"
-        trade={trade}
-        title={asset.ticker}
-        logo={asset.imageUrl ? <ArtImg src={asset.imageUrl} /> : <span className={t.padLogoBlank}>{asset.ticker.slice(0, 1).toUpperCase()}</span>}
-        plate={<ChainCorner chain={chainSign(asset)} size={18} />}
-        capUsd={capNow}
-        priceUsd={priceNow ?? 0}
-        move={perp?.change24h ?? null}
-        onClose={closeSeed}
-        onDone={() => {}}
-        seed={{ min: SEED_MIN_USD, max: SEED_MAX_USD, amounts: SEED_AMOUNTS, confirm }}
-      />
-    );
-  };
+  const seedPad: SeedPad = (seed) =>
+    asset ? <CashSeedPad asset={asset} cash={cash} capNow={capNow} priceNow={priceNow} move={perp?.change24h ?? null} {...seed} /> : null;
 
   return createPortal(
     <div className="tabular-nums text-white">

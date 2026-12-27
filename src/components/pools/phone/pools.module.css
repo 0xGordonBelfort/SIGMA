@@ -1,16 +1,30 @@
-/* Swap and Liquidity pools on a phone (the drawing: app/pools-preview). The
+/* Swap and Liquidity pools on a phone (/swap; its preview: app/pools-preview). The
    ground, the tabs, the rows and the keypad are the DEX page's, the token page's
    and the buy screen's own; only what those have no piece for is here. */
 
-.root {
-  position: fixed;
-  inset: 0;
-  z-index: 90;
+.stage {
+  padding: 0 16px calc(6.5rem + env(safe-area-inset-bottom));
+}
+
+/* At least the screen, less the room the bottom bar is given: Swap fills what
+   the carousel and the tabs leave. */
+.page {
   display: flex;
+  min-height: calc(100dvh - 6.5rem - env(safe-area-inset-bottom));
   flex-direction: column;
-  background: #000;
+  padding-top: env(safe-area-inset-top);
   color: #fff;
   font-variant-numeric: tabular-nums;
+}
+
+/* The carousel's place, with the room it keeps over and under itself
+   (home.module.css .banners, .card). */
+.bannerSpot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  aspect-ratio: 358 / 174;
 }
 
 /* The front page's first row (home.module.css .head), three equal tabs. */
@@ -18,22 +32,8 @@
   display: grid;
   flex: none;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  padding: 6px 0 0;
+  margin: 6px -16px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 0 16px 112px;
-  scrollbar-width: none;
-}
-
-.scroll::-webkit-scrollbar {
-  display: none;
 }
 
 .up {
@@ -41,6 +41,12 @@
 }
 
 /* ── pictures ── */
+.coin {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
 .tile {
   position: relative;
   display: inline-block;
@@ -91,6 +97,11 @@
   margin: 14px 16px 0;
 }
 
+/* Under the drawer's grabber. */
+.duoTop {
+  margin-top: 0;
+}
+
 .side {
   display: flex;
   min-width: 0;
@@ -113,12 +124,29 @@
   display: flex;
   width: 100%;
   align-items: center;
-  justify-content: space-between;
+  gap: 5px;
   margin-bottom: 9px;
   font-size: 13px;
   font-weight: 500;
   line-height: 16px;
   color: #6b6c76;
+}
+
+.sideSays > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideSays > svg {
+  flex: none;
+}
+
+/* It is swapped for before it is added. */
+.sideSwaps {
+  color: #3ea6ff;
 }
 
 .sideCoin {
@@ -168,167 +196,33 @@
   transform: translate(-50%, -50%);
 }
 
-.joinDown {
-  position: relative;
-  top: auto;
-  left: auto;
-  z-index: 1;
-  margin: -15px auto;
-  transform: none;
-}
-
-/* ── the keypad on a page that keeps the bottom bar ── */
-.padIn {
+/* ── the swap as it stands on the page ── */
+.swap {
   display: flex;
   flex: 1;
-  min-height: 0;
   flex-direction: column;
-  padding-bottom: calc(max(26px, env(safe-area-inset-bottom) + 12px) + 59px + 14px);
+  margin: 0 -16px;
 }
 
-.padIn [data-keys] > button {
-  height: clamp(38px, 6.4dvh, 52px);
+/* The buy screen's own amount, and all the room the page has left. */
+.swap > [data-rest] {
+  min-height: 98px;
 }
 
-.padIn [data-foot] {
+.foot {
+  flex: none;
   padding: 11px 16px 0;
 }
 
-/* ── the stacked look ── */
-.leg {
-  margin: 0 16px;
-  padding: 14px;
-  border: 1px solid #1f231f;
-  border-radius: 18px;
-  background: #0d0f0d;
+/* ── adding to a pool ── */
+.addFacts {
+  margin: 0 16px clamp(12px, 2.4dvh, 20px);
 }
 
-.legTop,
-.legRow,
-.legUnder {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.legTop,
-.legUnder {
-  font-size: 13.5px;
-  font-weight: 500;
-  line-height: 17px;
-  color: #6b6c76;
-}
-
-.legRow {
-  margin-top: 7px;
-}
-
-.legFigure {
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 42px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.legCoin {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  height: 46px;
-  padding: 0 11px 0 7px;
-  border-radius: 14px;
-  background: #1b1e1b;
-  font-size: 16px;
-  font-weight: 600;
-}
-
-.legCoin svg {
-  color: #6b6c76;
-}
-
-.legUnder {
-  margin-top: 4px;
-  color: #9899a3;
-}
-
-.legBar {
-  margin-top: 13px;
-}
-
-.rate {
-  flex: none;
-  margin: 14px 16px 0;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 18px;
-  text-align: center;
-  color: #85868f;
-}
-
-.yours {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-  flex-direction: column;
-  justify-content: flex-end;
-  overflow: hidden;
-  padding-bottom: 6px;
-}
-
-.yours > p {
-  margin: 0 18px 9px;
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 18px;
-  color: #6b6c76;
-}
-
-.yours > div {
-  display: flex;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 0 16px;
-  scrollbar-width: none;
-}
-
-.yours > div::-webkit-scrollbar {
-  display: none;
-}
-
-.yourCoin {
-  display: flex;
-  flex: none;
-  min-width: 82px;
-  flex-direction: column;
-  align-items: center;
-  padding: 11px 9px 9px;
-  border: 1px solid #1f231f;
-  border-radius: 14px;
-  background: #0d0f0d;
-  font-size: 13.5px;
-  font-weight: 700;
-  line-height: 17px;
-}
-
-.yourCoin > span:nth-child(2) {
-  margin-top: 8px;
-}
-
-.yourCoin small {
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  color: #85868f;
-}
-
-.yourCoinOn {
-  border-color: #3a3f3a;
-  background: #1b1e1b;
+/* Its picker stands over the drawer (phoneTrade.module.css .pad, 150). */
+.overPad {
+  position: relative;
+  z-index: 152;
 }
 
 /* ── one bubble of figures ── */
@@ -425,58 +319,6 @@
   text-align: right;
 }
 
-/* ── the list as cards ── */
-.cards {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  margin-top: 14px;
-}
-
-.card {
-  --behind: #0d0f0d;
-  display: block;
-  width: 100%;
-  overflow: hidden;
-  border: 1px solid #1f231f;
-  border-radius: 18px;
-  background: #0d0f0d;
-  text-align: left;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.cardTop {
-  display: flex;
-  align-items: center;
-  gap: 13px;
-  padding: 14px;
-}
-
-.cardTop .rowName {
-  font-size: 17px;
-  line-height: 21px;
-}
-
-.cardTop .rowUnder {
-  font-size: 14px;
-  line-height: 17px;
-}
-
-.cardApr {
-  display: block;
-  font-size: 23px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  line-height: 25px;
-  color: #4ade80;
-}
-
-.card .facts {
-  border-width: 1px 0 0;
-  border-radius: 0;
-  background: #0a0b0a;
-}
-
 /* ── the reader's own ── */
 .sum {
   margin: 20px 0 0;
@@ -548,9 +390,9 @@
 .half {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: min(10px, 2.3vw);
   min-width: 0;
-  padding: 9px 10px;
+  padding: 9px min(10px, 2.3vw);
   border-radius: 12px;
   background: rgba(255, 255, 255, 0.045);
 }
@@ -559,18 +401,19 @@
 .half small {
   display: block;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .half b {
-  font-size: 15px;
+  white-space: nowrap;
+  font-size: min(15px, 3.7vw);
   font-weight: 700;
   line-height: 19px;
 }
 
+/* One line high: a coin's name that does not fit beside its count goes whole. */
 .half small {
-  font-size: 12.5px;
+  height: 16px;
+  font-size: min(12.5px, 3.2vw);
   font-weight: 500;
   line-height: 16px;
   color: #85868f;
