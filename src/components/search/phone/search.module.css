@@ -1,0 +1,158 @@
+/* The search of the phone's top row: SearchBubble.tsx. The live bubble's own glass and
+   height (liveroom/phone/liveBubble.module.css), from where the round button stood to
+   the orb. */
+
+.bubble {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 46px;
+  margin: -6px 12px -6px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 23px;
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: open 0.26s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* It grows out of the button. */
+@keyframes open {
+  from {
+    clip-path: inset(5px calc(100% - 36px) 5px 0 round 23px);
+  }
+  to {
+    clip-path: inset(0 round 23px);
+  }
+}
+
+.glass {
+  flex: none;
+  margin-left: 13px;
+  color: #fff;
+}
+
+.box {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 500;
+  outline: none;
+}
+
+.box::placeholder {
+  color: #8b938b;
+}
+
+.close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 100%;
+  color: #b4b4bd;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.close:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -6px;
+  border-radius: 23px;
+}
+
+/* ── What it finds: under the row, over the page and its bottom bar ── */
+
+.found {
+  position: fixed;
+  inset: 60px 0 0;
+  z-index: 102;
+  background: #000;
+  color: #fff;
+}
+
+/* One of them is open. Where a live room is on, its page starts under the video
+   (phoneToken.module.css .root), and so does this then. */
+.behind {
+  top: calc(var(--room-floor, 72px) - 12px);
+}
+
+.list {
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 8px 40px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.list::-webkit-scrollbar {
+  display: none;
+}
+
+.kind {
+  margin: 0;
+  padding: 16px 8px 6px;
+  color: #8b938b;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px;
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.words {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 17px;
+}
+
+.sub {
+  overflow: hidden;
+  color: #8b938b;
+  font-size: 12.5px;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wait {
+  display: flex;
+  justify-content: center;
+  padding: 48px 0;
+  color: #8b938b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble {
+    animation: none;
+  }
+}

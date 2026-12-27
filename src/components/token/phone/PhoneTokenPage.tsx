@@ -157,6 +157,7 @@ import {
 } from "lucide-react";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { warmableLazy } from "@/components/dock/warmableLazy";
+import { useChartHeight } from "@/components/liveroom/phone/openRoom";
 import { DEX_CHAIN_META, type DexChain } from "@/components/launchpad/dexScreenerData";
 import {
   Tv2TokenProvider,
@@ -233,7 +234,7 @@ import { practiceOn } from "./practice";
 import { QuickTrades } from "./QuickTrades";
 import type { SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
-import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "./pageParts";
+import { CandlesIcon, LinkedFigure, MarksIcon, ROOM_HEAD, Tri, restAt, tone } from "./pageParts";
 import { FilterGlyph } from "./TabParts";
 import { thesesUrl, type TabToken } from "./tabToken";
 import { TokenChart, type ChartShow, type TradeMark } from "./TokenChart";
@@ -324,6 +325,11 @@ export interface PhoneTokenPageProps {
   onClose: () => void;
   /** Leaves for somewhere else in the app, whatever is under this page. */
   onLeave?: () => void;
+  /** It is the chart linked to a live room (liveroom/phone/RoomChart): under the
+   *  room's tabs, with no bar of its own. The founder, 2026-12-27, of linked
+   *  charts only: the clock "to the right [of] the ticker and badge", one figure
+   *  at the top right (LinkedFigure), and "room to make the chart taller". */
+  inRoom?: boolean;
 }
 
 export function PhoneTokenPage({ token, ...rest }: PhoneTokenPageProps) {
@@ -340,7 +346,7 @@ export function PhoneTokenPage({ token, ...rest }: PhoneTokenPageProps) {
   );
 }
 
-function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<PhoneTokenPageProps, "token">) {
+function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = false }: Omit<PhoneTokenPageProps, "token">) {
   const boardLaunch = useTv2Launch();
   const boardMint = boardLaunch.mint.includes(":") ? boardLaunch.mint.slice(boardLaunch.mint.indexOf(":") + 1) : boardLaunch.mint;
   const stock = useMemo(() => stockTokenFor(boardLaunch.chain, boardMint), [boardLaunch.chain, boardMint]);
@@ -557,6 +563,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // On a practice run they are kept for the visit, and filled by nobody
   // (PRACTICE_FILL_MS).
   const ordersOn = ORDERS_PREVIEW || demoToken;
+  const chartHeight = useChartHeight(inRoom);
   const orders = useTokenOrders(mint, practice);
   // The unit the Limit order drawer reads a level in, which its small arrows
   // set, and the unit of the line along the top of the chart, which a tap on
@@ -787,25 +794,25 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // the market cap and the move (the reference's scrolled state).
   useEffect(() => {
     const root = scroller.current;
-    const target = priceRow.current;
+    const target = priceRow.current ?? hero.current;
     if (!root || !target) return;
     const io = new IntersectionObserver(([entry]) => setPinned(!entry.isIntersecting), {
       root,
-      rootMargin: "-111px 0px 0px 0px",
+      rootMargin: `-${inRoom ? ROOM_HEAD : 111}px 0px 0px 0px`,
     });
     io.observe(target);
     return () => io.disconnect();
-  }, []);
+  }, [inRoom]);
 
   const showTab = useCallback((next: TokenTab, jump: boolean) => {
     setTab(next);
     const root = scroller.current;
     if (!root) return;
-    const top = restAt(root, hero.current);
+    const top = restAt(root, hero.current, inRoom ? ROOM_HEAD : undefined);
     // A tab's list starts at the top of the list, not wherever the last
     // one was left; a jump from the tools also pins the tabs.
     if (jump || root.scrollTop > top) root.scrollTo({ top });
-  }, []);
+  }, [inRoom]);
 
   const share = useCallback(() => shareLink(`${d.ticker} on Sigma`, tokenHref(launch.mint)), [d.ticker, launch.mint]);
 
@@ -1418,43 +1425,46 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   if (open?.kind === "page" || open?.kind === "seed") return tokenTabs.sheets;
 
   return (
-    <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${d.ticker} token`}>
+    <div className={cn(s.root, open && s.rootStill, inRoom && s.rootRoom)} role="dialog" aria-modal={!inRoom} aria-label={`${d.ticker} token`}>
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
-          <div className={s.bar}>
-            <div className={s.barLeft}>
-              <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
-                <ChevronLeft size={22} strokeWidth={2.6} />
-              </button>
-              {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
-            </div>
-            <div className={s.barRight}>
-              <div className={s.tools}>
-                <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
-                  <History size={20} strokeWidth={2.2} />
+          {inRoom ? null : (
+            <div className={s.bar}>
+              <div className={s.barLeft}>
+                <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
+                  <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                <button
-                  type="button"
-                  className={cn(s.tool, starred && s.toolOn)}
-                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
-                  aria-pressed={starred}
-                  onClick={() => favorites.toggle(favKey)}
-                >
-                  <Star size={20} strokeWidth={2.2} fill={starred ? "currentColor" : "none"} />
-                </button>
-                <button type="button" className={s.tool} aria-label="Share" onClick={() => void share()}>
-                  <Share size={20} strokeWidth={2.2} />
-                </button>
+                {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
               </div>
-              <TokenMaxOrb />
+              <div className={s.barRight}>
+                <div className={s.tools}>
+                  <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
+                    <History size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(s.tool, starred && s.toolOn)}
+                    aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
+                    aria-pressed={starred}
+                    onClick={() => favorites.toggle(favKey)}
+                  >
+                    <Star size={20} strokeWidth={2.2} fill={starred ? "currentColor" : "none"} />
+                  </button>
+                  <button type="button" className={s.tool} aria-label="Share" onClick={() => void share()}>
+                    <Share size={20} strokeWidth={2.2} />
+                  </button>
+                </div>
+                <TokenMaxOrb />
+              </div>
             </div>
-          </div>
+          )}
           <div className={s.identity}>
             {logo}
             <div className={s.names}>
               <div className={s.titleRow}>
                 <span className={s.title}>{title}</span>
                 {d.isSigma ? <SigmaMark size={18} /> : null}
+                {inRoom && ordersOn ? <OrderClock small set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
               </div>
               <div className={s.subRow}>
                 <span className={s.sub}>{launch.name}</span>
@@ -1468,30 +1478,36 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
                 </button>
               </div>
             </div>
-            <div className={cn(s.pinned, pinned && s.pinnedOn)} aria-hidden={!pinned}>
-              <div className={s.pinnedCap}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</div>
-              <div className={cn(s.pinnedMove, tone(move))}>
-                <Tri n={move} />
-                {pctAbs(move)}
+            {inRoom ? (
+              <LinkedFigure cap={cap} price={priceNow} move={move} moveWindow={moveWindow} />
+            ) : (
+              <div className={cn(s.pinned, pinned && s.pinnedOn)} aria-hidden={!pinned}>
+                <div className={s.pinnedCap}>{cap != null ? `${usdCompact(cap, 1)} MC` : "—"}</div>
+                <div className={cn(s.pinnedMove, tone(move))}>
+                  <Tri n={move} />
+                  {pctAbs(move)}
+                </div>
               </div>
-            </div>
+            )}
           </div>
         </header>
 
         <section className={s.hero} ref={hero} aria-label="Price">
-          <div className={s.priceRow} ref={priceRow}>
-            <div>
-              <div className={s.price}>{usdPrice(priceNow)}</div>
-              <div className={cn(s.move, tone(move))}>
-                <Tri n={move} />
-                {pctAbs(move)}
-                {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
+          {inRoom ? null : (
+            <div className={s.priceRow} ref={priceRow}>
+              <div>
+                <div className={s.price}>{usdPrice(priceNow)}</div>
+                <div className={cn(s.move, tone(move))}>
+                  <Tri n={move} />
+                  {pctAbs(move)}
+                  {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
+                </div>
               </div>
+              {statButton(false)}
             </div>
-            {statButton(false)}
-          </div>
+          )}
           <div className={s.chart}>
-            <TokenChart {...chartProps} height={281} tool={null} editable={false} />
+            <TokenChart {...chartProps} height={chartHeight} tool={null} editable={false} />
             {notesLine}
           </div>
           <div className={s.handle} aria-hidden="true" />

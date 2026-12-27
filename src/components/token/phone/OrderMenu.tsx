@@ -36,11 +36,11 @@ const KINDS = [
 const said = (name: string, set: boolean) => (set ? `${name}, set` : name);
 
 /** The top row's button for both. */
-export function OrderClock({ set, onOpen }: { set: OrdersSet; onOpen: () => void }) {
+export function OrderClock({ set, onOpen, small = false }: { set: OrdersSet; onOpen: () => void; /** Beside a ticker: a chart linked to a live room. */ small?: boolean }) {
   const any = set.limit || set.tpsl;
   return (
-    <button type="button" className={cn(s.headTool, any && s.headToolOn)} aria-label={said("Limit order or TP/SL", any)} aria-haspopup="dialog" onClick={onOpen}>
-      <AlarmClock size={20} strokeWidth={2.2} />
+    <button type="button" className={cn(s.headTool, small && s.headToolSmall, any && s.headToolOn)} aria-label={said("Limit order or TP/SL", any)} aria-haspopup="dialog" onClick={onOpen}>
+      <AlarmClock size={small ? 16 : 20} strokeWidth={small ? 2.4 : 2.2} />
     </button>
   );
 }

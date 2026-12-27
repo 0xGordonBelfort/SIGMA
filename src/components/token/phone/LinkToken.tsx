@@ -104,7 +104,8 @@ function useOthers(query: string, nft: boolean) {
   };
 }
 
-function useFound(query: string, nft: boolean) {
+/** `nft`: NFT collections too. */
+export function useFound(query: string, nft: boolean) {
   const demo = useDemoMode();
   const board = useWorkspaceTokens();
   const live = useTerminalColumns("trending", { seedFromLastGood: true });

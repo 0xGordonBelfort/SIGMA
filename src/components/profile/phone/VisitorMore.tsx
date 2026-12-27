@@ -1,13 +1,13 @@
 "use client";
 
 // Somebody else's profile: what the bell tells the reader about, and the rest of
-// what can be done there. The plane beside Follow opens it (cash, a message, their
+// what can be done there. The plane beside Follow opens it (Send, a message, their
 // subscription), and once they are followed the person beside Send does (a
 // message, their subscription, and the way out of following them).
 
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { DollarSign, Mail, Star, UserMinus } from "lucide-react";
+import { Mail, SendHorizontal, Star, UserMinus } from "lucide-react";
 import { FilterSwitch } from "@/components/filters/primitives/FilterSwitch";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
@@ -87,7 +87,7 @@ export function VisitorMore({
     <ChartSheet title={`@${username}`} onClose={onClose} wide>
       <div className={f.ways}>
         {/* Once they are followed the page's own button is Send. */}
-        {following ? null : <Way mark={<DollarSign size={19} strokeWidth={2.2} />} name="Send cash" onClick={onSend} />}
+        {following ? null : <Way mark={<SendHorizontal size={19} strokeWidth={2.2} />} name="Send" onClick={onSend} />}
         <Way mark={<Mail size={19} strokeWidth={2.2} />} name="Message" onClick={onMessage} />
         {subscription.has || subscription.sells ? <Way mark={<Star size={19} strokeWidth={2.2} />} name={subscription.has ? "Your subscription" : "Subscribe"} under={subscription.has ? "Manage or cancel" : monthly(subscription.priceUsd)} onClick={onSubscription} /> : null}
         {following ? <Way mark={<UserMinus size={19} strokeWidth={2.2} />} name="Unfollow" onClick={onUnfollow} /> : null}

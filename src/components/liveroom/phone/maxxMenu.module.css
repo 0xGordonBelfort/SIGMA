@@ -1,0 +1,199 @@
+/* The Stage Chat's drop-down: MaxxMenu.tsx. */
+
+/* At the top left of the chat, in the room its icons have made (ChatTools); over the
+   room's bar too, so that a tap anywhere else only puts the menu away. */
+.top {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  z-index: 101;
+  animation: in 0.32s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: opacity 0.18s ease;
+}
+
+@keyframes in {
+  from {
+    opacity: 0;
+    transform: translateX(-14px);
+  }
+}
+
+/* Away with the icons while the screen is still (still.ts). */
+[data-still] .top {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s ease;
+}
+
+.beside {
+  position: relative;
+  flex: none;
+}
+
+/* The button in it, in the colours of the box to write in and at its height. */
+.square {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.square:active {
+  transform: scale(0.95);
+}
+
+.square:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px 0 7px;
+  border-radius: 17px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pill:active {
+  transform: scale(0.97);
+}
+
+.pill:focus-visible,
+.item:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.pillMark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+}
+
+/* The desktop's private blue. */
+.private.private {
+  border-color: rgba(96, 165, 250, 0.6);
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+}
+
+.scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}
+
+.menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 306px;
+  padding: 6px;
+  border: 1px solid var(--drawer-edge);
+  border-radius: 22px;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 18px 44px rgba(0, 0, 0, 0.7);
+  transform-origin: 40px 0;
+  animation: drop 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.menuUp {
+  top: auto;
+  bottom: calc(100% + 8px);
+  transform-origin: 24px 100%;
+}
+
+@keyframes drop {
+  from {
+    opacity: 0;
+    transform: scale(0.94);
+  }
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  height: 50px;
+  padding: 0 10px 0 11px;
+  border-radius: 16px;
+  color: #fff;
+  font-size: 15.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: left;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.item:active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.itemBlue {
+  color: #93c5fd;
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: #d4d4d8;
+}
+
+.itemBlue .mark {
+  color: #93c5fd;
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.switch.switch {
+  flex: none;
+}
+
+.on {
+  flex: none;
+  color: #6b6c76;
+}
+
+.rule {
+  display: block;
+  height: 1px;
+  margin: 5px 11px;
+  background: var(--drawer-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .top,
+  .menu {
+    animation: none;
+  }
+}

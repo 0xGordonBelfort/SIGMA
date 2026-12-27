@@ -56,6 +56,9 @@ export function VideoStageGrid({
   participants,
   orientation = "landscape",
   compact = false,
+  handleChars = 8,
+  namesYield = false,
+  offDim = 0.3,
 }: {
   participants: VideoParticipant[];
   /** "portrait" flips the 2- and 3-cam splits to STACK vertically instead of
@@ -67,6 +70,17 @@ export function VideoStageGrid({
   orientation?: "landscape" | "portrait" | "row";
   /** Smaller "xs" name bubbles — for the compact boxes in Streamer Mode 4. */
   compact?: boolean;
+  /** Where an @handle is cut. The phone's room has the width for whole ones
+   *  (liveroom/phone/PhoneRoom). */
+  handleChars?: number;
+  /** The phone's room (founder, 2026-12-27): the names of those on video "fade
+   *  away as they start to talk and fade back in 2-4 seconds after they stop".
+   *  Without it a name comes up with its speaker's voice and goes after it. */
+  namesYield?: boolean;
+  /** How much darker the picture of somebody whose camera is off stands in their square.
+   *  On the phone it is as bright as a camera (founder, 2026-12-27: "Let [their] profile
+   *  graphic bleed the whole allowed video square"). */
+  offDim?: number;
 }) {
   const stage = participants.slice(0, 4);
   const stageCount = stage.length;
@@ -116,6 +130,9 @@ export function VideoStageGrid({
           <VideoStageTile
             participant={p}
             chipSize={compact ? "xs" : stageCount === 1 ? "lg" : "sm"}
+            handleChars={handleChars}
+            namesYield={namesYield}
+            offDim={offDim}
           />
         </div>
       ))}
@@ -126,9 +143,15 @@ export function VideoStageGrid({
 function VideoStageTile({
   participant,
   chipSize,
+  handleChars,
+  namesYield,
+  offDim,
 }: {
   participant: VideoParticipant;
   chipSize: "lg" | "sm" | "xs";
+  handleChars: number;
+  namesYield: boolean;
+  offDim: number;
 }) {
   const {
     host,
@@ -184,13 +207,13 @@ function VideoStageTile({
     };
     if (speaking) {
       clearHide();
-      setLabelsVisible(true);
+      setLabelsVisible(!namesYield);
     } else {
       clearHide();
-      hideTimerRef.current = setTimeout(() => setLabelsVisible(false), 4000);
+      hideTimerRef.current = setTimeout(() => setLabelsVisible(namesYield), namesYield ? 3000 : 4000);
     }
     return clearHide;
-  }, [speaking]);
+  }, [speaking, namesYield]);
 
   const fade = cn(
     "transition-opacity duration-500 ease-out",
@@ -229,7 +252,7 @@ function VideoStageTile({
       <CamAvatar
         src={host.avatarUrl}
         name={host.username}
-        dim={cameraOn ? 0.05 : 0.3}
+        dim={cameraOn ? 0.05 : offDim}
         initialClassName={cn(!cameraOn && isLg ? "text-4xl" : "text-2xl")}
       />
 
@@ -361,7 +384,8 @@ function VideoStageTile({
                   : "bottom-2 left-2 px-1.5 py-0.5",
               fade
             )}
-            style={{ ...bubbleBg, maxWidth: "64%" }}
+            // A phone's names stand whole, however narrow the tile.
+            style={{ ...bubbleBg, maxWidth: namesYield ? "calc(100% - 6px)" : "64%" }}
           >
             <div className="flex items-center gap-1 min-w-0">
               <span
@@ -370,7 +394,7 @@ function VideoStageTile({
                   isLg ? "text-[13px]" : isXs ? "text-[10px]" : "text-[11px]"
                 )}
               >
-                @{truncateHandle(host.username)}
+                @{truncateHandle(host.username, handleChars)}
               </span>
               {host.badges && host.badges.length > 0 && (
                 <span className="shrink-0">

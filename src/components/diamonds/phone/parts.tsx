@@ -4,13 +4,13 @@
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { reducedNow } from "@/components/rewards/SignupAward";
 import { ChartGrid } from "@/components/token/phone/ChartGrid";
 import { ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { EmptyList } from "@/components/ui/EmptyList";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
+import { reducedNow } from "@/lib/reducedMotion";
 import { cn } from "@/lib/utils";
 import type { Listed } from "./desk";
 import m from "./market.module.css";

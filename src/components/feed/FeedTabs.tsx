@@ -62,6 +62,8 @@ import {
 import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { roomPage } from "@/components/liveroom/phone/roomLazy";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
   LiveSpaceCard,
@@ -114,6 +116,7 @@ import {
 // loaded on demand — they are large, and a timeline must not pay for a
 // surface most sessions never open. Same lazy treatment StreamsView already
 // gives LaunchDetailModal.
+const LiveRoom = roomPage.Component;
 const LaunchDetailModal = dynamic(
   () =>
     import("@/components/launchpad/LaunchDetailModal").then(
@@ -514,6 +517,9 @@ export function FeedTabs({
   const phone = usePhoneLayout();
   const desktopTree = phone !== true;
   const phoneTree = phone !== false;
+  // A live room on the phone's homepage takes the balance's and the carousel's place.
+  const openRoom = usePhoneRoom();
+  const roomHere = phone === true && tab === "creators" ? openRoom : null;
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
@@ -885,9 +891,10 @@ export function FeedTabs({
           Trenches tab, so Feed and Thesis open without it. */}
       {phoneTree && tab === "creators" && (
         <div className="lg:hidden">
-          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} />
+          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} />
         </div>
       )}
+      {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} /> : null}
 
       <div className="lg:shrink-0">
         {desktopTree && (
@@ -907,7 +914,7 @@ export function FeedTabs({
         {phoneTree && (
           // PHONE: the same carousel slot, as one wide banner a page. It
           // stays above all three tabs, as the rail does.
-          <div className="lg:hidden">
+          <div className={cn("lg:hidden", roomHere && "invisible")}>
             <TrendingBanners columns={railColumns} />
           </div>
         )}

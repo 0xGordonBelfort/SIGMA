@@ -102,7 +102,7 @@ function VisitorButtons({ onBack, onHistory, onShare, onBell, follows, rung }: V
 function FollowOrSend({ username, follows, busy, onFollow, onSend, onMore }: VisitorActs & { username: string }) {
   return follows ? (
     <>
-      <button type="button" className={cn(s.main, s.short)} aria-label={`Send money to @${username}`} disabled={busy} onClick={onSend}>
+      <button type="button" className={cn(s.main, s.short)} aria-label={`Send to @${username}`} disabled={busy} onClick={onSend}>
         Send
       </button>
       <Act label={`You follow @${username}`} className={cn(s.square, s.small)} onClick={onMore} dialog>

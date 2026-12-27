@@ -1,0 +1,217 @@
+/* The live bubble of the phone's top row: LiveBubble.tsx. X's own is 48 high with
+   two 26 pictures; this one stands in a row of 34 and reaches past it above and
+   below, so the row and everything under it stay where they are when somebody goes
+   live. The glass is the bottom bar's (nav/bottomNav.module.css). */
+
+.bubble {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 46px;
+  margin: -6px 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 23px;
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  animation: come 0.24s ease-out;
+}
+
+.open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 100%;
+  padding: 0 14px 0 11px;
+  border-radius: 23px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* "+2" stands after it. */
+.openBeside {
+  padding-right: 4px;
+}
+
+.open:active {
+  opacity: 0.75;
+}
+
+.open:focus-visible,
+.more:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* ── The two pictures ──
+   circle-ok: founder, 2026-12-27: "Normally every profile picture is square rounded
+   corners but in that header live space [carousel] let's make the host and co host
+   bubbles circle", and only here. */
+
+.faces {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 32px;
+}
+
+.alone {
+  width: 26px;
+  height: 26px;
+}
+
+.face {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #1c1c20;
+}
+
+.face img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.first {
+  top: 1px;
+  left: 1px;
+  box-shadow:
+    0 0 0 1.5px #1c1c20,
+    0 0 0 3px #ef2b3a;
+}
+
+.second {
+  right: 0;
+  bottom: 0;
+}
+
+.letter {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+/* ── The words ── */
+
+.words {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 1px;
+}
+
+.title {
+  overflow: hidden;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One line high: "others" falls to the next one, out of sight, where it does not
+   fit whole, and the name is cut only after that. */
+.under {
+  display: flex;
+  flex-wrap: wrap;
+  height: 15px;
+  overflow: hidden;
+  color: #a1a1aa;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.lead {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.count {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Three bars: somebody is speaking in there. */
+.bars {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 11px;
+  margin-right: 6px;
+}
+
+.bars i {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 2px;
+  background: #4ade80;
+  animation: speak 0.9s ease-in-out infinite;
+}
+
+.bars i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.bars i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+/* ── The next one ── */
+
+.more {
+  flex: none;
+  align-self: stretch;
+  padding: 0 13px 0 5px;
+  color: #4ade80;
+  font-size: 14px;
+  font-weight: 700;
+  text-shadow: 0 0 8px rgba(74, 222, 128, 0.55);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@keyframes speak {
+  0%,
+  100% {
+    transform: scaleY(0.45);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .bars i {
+    animation: none;
+  }
+}

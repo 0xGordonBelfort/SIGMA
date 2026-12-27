@@ -1,6 +1,7 @@
 // Small square badge displayed next to a username.
 // Renders a single badge with org name as tooltip.
 import Image from "next/image";
+import { BlackCheck } from "@/components/verification/BlackCheck";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { SigmaBadge } from "@/components/ui/SigmaBadge";
@@ -11,6 +12,9 @@ export type BadgeKind =
   | "FOUNDER"
   | "DELTA"
   | "GREEN_MATRIX"
+  /** MAXX AI's black check (founder, 2026-12-25). Nothing on the server gives it
+   *  yet; the phone's live room wears it (liveroom/phone/marks.ts). */
+  | "MAXX_AI"
   /** Founder-granted Δ for a fixed platform slot (Sigma itself / the second
    *  company). Δ FAMILY for ordering + capping purposes, but its own kind so
    *  it can render the platform mark instead of the amber paid-seat triangle. */
@@ -107,6 +111,7 @@ export function BadgeIcon({
       </span>
     );
   }
+  if (badge.kind === "MAXX_AI") return <BlackCheck size={size} title={badge.orgName} />;
   // Δ team seat ($9/seat member of an ACTIVE org) — amber triangle outline,
   // composed exactly like the goldCheck+image pair below: glyph first, then
   // the org's custom image tile (retained for members) when one exists.
@@ -319,6 +324,7 @@ export function BadgeRow({
   // regression.
   const ordered = (() => {
     const gold = badges.filter((b) => b.goldCheck);
+    const maxx = badges.filter((b) => !b.goldCheck && b.kind === "MAXX_AI");
     const matrix = badges.filter(
       (b) => !b.goldCheck && b.kind === "GREEN_MATRIX"
     );
@@ -332,10 +338,15 @@ export function BadgeRow({
       ...family.filter((b) => b.kind === "DELTA"),
     ]).slice(0, MAX_DELTAS);
     const rest = badges.filter(
-      (b) => !b.goldCheck && !isDeltaFamily(b) && b.kind !== "GREEN_MATRIX"
+      (b) =>
+        !b.goldCheck &&
+        !isDeltaFamily(b) &&
+        b.kind !== "GREEN_MATRIX" &&
+        b.kind !== "MAXX_AI"
     );
     return dedupeBadges([
       ...(gold.length ? [gold[0]] : []),
+      ...maxx,
       ...matrix,
       ...deltas,
       ...rest,

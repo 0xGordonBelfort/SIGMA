@@ -34,6 +34,7 @@ import { PRIMARY_CLASS } from "@/components/signin/tokens";
 import { SigninLockup } from "@/components/signin/SigninLockup";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { DotRipple, type RippleSpec } from "./DotRipple";
+import { reducedNow, reducedOnServer, subscribeReduced } from "@/lib/reducedMotion";
 import { cn } from "@/lib/utils";
 
 const GRANT_URL = "/api/me/grants/signup";
@@ -120,19 +121,7 @@ async function claimSignupGrant(): Promise<Exclude<Phase, "pending">> {
 
 // ── Reduced motion ───────────────────────────────────────────────────────
 
-const REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
-
-export function subscribeReduced(onChange: () => void): () => void {
-  if (typeof window === "undefined" || !window.matchMedia) return () => {};
-  const mq = window.matchMedia(REDUCED_QUERY);
-  mq.addEventListener("change", onChange);
-  return () => mq.removeEventListener("change", onChange);
-}
-export const reducedNow = () =>
-  typeof window !== "undefined" &&
-  !!window.matchMedia &&
-  window.matchMedia(REDUCED_QUERY).matches;
-export const reducedOnServer = () => false;
+export { reducedNow, reducedOnServer, subscribeReduced };
 
 // ── The counter ──────────────────────────────────────────────────────────
 

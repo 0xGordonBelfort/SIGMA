@@ -37,7 +37,7 @@ import type { XReturn } from "./ConnectApps";
 import { EditProfile } from "./EditProfile";
 import { setBell, setFollow } from "./follow";
 import { HistoryDrawer } from "./HistoryDrawer";
-import { MoreCash } from "./MoreCash";
+import { MoreCash, warmSend } from "./MoreCash";
 import { People } from "./People";
 import { PhoneTabs, type PhoneTabsProps } from "./PhoneTabs";
 import { ProfileTop } from "./ProfileTop";
@@ -195,6 +195,7 @@ export function PhoneProfile(props: PhoneProfileProps) {
   const { openRoom } = useLiveRoom();
   const [door, setDoor] = useState<DoorAsk | null>(null);
   const shut = useCallback(() => setDrawer(null), []);
+  useEffect(warmSend, []);
   const chart = useCallback((on: Held) => {
     setDrawer(null);
     warmDoor(on.assetClass === "PERP");

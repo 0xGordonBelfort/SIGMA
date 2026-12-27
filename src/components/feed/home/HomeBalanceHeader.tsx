@@ -132,15 +132,34 @@
 // reviewed. It is compiled out of every other build, where only the server's
 // answer decides.
 //
+// ── SEARCH, AND WHO IS LIVE ──
+// Founder, 2026-12-27: "We need to add in a circle search icon to the right of the
+// Sigma symbol and to the right of that search icon will be the live spaces bubble",
+// "[exactly] between the MAXX AI orb and the Sigma symbol". The search button is the
+// round black one the profile has on top (profile/phone .round); the bubble is
+// liveroom/phone/LiveBubble, and its place is empty while nobody the reader follows
+// is live. Neither makes the row taller. A tap on search and "that [bubble] disappears
+// and the search bubble takes it[s] place" (search/phone/SearchBubble).
+//
+// While a live room is on (`room`), its video stands where the balance does and this
+// row stays at the top of the screen (liveroom/phone/PhoneRoom), with the room's red
+// "Live" pill in the bubble's place, and the reader's own camera in the orb's while they
+// are on the video (liveroom/phone/RoomTop).
+//
 // ── DEPOSIT ──
 // openFundingSheet() — the ONE funding entry point (wallet/fundingSheet.ts);
 // FundingSheetHost in the (app) layout renders the sheet. One word on the
 // button and nothing under it.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Search } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { warmableLazy } from "@/components/dock/warmableLazy";
+import { FollowedLive } from "@/components/liveroom/phone/FollowedLive";
+import { searchRoom, type OpenRoom } from "@/components/liveroom/phone/openRoom";
+import { CameraOrOrb, RoomTop } from "@/components/liveroom/phone/RoomTop";
 import { MaxOrb } from "@/components/max/MaxOrb";
+import { SearchBubble } from "@/components/search/phone/SearchBubble";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
@@ -202,10 +221,13 @@ function splitUsd(total: number): { whole: string; cents: string } {
 
 export function HomeBalanceHeader({
   maxUnlocked = false,
+  room = null,
 }: {
   /** The server's answer to "may this account open Max AI from the orb"
    *  (getMaxAiAccess). Absent means no. */
   maxUnlocked?: boolean;
+  /** The live room that is on under it. */
+  room?: OpenRoom | null;
 }) {
   const wallet = useSigmaWallet();
   const session = useSigmaSessionWallet();
@@ -234,6 +256,19 @@ export function HomeBalanceHeader({
     if (maxUnlocked) void maxSurface.warm();
   }, [maxUnlocked]);
   const closeOffer = useCallback(() => setOfferOpen(false), []);
+  // In a live room its icon is over the chat (liveroom/phone/ChatTools), and it opens
+  // here all the same.
+  const [own, setOwn] = useState(false);
+  const searching = room ? room.searching : own;
+  const openSearch = room ? () => searchRoom(true) : () => setOwn(true);
+  const closeSearch = useCallback(() => {
+    setOwn(false);
+    searchRoom(false);
+  }, []);
+  const inRoom = room !== null;
+  useEffect(() => {
+    if (inRoom) setOwn(false);
+  }, [inRoom]);
 
   // The three parts (homeBalance.ts has the rules; its check runs them).
   const real = accountTotal([
@@ -261,23 +296,44 @@ export function HomeBalanceHeader({
   const change: number | null = sample ? sampleModel.change24hPct : null;
   const figure = total == null ? null : splitUsd(total);
 
+  const orb = (
+    <button
+      type="button"
+      className={s.orb}
+      aria-label="Open Max AI"
+      aria-haspopup="dialog"
+      onClick={openOrb}
+      onPointerEnter={warm}
+      onFocus={warm}
+    >
+      <MaxOrb size={34} breathing className="pointer-events-none" />
+    </button>
+  );
   return (
-    <section aria-label="Your balance" className={s.balance}>
+    <section aria-label="Your balance" className={cn(s.balance, room && s.balanceLive)}>
       <div className={s.markRow}>
         <div style={{ marginLeft: -MARK_SIDE_GAP, lineHeight: 0 }}>
           <SigmaMark size={MARK_BOX} />
         </div>
-        <button
-          type="button"
-          className={s.orb}
-          aria-label="Open Max AI"
-          aria-haspopup="dialog"
-          onClick={openOrb}
-          onPointerEnter={warm}
-          onFocus={warm}
-        >
-          <MaxOrb size={34} breathing className="pointer-events-none" />
-        </button>
+        {searching ? (
+          <SearchBubble onClose={closeSearch} />
+        ) : (
+          <>
+            {room?.under === "room" ? null : (
+              <button type="button" className={s.search} aria-label="Search" onClick={openSearch}>
+                <Search size={17} strokeWidth={2.25} aria-hidden="true" />
+              </button>
+            )}
+            {room ? (
+              <RoomTop open={room} />
+            ) : (
+              <div className={s.live}>
+                <FollowedLive />
+              </div>
+            )}
+          </>
+        )}
+        {room ? <CameraOrOrb orb={orb} /> : orb}
       </div>
       <div className={s.balanceRow}>
         <div className={s.figure}>

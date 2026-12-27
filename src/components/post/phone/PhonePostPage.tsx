@@ -39,7 +39,7 @@ export interface PageAt {
 }
 
 /** The part of the screen the phone's keyboard leaves, while it is up. */
-function useKeyboardLeaves(): { top: number; height: number } | null {
+export function useKeyboardLeaves(): { top: number; height: number } | null {
   const [box, setBox] = useState<{ top: number; height: number } | null>(null);
   useEffect(() => {
     const view = window.visualViewport;
@@ -62,7 +62,28 @@ function useKeyboardLeaves(): { top: number; height: number } | null {
   return box;
 }
 
-function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElement | null>; up: boolean; send: (words: string) => Promise<string | null>; onSent: () => void }) {
+const REPLY = { label: "Your reply", hint: "Post your reply", act: "Reply", most: REPLY_MAX };
+
+export function ReplyBar({
+  box,
+  up,
+  say = REPLY,
+  stay = false,
+  aside,
+  send,
+  onSent,
+}: {
+  box: RefObject<HTMLTextAreaElement | null>;
+  up: boolean;
+  /** What it says: a reply's words, or a chat's. */
+  say?: typeof REPLY;
+  /** A chat goes on: the reader stays in the box. */
+  stay?: boolean;
+  /** Before the box, given what is written in it and a way to change that. */
+  aside?: (words: string, setWords: (words: string) => void) => ReactNode;
+  send: (words: string) => Promise<string | null>;
+  onSent: () => void;
+}) {
   const [words, setWords] = useState("");
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
@@ -87,7 +108,7 @@ function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElemen
       return;
     }
     setWords("");
-    box.current?.blur();
+    if (!stay) box.current?.blur();
     onSent();
   };
 
@@ -105,24 +126,26 @@ function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElemen
         </p>
       ) : null}
       <div className={s.barRow}>
+        {aside?.(words, setWords)}
         <textarea
           ref={box}
           className={s.field}
-          aria-label="Your reply"
-          placeholder="Post your reply"
+          aria-label={say.label}
+          placeholder={say.hint}
           rows={1}
-          maxLength={REPLY_MAX}
+          maxLength={say.most}
           value={words}
           onChange={(e) => setWords(e.target.value)}
         />
         <button
           type="submit"
           className={cn(s.send, ready && s.sendOn)}
-          aria-label="Reply"
+          aria-label={say.act}
           disabled={!ready}
           // A tap on it leaves the reader in the box: on a phone the keyboard
-          // would go down and the button move from under the thumb.
-          onPointerDown={(e) => e.preventDefault()}
+          // would go down and the button move from under the thumb. (The mouse
+          // press a tap makes is what moves the focus, not the pointer's.)
+          onMouseDown={(e) => e.preventDefault()}
         >
           {sending ? <Loader2 size={20} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={22} strokeWidth={2.4} aria-hidden="true" />}
         </button>
