@@ -17,7 +17,7 @@ import type { CreatorLaunchVM } from "@/lib/dashboard/types";
 import { useEvmClaims } from "@/lib/evm/useEvmClaims";
 import { describeTxError } from "@/lib/solana/describeTxError";
 import { TxError, useSigma } from "@/lib/solana/useSigma";
-import type { ClaimPart, Vaults } from "./claims";
+import { Cancelled, type ClaimPart, type Vaults } from "./claims";
 
 const LAMPORTS = 1e9;
 const WEI = 1e18;
@@ -29,7 +29,7 @@ const refused = (e: unknown): e is TxError => e instanceof TxError && (e.code ==
 
 /** Words for a claim that did not happen. */
 function refusal(e: unknown): Error {
-  if (refused(e)) return new Error(e.code === "SIGN_REJECTED" ? "Cancelled. Nothing was sent." : describeTxError(e));
+  if (refused(e)) return e.code === "SIGN_REJECTED" ? new Cancelled() : new Error(describeTxError(e));
   return new Error("The claim didn't go through. Your rewards are still here.");
 }
 

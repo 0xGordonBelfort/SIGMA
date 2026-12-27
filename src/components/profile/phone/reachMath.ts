@@ -93,38 +93,6 @@ export function scaleOf(bars: readonly number[]): number[] {
   return [4, 3, 2, 1, 0].map((n) => n * step);
 }
 
-/** The bars as a grid of cubes. Few bars are several cubes across, so a week's
- *  cubes are the size of a month's; from three across, a dark column stands
- *  between one bar and the next. */
-export interface CubeGrid {
-  cols: number;
-  rows: number;
-  /** One cube and the gap after it, and the cube alone. */
-  pitch: number;
-  cube: number;
-  height: number;
-  /** Where each bar starts, in cubes, and how many it is across. */
-  first: (bar: number) => number;
-  across: number;
-}
-
-export function cubeGrid(bars: number, width: number, height: number): CubeGrid {
-  const step = Math.max(1, Math.round(30 / bars));
-  const across = step > 2 ? step - 1 : step;
-  const cols = bars * step - (step - across);
-  // The last column has no gap after it.
-  const pitch = width / (cols - GAP);
-  const rows = Math.floor(height / pitch + GAP + 1e-6);
-  return { cols, rows, pitch, cube: pitch * (1 - GAP), height: (rows - GAP) * pitch, first: (bar) => bar * step, across };
-}
-const GAP = 0.2;
-
-/** How many cubes of a column are lit: somebody is always at least one. */
-export function litCubes(n: number, top: number, rows: number): number {
-  if (n <= 0 || top <= 0) return 0;
-  return Math.min(rows, Math.max(1, Math.round((n / top) * rows)));
-}
-
 /** The dates under the bars: the first, one in the middle, the last. */
 export function barDates(count: number, stepMs: number, now: number): number[] {
   const at = (i: number) => now - (count - 1 - i) * stepMs;

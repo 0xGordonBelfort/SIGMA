@@ -1,10 +1,10 @@
-// What the Rewards page can claim, and the claims made on this phone.
+// What the Rewards page can claim, how one slide claims it all, and the claims made on
+// this phone. claims.check.ts runs the slide.
 
-import type { ClaimRow, Paid } from "@/lib/rewards/types";
+import { NOTHING, sumPaid, type ClaimRow, type Paid } from "@/lib/rewards/types";
 
 /** One balance waiting for its owner: a fee vault, a pool, the referral
- *  money. Each is paid by its own transaction, so each is claimed by its own
- *  tap. */
+ *  money. Each is paid by its own transaction. */
 export interface ClaimPart {
   key: string;
   name: string;
@@ -12,6 +12,38 @@ export interface ClaimPart {
   /** Claims it. "sent" is a transfer that has not settled yet. Throws when
    *  nothing was claimed, with words for the reader. */
   claim: () => Promise<{ tx: string | null; state: "done" | "sent" }>;
+}
+
+/** The reader said no to it themself, so nothing after it is asked for either. */
+export class Cancelled extends Error {
+  constructor() {
+    super("Cancelled. Nothing was sent.");
+  }
+}
+
+export interface Claimed {
+  /** What came in, and whether some of it is still on its way. */
+  brought: Paid;
+  moving: boolean;
+  refused: { name: string; said: string }[];
+}
+
+/** All of it, one transaction after another. What goes wrong with one is told, and the
+ *  next still goes. */
+export async function claimEach(parts: readonly ClaimPart[], came: (part: ClaimPart, tx: string | null, done: boolean) => void): Promise<Claimed> {
+  const end: Claimed = { brought: NOTHING, moving: false, refused: [] };
+  for (const part of parts) {
+    try {
+      const { tx, state } = await part.claim();
+      came(part, tx, state === "done");
+      if (state === "done") end.brought = sumPaid([end.brought, part.paid]);
+      else end.moving = true;
+    } catch (e) {
+      end.refused.push({ name: part.name, said: e instanceof Error ? e.message : "The claim didn't go through. Your rewards are still here." });
+      if (e instanceof Cancelled) break;
+    }
+  }
+  return end;
 }
 
 /** The wallet's own balances, as last read. */
