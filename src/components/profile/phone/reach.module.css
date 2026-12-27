@@ -112,45 +112,10 @@
 }
 
 .grid {
-  position: relative;
   align-self: flex-end;
   flex: 1;
   min-width: 0;
   margin-right: 37px;
-}
-
-.cubes {
-  position: relative;
-  display: block;
-  width: 100%;
-  touch-action: pan-y;
-}
-
-.glow {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  overflow: visible;
-  opacity: 0.42;
-  filter: blur(9px);
-}
-
-.lit,
-.glow {
-  animation: light 0.45s ease-out;
-}
-
-@keyframes light {
-  from {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .lit,
-  .glow {
-    animation: none;
-  }
 }
 
 .scale {

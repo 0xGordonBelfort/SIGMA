@@ -119,6 +119,17 @@ export function usdPrice(n: number | null | undefined): string {
   return `$${trim(n.toFixed(places))}`;
 }
 
+/** A price under a tenth of a cent with its zeros counted, where there is no room to
+ *  write them out: "$0.0\u2084625" is $0.0000625, as the desktop's TinyPrice has it. Up to
+ *  `figures` of them after the zeros. */
+export function usdTiny(n: number, figures = 3): string {
+  const near = Number(n.toPrecision(figures));
+  if (!(near > 0) || near >= 0.001) return usdPrice(n);
+  const zeros = -Math.floor(Math.log10(near)) - 1;
+  const count = String(zeros).replace(/\d/g, (d) => String.fromCharCode(0x2080 + Number(d)));
+  return `$0.0${count}${near.toFixed(zeros + figures).slice(2 + zeros).replace(/0+$/, "")}`;
+}
+
 /** A dollar amount in full: "$7,863.55". */
 export function usdFull(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "—";

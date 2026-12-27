@@ -1,7 +1,6 @@
 "use client";
 
 // What the Rewards page opens, each in the phone's one black-glass drawer:
-//   Claim rewards       every balance that waits, each with its own button
 //   Creator rewards     what each kind of money has made, and its rate
 //   Referrals           the same for referrals, and who joined
 //   Boost your rewards  the ways to earn, each a door to where it is done
@@ -9,7 +8,7 @@
 // Every rate is read from where the app charges it. None is typed here.
 
 import { useRouter } from "next/navigation";
-import { ArrowLeftRight, BadgeDollarSign, Check, Gem, Gift, Loader2, MessageCircle, Radio, UserRound } from "lucide-react";
+import { ArrowLeftRight, BadgeDollarSign, Gem, Gift, MessageCircle, Radio, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
 import type { BadgeReferralRow } from "@/components/referrals/ReferralsScreen";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
@@ -20,12 +19,10 @@ import { creatorSubSplit } from "@/lib/pricing";
 import { REFERRAL_SUB_PCT_FOUNDER, REFERRAL_SUB_PCT_MATRIX } from "@/lib/referralProgram";
 import { KIND_OF, SOURCE_NAME, dayWords, localDay, money, sumPaid, usdOf, type RewardKind, type RewardSource } from "@/lib/rewards/types";
 import { SUPER_CHAT_CREATOR_PCT } from "@/lib/super-chats-shared";
-import type { ClaimPart } from "./claims";
 import { BillMark, MailMark, RocketMark } from "./marks";
 import { SheetRow } from "./parts";
-import { REFERRAL_CLAIM_MIN_CENTS } from "./referralClaim";
 import s from "./rewards.module.css";
-import type { ClaimState, Rewards } from "./useRewards";
+import type { Rewards } from "./useRewards";
 
 const SUB_KEEPS = `${creatorSubSplit(100).creatorNetCents}%`;
 const PLAN_PAYS = `${REFERRAL_SUB_PCT_FOUNDER}-${REFERRAL_SUB_PCT_MATRIX}%`;
@@ -53,50 +50,6 @@ const RATE: Record<RewardSource, string | null> = {
   plans: `${PLAN_PAYS} of their subscription`,
   volume: null,
 };
-
-function ClaimRight({ part, state, onClaim }: { part: ClaimPart; state: ClaimState | undefined; onClaim: () => void }) {
-  if (state === "done") {
-    return (
-      <span className={s.claimed}>
-        <Check size={15} strokeWidth={3} aria-hidden="true" />
-        Claimed
-      </span>
-    );
-  }
-  if (state === "sent") return <span className={s.moving}>On its way</span>;
-  const small = part.key === "referral" && part.paid.cents < REFERRAL_CLAIM_MIN_CENTS;
-  return (
-    <button type="button" className={s.claim} disabled={small || state === "claiming"} onClick={onClaim} aria-label={`Claim ${part.name}`}>
-      {state === "claiming" ? <Loader2 size={16} className="animate-spin" aria-label="Claiming" /> : small ? `From $${REFERRAL_CLAIM_MIN_CENTS / 100}` : "Claim"}
-    </button>
-  );
-}
-
-export function ClaimDrawer({ rewards, onClose }: { rewards: Rewards; onClose: () => void }) {
-  return (
-    <ChartSheet title="Claim rewards" onClose={onClose} wide>
-      {rewards.parts.map((p) => {
-        const state = rewards.states[p.key];
-        const usd = usdOf(p.paid, rewards.rates);
-        return (
-          <div key={p.key}>
-            <SheetRow
-              mark={p.key === "referral" ? SOURCE_MARK.plans : SOURCE_MARK.fees}
-              name={p.name}
-              under={usd === null ? "—" : money(usd)}
-              right={<ClaimRight part={p} state={state} onClaim={() => rewards.claim(p)} />}
-            />
-            {typeof state === "object" ? (
-              <p className={s.said} role="alert">
-                {state.said}
-              </p>
-            ) : null}
-          </div>
-        );
-      })}
-    </ChartSheet>
-  );
-}
 
 /** What each kind of money has made so far. */
 function Sources({ kind, rewards }: { kind: RewardKind; rewards: Rewards }) {

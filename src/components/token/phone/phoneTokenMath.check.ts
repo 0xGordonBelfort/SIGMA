@@ -29,6 +29,7 @@ import {
   usdCompact3,
   usdFull,
   usdPrice,
+  usdTiny,
   withEnd,
   type ChartPoint,
   type TodayValue,
@@ -49,6 +50,12 @@ const pt = (t: number, c: number, o = c): ChartPoint => ({ t, o, h: Math.max(o, 
 check("price with leading zeros", usdPrice(0.000397) === "$0.000397", usdPrice(0.000397));
 check("price in cents", usdPrice(0.0171) === "$0.0171", usdPrice(0.0171));
 check("price in dollars", usdPrice(47164.11) === "$47,164.11", usdPrice(47164.11));
+check(
+  "a tiny price counts its zeros",
+  usdTiny(0.0000625) === "$0.0₄625" && usdTiny(0.00006) === "$0.0₄6" && usdTiny(0.00000000000287) === "$0.0₁₁287" && usdTiny(0.00006125, 5) === "$0.0₄6125",
+  [usdTiny(0.0000625), usdTiny(0.00006), usdTiny(0.00000000000287), usdTiny(0.00006125, 5)]
+);
+check("and rounds up over a zero", usdTiny(0.0000999996) === "$0.0₃1" && usdTiny(0.00099999) === "$0.001" && usdTiny(0.0171) === "$0.0171" && usdTiny(0) === "—", [usdTiny(0.0000999996), usdTiny(0.00099999), usdTiny(0.0171), usdTiny(0)]);
 check("no price is not $0.00", usdPrice(0) === "—" && usdPrice(null) === "—", [usdPrice(0), usdPrice(null)]);
 check("headline cap, three figures", usdCompact3(383_600) === "$384K", usdCompact3(383_600));
 check("headline cap in billions keeps its decimals", usdCompact3(2_330_000_000) === "$2.33B", usdCompact3(2_330_000_000));

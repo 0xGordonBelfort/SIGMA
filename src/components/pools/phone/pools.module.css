@@ -1,0 +1,480 @@
+/* Swap and Liquidity pools on a phone (/swap; its preview: app/pools-preview). The
+   ground, the tabs, the rows and the keypad are the DEX page's, the token page's
+   and the buy screen's own; only what those have no piece for is here. */
+
+.stage {
+  padding: 0 16px calc(6.5rem + env(safe-area-inset-bottom));
+}
+
+/* At least the screen, less the room the bottom bar is given: Swap fills what
+   the carousel and the tabs leave. */
+.page {
+  display: flex;
+  min-height: calc(100dvh - 6.5rem - env(safe-area-inset-bottom));
+  flex-direction: column;
+  padding-top: env(safe-area-inset-top);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The carousel's place, with the room it keeps over and under itself
+   (home.module.css .banners, .card). */
+.bannerSpot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  aspect-ratio: 358 / 174;
+}
+
+/* The front page's first row (home.module.css .head), three equal tabs. */
+.head {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 6px -16px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.up {
+  color: #4ade80;
+}
+
+/* ── pictures ── */
+.coin {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.tile {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  overflow: hidden;
+  background: #1b1e1b;
+}
+
+.cashTile {
+  display: inline-grid;
+  place-items: center;
+  background: #12361f;
+  color: #4ade80;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.pair {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+
+.pairBack,
+.pairFront {
+  position: absolute;
+  top: 0;
+  display: inline-flex;
+}
+
+.pairBack {
+  left: 0;
+}
+
+/* The gap between the two is the page showing through. */
+.pairFront {
+  right: 0;
+  box-shadow: 0 0 0 2.5px var(--behind, #000);
+}
+
+/* ── two coins side by side ── */
+.duo {
+  position: relative;
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 16px 0;
+}
+
+/* Under the drawer's grabber. */
+.duoTop {
+  margin-top: 0;
+}
+
+/* Each over the middle of its half. A long one takes the room on its outer side, and
+   stays clear of the sign between the two. */
+.side {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(15px, 1fr);
+  align-content: start;
+  padding: 5px 0;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.side + .side {
+  grid-template-columns: minmax(15px, 1fr) minmax(0, max-content) minmax(0, 1fr);
+}
+
+.side > * {
+  grid-column: 2;
+}
+
+.sideSays {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.sideSays > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideSays > svg {
+  flex: none;
+}
+
+/* It is swapped for before it is added. */
+.sideSwaps {
+  color: #3ea6ff;
+}
+
+.sideCoin {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sideWords {
+  min-width: 0;
+}
+
+.sideName,
+.sideUnder {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sideName {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+}
+
+.sideUnder {
+  margin-top: 1px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9899a3;
+}
+
+/* What joins them, level with their pictures: the arrow that turns a swap round, or a
+   pool's plus. */
+.join {
+  position: absolute;
+  top: 50px;
+  left: 50%;
+  display: grid;
+  width: 38px;
+  height: 38px;
+  place-items: center;
+  border: 3px solid #000;
+  border-radius: 13px;
+  background: #1b1e1b;
+  color: #fff;
+  transform: translate(-50%, -50%);
+}
+
+/* ── the swap as it stands on the page ── */
+.swap {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  margin: 0 -16px;
+}
+
+/* The buy screen's own amount, and all the room the page has left. */
+.swap > [data-rest] {
+  min-height: 98px;
+}
+
+.foot {
+  flex: none;
+  padding: 11px 16px 0;
+}
+
+/* ── adding to a pool ── */
+.addFacts {
+  margin: 0 16px clamp(12px, 2.4dvh, 20px);
+}
+
+/* Its picker stands over the drawer (phoneTrade.module.css .pad, 150). */
+.overPad {
+  position: relative;
+  z-index: 152;
+}
+
+/* ── one bubble of figures ── */
+.facts {
+  display: grid;
+  flex: none;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  padding: 11px 4px 12px;
+  border: 1px solid #1f231f;
+  border-radius: 14px;
+  background: #0d0f0d;
+  text-align: center;
+}
+
+.facts > div + div {
+  border-left: 1px solid #1f231f;
+}
+
+.facts dt {
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b6c76;
+}
+
+.facts dd {
+  margin: 3px 0 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+}
+
+/* ── the list ── */
+.rows {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 10px -8px 0;
+}
+
+.row {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 13px;
+  padding: 9px 8px;
+  border-radius: 8px;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.rowWords {
+  flex: 1;
+  min-width: 0;
+}
+
+.rowName,
+.rowFigure {
+  display: block;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.005em;
+  line-height: 19px;
+  white-space: nowrap;
+}
+
+.rowName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rowName i {
+  color: #6b6c76;
+  font-style: normal;
+  font-weight: 600;
+}
+
+.rowUnder {
+  display: block;
+  margin-top: 3px;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #85868f;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowRight {
+  flex: none;
+  text-align: right;
+}
+
+/* ── the reader's own ── */
+.sum {
+  margin: 20px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.sumFigure {
+  margin: 3px 0 6px;
+  font-size: 37px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 40px;
+}
+
+.sumFigure span {
+  color: #52525b;
+}
+
+/* ── a pool's own page ── */
+.poolNames {
+  flex: 1;
+  min-width: 0;
+  margin-left: 13px;
+}
+
+.poolBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 16px 0;
+}
+
+.mine {
+  --behind: #0d0f0d;
+  padding: 14px;
+  border: 1px solid #1f231f;
+  border-radius: 16px;
+  background: #0d0f0d;
+}
+
+.mineTop {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.mineFigure {
+  margin: 2px 0 0;
+  font-size: 27px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 32px;
+}
+
+.halves {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.half {
+  display: flex;
+  align-items: center;
+  gap: min(10px, 2.3vw);
+  min-width: 0;
+  padding: 9px min(10px, 2.3vw);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.half b,
+.half small {
+  display: block;
+  overflow: hidden;
+}
+
+.half b {
+  white-space: nowrap;
+  font-size: min(15px, 3.7vw);
+  font-weight: 700;
+  line-height: 19px;
+}
+
+/* One line high: a coin's name that does not fit beside its count goes whole. */
+.half small {
+  height: 16px;
+  font-size: min(12.5px, 3.2vw);
+  font-weight: 500;
+  line-height: 16px;
+  color: #85868f;
+}
+
+.half > span:last-child {
+  min-width: 0;
+}
+
+.lines {
+  margin: 0;
+}
+
+.lines > div {
+  display: flex;
+  justify-content: space-between;
+  padding: 11px 2px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.lines > div + div {
+  border-top: 1px solid #161916;
+}
+
+.lines dt {
+  color: #85868f;
+}
+
+.lines dd {
+  margin: 0;
+  font-weight: 600;
+}
+
+/* ── taking some out ── */
+.outFigure {
+  font-size: 44px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 52px;
+  text-align: center;
+}
+
+.outShares {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px;
+}
+
+.outShare {
+  height: 36px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 15px;
+  font-weight: 700;
+}
+
+.outShareOn {
+  background: rgba(255, 255, 255, 0.18);
+}

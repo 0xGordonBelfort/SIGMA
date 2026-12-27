@@ -5,7 +5,6 @@
 export const REFERRAL_CLAIM_MIN_CENTS = 1_000;
 
 const WORDS: Record<string, string> = {
-  CLAIMS_NOT_CONFIGURED: "Referral claims open soon. Your rewards keep adding up.",
   PAYOUTS_UNDERFUNDED: "Payouts are being topped up. Try again shortly.",
   CLAIM_IN_PROGRESS: "A claim is already on its way.",
   RATE_LIMITED: "That's a few claims in a row. Try again in a bit.",

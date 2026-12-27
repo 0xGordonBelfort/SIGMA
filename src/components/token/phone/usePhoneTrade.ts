@@ -86,7 +86,9 @@ import {
 } from "@/lib/stocks/stockBuyCopy";
 import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
 import { toast } from "@/lib/ui/toast";
+import { curveWhitelist } from "./curveWhitelist";
 import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
+import { useWalletMoved, walletMoved } from "./walletMoved";
 
 export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
 
@@ -205,27 +207,26 @@ const EVM_MAX_GAS_RESERVE_ETH = 0.001;
 /** SOL the 100% leaves behind for fees, as the ticket's MAX does. */
 const SOL_FEE_RESERVE = 0.01;
 
-/** The Whitelist-Only Bonding Curve gate every swap surface asks before a
- *  curve buy. Fails OPEN on an outage: the program is the final arbiter. */
-async function checkCurveWhitelist(mint: string, wallet: string): Promise<{ allowed: boolean; reason: string }> {
-  try {
-    const res = await fetch(
-      `/api/launchpad/whitelist/check?mint=${encodeURIComponent(mint)}&wallet=${encodeURIComponent(wallet)}`
-    );
-    if (!res.ok) return { allowed: true, reason: "" };
-    const body = (await res.json()) as { allowed?: boolean; reason?: string };
-    return { allowed: body.allowed !== false, reason: body.reason ?? "" };
-  } catch {
-    return { allowed: true, reason: "" };
-  }
-}
-
 const notSent = (message: string): TradeOutcome => ({ status: "refused", message, mayHaveSent: false });
 
 /** The DEX screener's own words for an order no venue can take yet. */
 const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't live yet. Nothing was charged.";
 /** The Solana engines' ways of saying there is no Sigma market for a mint. */
 const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
+
+interface Held {
+  raw: bigint;
+  decimals: number;
+}
+
+/** What a Solana wallet holds of a coin. */
+async function readHeld(mint: string, owner: string): Promise<Held> {
+  const connection = getConnection();
+  const ata = await associatedTokenAddressFor(connection, new PublicKey(mint), new PublicKey(owner));
+  if (!(await connection.getAccountInfo(ata, "confirmed"))) return { raw: 0n, decimals: 0 };
+  const { value } = await connection.getTokenAccountBalance(ata, "confirmed");
+  return { raw: BigInt(value.amount), decimals: value.decimals };
+}
 
 /** What kind of token this is, which decides the engine its trades go to.
  *  Fixture first, then the chain (the dock's order: a fixture's mint fails
@@ -284,37 +285,35 @@ export function usePhoneTrade(
   // ── The position (Solana): the wallet's token account, as the ticket reads
   // it. Null while loading or after a failed read; a real zero when the
   // wallet never held any. ──
-  const [position, setPosition] = useState<{ raw: bigint; decimals: number } | null>(null);
+  const [position, setPosition] = useState<Held | null>(null);
   const [positionVersion, setPositionVersion] = useState(0);
+  // The last read of it, answered or still on its way: what a sale is sized by.
+  const heldRead = useRef<Promise<Held | null>>(Promise.resolve(null));
+  // Of another coin, or in another wallet, nothing is known yet.
+  useEffect(() => setPosition(null), [kind, wallet.address, launch.mint]);
   useEffect(() => {
     let cancelled = false;
-    setPosition(null);
-    if (kind !== "solana" || !wallet.address || !launch.mint) return;
-    (async () => {
-      try {
-        const ata = await associatedTokenAddressFor(
-          getConnection(),
-          new PublicKey(launch.mint),
-          new PublicKey(wallet.address as string)
-        );
-        const info = await getConnection().getAccountInfo(ata, "confirmed");
-        if (cancelled) return;
-        if (!info) {
-          setPosition({ raw: 0n, decimals: 0 });
-          return;
-        }
-        const bal = await getConnection().getTokenAccountBalance(ata, "confirmed");
-        if (cancelled) return;
-        setPosition({ raw: BigInt(bal.value.amount), decimals: bal.value.decimals });
-      } catch {
-        // Not a Solana mint, or the read failed: no position to state.
-        if (!cancelled) setPosition(null);
-      }
-    })();
+    // Not a Solana mint, or the read failed: no position to state.
+    const read = kind === "solana" && wallet.address && launch.mint ? readHeld(launch.mint, wallet.address).catch(() => null) : Promise.resolve(null);
+    heldRead.current = read;
+    void read.then((held) => {
+      if (!cancelled) setPosition(held);
+    });
     return () => {
       cancelled = true;
     };
   }, [kind, wallet.address, launch.mint, positionVersion]);
+
+  // Whatever moved the wallet, from this screen or another one: what is in it is
+  // read again. What was there stays on screen until then.
+  const { refresh: refreshWallet } = wallet;
+  const { refresh: refreshEvm } = evm;
+  useWalletMoved(() => {
+    if (isEvm) refreshEvm();
+    if (kind !== "solana") return;
+    void refreshWallet();
+    setPositionVersion((v) => v + 1);
+  });
 
   // ── Balances, in dollars. Withheld (null) until the rate answers: never
   // valued at a guessed rate, never a false $0.00. ──
@@ -434,15 +433,6 @@ export function usePhoneTrade(
     [kind, isStock, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, wallet.address, wallet.ready, deposit, trade]
   );
 
-  // A late answer about an order nobody is looking at any more is dropped.
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
   const done = useCallback(
     (side: TradeSide, usd: number | null, id: string): TradeOutcome => ({
       status: "done",
@@ -541,7 +531,7 @@ export function usePhoneTrade(
         if (wei <= 0n) return notSent("That amount is too small to trade.");
         try {
           const { hash } = await evm.buy(wei, slippagePct);
-          evm.refresh();
+          walletMoved();
           return done("buy", usd, hash);
         } catch (e) {
           return notSent(tradeFailureWords(e));
@@ -561,13 +551,13 @@ export function usePhoneTrade(
       if (!trade.configured) return notSent("Trading isn't set up in this environment.");
       try {
         if (!trade.isAmm && trade.walletAddress) {
-          const allow = await checkCurveWhitelist(launch.mint, trade.walletAddress);
-          if (!allow.allowed) return notSent(allow.reason || "This coin's bonding curve is whitelist-only.");
+          const allow = await curveWhitelist(launch.mint, trade.walletAddress);
+          if (!allow.allowed) return notSent(allow.reason);
         }
         if (!solUsd || solUsd <= 0) return notSent("Live price unavailable. Try again in a moment.");
         // A presale contribution has no tokens-out leg, so no slippage guard.
         const result = await trade.buy(usd / solUsd, slippagePct, isPresale ? { minTokensOut: 0n } : { referrer });
-        if (alive.current) setPositionVersion((v) => v + 1);
+        walletMoved();
         if (isPresale) {
           // A contribution, not a fill: it earns nothing until there is one.
           return { status: "done", done: { side: "buy", usd, id: result.signature, sample: false, diamonds: null } };
@@ -608,7 +598,7 @@ export function usePhoneTrade(
       }
       // The dollars this sale comes to, for the after-trade screen: the typed
       // amount, or the share of the position at today's price.
-      const usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
+      let usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
 
       if (isEvm) {
         try {
@@ -628,7 +618,7 @@ export function usePhoneTrade(
           }
           if (tokensRaw <= 0n) return notSent("That amount is too small to sell.");
           const { hash } = await evm.sell(tokensRaw, slippagePct);
-          evm.refresh();
+          walletMoved();
           return done("sell", usd, hash);
         } catch (e) {
           return notSent(tradeFailureWords(e));
@@ -639,17 +629,21 @@ export function usePhoneTrade(
       if (!trade.configured) return notSent("Trading isn't set up in this environment.");
       try {
         let tokensRaw: bigint;
+        // Right after a trade it is still being read, and what is on screen is the old one.
+        const held = await heldRead.current;
         if ("pct" in sizing) {
-          if (!position || position.raw <= 0n) return notSent(`You don't hold any ${launch.ticker} in this wallet.`);
-          tokensRaw = (position.raw * BigInt(Math.round(sizing.pct))) / 100n;
+          if (!held) return notSent("Still loading your balance. Try again in a moment.");
+          if (held.raw <= 0n) return notSent(`You don't hold any ${launch.ticker} in this wallet.`);
+          tokensRaw = (held.raw * BigInt(Math.round(sizing.pct))) / 100n;
+          if (usd !== null && position && position.raw > 0n) usd *= Number(held.raw) / Number(position.raw);
         } else {
           if (!solUsd || solUsd <= 0) return notSent("Live price unavailable. Try again in a moment.");
           tokensRaw = await trade.tokensForSol(sizing.usd / solUsd);
-          if (position && tokensRaw > position.raw) tokensRaw = position.raw;
+          if (held && tokensRaw > held.raw) tokensRaw = held.raw;
         }
         if (tokensRaw <= 0n) return notSent("No live market for this token yet, or the amount is too small.");
         const result = await trade.sell(tokensRaw, slippagePct, { referrer });
-        if (alive.current) setPositionVersion((v) => v + 1);
+        walletMoved();
         return done("sell", usd, result.signature);
       } catch (e) {
         if (e instanceof NoWalletError) return notSent("Wallet not ready. Reconnect and try again.");

@@ -54,9 +54,9 @@
 // Leaderboard (/leaderboard), the bell and the picture are /notifications and
 // the member's own profile. The Sigma button's own tap, the DEX, is that same
 // homepage: on a phone the landing page IS the DEX (dexView.ts has his
-// words). The rest of its family is that page's Perps and Thesis tabs, the
-// view the DEX page's Swap button opens, and the Marketplace (/diamonds, the
-// diamond). The plus's four
+// words). The rest of its family is that page's Perps and Thesis tabs, Swap
+// (/swap, with the pools), and the Marketplace (/diamonds, the diamond). The
+// plus's four
 // are the create console (/create), Create Thesis (the app-wide modal), Go
 // live (/streams/new) and the post composer: the doors the side nav's Create
 // menu and the Live page already use.
@@ -122,13 +122,13 @@ type TradeKey = DexView | "market";
 // first landing page we have been working on is the Dex page itself."). It
 // was /launchpad?tab=dex, the desktop DEX page, which has no phone layout.
 // AND SO ARE THE PERPS AND THESIS MARKETS DOORS, on the homepage's tabs of
-// those names (askHomeView, 2026-12-25). Swap's is unchanged: the founder takes
-// these pages one at a time.
+// those names (askHomeView, 2026-12-25). Swap is a page of its own, with the
+// pools (components/pools/phone, 2026-12-26).
 const DEX_HOME = "/feed";
 const TRADE: readonly { key: TradeKey; label: string; href: string }[] = [
   { key: "dex", label: SIGMA_DEX_NAV.label, href: DEX_HOME },
   { key: "thesis", label: "Thesis Markets", href: DEX_HOME },
-  { key: "swap", label: "Swap", href: `${SIGMA_DEX_NAV.href}?tab=dex&swap=1` },
+  { key: "swap", label: "Swap", href: "/swap" },
   { key: "perps", label: "Perps", href: DEX_HOME },
   { key: "market", label: "Marketplace", href: "/diamonds" },
 ];
@@ -329,9 +329,9 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
       close();
       // The page that is about to show, when it is already up, hears what was
       // asked for (dexView.ts). The DEX, Perps and Thesis Markets are the
-      // homepage, which may be sitting on another of its surfaces or lists. Swap
-      // is the DEX page's. The Marketplace is another page and has nothing to
-      // tell it.
+      // homepage, which may be sitting on another of its surfaces or lists, and
+      // Swap's page may be on its pools. The Marketplace is another page and has
+      // nothing to tell it.
       if (key === "swap") {
         window.dispatchEvent(new CustomEvent<DexView>(DEX_VIEW_EVENT, { detail: key }));
       } else if (key !== "market") {

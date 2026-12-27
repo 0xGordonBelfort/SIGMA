@@ -8,15 +8,19 @@
 // day, the two kinds of money, the link that brings people in, what waits to
 // be claimed, and the history of both.
 //
-// A tap on a bar reads that day on the line above the bars; a second tap goes
-// back to the week.
+// The bars are Reach's cubes (founder, 2026-12-26: "The cubed grid with blue
+// glow for rewards"). A tap on one reads that day on the line above them; a
+// second tap goes back to the week. All that waits is claimed by one slide.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, ChevronRight, Info, Share } from "lucide-react";
 import type { BadgeReferralRow } from "@/components/referrals/ReferralsScreen";
 import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
 import { fillWhen } from "@/components/token/phone/holderPosition";
+import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { useRead } from "@/components/token/phone/useRead";
+import { CubeBars } from "@/components/ui/CubeBars";
+import { cubeGrid, stackCubes } from "@/components/ui/cubes";
 import {
   SOURCE_NAME,
   barsOf,
@@ -34,10 +38,12 @@ import {
   type RewardRow,
 } from "@/lib/rewards/types";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { BillMark, MailMark, RocketMark } from "./marks";
 import { Money, Pills } from "./parts";
-import { BoostDrawer, ClaimDrawer, CreatorDrawer, ReferralsDrawer, SOURCE_MARK, type Joined } from "./RewardsDrawers";
+import { BoostDrawer, CreatorDrawer, ReferralsDrawer, SOURCE_MARK, type Joined } from "./RewardsDrawers";
+import { REFERRAL_CLAIM_MIN_CENTS } from "./referralClaim";
 import s from "./rewards.module.css";
 import type { Rewards } from "./useRewards";
 
@@ -54,43 +60,44 @@ const BOOKS = [
   { key: "claims", label: "Claims" },
 ] as const;
 
-/** The tallest bar, and the least a day with something in it can be, in px of
- *  the 117 the bars stand in. */
-const TALL = 113;
-const LEAST = 4;
+/** The bars' room on a 390px-wide phone. */
+const PLOT = { width: 358, height: 118 };
 const PAGE = 30;
 
-type Drawer = "claim" | "creator" | "referrals" | "boost";
+type Drawer = "creator" | "referrals" | "boost";
 
 function Bars({ bars, picked, onPick }: { bars: readonly Bar[]; picked: string | null; onPick: (day: string | null) => void }) {
-  const top = Math.max(...bars.map((b) => (b.creator ?? 0) + (b.referral ?? 0)));
-  const thin = bars.length > 7;
+  const grid = useMemo(() => cubeGrid(bars.length, PLOT.width, PLOT.height), [bars.length]);
+  const days = bars.map((b) => ({ day: b.day, creator: b.creator ?? 0, referral: b.referral ?? 0 }));
+  const top = Math.max(...days.map((d) => d.creator + d.referral));
+  const at = days.findIndex((d) => d.day === picked);
   return (
     <div className={s.bars} role="group" aria-label="Rewards by day">
-      {bars.map((b) => {
-        const parts = [
-          { kind: "referral", usd: b.referral ?? 0 },
-          { kind: "creator", usd: b.creator ?? 0 },
-        ].filter((p) => p.usd > 0);
-        const sum = parts.reduce((a, p) => a + p.usd, 0);
-        const room = TALL - (parts.length > 1 ? 2 : 0);
-        return (
+      <CubeBars
+        grid={grid}
+        bars={days.map((d) => {
+          const [creator, referral] = stackCubes(d.creator, d.referral, top, grid.rows);
+          return [
+            { lit: creator, tone: "blue" },
+            { lit: referral, tone: "violet" },
+          ];
+        })}
+        at={at < 0 ? null : at}
+        className={s.cubes}
+        aria-hidden="true"
+      />
+      <div className={s.days}>
+        {days.map((d) => (
           <button
-            key={b.day}
+            key={d.day}
             type="button"
-            className={cn(s.day, thin && s.dayThin, picked !== null && picked !== b.day && s.dayDim)}
-            aria-pressed={picked === b.day}
-            aria-label={`${dayWords(b.day)}: ${money(sum)}`}
-            onClick={() => onPick(picked === b.day ? null : b.day)}
-          >
-            {parts.length === 0 ? (
-              <span className={s.dash} />
-            ) : (
-              parts.map((p) => <span key={p.kind} className={cn(s.part, p.kind === "creator" ? s.creator : s.referral)} style={{ height: Math.max(LEAST, (p.usd / top) * room) }} />)
-            )}
-          </button>
-        );
-      })}
+            className={s.day}
+            aria-pressed={picked === d.day}
+            aria-label={`${dayWords(d.day)}: ${money(d.creator + d.referral)}`}
+            onClick={() => onPick(picked === d.day ? null : d.day)}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -160,7 +167,7 @@ export function RewardsPage({
   onInvite: (() => void) | null;
   onSubscription: () => void;
 }) {
-  const { answer, rates, waiting, claimable } = rewards;
+  const { answer, rates, waiting, claimable, claiming } = rewards;
   const [span, setSpan] = useState<Span>("7");
   const [day, setDay] = useState<string | null>(null);
   const [book, setBook] = useState<Book>("earnings");
@@ -176,6 +183,16 @@ export function RewardsPage({
   const now = onDay ? (onDay.creator ?? 0) + (onDay.referral ?? 0) : answer ? usd(lately(rows, answer.today, Number(span))) : null;
   const link = answer?.link ?? null;
   const length = book === "earnings" ? rows.length : rewards.claims.length;
+
+  /** There is some, and less than is paid out at once. */
+  const small = (waiting.referral ?? 0) > 0 && (waiting.referral ?? 0) * 100 < REFERRAL_CLAIM_MIN_CENTS;
+
+  const claim = async () => {
+    const { brought, moving } = await rewards.claim();
+    const came = usdOf(brought, rates) ?? 0;
+    if (came > 0) toast(`Claimed ${money(came)}`);
+    else if (moving) toast("Your claim is on its way");
+  };
 
   if (rewards.failed && !answer) return <ReadAgain onAgain={rewards.again} />;
   return (
@@ -250,7 +267,10 @@ export function RewardsPage({
         <div className={s.dots} aria-hidden="true" />
         <div className={s.waitsRow}>
           <MailMark size={16} />
-          <span>Referral</span>
+          <span>
+            Referral
+            {small ? <em className={s.from}> · from ${REFERRAL_CLAIM_MIN_CENTS / 100}</em> : null}
+          </span>
           <b>{waiting.referral === null ? "—" : money(waiting.referral)}</b>
         </div>
         <div className={s.waitsRow}>
@@ -258,10 +278,10 @@ export function RewardsPage({
           <span>Creator</span>
           <b>{waiting.creator === null ? "—" : money(waiting.creator)}</b>
         </div>
-        {claimable >= 0.01 ? (
-          <button type="button" className={cn(s.act, s.actGo)} aria-haspopup="dialog" onClick={() => setDrawer("claim")}>
-            Claim {money(claimable)}
-          </button>
+        {claimable >= 0.01 || claiming ? (
+          <div className={s.claim}>
+            <SlideToConfirm label={claiming ? "Claiming…" : `Slide to claim ${money(claimable)}`} side="buy" ready={!claiming} busy={claiming} onConfirm={() => void claim()} />
+          </div>
         ) : (
           <button type="button" className={s.act} aria-haspopup="dialog" onClick={() => setDrawer("boost")}>
             <RocketMark size={14} />
@@ -269,6 +289,11 @@ export function RewardsPage({
             <ChevronRight size={16} aria-hidden="true" />
           </button>
         )}
+        {rewards.refused.map(({ name, said }) => (
+          <p key={name} className={s.refused} role="alert">
+            {name}: {said}
+          </p>
+        ))}
       </section>
 
       <div className={s.listHead}>
@@ -298,7 +323,6 @@ export function RewardsPage({
         </div>
       )}
 
-      {drawer === "claim" ? <ClaimDrawer rewards={rewards} onClose={() => setDrawer(null)} /> : null}
       {drawer === "creator" ? <CreatorDrawer rewards={rewards} onClose={() => setDrawer(null)} /> : null}
       {drawer === "referrals" ? (
         <ReferralsDrawer rewards={rewards} people={answer?.sample?.people ?? joined.data?.referred ?? []} plans={plans} onClose={() => setDrawer(null)} />
