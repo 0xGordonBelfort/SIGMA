@@ -15,28 +15,13 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { CreatorLaunchVM } from "@/lib/dashboard/types";
 import { useEvmClaims } from "@/lib/evm/useEvmClaims";
-import { describeTxError } from "@/lib/solana/describeTxError";
-import { TxError, useSigma } from "@/lib/solana/useSigma";
-import { Cancelled, type ClaimPart, type Vaults } from "./claims";
+import { useSigma } from "@/lib/solana/useSigma";
+import type { ClaimPart, Vaults } from "./claims";
+import { settle } from "./settle";
 
 const LAMPORTS = 1e9;
 const WEI = 1e18;
 const NATIVE = "0x0000000000000000000000000000000000000000";
-
-/** Refused before anything was sent, or by the program itself: the balance is
- *  where it was, and there is no answer to wait for. */
-const refused = (e: unknown): e is TxError => e instanceof TxError && (e.code === "SIGN_REJECTED" || Boolean(e.programError));
-
-/** Words for a claim that did not happen. */
-function refusal(e: unknown): Error {
-  if (refused(e)) return e.code === "SIGN_REJECTED" ? new Cancelled() : new Error(describeTxError(e));
-  return new Error("The claim didn't go through. Your rewards are still here.");
-}
-
-/** How often, and how many times, a balance is read again for a claim whose
- *  own answer never came. */
-const ASK_MS = 2_500;
-const ASKS = 8;
 
 export function CreatorVaults({ launches, turn, onRead }: { launches: readonly CreatorLaunchVM[]; turn: number; onRead: (vaults: Vaults) => void }) {
   const { readFeeVaults, claimFeeVault, walletAddress, configured } = useSigma();
@@ -47,20 +32,6 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
     .filter((l) => l.chain === "robinhood" && /^0x[0-9a-fA-F]{40}$/.test(l.mint))
     .map((l) => `${l.mint}|${l.ticker}`)
     .join(",");
-
-  // A claim whose answer was lost may still have been paid. The balance says
-  // which it was: gone from the vault, it was claimed.
-  const settle = useCallback(async (run: () => Promise<string>, left: () => Promise<bigint>, was: bigint): Promise<{ tx: string | null; state: "done" }> => {
-    try {
-      return { tx: await run(), state: "done" };
-    } catch (e) {
-      for (let i = 0; i < (refused(e) ? 0 : ASKS); i++) {
-        await new Promise((r) => setTimeout(r, ASK_MS));
-        if ((await left().catch(() => was)) < was) return { tx: null, state: "done" };
-      }
-      throw refusal(e);
-    }
-  }, []);
 
   const read = useCallback(async (): Promise<ClaimPart[] | null> => {
     const solana: ClaimPart[] = [];
@@ -110,7 +81,7 @@ export function CreatorVaults({ launches, turn, onRead }: { launches: readonly C
       }
     }
     return answered ? [...robinhood, ...solana] : null;
-  }, [configured, walletAddress, readFeeVaults, claimFeeVault, available, evmWallet, readCurveClaimable, readPoolClaimable, claimCurve, claimPool, mints, settle]);
+  }, [configured, walletAddress, readFeeVaults, claimFeeVault, available, evmWallet, readCurveClaimable, readPoolClaimable, claimCurve, claimPool, mints]);
 
   const tell = useRef(onRead);
   useEffect(() => {

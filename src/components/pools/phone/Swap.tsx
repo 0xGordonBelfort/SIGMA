@@ -312,6 +312,8 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
       </Foot>
     );
     const heldOf = (side: Side) => (side.kind === "cash" ? engine.cashUsd : side.coin.heldUsd) ?? 0;
+    // What is held of it, or what one costs. Cash has no price of its own.
+    const figureOf = (side: Side) => (side.kind === "cash" ? (engine.cashUsd === null ? "" : usdFull(engine.cashUsd)) : heldOf(side) > 0 ? usdFull(heldOf(side)) : sidePrice(side));
     // Under a cent is nothing; a coin whose worth has not come yet is not under one.
     const has = (side: Side) => side.kind === "cash" || ((side.coin.held ?? 0n) > 0n && (side.coin.heldUsd ?? 1) >= 0.01);
     const all: Side[] = [CASH, ...coins.map((coin): Side => ({ kind: "coin", coin }))];
@@ -391,7 +393,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
                   rows={rows.map((side) => ({
                     side,
                     under: side.kind === "cash" ? "Dollars" : side.coin.name,
-                    figure: heldOf(side) > 0 ? usdFull(heldOf(side)) : sidePrice(side),
+                    figure: figureOf(side),
                   }))}
                   onPick={pick}
                   onClose={() => setPicking(null)}
