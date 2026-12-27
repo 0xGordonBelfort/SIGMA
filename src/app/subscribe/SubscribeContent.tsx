@@ -599,7 +599,8 @@ export function MaxxPlan({
             </span>{" "}
             a month
           </p>
-          <span className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#2c2c31] bg-[#1c1c1f] px-3 text-[13px] font-semibold text-[#d4d4d8]">
+          {/* A phone goes without it: its button says what can be done here. */}
+          <span className="inline-flex max-lg:hidden h-8 items-center gap-1.5 rounded-full border border-[#2c2c31] bg-[#1c1c1f] px-3 text-[13px] font-semibold text-[#d4d4d8]">
             <svg
               width="14"
               height="14"

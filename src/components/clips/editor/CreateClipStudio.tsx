@@ -3403,9 +3403,11 @@ function CaptionsPanel({
             No captions yet
             <span className="text-ink-400 font-semibold">
               {" "}
-              {autoCaptions
-                ? "· trim at least 2s to generate"
-                : "· auto-captions coming soon"}
+              {autoCaptions ? (
+                "· trim at least 2s to generate"
+              ) : (
+                <span className="max-lg:hidden">· auto-captions coming soon</span>
+              )}
             </span>
           </span>
         )}

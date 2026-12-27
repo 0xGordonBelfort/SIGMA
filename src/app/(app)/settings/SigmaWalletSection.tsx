@@ -34,6 +34,7 @@ import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { ChangeWalletModal } from "@/components/wallet/ChangeWalletModal";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import {
   useLedgerBalance,
@@ -147,9 +148,12 @@ export function SigmaWalletSection({
   // modal's clearly-labelled preview — it is NEVER passed to the
   // Fund Wallet modal, so a fake address can't be presented as a
   // funding target in any mode.
+  // A phone says "demo" nowhere, so there a made-up address is never shown at
+  // all: without its label somebody could send money to it.
+  const phone = usePhoneLayout();
   const realAddress = wallet.address ?? fallbackAddress ?? null;
   const demoAddress =
-    demo && !realAddress && userId ? deriveDemoAddress(userId) : null;
+    demo && phone !== true && !realAddress && userId ? deriveDemoAddress(userId) : null;
   const isDemoAddress = demoAddress !== null;
 
   // Helpers for the balance tile copy. Whole numbers render without

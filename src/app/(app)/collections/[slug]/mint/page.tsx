@@ -104,7 +104,7 @@ export default async function CollectionMintPage({
       </div>
 
       {c.demo ? (
-        <p className="mt-8 px-4 text-[13px] text-ink-400 sm:px-6">
+        <p className="mt-8 px-4 text-[13px] text-ink-400 max-lg:hidden sm:px-6">
           Sample collection, shown with demo data on. Minting and minted pieces open on real drops.
         </p>
       ) : (

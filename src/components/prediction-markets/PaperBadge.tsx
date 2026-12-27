@@ -7,6 +7,9 @@
 // on-chain activity. Render it wherever a $ figure from the paper
 // ledger appears; gate with isPaperMarket() from
 // "@/lib/predictions/marketMode" — never hardcode per market.
+//
+// The desktop's alone: the founder wants no such badge on a phone ("Also get
+// rid of the 'paper trade badge'"; 2026-12-27: "No preview data badges").
 
 import { FlaskConical } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -27,7 +30,7 @@ export function PaperBadge({
       className={cn(
         "inline-flex shrink-0 items-center gap-1 px-1.5 h-[18px] rounded-full",
         "border border-amber-400/45 bg-amber-500/12 text-amber-300",
-        "text-[9px] font-extrabold uppercase tracking-wider leading-none",
+        "text-[9px] font-extrabold uppercase tracking-wider leading-none max-lg:hidden",
         className
       )}
     >
@@ -47,7 +50,7 @@ export function PaperExplainerLine({
   text?: string;
 }) {
   return (
-    <p className={cn("text-[10px] leading-snug text-amber-300/80", className)}>
+    <p className={cn("text-[10px] leading-snug text-amber-300/80 max-lg:hidden", className)}>
       {text}
     </p>
   );

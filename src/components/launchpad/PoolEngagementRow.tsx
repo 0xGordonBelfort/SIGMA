@@ -234,6 +234,7 @@ export function PoolItemMenu({
             flashItemToast("Pin to Live Room — coming to pools"),
           onVideoOverlay: () =>
             flashItemToast("Video Overlay — coming to Live Rooms"),
+          soon: ["onSendDM", "onPinLiveRoom", "onVideoOverlay"],
           onReactVideo: doReact,
         })}
       />

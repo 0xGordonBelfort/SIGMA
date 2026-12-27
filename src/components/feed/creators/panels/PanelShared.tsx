@@ -93,7 +93,8 @@ export function SampleDataBanner({
   label?: string;
 }) {
   return (
-    <div className="mx-1 mb-1 flex items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-2.5 py-1.5">
+    // The desktop's alone: a phone shows no sample or preview badge.
+    <div className="mx-1 mb-1 flex max-lg:hidden items-center justify-between gap-2 rounded-lg border border-amber-400/30 bg-amber-400/[0.07] px-2.5 py-1.5">
       <span className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-300">
         <FlaskConical size={11} />
         {label}

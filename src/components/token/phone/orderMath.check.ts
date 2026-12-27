@@ -82,7 +82,6 @@ check("a fill: a buy, its level as the reader reads it", fillWords({ kind: "limi
 check("a fill: a share sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 25 }, "GOAT") === "Sold 25% of your GOAT at $0.814");
 check("a fill: dollars sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: 50, pct: null }, "GOAT") === "Sold $50.00 of GOAT at $0.814");
 check("a fill: all of it sold", fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 100 }, "GOAT") === "Sold all your GOAT at $0.814");
-check("a fill on a sample token says it is one", fillWords({ kind: "limit-buy", priceUsd: 0.666, usd: 100, pct: null }, "GOAT", undefined, true) === "Sample buy: $100.00 of GOAT at $0.666" && fillWords({ kind: "limit-sell", priceUsd: 0.814, usd: null, pct: 25 }, "GOAT", undefined, true) === "Sample sell: 25% of your GOAT at $0.814");
 check("a stop sells all", orderWords({ kind: "stop-loss", priceUsd: 900.5, usd: null, pct: null }) === "Sell all at $900.50", orderWords({ kind: "stop-loss", priceUsd: 900.5, usd: null, pct: null }));
 
 // ── The chart's levels ──

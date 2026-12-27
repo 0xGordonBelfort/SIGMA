@@ -32,6 +32,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Loader2 } from "lucide-react";
 import { thesisShares } from "@/lib/thesis/fee";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { PaperBadge, PaperExplainerLine } from "./PaperBadge";
 
 /* ── Re-exported types ─────────────────────────────────────────
@@ -379,9 +381,14 @@ export function PredictionBuyForm({
       >
         {submitting && <Loader2 size={14} className="animate-spin" />}
         {/* Never varies on hidePaper — this is the commit control. */}
-        {submitting
-          ? "Placing paper bet…"
-          : `Place Paper Bet · $${stake.toLocaleString()}`}
+        {submitting ? (
+          <PhoneWords desk="Placing paper bet…" phone="Placing bet…" />
+        ) : (
+          <PhoneWords
+            desk={`Place Paper Bet · $${stake.toLocaleString()}`}
+            phone={`Place Bet · $${stake.toLocaleString()}`}
+          />
+        )}
       </button>
     </div>
   );
@@ -415,7 +422,9 @@ function friendlyError(
     case "PRICE_INVALID":
       return "Price is in a bad state — try again in a moment.";
     case "RATE_LIMITED":
-      return "Paper-bet limit reached for this hour — try again in a bit.";
+      return phoneLayoutNow()
+        ? "You've reached the limit for this hour. Try again in a bit."
+        : "Paper-bet limit reached for this hour — try again in a bit.";
     case "VALIDATION":
       return "Something about that stake didn't pass validation.";
     default:

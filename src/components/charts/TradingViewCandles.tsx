@@ -726,7 +726,7 @@ export function TradingViewCandles({
                       {tvSolUsd != null
                         ? `$${String(Number((m.fill.solIn * tvSolUsd).toFixed(2)))}`
                         : "—"}
-                      {m.fill.simulated ? " · sample" : ""}
+                      {m.fill.simulated ? <span className="max-lg:hidden">{" · sample"}</span> : null}
                     </span>
                     <span className="block tabular-nums">
                       @ {formatPriceCompact(m.price)} · {agoLabel}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Diamond, Info, Lock, MessageCircleOff, Search, Users } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { Avatar } from "@/components/ui/Avatar";
 import {
   communityTokenDecimals,
@@ -577,7 +578,7 @@ export function CommunityPage({
                 </>
               }
               onShare={() => {
-                if (preLaunch.sample) {
+                if (preLaunch.sample && !phoneLayoutNow()) {
                   setError("Sample pre-launch — sharing opens with the real launch.");
                   return;
                 }
@@ -982,6 +983,13 @@ export function CommunityPage({
   async function toggleMembership() {
     if (busy) return;
     if (demo) {
+      // On a phone a sample room is left the way join() above enters it.
+      if (phoneLayoutNow()) {
+        const joins = !isMember;
+        setIsMember(joins);
+        setMembers((m) => (m == null ? m : Math.max(0, m + (joins ? 1 : -1))));
+        return;
+      }
       setError("Sample community — join is available on real launches.");
       return;
     }

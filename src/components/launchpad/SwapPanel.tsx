@@ -16,6 +16,7 @@ import {
   Settings2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { getSigmaPools } from "./liquidityMock";
 import {
@@ -130,13 +131,15 @@ function SwapUnavailable() {
     <div className="flex justify-center px-1 pb-8 pt-2">
       <div className="w-full max-w-[460px] rounded-2xl border border-ink-700 bg-ink-900/60 p-6 text-center">
         <h2 className="text-[16px] font-black tracking-tight text-white">Swap</h2>
-        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-300">
+        <p className="mt-2 text-[12.5px] leading-relaxed text-ink-300 max-lg:hidden">
           Token-to-token routing isn&apos;t live yet, so this tab can&apos;t
           quote or execute a swap.
         </p>
         <p className="mt-2 text-[12.5px] leading-relaxed text-ink-400">
-          You can still trade any Sigma token now — open it from the DEX or
-          Trenches board and use the Buy / Sell panel on its token page.
+          <PhoneWords
+            desk="You can still trade any Sigma token now — open it from the DEX or Trenches board and use the Buy / Sell panel on its token page."
+            phone="Open a token from the DEX to buy or sell it."
+          />
         </p>
       </div>
     </div>

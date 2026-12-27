@@ -410,7 +410,8 @@ export function BadgesModal({
               inline ? "items-start justify-between" : "flex-col sm:flex-row sm:items-start sm:justify-between"
             )}
           >
-            <div className="min-w-0">
+            {/* One period is no choice, so a phone shows the referral alone. */}
+            <div className="min-w-0 max-lg:hidden">
               <div
                 role="group"
                 aria-label="Billing period"

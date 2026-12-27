@@ -35,6 +35,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Lock, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { ChatRoom } from "@/components/chat/ChatRoom";
 import type { ChatAuthorVM } from "@/lib/chat/store";
 import { fratFoundedBy, type FratVM } from "@/lib/frats/demo";
@@ -72,15 +73,19 @@ function FratChatGate({ frat }: { frat: FratVM }) {
     }
   }, [frat.id]);
   const subscribe = useCallback(() => {
-    // Demo grant — no charge, said plainly. The real creator-subs checkout
-    // slots in here once frats carry a live paywall product.
+    // Demo grant — no charge, said plainly (on a phone it reads as any other
+    // subscription: these frats are the demo cohort's alone). The real
+    // creator-subs checkout slots in here once frats carry a live paywall
+    // product.
     setSubscribed(true);
     try {
       localStorage.setItem(`sigma:frat-sub:${frat.id}`, "1");
     } catch {
       // localStorage unavailable: the grant lasts for this visit.
     }
-    flashItemToast(`Subscribed to @${founder.handle} — demo, nothing charged.`);
+    flashItemToast(
+      phoneLayoutNow() ? `Subscribed to @${founder.handle}.` : `Subscribed to @${founder.handle} — demo, nothing charged.`
+    );
   }, [frat.id, founder.handle]);
   const join = useCallback(() => {
     if (gated && !subscribed) {

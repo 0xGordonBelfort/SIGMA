@@ -36,6 +36,7 @@ import {
 } from "@solana/spl-token";
 import { Check, Loader2, Lock, Wallet, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
@@ -233,7 +234,9 @@ export function CreatorSubscribeModal({
             : init?.error === "CREATOR_WALLET_MISSING"
               ? "This creator hasn't set up their wallet yet."
               : init?.error === "NOT_MIGRATED"
-                ? "Creator subscriptions are coming online soon."
+                ? phoneLayoutNow()
+                  ? "Creator subscriptions aren't available right now."
+                  : "Creator subscriptions are coming online soon."
                 : "Couldn't start the checkout — try again."
         );
       }

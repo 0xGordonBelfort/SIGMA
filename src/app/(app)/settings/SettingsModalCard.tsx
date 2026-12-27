@@ -47,6 +47,7 @@
 import { useEffect, useState } from "react";
 import { ChevronRight, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 
 export function SettingsModalCard({
   title,
@@ -58,6 +59,7 @@ export function SettingsModalCard({
    *  applied to the trigger button so anchor scrolling lands on
    *  the card itself before the modal animates in. */
   id,
+  deskOnly = false,
 }: {
   title: string;
   subtitle: string;
@@ -70,6 +72,8 @@ export function SettingsModalCard({
   icon: React.ReactNode;
   children: React.ReactNode;
   id?: string;
+  /** Nothing in it works yet: a phone does not show the card at all. */
+  deskOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -80,10 +84,11 @@ export function SettingsModalCard({
   useEffect(() => {
     if (!id) return;
     if (typeof window === "undefined") return;
+    if (deskOnly && phoneLayoutNow()) return;
     if (window.location.hash === `#${id}`) {
       setOpen(true);
     }
-  }, [id]);
+  }, [id, deskOnly]);
 
   // ── Body scroll lock while open ───────────────────────────────
   // iOS Safari leaks rubber-band scroll behind fixed-position
@@ -123,7 +128,8 @@ export function SettingsModalCard({
         onClick={() => setOpen(true)}
         className={cn(
           "w-full flex items-center gap-3 px-4 py-4 rounded-2xl border border-ink-700 bg-ink-900/40 hover:bg-ink-800/60 hover:border-ink-600 transition text-left",
-          id && "scroll-mt-6"
+          id && "scroll-mt-6",
+          deskOnly && "max-lg:hidden"
         )}
       >
         <span className="h-10 w-10 shrink-0 rounded-full border border-ink-600 bg-ink-800 inline-flex items-center justify-center text-white">

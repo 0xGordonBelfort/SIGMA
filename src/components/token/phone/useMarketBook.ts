@@ -9,10 +9,11 @@
 // A BUY goes to POST /api/prediction-markets/bet, the ledger every prediction
 // card in the app buys from, and it takes the founder's five percent from the
 // buy before the rest becomes shares (lib/thesis/fee). ⚠️ It is the PAPER
-// ledger: no money moves and nothing pays out, so what a buy says it did is "in
-// paper (play money)", as a seed's screen does. The order book that takes real
-// money, with the same fee and the same split, is written and not live; when it
-// is, this is the one place a buy is sent from.
+// ledger: no money moves and nothing pays out. The screens no longer say so
+// (founder, 2026-12-27: "No preview data badges nothing. Market ready"), and
+// show no diamonds for it. The order book that takes real money, with the same
+// fee and the same split, is written and not live; when it is, this is the one
+// place a buy is sent from.
 //
 // A SAMPLE MARKET (its id starts "demo-") is made up whole (tabSamples), and a
 // practice run sends nothing either.
@@ -84,7 +85,7 @@ export function useMarketBook({
   market: LiveThesisMarket | null;
   /** The thesis it stands on: a sample market is seeded by whoever wrote it. */
   thesis: TokenThesis | null;
-  /** Development only: nothing is sent on a practice run. */
+  /** Nothing is sent on a practice run, or about a sample token. */
   practice: boolean;
   /** When the page was opened: a sample's history ends there. */
   opened: number;
@@ -209,7 +210,7 @@ export function useMarketBook({
           },
         });
       }
-      toast(`You bought ${usdFull(usd)} of ${side} in paper (play money)`);
+      toast(`You bought ${usdFull(usd)} of ${side}`);
       reload();
       onTraded();
       return true;

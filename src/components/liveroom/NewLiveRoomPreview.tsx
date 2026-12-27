@@ -29,6 +29,7 @@ import { X } from "lucide-react";
 // they decide `demoFurniture` below, which the room hands to every drawer
 // through RoomDemoProvider.
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { RoomDemoProvider } from "./roomDemo";
 // ONE CAST, ONE STORY — the eight canonical demo personas (and the audience
@@ -1619,6 +1620,13 @@ export function NewLiveRoomPreview({
       return;
     }
     const sol = quickBuy.amountUsd / solUsd;
+    // A phone says "sample" nowhere: there a sample's bet ends like a real one,
+    // and only in a room that is itself the demo switch's.
+    const onPhone = phoneLayoutNow();
+    if (onPhone && !demoFurniture) {
+      sayBolt("This market can't be traded right now. Nothing was charged.");
+      return;
+    }
     rememberBetMark(market.id, {
       side,
       at: Date.now(),
@@ -1627,8 +1635,11 @@ export function NewLiveRoomPreview({
     });
     fireBoltDiamonds();
     setPredictionArm(null);
+    const staked = `$${String(Number(quickBuy.amountUsd.toFixed(2)))} on ${side.toUpperCase()}`;
     sayBolt(
-      `SAMPLE bet — $${String(Number(quickBuy.amountUsd.toFixed(2)))} on ${side.toUpperCase()}. This is a demo market: no transaction was created and nothing was charged.`
+      onPhone
+        ? `Bet placed: ${staked}.`
+        : `SAMPLE bet — ${staked}. This is a demo market: no transaction was created and nothing was charged.`
     );
   };
 
@@ -1846,7 +1857,18 @@ export function NewLiveRoomPreview({
        * bolt, a green ⚡ mark on the chart, and three plain sentences saying no
        * transaction was created. An investor reading the notice cannot mistake
        * it for a confirmed fill; a real fill carries a signature and a diamond
-       * figure, and says "confirmed on-chain". */
+       * figure, and says "confirmed on-chain".
+       *
+       * ON A PHONE (founder, 2026-12-27: "Make sure their is no sample market
+       * text after it's done. No preview data badges nothing. Market ready") a
+       * sample ends like a real trade, as every sample there does. So the demo
+       * switch must be what put it on screen: a token of a real space that
+       * cannot be traded says so, and nothing is drawn as bought. */
+      const onPhone = phoneLayoutNow();
+      if (onPhone && !demoFurniture) {
+        sayBolt(`$${token.ticker} can't be traded right now. Nothing was charged.`);
+        return;
+      }
       fastBuyKey.current += 1;
       setFastBuyFill({
         key: fastBuyKey.current,
@@ -1876,7 +1898,9 @@ export function NewLiveRoomPreview({
       // frame's bottom). Says the three things that matter, in order: it is a
       // demo token, it is a SAMPLE, nothing happened.
       sayBolt(
-        `$${token.ticker} is a demo token — SAMPLE fill only. No transaction was created and nothing was charged.`
+        onPhone
+          ? `Bought $${String(Number(usdAmount.toFixed(2)))} of $${token.ticker}.`
+          : `$${token.ticker} is a demo token — SAMPLE fill only. No transaction was created and nothing was charged.`
       );
       return;
     }
@@ -1885,7 +1909,9 @@ export function NewLiveRoomPreview({
     //    two is how "not configured" ends up shown to a logged-out user.
     if (!venue.configured) {
       sayBolt(
-        `Fast Buy isn't configured in this environment. Nothing was charged.`
+        phoneLayoutNow()
+          ? `$${token.ticker} can't be traded right now. Nothing was charged.`
+          : `Fast Buy isn't configured in this environment. Nothing was charged.`
       );
       return;
     }

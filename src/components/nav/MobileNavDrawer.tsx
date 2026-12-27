@@ -655,15 +655,6 @@ export function MobileNavDrawer({
                           AI
                         </span>
                       </span>
-                      <span
-                        className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
-                        style={{
-                          textShadow: "0 0 4px rgba(74, 222, 128, 0.7)",
-                          boxShadow: "0 0 4px rgba(74, 222, 128, 0.3)",
-                        }}
-                      >
-                        Beta
-                      </span>
                     </button>
                   )}
                 </Fragment>

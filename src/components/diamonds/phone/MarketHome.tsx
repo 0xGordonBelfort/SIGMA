@@ -127,12 +127,12 @@ function Real({ start, page }: { start: MarketStart; page: Page }) {
 const NOTHING_ASKED = {};
 
 function Among({ real, page }: { real: MarketDesk; page: Page }) {
-  return <Market desk={withSamples(useSampleDesk(page.now, NOTHING_ASKED, false), real)} page={page} />;
+  return <Market desk={withSamples(useSampleDesk(page.now, NOTHING_ASKED), real)} page={page} />;
 }
 
 function Drawn({ page }: { page: Page }) {
   const { params } = page;
-  return <Market desk={useSampleDesk(page.now, { greens: params.get("greens"), finds: params.get("finds"), plan: params.get("plan") }, true)} page={page} />;
+  return <Market desk={useSampleDesk(page.now, { greens: params.get("greens"), finds: params.get("finds"), plan: params.get("plan") })} page={page} />;
 }
 
 /** The drawer a page opens with. `buy` and `mint` are the dollar screen. */

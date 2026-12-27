@@ -29,6 +29,10 @@
 //     (PrivySdkHost's caveat), so it is never asked. Withdraw hands off to the
 //     existing WithdrawModal on Robinhood.
 //   - Base, BNB, Ethereum: greyed out with a "Coming soon" badge.
+//
+// ON A PHONE it says nothing of what is a test network or not open: those
+// three chains are left out and its sentences go through phoneWords. The
+// network dollars have to be sent on is still named to the letter.
 // Every money move goes through the narrow wallet bridges, each with the
 // wallet's confirmation modal on.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -47,6 +51,7 @@ import {
   cardOpenOn,
   type FundingChain,
 } from "@/components/wallet/fundingSheet";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { tryFundWallet, useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { MONEY_CHAINS } from "@/lib/wallets/chains";
@@ -57,6 +62,7 @@ import { CIRCLE_TESTNET_FAUCET_URL, PERPS_NETWORK } from "./config";
 import { CCTP_ROUTES, MIN_DEPOSIT_USD, depositBlocker, depositMaxFee, usdToUnits } from "./hl/deposit";
 import { onrampAvailable } from "./hl/onramp";
 import { WITHDRAW_FEE_USD, canonicalUsd } from "./hl/withdraw";
+import { phoneWords } from "./phone/phoneWords";
 import { useActivePerps } from "./useActivePerps";
 import type { DepositQuote, Testnet } from "./useTestnet";
 
@@ -245,7 +251,7 @@ function ChainRow({ chain, busy, onPick }: { chain: FundingChain; busy: boolean;
           type="button"
           aria-label={`${FUNDING_CHAIN_LABEL[c]}, coming soon`}
           disabled
-          className="flex min-w-0 cursor-not-allowed flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[12px] font-bold text-[#5d655d]"
+          className="flex min-w-0 cursor-not-allowed flex-col items-center justify-center gap-1 rounded-lg px-1 py-1.5 text-[12px] font-bold text-[#5d655d] max-lg:hidden"
         >
           <span className="flex min-w-0 max-w-full items-center gap-1.5">
             <ChainPlate chain={FUNDING_CHAIN_PLATE[c]} size={14} className="opacity-40 grayscale" />
@@ -400,6 +406,7 @@ function SolanaFunds({
 // ── Robinhood ─────────────────────────────────────────────────────────────
 
 function RobinhoodFunds({ mode, onWithdraw }: { mode: FundsMode; onWithdraw: () => void }) {
+  const phone = usePhoneLayout();
   const snap = usePrivySnapshot();
   // The embedded EVM wallet: the first embedded entry, the same one the perps
   // account and the on-ramp use (hl/onramp.ts onrampTarget). Never a
@@ -426,7 +433,9 @@ function RobinhoodFunds({ mode, onWithdraw }: { mode: FundsMode; onWithdraw: () 
           Continue
         </button>
         {!ROBINHOOD_WITHDRAW_OPEN && (
-          <p className="mt-1.5 text-[11.5px] text-[#8b938b]">Withdrawals on Robinhood Chain open with mainnet.</p>
+          <p className="mt-1.5 text-[11.5px] text-[#8b938b]">
+            {phone ? "Withdrawals on Robinhood aren't available right now." : "Withdrawals on Robinhood Chain open with mainnet."}
+          </p>
         )}
       </>
     );
@@ -436,7 +445,7 @@ function RobinhoodFunds({ mode, onWithdraw }: { mode: FundsMode; onWithdraw: () 
       {/* Card is refused on Robinhood (see the header): the pill stays shut. */}
       <SourcePills source="wallet" cardOpen={false} busy={false} onPick={() => {}} />
       {address ? (
-        <AddressBlock label={`Send on ${robinhoodChain.name} to your wallet`} address={address} />
+        <AddressBlock label={`Send on ${phone ? "Robinhood" : robinhoodChain.name} to your wallet`} address={address} />
       ) : (
         <p className="mt-2.5 text-[11.5px] text-[#8b938b]">Your wallet is still being set up.</p>
       )}
@@ -464,6 +473,8 @@ function PerpsFunds({
   busy: boolean;
   setBusy: (b: boolean) => void;
 }) {
+  const phone = usePhoneLayout();
+  const says = phone ? phoneWords : withoutVenueName;
   const funds = testnet.tester?.funds ?? null;
   const address = testnet.tester?.address ?? null;
   const withdrawable = testnet.state.account?.withdrawable ?? null;
@@ -588,7 +599,7 @@ function PerpsFunds({
         text: mode === "withdraw" ? "Withdrawal sent. It arrives in a few minutes." : "Deposit sent. It lands in a few minutes.",
       });
     } else {
-      setResult({ ok: false, text: withoutVenueName(r.error ?? "That didn't go through.") });
+      setResult({ ok: false, text: says(r.error ?? "That didn't go through.") });
     }
   };
 
@@ -639,11 +650,11 @@ function PerpsFunds({
         ))}
       </dl>
 
-      {blocker && <p className="mt-2 text-[11.5px] text-[#fb7185]">{blocker}</p>}
+      {blocker && <p className="mt-2 text-[11.5px] text-[#fb7185]">{says(blocker)}</p>}
 
       {mode === "deposit" && !byCard && address && (
         <AddressBlock
-          label={`${PERPS_NETWORK === "testnet" ? "Send test dollars" : "Send dollars"} on ${route.chainName} to your wallet`}
+          label={`${PERPS_NETWORK === "testnet" && !phone ? "Send test dollars" : "Send dollars"} on ${route.chainName} to your wallet`}
           address={address}
         />
       )}
@@ -655,7 +666,7 @@ function PerpsFunds({
           rel="noopener noreferrer"
           className={cn("mt-2 inline-block rounded text-[11px] font-bold text-[#8b938b] hover:text-white", FOCUS_RING)}
         >
-          Get test funds
+          {phone ? "Get dollars from Circle" : "Get test funds"}
         </a>
       )}
 

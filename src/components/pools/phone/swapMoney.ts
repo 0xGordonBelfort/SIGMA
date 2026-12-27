@@ -45,7 +45,7 @@ export async function swapBy(trades: Trades, ask: SwapAsk): Promise<SwapEnd> {
   const done = (coin: PoolCoin, side: TradeSide, id: string, usd: number, diamonds = tradeDiamonds(side, usd)): SwapEnd => ({
     ok: true,
     coin,
-    done: { side, usd, id, sample: false, diamonds },
+    done: { side, usd, id, diamonds },
   });
   let id: string;
   try {

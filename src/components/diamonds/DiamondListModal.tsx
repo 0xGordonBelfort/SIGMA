@@ -15,6 +15,7 @@ import { DiamondSellForm } from "./DiamondSellForm";
 import { DiamondListOnchainForm } from "./DiamondListOnchainForm";
 import { isDiamondsOnchain } from "@/lib/diamonds/onchain/config";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 
 export function DiamondListModal({
   open,
@@ -84,10 +85,14 @@ export function DiamondListModal({
           <div className="mx-auto max-w-[560px]">
             <div className="space-y-3 rounded-2xl border border-ink-700 bg-ink-800 p-6 text-center">
               <Store size={26} className="mx-auto text-ink-400" />
-              <h2 className="text-lg font-extrabold text-white">Listing opens soon</h2>
+              <h2 className="text-lg font-extrabold text-white">
+                <PhoneWords desk="Listing opens soon" phone="Listing isn't available right now" />
+              </h2>
               <p className="text-sm text-ink-400">
-                The diamond marketplace isn&apos;t taking listings yet. Any diamond you win
-                stays in your wallet — you&apos;ll be able to list it here when the market opens.
+                <PhoneWords
+                  desk="The diamond marketplace isn't taking listings yet. Any diamond you win stays in your wallet — you'll be able to list it here when the market opens."
+                  phone="Any diamond you win stays in your wallet."
+                />
               </p>
               <button
                 type="button"

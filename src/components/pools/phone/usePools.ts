@@ -40,6 +40,8 @@ export interface PoolMarket {
   mine: { waiting: boolean; failed: boolean };
   reload: () => void;
   sample: SampleMoney;
+  /** A practice run: nothing is sent, whichever coin it is. */
+  practice: boolean;
   /** What one ETH, and one SOL, costs. Null until it is known. */
   prices: Readonly<Record<PoolHome, number | null>>;
 }
@@ -95,11 +97,11 @@ function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | 
 }
 
 /** What a coin trades on as it stands: its pool with us, or its curve. Null for cash,
- *  and until it is read. A sample, and a pool on a practice run, is as the run left it. */
+ *  and until it is read. A sample, and a pool on a practice run, is as it was left. */
 export function useSides(coin: PoolCoin | null, market: PoolMarket, on: boolean): PoolSides | null {
   const { key = "", home, sample } = coin ?? {};
   const pool = market.pools.find((one) => one.coin.key === key);
-  const inHand = sample || (pool !== undefined && market.sample.move !== null);
+  const inHand = sample || (pool !== undefined && market.practice);
   const left = coin?.launch.phase === "graduated";
   const read = useMemo(() => {
     if (!on || !home || inHand) return null;
@@ -134,7 +136,7 @@ function coinOf(launch: FakeSigmaLaunch): PoolCoin | null {
 }
 
 /** Sigma's launches, with their pools and what is held of them. */
-function useLaunched(on: boolean, prices: PoolMarket["prices"]): Omit<PoolMarket, "sample" | "prices"> {
+function useLaunched(on: boolean, prices: PoolMarket["prices"]): Omit<PoolMarket, "sample" | "practice" | "prices"> {
   const list = useRead<{ launches?: FakeSigmaLaunch[] }>(on ? "/api/launchpad/live" : null, LAUNCHES_MS);
   const launched = useMemo(() => (list.data?.launches ?? []).flatMap((launch) => coinOf(launch) ?? []), [list.data]);
   const owners = useOwners();
@@ -196,7 +198,7 @@ export function usePools(drawn = false): PoolMarket {
   const [moved, setMoved] = useState<PracticeMoney>({ cashUsd: SAMPLE_CASH_USD, held: {}, pools: {} });
   const samples = useMemo(() => (demo ? samplePools(prices) : []), [demo, prices]);
   const real = useLaunched(!drawn, prices);
-  // What a practice run has moved lies over all of it, so nothing on one is sent.
+  // What the samples have moved, and a practice run, lies over all of it.
   const { pools, coins } = useMemo(() => {
     const holding = (one: PoolCoin) => {
       const held = moved.held[one.key];
@@ -210,5 +212,5 @@ export function usePools(drawn = false): PoolMarket {
     const pooled = new Map(pools.map((one) => [one.coin.key, one.coin]));
     return { pools, coins: [...samples.map((one) => one.coin), ...real.coins].map((one) => pooled.get(one.key) ?? holding(one)) };
   }, [samples, real.pools, real.coins, moved]);
-  return { ...real, pools, coins, prices, sample: { cashUsd: moved.cashUsd, move: practice ? setMoved : null } };
+  return { ...real, pools, coins, prices, practice, sample: { cashUsd: moved.cashUsd, move: setMoved } };
 }

@@ -23,7 +23,7 @@ export interface AfterSwapProps {
   /** The coin that was bought, or the one that was sold for cash. */
   coin: PoolCoin;
   done: Done;
-  /** A practice run's: nothing was sent, and nothing is posted. */
+  /** A practice run's, or a sample's: nothing was sent, and nothing is posted. */
   practice: boolean;
   onClose: () => void;
 }
@@ -32,9 +32,9 @@ export function AfterSwap({ coin, done, practice, onClose }: AfterSwapProps) {
   const { key: mint, home: chain, sample, ticker, name, imageUrl, priceUsd: priceNow, capUsd: capNow } = coin;
   const asset = useMemo(() => {
     const trade = launchBuyTrade({ mint, ticker, chain, id: done.id });
-    return done.sample ? null : { ...trade.asset, name, imageUrl };
+    return { ...trade.asset, name, imageUrl };
   }, [mint, ticker, chain, name, imageUrl, done]);
-  const recorded = usePositionEntry({ chain, address: mint, enabled: !sample && !practice, sig: done.id });
+  const recorded = usePositionEntry({ chain, address: mint, enabled: !practice, sig: done.id });
   const capThen = useAtRead(recorded, capNow);
   const entry = entryAfterTrade({
     side: done.side,
@@ -55,15 +55,15 @@ export function AfterSwap({ coin, done, practice, onClose }: AfterSwapProps) {
         title={ticker}
         asset={asset}
         imageUrl={imageUrl}
-        marketMint={asset?.key ?? null}
+        marketMint={asset.key}
         thesesFrom={thesesUrl({ kind: sample ? "demo" : "launch", chain, address: mint })}
         priceNow={priceNow}
         capNow={capNow}
         savedTargets={targets.targets}
         onTarget={(next, kind) => (next ? targets.save(next) : targets.clear(kind))}
-        entryUsd={done.sample ? null : done.side === "sell" ? soldAt : entry}
+        entryUsd={done.side === "sell" ? soldAt : entry}
         practice={practice}
-        seedPad={(seed) => (asset ? <CashSeedPad asset={asset} cash={cash} capNow={capNow} priceNow={priceNow} {...seed} /> : null)}
+        seedPad={(seed) => <CashSeedPad asset={asset} cash={cash} capNow={capNow} priceNow={priceNow} {...seed} />}
         onClose={onClose}
       />
       <ScrollLock />

@@ -56,6 +56,7 @@ import {
   type Tv2TokenData,
 } from "./tradeViewV2/tokenContext";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 
 // The V2 chart engine (lightweight-charts) — dynamic ssr:false with the same
 // pulsing-orbs loading state the V2 view uses.
@@ -191,9 +192,9 @@ function SwapChartUnavailable({ height }: { height: number }) {
       >
         <div className="max-w-[18rem]">
           <div className="text-[13px] font-bold text-ink-300">
-            Pair chart isn&apos;t live yet
+            <PhoneWords desk="Pair chart isn't live yet" phone="No chart for this pair" />
           </div>
-          <div className="mt-1 text-[11.5px] text-ink-500">
+          <div className="mt-1 text-[11.5px] text-ink-500 max-lg:hidden">
             No pair price feed is wired, so there are no trades to chart.
           </div>
         </div>

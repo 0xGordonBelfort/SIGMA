@@ -164,6 +164,7 @@ import {
 import type { PinnedMaxResponse } from "@/lib/pinned-state";
 import { formatPoints } from "@/lib/points";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { GiftPointsModal } from "@/components/users/GiftPointsModal";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { MaxCoHostTile } from "@/components/max/MaxCoHostTile";
@@ -15272,7 +15273,7 @@ function TickerMode({
                 </div>
               </div>
               <div className="text-[10px] text-ink-500 italic">
-                Source: Magic Eden · charts coming soon
+                Source: Magic Eden<span className="max-lg:hidden"> · charts coming soon</span>
               </div>
             </div>
           ) : (
@@ -15789,7 +15790,9 @@ function TradeSheet({
     try {
       if (!trade.configured) {
         throw new TxError({
-          message: `Trading isn't configured in this environment (${trade.missingEnvKeys.join(", ")}).`,
+          message: phoneLayoutNow()
+            ? "Trading isn't available right now."
+            : `Trading isn't configured in this environment (${trade.missingEnvKeys.join(", ")}).`,
           code: "NOT_CONFIGURED",
         });
       }

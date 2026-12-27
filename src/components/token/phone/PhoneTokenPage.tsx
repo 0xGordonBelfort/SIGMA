@@ -241,7 +241,7 @@ import { TokenMaxOrb } from "./TokenMaxOrb";
 import type { LinkTo } from "./linkable";
 import { MARKET_MAX_USD, useTokenTabs, type PageOpen, type TokenTab } from "./TokenTabs";
 import type { TradeDoneProps } from "./TradeDone";
-import { practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
+import { PRACTICE_ID, practiceTrade, tradeKindOf, usePhoneTrade, type TradeDone } from "./usePhoneTrade";
 import { usePositionEntry } from "./usePositionEntry";
 import { TargetChart } from "./TargetChart";
 import type { TargetPad } from "./TargetField";
@@ -267,11 +267,10 @@ const TradeDoneScreen = tradeDone.Component;
 const SEEDED_PREVIEW = { usd: SEED_MIN_USD, side: "YES", paper: false } as const;
 
 /** Development only: `?buyPad=buy|sell`, `?quick=1` and `?tradeDone=sell|
- *  sample|long|short|seeded` open that part of the buy flow as the page
- *  mounts, so each can be looked at without placing an order. With `?tradeDone`, a token
- *  that has no thesis asset (a demo token) borrows a stand-in, so both of the
- *  after-trade actions can be looked at too. Nothing in a production build
- *  reads them. (`?tradeDone=buy` no longer opens anything: see practiceOn.) */
+ *  long|short|seeded` open that part of the buy flow as the page mounts, so
+ *  each can be looked at without placing an order. Nothing in a production
+ *  build reads them. (`?tradeDone=buy` no longer opens anything: see
+ *  practiceOn.) */
 function devPreview(name: string): string | null {
   if (process.env.NODE_ENV !== "development" || typeof window === "undefined") return null;
   return new URLSearchParams(window.location.search).get(name);
@@ -291,15 +290,15 @@ const PRACTICE_SALE_ENTRY = 0.8;
  *  A control that cannot act is hidden until it can, by the founder's own rule
  *  (2026-10-19, verify-honest-actions), and a stop loss that only looks armed
  *  is the worst case of that. So a production build shows them on SAMPLE
- *  tokens alone (the Demo switch's), where every trade is already a sample
- *  that sends nothing and says so (usePhoneTrade): the founder signed the
+ *  tokens alone (the Demo switch's), where no trade is ever sent
+ *  (usePhoneTrade): the founder signed the
  *  screens off on 2026-12-24 and asked to see them on beta. A development
  *  build shows them everywhere. When the order system is real, this is the
  *  one switch. */
 const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
 const NO_EXITS: ExitLevels = {};
 
-/** On a practice run (development only) and on a sample token, a limit order
+/** On a practice run, which a sample token's page always is, a limit order
  *  fills by itself this long after it is set, at its own price, so that what
  *  follows a fill can be seen (the bubble across the top, the trade it
  *  becomes). Nothing is sent, and the price does not have to come to it: a
@@ -455,8 +454,10 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   const cap = lineEnd != null && capAtOpen != null ? lineEnd : capAtOpen;
   const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
   const liveTrade = usePhoneTrade(stock, priceNow);
-  // Development only: a practice run walks every step and sends nothing.
-  const [practice] = useState(practiceOn);
+  // A practice run walks every step and sends nothing: always on a sample
+  // token, and in development on any token when it was asked for.
+  const [practiceRun] = useState(practiceOn);
+  const practice = practiceRun || demoToken;
   // What the practice run itself holds in this token: what it has bought on
   // this run and not sold. Sell shows only with something held, as on a real
   // run (usePhoneTrade.practiceTrade has the founder's words).
@@ -472,7 +473,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     chain: stock ? stock.chain : boardLaunch.chain === "robinhood" ? "robinhood" : "solana",
     address: boardMint,
     enabled: (d.isSigma || stock !== null) && liveTrade.kind !== "demo",
-    sig: done && !done.sample && done.id && done.id !== "practice" ? done.id : null,
+    sig: done && done.id && done.id !== PRACTICE_ID ? done.id : null,
   });
 
   const scroller = useRef<HTMLDivElement | null>(null);
@@ -499,8 +500,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       // On a practice run the position sold from is the run's own, where it
       // has one; its entry is read before the sale is counted.
       const entry = practice ? (pretend.entryUsd ?? heldEntry) : heldEntry;
-      setSoldEntry(landed.side === "sell" && !landed.sample ? entry : null);
-      if (practice && !landed.sample) pretend.fill(landed.side, landed.usd);
+      setSoldEntry(landed.side === "sell" ? entry : null);
+      if (practice) pretend.fill(landed.side, landed.usd);
       setDone(landed);
     },
     [heldEntry, practice, pretend]
@@ -553,11 +554,10 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
   // The orders set from the chart's own buttons (the clock and the target):
   // limit orders, and a take profit and a stop loss. Kept in the browser and
   // drawn as levels beside the targets (orderMath.ts says what is behind them).
-  // On a sample token they are samples, as its Buy is: kept for the visit, and
-  // filled by nobody (PRACTICE_FILL_MS).
-  const pretends = practice || demoToken;
+  // On a practice run they are kept for the visit, and filled by nobody
+  // (PRACTICE_FILL_MS).
   const ordersOn = ORDERS_PREVIEW || demoToken;
-  const orders = useTokenOrders(mint, pretends);
+  const orders = useTokenOrders(mint, practice);
   // The unit the Limit order drawer reads a level in, which its small arrows
   // set, and the unit of the line along the top of the chart, which a tap on
   // that line sets. Two choices: neither changes the other.
@@ -628,25 +628,17 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     const words = orderWords(order, limitLevel(order.priceUsd));
     toast(`Limit order ${plan.was ? "updated" : "set"}: ${words.charAt(0).toLowerCase()}${words.slice(1)}`);
   };
-  // A practice run fills its limit order, and so does a sample token
-  // (PRACTICE_FILL_MS); a practice run also forgets a filled one once it holds
-  // nothing.
-  const practiceWaits = pretends ? limitOrders.find((o) => o.filledAt == null) : undefined;
-  const practiceHeld = pretends ? limitOrders.find((o) => o.filledAt != null) : undefined;
-  // A sample token has no position of its own: what its filled order bought is
-  // the one the drawers show.
-  const sampleHeld =
-    !practice && practiceHeld?.usd != null && priceNow != null
-      ? { usd: practiceHeld.usd * (priceNow / practiceHeld.priceUsd), entryUsd: practiceHeld.priceUsd }
-      : null;
-  const heldNow = sampleHeld?.usd ?? trade.heldUsd;
-  const entryNow = sampleHeld?.entryUsd ?? ownEntry;
+  // A practice run fills its limit order (PRACTICE_FILL_MS), and forgets a
+  // filled one once it holds nothing.
+  const practiceWaits = practice ? limitOrders.find((o) => o.filledAt == null) : undefined;
+  const practiceHeld = practice ? limitOrders.find((o) => o.filledAt != null) : undefined;
+  const heldNow = trade.heldUsd;
   const holds = heldNow != null && heldNow > 0;
   // The buy screen's TP / SL is the chart's own once something is held, or a pair
   // is kept. Before that it is planned with the trade.
   const planning = pad === "buy" && !holds && !takeProfit && !stopLoss;
   const plannedAt = (gain: number | null | undefined) => (gain != null && priceNow != null ? gainLevel(priceNow, gain) : null);
-  const gainAt = (order: TokenOrder | null) => (order && priceNow != null ? gainOf(gainBase(holds ? entryNow : null, priceNow), order.priceUsd) : null);
+  const gainAt = (order: TokenOrder | null) => (order && priceNow != null ? gainOf(gainBase(holds ? ownEntry : null, priceNow), order.priceUsd) : null);
   // Each sells the whole position. A level that is not named was not moved and
   // stays as it is kept; null forgets it.
   const setPair = ({ takeProfit: tp, stopLoss: sl }: ExitLevels) => {
@@ -763,15 +755,10 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     if (devPreview("quick")) setQuickOpen(true);
     const shown = devPreview("tradeDone");
     const perp = shown === "long" || shown === "short";
-    if (shown === "sell" || shown === "sample" || perp || shown === "seeded") {
+    if (shown === "sell" || perp || shown === "seeded") {
       const usd = perp ? 500 : 100;
-      setDone({
-        side: shown === "sell" ? "sell" : "buy",
-        usd,
-        id: "",
-        sample: shown === "sample",
-        diamonds: shown === "sample" ? null : tradeDiamonds(shown === "sell" ? "sell" : "buy", usd),
-      });
+      const side = shown === "sell" ? "sell" : "buy";
+      setDone({ side, usd, id: "", diamonds: tradeDiamonds(side, usd) });
     }
     return () => {
       document.body.style.overflow = before;
@@ -849,13 +836,6 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     }).asset;
     return { ...asset, imageUrl: launch.imageUrl ?? null };
   }, [stock, token, title, chain, mint, launch.name, launch.ticker, launch.chain, launch.imageUrl]);
-  // Null for a demo token: there is nothing real to post about after a trade.
-  const thesisAsset = token.kind === "demo" ? null : tokenAsset;
-  const previewAsset = useMemo<PromptAsset | null>(
-    () =>
-      practice || devPreview("tradeDone") ? launchBuyTrade({ mint, ticker: launch.ticker, chain: "solana", id: "phone" }).asset : null,
-    [practice, mint, launch.ticker]
-  );
   // Development only: `?tradeDone=long` and `=short` draw the sheet as a perps
   // fill fills it (the perps page is where a real one will come from): its
   // side, its leverage, and the take profit the order went out with.
@@ -875,9 +855,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
       takeProfitUsd: entryUsd * (long ? 1.2 : 0.85),
     };
   }, [title, priceAtOpen]);
-  const doneAsset: PromptAsset | null = perpPreview
+  const doneAsset: PromptAsset = perpPreview
     ? { assetClass: "PERP", key: perpPreview.coin, name: launch.name, ticker: `${perpPreview.coin}-PERP`, imageUrl: launch.imageUrl ?? null, chain: null }
-    : (thesisAsset ?? previewAsset);
+    : tokenAsset;
   const holderCount = launch.holders > 0 ? ` (${countCompact(launch.holders)})` : "";
   const tabs: { key: TokenTab; label: string }[] = [
     { key: "holders", label: `Holders${holderCount}` },
@@ -1141,7 +1121,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
     targetPad,
     renderSeeded: (seeded, close) => (
       <TradeDoneScreen
-        done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
+        done={{ side: "buy", usd: seeded.usd, id: "", diamonds: null }}
         title={title}
         asset={null}
         imageUrl={null}
@@ -1157,7 +1137,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
         priceNow={priceNow}
         capNow={cap}
         heldUsd={heldNow}
-        entryUsd={entryNow}
+        entryUsd={ownEntry}
         drawn={orderLines.exit}
         onDrawn={(on) => setOrderLine("exit", on)}
         takeProfit={planning ? plannedAt(planned.takeProfit) : (takeProfit?.priceUsd ?? null)}
@@ -1210,7 +1190,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           unit={orderUnit}
           onUnit={setOrderUnit}
           heldUsd={heldNow}
-          entryUsd={entryNow}
+          entryUsd={ownEntry}
           drawn={orderLines.limit}
           onDrawn={(on) => setOrderLine("limit", on)}
           canSell={trade.canSell}
@@ -1224,10 +1204,9 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
             toast("Limit order cancelled");
           }}
           onSell={async (order) => {
-            // Only a practice run and a sample token have a filled order to
-            // sell today, and neither sale sends anything. A real one's is the
-            // order system's to make.
-            if (!pretends || priceNow == null) return;
+            // Only a practice run has a filled order to sell today, and its
+            // sale sends nothing. A real one's is the order system's to make.
+            if (!practice || priceNow == null) return;
             const worth = (order.usd ?? 0) * (priceNow / order.priceUsd);
             const sold = await trade.sell({ usd: Math.min(worth, trade.heldUsd ?? worth) });
             if (sold.status !== "done") return;
@@ -1293,13 +1272,13 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
         <TradeDoneScreen
           done={done}
           title={title}
-          asset={done.sample ? null : doneAsset}
+          asset={doneAsset}
           imageUrl={launch.imageUrl ?? null}
           // Every thesis can have a market: a launch under its mint, a stock
           // and any other token under its `chain:address`, a perp under
           // `perp:<COIN>` (the keys /api/launchpad/[mint]/thesis-markets takes).
-          marketMint={!done.sample && doneAsset ? (doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key) : null}
-          perp={done.sample ? null : perpPreview}
+          marketMint={doneAsset.assetClass === "PERP" ? `perp:${doneAsset.key}` : doneAsset.key}
+          perp={perpPreview}
           // The real-money look: a $100 seed and the diamonds it earns.
           seededAs={devPreview("tradeDone") === "seeded" ? SEEDED_PREVIEW : undefined}
           thesesFrom={thesesUrl(token)}
@@ -1314,14 +1293,14 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose }: Omit<Ph
           onTarget={(next, kind) => (next ? kept.save(next) : kept.clear(kind))}
           // A sale's entry is the one kept as it landed (see `land`).
           entryUsd={
-            done.sample ? null : done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded: recordedNow })
+            done.side === "sell" ? sellEntry : entryAfterTrade({ side: done.side, usd: done.usd, priceNow, recorded: recordedNow })
           }
           practice={practice}
           seedPad={seedPad}
           onClose={() => setDone(null)}
         />
       ) : null}
-      {filled ? <OrderFilled key={filled.id} words={fillWords(filled, title, limitLevel(filled.priceUsd), !practice)} onGone={filledGone} /> : null}
+      {filled ? <OrderFilled key={filled.id} words={fillWords(filled, title, limitLevel(filled.priceUsd))} onGone={filledGone} /> : null}
     </>
   );
   const buyBar = (

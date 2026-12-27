@@ -36,7 +36,6 @@ export function CreateThesisSheet({
   priceNow,
   capNow,
   practice,
-  sample = false,
   thesesFrom,
   seedPad,
   targetPad,
@@ -56,9 +55,8 @@ export function CreateThesisSheet({
   still: boolean;
   priceNow: number | null;
   capNow: number | null;
+  /** A practice run, or a sample token: nothing is sent. */
   practice: boolean;
-  /** One of the app's sample tokens. */
-  sample?: boolean;
   /** The token's theses, where one whose answer was lost is looked for. */
   thesesFrom: string | null;
   seedPad: SeedPad;
@@ -107,7 +105,6 @@ export function CreateThesisSheet({
             onPosted,
             onAlone,
             covered: asking !== null || picking !== null,
-            sample,
           }}
           marketMint={asset && thesisMarketMint(thesisSubjectId(asset.assetClass, asset.key))}
           thesesFrom={thesesFrom}

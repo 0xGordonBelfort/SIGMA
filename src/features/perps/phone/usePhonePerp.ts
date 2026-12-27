@@ -42,7 +42,6 @@ import { roundPrice } from "../hl/rounding";
 import { usePerpMarkets } from "../hooks";
 import { rememberLeverage, storedLeverage } from "../LeverageSlider";
 import { currentTpsl, positionMark, positionPnl } from "../PositionCards";
-import { withoutVenueName } from "../TpslEditor";
 import { useActivePerps } from "../useActivePerps";
 import { useLivePrice } from "../useLivePrice";
 import type { PerpsSource, TestnetAccount } from "../useTestnet";
@@ -81,6 +80,7 @@ import {
   type Sent,
   type Traded,
 } from "./perpSent";
+import { phoneWords } from "./phoneWords";
 import { PRACTICE_FILL_MS, usePracticePerp } from "./usePracticePerp";
 
 /** The multiple a market opens at when none was ever picked for it, and the
@@ -215,7 +215,7 @@ const SURE_AFTER_MS = 4_000;
 
 /** A refusal, in words for the person who slid the bar. */
 function words(error: unknown): string {
-  const text = typeof error === "string" ? withoutVenueName(error).trim() : "";
+  const text = typeof error === "string" ? phoneWords(error).trim() : "";
   if (/insufficient margin/i.test(text)) return "Not enough in your balance for this trade";
   if (/minimum value of \$?10|below this market's minimum/i.test(text)) return `$${PERP_MIN_USD} is the smallest trade`;
   if (/immediately match|no liquidity/i.test(text)) return "Nobody took the other side at that price. Nothing was traded";
@@ -405,9 +405,9 @@ export function usePhonePerp({
   const listRead = markets.length > 0;
   const gate = useMemo<PerpGate | null>(() => {
     if (practice) return null;
-    if (listRead && !tradableOnTestnet(coin)) return { label: "Not open yet" };
+    if (listRead && !tradableOnTestnet(coin)) return { label: "Not available right now" };
     if (!tester) return { label: "Sign in" };
-    if (tester.notice) return { label: "Not available here", notice: tester.notice };
+    if (tester.notice) return { label: "Not available in your region", notice: tester.notice };
     if (activating || tester.status === "enabling") return { label: "Activating…" };
     switch (tester.status) {
       case "needs-sign-in":
@@ -536,9 +536,9 @@ export function usePhonePerp({
       const answer = reply.tpsl as { set?: { kind: LevelKind; ok: boolean; error?: string }[]; cancelError?: string } | undefined;
       const missing = (answer?.set ?? []).filter((one) => !one.ok);
       if (missing.length > 0) {
-        return { set: false, says: `${namesOf(missing.map((one) => one.kind))} not set: ${withoutVenueName(missing[0].error ?? "try again")}` };
+        return { set: false, says: `${namesOf(missing.map((one) => one.kind))} not set: ${phoneWords(missing[0].error ?? "try again")}` };
       }
-      return { set: true, says: answer?.cancelError ? `Set. ${withoutVenueName(answer.cancelError)}` : null };
+      return { set: true, says: answer?.cancelError ? `Set. ${phoneWords(answer.cancelError)}` : null };
     } catch {
       // No answer: the account's own orders say whether they are there.
     }
@@ -605,7 +605,7 @@ export function usePhonePerp({
       status: "done",
       perp: {
         // A perp earns on both sides, at a stock's rate (D9).
-        done: { side: "buy", usd: spent, id: practice ? "practice" : String(oid), sample: false, diamonds: tradeDiamonds("buy", spent, "stock") },
+        done: { side: "buy", usd: spent, id: practice ? "practice" : String(oid), diamonds: tradeDiamonds("buy", spent, "stock") },
         fill: closed
           ? null
           : {

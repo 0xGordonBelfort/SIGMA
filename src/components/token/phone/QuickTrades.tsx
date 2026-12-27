@@ -223,9 +223,9 @@ export function QuickTrades({
         reads={armed?.totalMicro != null ? microMoney(armed.totalMicro) : undefined}
         busy={busy}
         locked={busy !== null}
-        // A demo token's sample fill spends nothing, and neither does a
-        // practice run, so cash dims nothing there.
-        over={(amount) => trade.kind !== "demo" && !trade.practice && cash != null && amount > cash}
+        // A sample token and a practice run spend nothing, so cash dims
+        // nothing there.
+        over={(amount) => !trade.practice && cash != null && amount > cash}
         onTap={(amount) => void tap(amount)}
       />
     </QuickDrawer>
