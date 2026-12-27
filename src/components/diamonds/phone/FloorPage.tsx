@@ -12,8 +12,7 @@
 // for element and on its own styles: the back arrow and the clock, the tools and the orb,
 // the picture and the name, the chart with its windows, candles, drawings and indicators,
 // the tabs, the two order drawers, the thesis market. The floor stands where a token has
-// its price, and what a token has in its last two tabs is in a drawer off the bars beside
-// it (FloorInfo).
+// its price, and what it has traded is in a drawer off the bars beside it (VolumeDrawer).
 //   Buy          the dollar screen: its slider goes up the floor, the cheapest first.
 //   the bolt     one from the floor, for an amount that covers it.
 //   Offer        what the reader would pay for any of them (OfferDrawer).
@@ -26,7 +25,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Activity, ChartLine, ChevronLeft, ChevronsUpDown, History, Maximize2, Minimize2, Pencil, Share, Star, Trash2, X } from "lucide-react";
+import { Activity, ArrowUp, ChartLine, ChevronLeft, ChevronsUpDown, History, Maximize2, Minimize2, Pencil, Share, Star, Trash2, X } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
@@ -56,6 +55,7 @@ import type { TargetPad } from "@/components/token/phone/TargetField";
 import { TokenChart, type TradeMark } from "@/components/token/phone/TokenChart";
 import { TokenMaxOrb } from "@/components/token/phone/TokenMaxOrb";
 import { MARKET_MAX_USD, useTokenTabs, type TokenTab } from "@/components/token/phone/TokenTabs";
+import x from "@/components/token/phone/tokenTabs.module.css";
 import type { TradeDoneProps } from "@/components/token/phone/TradeDone";
 import { useChartPrefs } from "@/components/token/phone/useChartPrefs";
 import { practiceTrade, usePhoneTrade } from "@/components/token/phone/usePhoneTrade";
@@ -75,9 +75,8 @@ import { SWEEP_MOST } from "./buyMath";
 import { BuyRow, Buying, TOO_DEAR, type BuyWay, type ForSale } from "./Buying";
 import { count, stageOf, starOfCollection } from "./Collections";
 import type { MarketDesk } from "./desk";
-import { FloorInfo, type InfoAt } from "./FloorInfo";
 import { FLOOR_AGE_MS, type Floor, type Listing } from "./floorSamples";
-import { FloorHolders, ForSaleGrid } from "./FloorTabs";
+import { FloorAbout, FloorHolders, ForSaleGrid } from "./FloorTabs";
 import { useMarketStars } from "./marketStars";
 import m from "./market.module.css";
 import { OfferDrawer, type Offer } from "./OfferDrawer";
@@ -88,6 +87,7 @@ import { useDrop } from "./realCollections";
 import { pieceOf } from "./samples";
 import type { Collection } from "./types";
 import { useFloorChart } from "./useFloorChart";
+import { VolumeDrawer, type VolumeAt } from "./VolumeDrawer";
 
 const tradeDone = warmableLazy<typeof import("@/components/token/phone/TradeDone"), TradeDoneProps>(
   () => import("@/components/token/phone/TradeDone"),
@@ -103,11 +103,12 @@ const NO_TRADES: readonly TradeMark[] = [];
 const GOES_MS = 900;
 const FILLS_MS = 30_000;
 
-type FloorTab = "nfts" | Extract<TokenTab, "holders" | "thesis">;
+type FloorTab = "nfts" | Exclude<TokenTab, "activity">;
 const TABS: readonly { key: FloorTab; label: string }[] = [
   { key: "nfts", label: "NFTs" },
   { key: "holders", label: "Holders" },
   { key: "thesis", label: "Thesis" },
+  { key: "about", label: "About" },
 ];
 
 /** What the reader has done on one of them. */
@@ -146,7 +147,7 @@ export interface FloorPageProps {
   now: number;
   desk: MarketDesk;
   /** What it opens with, already up: "buy", "quick", "mint", "offer", "clock", "limit",
-   *  "about", "activity", a tab, or the number of one. */
+   *  "volume", "activity", a tab, or the number of one. */
   first?: string | null;
   onBought: (now: BoughtNow) => void;
   onClose: () => void;
@@ -243,7 +244,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
   const starred = isStarred(star);
 
   const [tab, setTab] = useState<FloorTab>(() => TABS.find(({ key }) => key === first)?.key ?? "nfts");
-  const [info, setInfo] = useState<InfoAt | null>(first === "about" || first === "activity" ? first : null);
+  const [traded, setTraded] = useState<VolumeAt | null>(first === "volume" || first === "activity" ? first : null);
   const [opened] = useState(() => Date.now());
   const [stat, setStat] = useState(0);
   const [pinned, setPinned] = useState(false);
@@ -278,10 +279,10 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       release();
     };
   }, []);
-  // Escape steps back one thing at a time. The page of one NFT and the drawer about them all
-  // have their own.
+  // Escape steps back one thing at a time. The page of one NFT and the volume's drawer have
+  // their own.
   useEffect(() => {
-    if (piece !== null || info !== null) return;
+    if (piece !== null || traded !== null) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (buying) setBuying(null);
@@ -292,7 +293,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, piece, info, buying, sizing, tool, expanded]);
+  }, [onClose, piece, traded, buying, sizing, tool, expanded]);
   // Once the big price has scrolled under the name's row, that row carries it.
   useEffect(() => {
     const root = scroller.current;
@@ -583,8 +584,12 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     seedPad,
     targetPad,
     renderSeeded: (seeded, close) => <TradeDoneScreen done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }} title={one.name} asset={null} imageUrl={null} marketMint={null} seededAs={seeded} onClose={close} />,
-    // The last two are in the drawer.
-    bodies: (tools) => ({ holders: <FloorHolders floor={floor} priceNow={priceNow} priceAtOpen={priceAtOpen} tools={tools} />, activity: null, about: null }),
+    // Its activity is in the drawer.
+    bodies: (tools) => ({
+      holders: <FloorHolders floor={floor} priceNow={priceNow} priceAtOpen={priceAtOpen} tools={tools} />,
+      activity: null,
+      about: <FloorAbout one={one} floor={floor} priceNow={priceNow} topUsd={topUsd} lastUsd={lastUsd} forSale={forSale.length} />,
+    }),
   });
   const body =
     tab === "nfts" ? <ForSaleGrid one={one} own={own} forSale={forSale} asks={visit.asks} mintUsd={mints ? (price?.usd ?? one.mintUsd) : null} onOpen={setPiece} onMint={() => setBuying({ way: quick.on ? "quick" : "pad", of: "mint" })} /> : tokenTabs.body;
@@ -697,7 +702,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
           onClose={() => setOffering(false)}
         />
       ) : null}
-      {info ? <FloorInfo one={one} floor={floor} topUsd={topUsd} lastUsd={lastUsd} forSale={forSale.length} at={info} opened={opened} now={now} onClose={() => setInfo(null)} /> : null}
+      {traded ? <VolumeDrawer one={one} floor={floor} at={traded} opened={opened} now={now} onClose={() => setTraded(null)} /> : null}
       {buying ? <Buying way={buying.way} what={buying.of === "mint" ? fromMint : fromFloor} onClose={() => setBuying(null)} /> : null}
       {filled ? <OrderFilled key={filled.id} words={filled.words} onGone={() => setFilled(null)} /> : null}
       {piece !== null && (listed || ours) ? (
@@ -815,7 +820,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>
-                <button type="button" className={s.tool} aria-label="Activity" aria-haspopup="dialog" onClick={() => setInfo("activity")}>
+                <button type="button" className={s.tool} aria-label="Activity" aria-haspopup="dialog" onClick={() => setTraded("activity")}>
                   <History size={20} strokeWidth={2.2} />
                 </button>
                 <button type="button" className={cn(s.tool, starred && s.toolOn)} aria-label={starred ? "Remove from watchlist" : "Add to watchlist"} aria-pressed={starred} onClick={() => toggle(star)}>
@@ -840,7 +845,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
         <section className={s.hero} ref={hero} aria-label="Floor price">
           <div className={s.priceRow} ref={priceRow}>
             <div className={m.floorAt}>
-              <button type="button" className={m.barsButton} aria-label={`About ${one.name}`} aria-haspopup="dialog" onClick={() => setInfo("about")}>
+              <button type="button" className={m.barsButton} aria-label="Volume" aria-haspopup="dialog" onClick={() => setTraded("volume")}>
                 <BarsMark />
               </button>
               <div>
@@ -906,6 +911,11 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       </div>
 
       <div className={s.buyBar}>{bar}</div>
+      {tab === "about" && pinned ? (
+        <button type="button" className={x.toTop} aria-label="Back to the top" onClick={() => scroller.current?.scrollTo({ top: 0, behavior: "smooth" })}>
+          <ArrowUp size={19} strokeWidth={2.4} />
+        </button>
+      ) : null}
       {sheets}
       {tokenTabs.sheets}
     </div>

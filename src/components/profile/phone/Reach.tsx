@@ -32,11 +32,11 @@ export function Change({ of, className }: { of: Counted; className?: string }) {
   );
 }
 
-export function Tile({ name, value, under }: { name: string; value: number | string | null; under?: React.ReactNode }) {
+function Tile({ name, value, under }: { name: string; value: number | null; under?: React.ReactNode }) {
   return (
     <div className={r.tile}>
       <span className={r.tileName}>{name}</span>
-      <span className={r.tileValue}>{value === null ? "—" : typeof value === "string" ? value : countCompact(value)}</span>
+      <span className={r.tileValue}>{value === null ? "—" : countCompact(value)}</span>
       {under ? <span className={r.tileUnder}>{under}</span> : null}
     </div>
   );

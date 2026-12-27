@@ -662,26 +662,23 @@
   outline-offset: 2px;
 }
 
-.info {
+.traded {
   padding: 0 8px;
   font-variant-numeric: tabular-nums;
 }
 
-.infoHead {
+.tradedHead {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+section + section > .tradedHead {
   padding-top: 26px;
 }
 
-.infoTiles.infoTiles > div {
-  height: 64px;
-  border: 1px solid var(--drawer-line);
-  background: var(--drawer-field);
-}
-
 /* Its rows go as far as the drawer's edge, as a list's do on the page. */
-.infoTape {
+.tradedRows {
   margin: 6px -12px 0;
 }
 

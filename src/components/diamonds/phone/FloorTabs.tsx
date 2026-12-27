@@ -2,8 +2,8 @@
 
 // The tabs of a collection that trades (FloorPage), in the founder's order, 2026-12-27:
 // "the first tab is NFTs that display a grid two wide of NFTs for sale. Next tab over is
-// holders and that looks just like the tokens holders tab, next is thesis". What else there
-// is to know is in the drawer beside its floor (FloorInfo).
+// holders and that looks just like the tokens holders tab, next is thesis", and "about back
+// as the 4th tab". What was traded is in the drawer beside its floor (VolumeDrawer).
 //
 // The holders' rows are the token page's own. What is held is whole NFTs, so a holder has
 // how many beside their name, and what they came in at is a floor. All of it is samples:
@@ -11,6 +11,7 @@
 
 import { useEffect, useMemo, useRef, type ReactNode } from "react";
 import p from "@/components/pools/phone/pools.module.css";
+import { Line } from "@/components/token/phone/AboutTab";
 import { HolderRow, ThesisBlock } from "@/components/token/phone/HolderRow";
 import { ClosedList, HoldersControls } from "@/components/token/phone/HoldersParts";
 import { useHolderWords } from "@/components/token/phone/HoldersTab";
@@ -20,7 +21,9 @@ import { useSampleFollows } from "@/components/token/phone/sampleFollows";
 import { EmptyList } from "@/components/token/phone/TabParts";
 import { sampleClosed, sampleFloorEntry, samplePieces } from "@/components/token/phone/tabSamples";
 import type { TabBodies } from "@/components/token/phone/TokenTabs";
+import x from "@/components/token/phone/tokenTabs.module.css";
 import { cn } from "@/lib/utils";
+import { CHAINS, count } from "./Collections";
 import type { Floor, Listing } from "./floorSamples";
 import m from "./market.module.css";
 import { Art } from "./parts";
@@ -176,5 +179,32 @@ export function FloorHolders({ floor, priceNow, priceAtOpen, tools }: { floor: F
         <EmptyList words="No one you follow is holding" />
       )}
     </>
+  );
+}
+
+// ── About ──
+
+export function FloorAbout({ one, floor, priceNow, topUsd, lastUsd, forSale }: { one: Collection; floor: Floor; priceNow: number; topUsd: number; lastUsd: number; forSale: number }) {
+  const lines: readonly (readonly [name: string, value: string])[] = [
+    ["Floor", usdFull(priceNow)],
+    ["Top offer", usdFull(topUsd)],
+    ["Last sold", usdFull(lastUsd)],
+    ["For sale", count(forSale)],
+    ["Holders", count(floor.holders)],
+    ["Minted", `${count(one.minted)} of ${count(one.supply)}`],
+    ["Kind", one.category === "PFPs" ? "PFP" : one.category],
+    ["Resale royalty", `${one.royaltyPct}%`],
+    ["Network", CHAINS.find(([chain]) => chain === one.chain)?.[1] ?? ""],
+  ];
+  return (
+    <div className={x.about}>
+      <h3 className={x.aboutTitle}>About {one.name}</h3>
+      {one.about ? <p className={x.aboutWords}>{one.about}</p> : null}
+      <div className={x.lines}>
+        {lines.map(([name, value]) => (
+          <Line key={name} line={{ name, value }} />
+        ))}
+      </div>
+    </div>
   );
 }
