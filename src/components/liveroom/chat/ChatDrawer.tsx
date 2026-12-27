@@ -1376,7 +1376,9 @@ function BroadcastSceneStrip() {
   const { enabled: sigmaOverlaysOn } = useSigmaOverlaysEnabled();
 
   return (
-    <div className="px-3 pt-2 pb-2.5 border-b border-white/10">
+    // The desktop's alone while nothing in it works: a phone has no control
+    // that does nothing.
+    <div className="px-3 pt-2 pb-2.5 border-b border-white/10 max-lg:hidden">
       {/* Section label — same recipe as "Incoming Requests" below, plus an
           honest "Preview" pill (the house Off-state pill shape). */}
       <div className="flex items-center justify-between pb-1.5">

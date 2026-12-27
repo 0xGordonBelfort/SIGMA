@@ -20,6 +20,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { BadgeCheck, Loader2, Lock, Users, Wallet } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 
 export interface CreatorSubsState {
   migrated: boolean;
@@ -89,7 +91,9 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
       if (!res.ok) {
         setError(
           data.error === "NOT_MIGRATED"
-            ? "Creator subscriptions are coming online soon — settings can't be saved yet."
+            ? phoneLayoutNow()
+              ? "Creator subscriptions aren't available right now."
+              : "Creator subscriptions are coming online soon — settings can't be saved yet."
             : data.error === "NOT_ENTITLED"
               ? "You need a live Matrix badge or an active Gold org to enable this."
               : data.error === "CREATOR_WALLET_MISSING"
@@ -204,8 +208,10 @@ export function CreatorSubsCard({ demo }: { demo?: CreatorSubsState }) {
       ) : !state.migrated ? (
         <p className="text-[12px] text-ink-400 flex items-start gap-1.5">
           <Lock size={12} className="mt-0.5 shrink-0 text-ink-500" />
-          Creator subscriptions are coming online soon — this switch
-          unlocks once the rollout completes.
+          <PhoneWords
+            desk="Creator subscriptions are coming online soon — this switch unlocks once the rollout completes."
+            phone="Creator subscriptions aren't available right now."
+          />
         </p>
       ) : (
         <>

@@ -18,6 +18,8 @@ export interface ItemAction {
   label: string;
   icon: LucideIcon;
   onClick: () => void;
+  /** Only says that it is coming: a phone's menu leaves it out. */
+  soon?: boolean;
 }
 
 export function ItemActionsMenu({
@@ -198,7 +200,9 @@ export function ItemActionsMenu({
                     // stretched the whole menu to the available viewport
                     // space (~700px). Block boxes stretch to the menu's
                     // width on their own.
-                    className="flex whitespace-nowrap text-left px-3 py-[7px] text-[13px] font-medium text-white hover:bg-ink-700/70 items-center gap-2.5"
+                    className={`flex whitespace-nowrap text-left px-3 py-[7px] text-[13px] font-medium text-white hover:bg-ink-700/70 items-center gap-2.5${
+                      action.soon ? " max-lg:hidden" : ""
+                    }`}
                   >
                     <span className="inline-flex w-[18px] shrink-0 items-center justify-center text-ink-300">
                       <Icon size={14} />

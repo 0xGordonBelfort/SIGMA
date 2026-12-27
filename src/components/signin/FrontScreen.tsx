@@ -19,6 +19,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { clearUserLocalState } from "@/lib/clearUserLocalState";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { FrontLayout } from "./FrontLayout";
 import { ConsentSheet, type ConsentTicks } from "./ConsentSheet";
 import {
@@ -133,7 +134,7 @@ export function FrontScreen({
     if (!id) {
       setMessage({
         tone: "error",
-        text: `${PROVIDER_NAME[provider]} sign-in isn’t available yet. Continue with email instead.`,
+        text: `${PROVIDER_NAME[provider]} sign-in isn’t available ${phoneLayoutNow() ? "right now" : "yet"}. Continue with email instead.`,
       });
       return;
     }

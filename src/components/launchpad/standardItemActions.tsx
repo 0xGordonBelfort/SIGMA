@@ -40,6 +40,10 @@ export interface StandardMenuHandlers {
   onPinLiveRoom?: () => void;
   onVideoOverlay?: () => void;
   onReactVideo: () => void;
+  /** Which of the items above only say that they are coming on this surface.
+   *  The desktop's menu keeps them; a phone's leaves them out (founder,
+   *  2026-12-27, of the phone: "Market ready"). */
+  soon?: readonly ("onSendDM" | "onPinLiveRoom" | "onVideoOverlay")[];
 }
 
 /** Build the locked six-action list (order is part of the contract). An item
@@ -49,9 +53,9 @@ export function standardItemActions(h: StandardMenuHandlers): ItemAction[] {
   const items: Array<Omit<ItemAction, "onClick"> & { onClick?: () => void }> = [
     { label: "Post", icon: Pencil, onClick: h.onPost },
     { label: "Quote Post", icon: Quote, onClick: h.onQuotePost },
-    { label: "Send via DM", icon: Send, onClick: h.onSendDM },
-    { label: "Pin to Live Room", icon: Pin, onClick: h.onPinLiveRoom },
-    { label: "Video Overlay", icon: MonitorPlay, onClick: h.onVideoOverlay },
+    { label: "Send via DM", icon: Send, onClick: h.onSendDM, soon: h.soon?.includes("onSendDM") },
+    { label: "Pin to Live Room", icon: Pin, onClick: h.onPinLiveRoom, soon: h.soon?.includes("onPinLiveRoom") },
+    { label: "Video Overlay", icon: MonitorPlay, onClick: h.onVideoOverlay, soon: h.soon?.includes("onVideoOverlay") },
     { label: "React with Video", icon: PictureInPicture2, onClick: h.onReactVideo },
   ];
   return items.filter((a): a is ItemAction => typeof a.onClick === "function");

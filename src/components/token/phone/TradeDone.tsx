@@ -72,13 +72,15 @@
 // first YES order on the book; the rake is 5%: Sigma 3%, author 1%, market
 // creator 1%). The paper ledger takes that 5% from every buy already
 // (lib/thesis/fee), and the order-book contracts carry it, but no route in the
-// app places a real order yet. This screen is built to his flow;
-// the seed is still marked PAPER because that is what happens. Told to him.
+// app places a real order yet. This screen is built to the founder's flow. It
+// said "in paper (play money)" until 2026-12-27 ("Make sure [there] is no sample
+// market text after it's done. No preview data badges nothing. Market ready");
+// what still differs is that such a seed shows no diamonds, since none are
+// recorded for it.
 //
 // ANY TOKEN takes a thesis and a market, wherever it launched (founder,
 // 2026-12-24: "You can put a thesis market on any trade or any token on any
-// chain we service"). Only a demo token's sample fill gets no composer: a
-// sample is said to be a sample, in words.
+// chain we service"), and a sample token as a real one does.
 
 import {
   useEffect,
@@ -192,8 +194,8 @@ export interface TradeDoneProps {
    *  and the trade just made: phoneTradeMath.entryAfterTrade). Null prints
    *  no "Avg. entry" line. A perp's entry is its fill's. */
   entryUsd?: number | null;
-  /** Development only (the page's practice run): the trade was a practice
-   *  one, so the thesis and the seed are too. Nothing is sent. */
+  /** The trade was a practice run's or a sample token's, so the thesis and
+   *  the seed are too: nothing is sent. */
   practice?: boolean;
   /** What it says of something that is no token, an NFT (diamonds/phone/
    *  Bought.tsx), and its buttons where that one takes no thesis. */
@@ -212,8 +214,6 @@ export interface Seeded {
   usd: number;
   side: "YES" | "NO";
   paper: boolean;
-  /** On a sample thesis: no market was opened at all. */
-  sample?: boolean;
 }
 
 /** "+0" up to the amount, ease-out cubic. Reduced motion: at once. */
@@ -266,9 +266,7 @@ export function TradeDone({
 
   const bought = done.side === "buy";
   const diamonds =
-    !done.sample && done.diamonds != null && done.diamonds > 0
-      ? done.diamonds
-      : null;
+    done.diamonds != null && done.diamonds > 0 ? done.diamonds : null;
   // The celebration first, with one button; the drawer on its press; and,
   // once a market is seeded, the celebration again for the seed.
   const [drawer, setDrawer] = useState(false);
@@ -282,7 +280,7 @@ export function TradeDone({
     for (const a of node.getAnimations({ subtree: true }))
       a.playbackRate = SLOWER;
   }, [celebrated]);
-  const canThesis = !done.sample && asset !== null;
+  const canThesis = asset !== null;
   const composing = canThesis && drawer && seeded === null;
 
   // THE TARGET is this screen's: set on the chart from either door (the
@@ -332,30 +330,18 @@ export function TradeDone({
       setPicking(null);
     });
   };
-  const seedGems = seeded !== null && !seeded.paper && !seeded.sample ? seedDiamonds(seeded.usd) : 0;
+  const seedGems = seeded !== null && !seeded.paper ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
 
   const heading = words ? words.heading : seeded !== null
-    ? seeded.sample
-      ? "Sample market"
-      : "Market seeded"
-    : done.sample
-    ? bought
-      ? "Sample buy"
-      : "Sample sell"
+    ? "Market seeded"
     : closed
       ? `You closed ${closed.whole ? "your" : "some of your"} ${title} ${closed.side}`
     : perp
       ? `You're ${perp.side === "LONG" ? "long" : "short"} ${title}`
       : `You ${bought ? "bought" : "sold"} ${title}`;
   const line = words ? words.line : seeded !== null
-    ? seeded.sample
-      ? "This is a sample thesis. No market was opened and nothing was charged."
-      : seeded.paper
-      ? `You seeded ${seeded.side} with ${usdFull(seeded.usd)} in paper (play money).`
-      : `You seeded ${seeded.side} with ${usdFull(seeded.usd)}.`
-    : done.sample
-    ? `${title} is a demo token. Nothing was ${bought ? "bought" : "sold"} and nothing was charged.`
+    ? `You seeded ${seeded.side} with ${usdFull(seeded.usd)}.`
     : closed
       ? `${usdFull(closed.backUsd)} is back in your balance.`
     : perp
@@ -641,7 +627,7 @@ export function TradeDone({
       </main>
 
       {/* Again for the seed: a market opened is its own win. */}
-      {!done.sample && !seeded?.sample ? <Confetti key={seeded ? "seed" : "trade"} /> : null}
+      <Confetti key={seeded ? "seed" : "trade"} />
 
       {/* The target chart, over everything here: opened from either door. */}
       {picking && targetPad && priceNow != null && priceNow > 0

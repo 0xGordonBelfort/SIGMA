@@ -132,15 +132,13 @@ export function orderWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" |
 }
 
 /** What a limit order says once it has filled: "Bought $100.00 of GOAT at
- *  $0.666", "Sold 25% of your GOAT at $0.814". On a sample token it is called
- *  what the after-trade screen calls it: "Sample buy: $100.00 of GOAT ...". */
-export function fillWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">, ticker: string, level?: string, sample = false): string {
+ *  $0.666", "Sold 25% of your GOAT at $0.814". */
+export function fillWords(order: Pick<TokenOrder, "kind" | "priceUsd" | "usd" | "pct">, ticker: string, level?: string): string {
   const at = `at ${level ?? targetUsdText(order.priceUsd)}`;
-  if (order.kind === "limit-buy") return `${sample ? "Sample buy:" : "Bought"} ${money(order.usd)} of ${ticker} ${at}`;
-  const sold = sample ? "Sample sell:" : "Sold";
-  if (order.pct != null && order.pct < 100) return `${sold} ${Math.round(order.pct)}% of your ${ticker} ${at}`;
-  if (order.usd != null && order.kind === "limit-sell") return `${sold} ${money(order.usd)} of ${ticker} ${at}`;
-  return `${sold} all your ${ticker} ${at}`;
+  if (order.kind === "limit-buy") return `Bought ${money(order.usd)} of ${ticker} ${at}`;
+  if (order.pct != null && order.pct < 100) return `Sold ${Math.round(order.pct)}% of your ${ticker} ${at}`;
+  if (order.usd != null && order.kind === "limit-sell") return `Sold ${money(order.usd)} of ${ticker} ${at}`;
+  return `Sold all your ${ticker} ${at}`;
 }
 
 function money(usd: number | null): string {

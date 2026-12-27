@@ -176,7 +176,7 @@ export function useTokenTabs({
   copied: boolean;
   onCopy: () => void;
   onShareToken: () => void;
-  /** Development only: nothing is sent on a practice run. */
+  /** Nothing is sent on a practice run. */
   practice: boolean;
   /** Quick Buy, and the dollars there are to spend: the page's own. */
   quick: QuickBuyState;
@@ -234,6 +234,9 @@ export function useTokenTabs({
 
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
   const nft = asset.assetClass === "NFT";
+  // Nothing is sent about a sample token, or on a practice run: what is made
+  // there is here, and nowhere else.
+  const pretends = practice || token.kind === "demo";
   const sample = useMemo<SampleToken | null>(
     () =>
       // A perp's figures are prices, and a collection's its floor's: they need
@@ -266,7 +269,7 @@ export function useTokenTabs({
   const market = useMarketBook({
     market: thesis?.market ?? tapped?.market ?? null,
     thesis,
-    practice,
+    practice: pretends,
     opened,
     onTraded: theses.reload,
   });
@@ -384,9 +387,7 @@ export function useTokenTabs({
       },
     [onLink, token.chain, token.address, face]
   );
-  // Nothing is sent about a sample token, or on a practice run: what is made
-  // there is here, and nowhere else. Nor is a market on a sample thesis.
-  const pretends = practice || token.kind === "demo";
+  // Nor is a market on a sample thesis sent.
   const pretendsSeed = pretends || (seeding !== null && seeding.id !== null && isSample({ id: seeding.id }));
   const standing = (m: SeedMade) => sampleSeed({ ...m, side: m.side === "YES" ? "Yes" : "No" }, Date.now());
   /** The reader has posted a thesis from here, with a market on it where `seed`
@@ -453,9 +454,9 @@ export function useTokenTabs({
               else if (pretendsSeed) theses.stand({ id: seeding.id }, standing(made));
               else theses.reload();
               setSeeding(null);
-              // A practice run shows it as a real-money seed reads; a real one
-              // goes to the paper ledger today, and says so.
-              setSeeded({ usd: made.usd, side: made.side, paper: !practice, sample: pretendsSeed && !practice });
+              // What was not sent is shown as a real-money seed reads; a real
+              // one goes to the paper ledger today, and shows no diamonds.
+              setSeeded({ usd: made.usd, side: made.side, paper: !pretendsSeed });
             }}
             onPosted={theses.reload}
             onTaken={() => {
@@ -473,8 +474,7 @@ export function useTokenTabs({
             still
             priceNow={priceNow}
             capNow={capNow}
-            practice={practice}
-            sample={token.kind === "demo"}
+            practice={pretends}
             thesesFrom={thesesUrl(token)}
             seedPad={seedPad}
             targetPad={targetPad}

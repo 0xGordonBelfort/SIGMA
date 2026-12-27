@@ -28,6 +28,7 @@ import { DockTokenSemiView } from "@/components/dock/DockSemiExpanded";
 import { useDockUx, useWideDesktop } from "@/components/dock/DockUxContext";
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { mulberry32, seedFrom } from "@/lib/communities/demo";
 import { formatCompact, formatUsdCompact } from "@/lib/communities/format";
 import { formatCount } from "@/lib/streams/format";
@@ -602,7 +603,9 @@ export function FratRoom({
               : e.message === "UNAUTHORIZED"
                 ? "Sign in to link a token."
                 : e.message === "FIXTURE_MINT"
-                  ? `$${t.ticker} is a demo token — pick a live launch to link.`
+                  ? phoneLayoutNow()
+                    ? `$${t.ticker} can't be linked. Pick another token.`
+                    : `$${t.ticker} is a demo token — pick a live launch to link.`
                   : `$${t.ticker} didn't link — try again`
           );
         });

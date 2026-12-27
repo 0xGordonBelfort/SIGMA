@@ -7,6 +7,7 @@ import { useState } from "react";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 import { Loader2, Wallet, CreditCard, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { PhantomLogo, MetaMaskLogo } from "@/components/wallet/WalletLogos";
 
 interface Item {
@@ -180,7 +181,7 @@ export function MerchCheckoutCard({
           </button>
           {unavailable && (
             <p className="text-[11px] text-ink-500 leading-snug">
-              {UNAVAILABLE_NOTE}
+              <PhoneWords desk={UNAVAILABLE_NOTE} phone="This drop isn't on sale right now." />
             </p>
           )}
         </div>
@@ -269,7 +270,7 @@ export function MerchCheckoutCard({
                 <span className="font-bold text-white">
                   Checkout unavailable
                 </span>{" "}
-                — {UNAVAILABLE_NOTE}
+                — <PhoneWords desk={UNAVAILABLE_NOTE} phone="This drop isn't on sale right now." />
               </div>
             ) : (
               error && (

@@ -1,6 +1,6 @@
-// The samples' own money: what an add, a take-out or a swap does with it on a practice
-// run, by the very steps and sums a real one takes (poolMoney.ts, swapMoney.ts), in
-// memory. Without one, a sample says what it is and nothing moves.
+// The samples' own money: what an add, a take-out or a swap does with it, by the very
+// steps and sums a real one takes (poolMoney.ts, swapMoney.ts), in memory. A practice run
+// takes the same for every coin.
 
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { addBy, takeOutBy, type PoolEngine, type SwapEngine } from "./engine";
@@ -11,7 +11,7 @@ import { pretendPool, pretendTrades, type Pretend } from "./pretendPool";
 import { coinOf, swapBy } from "./swapMoney";
 import { HOMES, type Pool, type PoolCoin } from "./types";
 
-/** What a practice run has moved: everything else is as it was. */
+/** What has been moved: everything else is as it was. */
 export interface PracticeMoney {
   cashUsd: number;
   held: Readonly<Record<string, bigint>>;
@@ -20,8 +20,7 @@ export interface PracticeMoney {
 
 export interface SampleMoney {
   cashUsd: number;
-  /** There on a practice run only. */
-  move: ((to: (was: PracticeMoney) => PracticeMoney) => void) | null;
+  move: (to: (was: PracticeMoney) => PracticeMoney) => void;
 }
 
 /** How long each step takes, so its words are seen. */
@@ -29,7 +28,7 @@ const moment = () => pause(700);
 
 /** What it did to the wallet and the pools, kept for the rest of the run. */
 function keep(move: SampleMoney["move"], did: { cashUsd: number; coins: Iterable<readonly [PoolCoin, bigint]>; pools: PracticeMoney["pools"] }) {
-  move?.((was) => {
+  move((was) => {
     const held = { ...was.held };
     for (const [coin, moved] of did.coins) {
       const left = (held[coin.key] ?? coin.held ?? 0n) + moved;
@@ -42,7 +41,6 @@ function keep(move: SampleMoney["move"], did: { cashUsd: number; coins: Iterable
 export function sampleEngine(pool: Pool, coins: readonly PoolCoin[], { cashUsd, move }: SampleMoney): PoolEngine {
   const { coin } = pool;
   const { decimals } = HOMES[coin.home];
-  const demo = (what: string) => ({ ok: true, message: `${coin.ticker} is a demo token. Nothing was ${what}.` });
   const ended = ({ now }: Pretend, sold: readonly (readonly [PoolCoin, bigint])[] = []) =>
     keep(move, { cashUsd: nativeWorth(pool, now.native), coins: [[coin, now.coin], ...sold], pools: { [coin.key]: { sides: now.pool, mine: now.mine } } });
   return {
@@ -51,7 +49,6 @@ export function sampleEngine(pool: Pool, coins: readonly PoolCoin[], { cashUsd, 
     gate: () => null,
     deposit: () => openFundingSheet(),
     add: async (plan, at, inHand) => {
-      if (!move) return demo("added");
       const hands = pretendPool(pool.sides, pool.mine ?? 0n, moment);
       const sold: (readonly [PoolCoin, bigint])[] = [];
       const sell = async (one: PoolCoin, amount: bigint) => {
@@ -65,7 +62,6 @@ export function sampleEngine(pool: Pool, coins: readonly PoolCoin[], { cashUsd, 
       return end;
     },
     takeOut: async (pct, at) => {
-      if (!move) return demo("taken out");
       const hands = pretendPool(pool.sides, pool.mine ?? 0n, moment);
       const end = await takeOutBy(hands, pool, pct, at);
       ended(hands);
@@ -82,9 +78,7 @@ export function sampleSwap({ cashUsd, move }: SampleMoney, pools: readonly Pool[
     gate: null,
     deposit: () => openFundingSheet(),
     swap: async (ask) => {
-      const coin = coinOf(ask);
-      if (!move) return { ok: true, coin, done: { side: ask.to ? "buy" : "sell", usd: ask.usd, id: "", sample: true, diamonds: null } };
-      const { decimals } = HOMES[coin.home];
+      const { decimals } = HOMES[coinOf(ask).home];
       const trades = pretendTrades(on, units(cashUsd / ask.nativeUsd, decimals), 0n, moment);
       const end = await swapBy(trades, ask);
       const { native, coins, sides } = trades.now;

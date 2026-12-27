@@ -245,8 +245,8 @@ export function HomeBoard() {
           className={s.list}
         >
           {view === "perps" ? (
-            // The Perps page's own line where Perps is switched off.
-            <PanelEmpty title="Perps — perpetual futures coming soon" />
+            // Where Perps is switched off.
+            <PanelEmpty title="No perps to show" />
           ) : row.starred ? (
             <WatchlistPanel selectedKey={null} onOpen={openToken} />
           ) : category === "stocks" ? (

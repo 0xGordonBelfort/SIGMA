@@ -119,7 +119,7 @@ export function AdManagerModal({
                 <button
                   type="button"
                   onClick={onAddSample}
-                  className="mt-3 rounded-full bg-green-500 px-4 py-2 text-[12px] font-bold text-black transition hover:bg-green-400"
+                  className="mt-3 rounded-full bg-green-500 px-4 py-2 text-[12px] font-bold text-black transition hover:bg-green-400 max-lg:hidden"
                 >
                   Add a sample ad
                 </button>

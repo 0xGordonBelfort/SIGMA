@@ -23,6 +23,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, Heart, Loader2, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
   PredictionBetModal,
@@ -1178,7 +1179,7 @@ export function LivePredictionCard({
               {/* Keyed off the MARKET, never off hidePaper: the Terminal embed
               may drop the chip for density but must not tell the user a
               play-money fill was a real one. */}
-            {isPaperMarket(market) ? "Paper bet placed" : "Bet placed"} — $
+            {isPaperMarket(market) ? <PhoneWords desk="Paper bet placed" phone="Bet placed" /> : "Bet placed"} — $
               {successBanner.stake.toLocaleString()} on{" "}
               {successBanner.outcomeLabel} for{" "}
               {successBanner.shares.toFixed(2)} shares.

@@ -46,6 +46,8 @@ import {
 } from "lucide-react";
 import { PublicKey } from "@solana/web3.js";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { useSigma, type UseSigmaApi } from "@/lib/solana/useSigma";
 import { applySlippage } from "@/lib/solana/marketDecode";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
@@ -1937,7 +1939,13 @@ function DexRowItem({
     // from this table yet, so it never arms: one tap says so plainly
     // instead of a refusal that claims the token has no address.
     if (!quickBuyable) {
-      flashItemToast(externalBuyMessage);
+      flashItemToast(
+        !phoneLayoutNow()
+          ? externalBuyMessage
+          : isSigma && row.chain === "robinhood"
+            ? `Open $${launch.ticker} to buy it.`
+            : `Quick buy isn't available for $${launch.ticker}. Nothing was charged.`
+      );
       return;
     }
     {
@@ -2424,6 +2432,7 @@ function DexRowItem({
                     ),
               onVideoOverlay: () =>
                 flashItemToast("Video Overlay — coming to Live Rooms"),
+              soon: h.pinAvailable ? ["onVideoOverlay"] : ["onPinLiveRoom", "onVideoOverlay"],
               onReactVideo: () => h.openReact(launch),
             })}
           />
@@ -2800,7 +2809,10 @@ export function DexScreener({
       >
         <span>
           {rowsFailed && realRowCount === 0 && demoRowCount > 0
-            ? "Couldn’t load the market feed — showing demo tokens only."
+            ? <PhoneWords
+                desk="Couldn’t load the market feed — showing demo tokens only."
+                phone="Couldn’t load the market feed."
+              />
             : rowsFailed
               ? "Couldn’t refresh — showing the last good prices."
               : "Prices may be delayed."}

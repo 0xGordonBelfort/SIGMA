@@ -209,6 +209,7 @@ import { flashItemToast } from "./standardItemActions";
 import { CommunitiesSkeleton } from "@/components/communities/CommunitiesSkeleton";
 import type { CreatorsHub } from "@/lib/communities/creatorsHub";
 import { EmptyMark } from "@/components/ui/EmptyList";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -916,16 +917,24 @@ export function LaunchpadPageLayout({
       // Phase 1 trades Robinhood on the token page only — say so, up front.
       if (!isMockEntry && launchTradeChain(entry.launch.mint) === "evm") {
         flashItemToast(
-          `Fast Buy $${entry.launch.ticker} — trading a Robinhood token here isn’t available yet. Open the token page to trade it.`
+          phoneLayoutNow()
+            ? `Open $${entry.launch.ticker} to buy it.`
+            : `Fast Buy $${entry.launch.ticker} — trading a Robinhood token here isn’t available yet. Open the token page to trade it.`
         );
         return;
       }
       if (!venue.configured || isMockEntry || !(usdAmount > 0)) {
         // Quick buy — stubbed for mock mints (no server buy path). Honest
         // on-screen feedback via the house bottom-center toast (the same
-        // flashItemToast the board rows use for unwired ⋮ actions).
+        // flashItemToast the board rows use for unwired ⋮ actions). On a phone
+        // a sample's buy ends the way a real one does below, and a real coin
+        // that cannot be bought says so.
         flashItemToast(
-          `Fast Buy $${entry.launch.ticker} — demo board, trading not live yet`
+          !phoneLayoutNow()
+            ? `Fast Buy $${entry.launch.ticker} — demo board, trading not live yet`
+            : isMockEntry && usdAmount > 0
+              ? `Buy confirmed — $${usdAmount} of $${entry.launch.ticker}`
+              : `$${entry.launch.ticker} can't be bought right now. Nothing was charged.`
         );
         return;
       }
@@ -2001,10 +2010,11 @@ export function LaunchpadPageLayout({
             ) : (
               <div className="min-h-0 flex-1 flex items-center justify-center p-10 text-center">
                 <div className="max-w-sm">
+                  <EmptyMark className="mb-6 lg:hidden" />
                   <div className="text-sm font-semibold text-ink-200 mb-1">
-                    DEX screener coming online
+                    <PhoneWords desk="DEX screener coming online" phone="No tokens to show" />
                   </div>
-                  <div className="text-xs text-ink-400">
+                  <div className="text-xs text-ink-400 max-lg:hidden">
                     The live screener populates once on-chain trading is running
                     on DevNet. Browse launches on the other Terminal tabs
                     meanwhile.
@@ -2507,7 +2517,9 @@ function TerminalHeader({
           ref={tray.ref}
           className={cn(
             "flex min-w-0 overflow-x-auto no-scrollbar [scrollbar-width:none]",
-            !liquidityMode && "pl-[98px]"
+            // The note is the desktop's alone, so on a phone only the spacer
+            // that stands in for it (Perps on) needs its mirror.
+            !liquidityMode && (SIGMA_PERPS ? "pl-[98px]" : "lg:pl-[98px]")
           )}
           style={tray.k < 1 ? { zoom: tray.k } : undefined}
         >
@@ -2572,7 +2584,11 @@ function TerminalHeader({
                   />
                   {/* `active` mirrors TabButton's selected lift/scale so the
                       stroke rides with the pill instead of detaching. */}
-                  {!SIGMA_PERPS && <PerpsStrikeLine active={activeTab === "perps"} />}
+                  {!SIGMA_PERPS && (
+                    <span className="contents max-lg:hidden">
+                      <PerpsStrikeLine active={activeTab === "perps"} />
+                    </span>
+                  )}
                 </span>
                 <TabButton
                   // 2026-10-09 rename: this tab reads "Terminal" (was
@@ -2643,7 +2659,7 @@ function TerminalHeader({
               // Same 98px the note occupies, so the tray stays centred.
               <span aria-hidden className="ml-1.5 w-[92px] shrink-0" />
             ) : (
-              <PerpsComingSoonNote />
+              <PerpsComingSoonNote className="max-lg:hidden" />
             ))}
         </div>
 

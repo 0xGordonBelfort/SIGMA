@@ -190,6 +190,7 @@ import { claimHeartReward, heartRewardKey } from "@/lib/heartCooldown";
 // callout surface uses. See the panel's note on why this is not a local fetch.
 import { useTv2CalloutsFeed } from "@/components/launchpad/tradeViewV2/useTv2Tables";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { toFeeChain } from "@/lib/launchpad/fees";
 
 export type ContentMode =
@@ -6723,6 +6724,7 @@ export function ChartSurface({
   // USD-first: mark labels state dollars at the live rate; the figure
   // is omitted (never guessed) while the oracle is down.
   const { price: markSolUsd } = useSolUsd();
+  const markOnPhone = usePhoneLayout() === true; // no "sample" is said there
   const chartTradeMarks = useMemo(
     () =>
       (tradeMarks ?? []).map((m, i) => ({
@@ -6732,7 +6734,7 @@ export function ChartSurface({
         // Fill facts ride along so the engine can hover-bubble the mark
         // (additive — the candles card ignores it).
         fill: { solIn: m.solIn, ticker: m.ticker, simulated: m.simulated },
-        label: `${m.simulated ? "Sample " : ""}${
+        label: `${m.simulated && !markOnPhone ? "Sample " : ""}${
           m.side === "buy" ? "buy" : "sell"
         } marker — ${
           markSolUsd != null
@@ -6740,13 +6742,15 @@ export function ChartSurface({
             : ""
         }$${m.ticker}${
           m.simulated
-            ? ". A demo token: no transaction was created and nothing was charged."
+            ? markOnPhone
+              ? "."
+              : ". A demo token: no transaction was created and nothing was charged."
             : m.signature
               ? `, confirmed on-chain (${m.signature.slice(0, 8)}…).`
               : "."
         } Placed at the time of the trade.`,
       })),
-    [tradeMarks, markSolUsd]
+    [tradeMarks, markSolUsd, markOnPhone]
   );
 
   /* ⚠️ THE HEADER-SLIDE MACHINERY IS GONE (founder 2026-08-16).

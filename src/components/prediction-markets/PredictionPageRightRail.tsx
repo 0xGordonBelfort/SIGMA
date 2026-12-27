@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import {
   resolveDiamondReward,
   type LivePredictionCardData,
@@ -861,7 +862,7 @@ export function InlineTrade({
               on EVERY surface. This is the confirmation the user reads after
               committing; the Terminal embed used to claim "Bet placed" for a
               fill that moved no money. hidePaper still drops the chip above. */}
-          Paper bet placed — $
+          <PhoneWords desk="Paper bet placed" phone="Bet placed" /> — $
           {successBanner.stake.toLocaleString()} on {successBanner.side}
         </div>
       )}

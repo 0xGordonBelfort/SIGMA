@@ -329,6 +329,8 @@ export async function getCollectionBySlug(
  * grid and no community for it, because nothing sits behind it to read or
  * write. Money it cannot know stays absent (mintPriceUsd undefined → "—").
  */
+export const LANDING_SAMPLE_WORDS = "Sample collection — demo data, not a live drop.";
+
 export function demoCollectionBySlug(slug: string, demo: boolean): CollectionVM | null {
   if (!demo) return null;
   const cohort = demoCohortCollections(demo).find((c) => c.slug === slug);
@@ -339,7 +341,7 @@ export function demoCollectionBySlug(slug: string, demo: boolean): CollectionVM 
     id: `demo-landing-${f.id}`,
     slug: f.slug,
     name: f.name,
-    description: "Sample collection — demo data, not a live drop.",
+    description: LANDING_SAMPLE_WORDS,
     bannerUrl: f.bannerUrl,
     avatarUrl: f.avatarUrl,
     glyph: f.glyph,

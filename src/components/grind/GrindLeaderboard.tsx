@@ -153,7 +153,7 @@ export function GrindLeaderboard({
             </span>
           </span>
         ) : preview ? (
-          <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300 max-lg:hidden">
             Preview — sample data
           </span>
         ) : null}

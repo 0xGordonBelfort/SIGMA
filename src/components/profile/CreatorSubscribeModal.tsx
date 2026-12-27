@@ -29,6 +29,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, Loader2, Lock, Radio, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import { HandleBadges } from "@/components/org/HandleBadges";
 import { CreatorSubscribeModal as CreatorSubCheckoutModal } from "@/components/creator-subs/CreatorSubscribeModal";
 
@@ -216,11 +217,16 @@ export function CreatorSubscribeModal({
     return Math.round((creatorLeg.amountAtomic / total) * 100);
   })();
 
-  const blockerCopy: Record<Exclude<Blocker, null>, string> = {
+  const blockerCopy: Record<Exclude<Blocker, null>, React.ReactNode> = {
     UNAUTHORIZED: "Sign in to subscribe to this creator.",
     NOT_ENABLED: `${name} hasn't turned on subscriptions — there's nothing to buy here yet.`,
     CREATOR_WALLET_MISSING: `${name} hasn't finished setting up their payout wallet, so subscriptions can't be purchased yet.`,
-    NOT_MIGRATED: "Creator subscriptions aren't live in this environment yet.",
+    NOT_MIGRATED: (
+      <PhoneWords
+        desk="Creator subscriptions aren't live in this environment yet."
+        phone="Creator subscriptions aren't available right now."
+      />
+    ),
     SELF_SUB: "This is your own profile — your subscribers see this sheet.",
     UNAVAILABLE: "Subscriptions are unavailable right now — try again shortly.",
   };

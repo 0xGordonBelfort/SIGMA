@@ -167,8 +167,6 @@ export interface OwnThesis {
   onAlone: () => void;
   /** Something stands over the drawer: the Escape key is that one's. */
   covered: boolean;
-  /** One of the app's sample tokens: nothing is sent, and the reader is told. */
-  sample: boolean;
 }
 
 /** What stands greyed out where the thesis is typed. An opinion, never a fact
@@ -233,6 +231,7 @@ export function ThesisDrawer({
   /** Open that chart. `up` says the thesis points up; `label` is what the
    *  level is called where it was opened from. */
   onPickTarget: (up: boolean, label: string) => void;
+  /** A practice run, or a sample token: nothing is sent, the screens only. */
   practice: boolean;
   /** Turns the drawer to its market, or back, as one movement. */
   turn: (change: () => void) => void;
@@ -253,8 +252,6 @@ export function ThesisDrawer({
   const [busy, setBusy] = useState(false);
   const targetBox = useRef<HTMLInputElement>(null);
   const wordsBox = useRef<HTMLTextAreaElement>(null);
-  // A practice run and a sample token send nothing: the screens only.
-  const pretends = practice || own?.sample === true;
   // The thesis that went out, and its words: a retry after a failed market
   // opens only the market, and the market names it.
   const posted = useRef<(Pick<SentThesis, "id" | "post"> & { words: string }) | null>(null);
@@ -347,7 +344,7 @@ export function ThesisDrawer({
   async function postThesis(words: string): Promise<boolean> {
     if (asset === null) return false;
     if (posted.current?.words === words) return true;
-    const sent = pretends
+    const sent = practice
       ? ({ ok: true, id: null, post: null, diamonds: 0 } as const)
       : await sendThesis(
           {
@@ -371,7 +368,7 @@ export function ThesisDrawer({
     // may move for it (D10).
     if (from && sent.diamonds > 0) rewards?.rewardFromHeart({ heartRect: from, amount: sent.diamonds, glyph: "none" });
     // A market's question that went out as its thesis is told by the market.
-    if (words === body) toast(own?.sample ? "This is a sample token. Nothing was posted." : "Posted");
+    if (words === body) toast("Posted");
     return true;
   }
 
@@ -415,10 +412,10 @@ export function ThesisDrawer({
       if (!posted.current && !(await postThesis(body || draft.question.trim()))) return false;
       setSaid(targetUsd);
       const stands = { ...made, text: posted.current?.words ?? question };
-      if (pretends) {
-        // A practice run shows the seed as a real-money one reads: the dollars
-        // and the diamonds they come to.
-        onSeeded({ ...stands, paper: !practice, sample: !practice });
+      if (practice) {
+        // Shown as a real-money seed reads: the dollars and the diamonds they
+        // come to.
+        onSeeded({ ...stands, paper: false });
         return true;
       }
       const out = await seedThesisMarket({ mint: marketMint, thesis: posted.current?.id ?? null, draft, targetUsd, usd });
@@ -428,7 +425,7 @@ export function ThesisDrawer({
         toast(out.message);
         return false;
       }
-      // The route is the paper ledger's (see the header): the screen says so.
+      // The route is the paper ledger's (see the header): no diamonds.
       onSeeded({ ...stands, paper: true });
       return true;
     } finally {

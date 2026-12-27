@@ -112,7 +112,7 @@ function Alone({ asset, start, still, onToken, onAsset, onClose }: LinkingProps 
     <div className="tabular-nums text-white">
       {seeded ? (
         <TradeDone
-          done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
+          done={{ side: "buy", usd: seeded.usd, id: "", diamonds: null }}
           title=""
           asset={null}
           imageUrl={null}

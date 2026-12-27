@@ -350,7 +350,7 @@ export function BidModal({
             <h3 className="truncate text-[15px] font-bold text-white">{auction.title}</h3>
             <p className="truncate text-[11.5px] text-ink-500">
               @{auction.seller.username} · {bids} bids
-              {auction.demo ? " · sample auction, bids are local" : ""}
+              {auction.demo ? <span className="max-lg:hidden">{" · sample auction, bids are local"}</span> : null}
             </p>
           </div>
           <button

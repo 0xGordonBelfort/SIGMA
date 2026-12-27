@@ -516,7 +516,7 @@ function Page({
     targetPad,
     renderSeeded: (seeded, close) => (
       <TradeDoneScreen
-        done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }}
+        done={{ side: "buy", usd: seeded.usd, id: "", diamonds: null }}
         title={title}
         asset={null}
         imageUrl={null}

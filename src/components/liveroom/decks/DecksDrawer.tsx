@@ -132,6 +132,7 @@ import { formatSol, platformFee, sellerProceeds } from "@/lib/diamonds/format";
 import { Avatar } from "@/components/ui/Avatar";
 import type { DeckTarget } from "./deckTarget";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 
 type Tab =
   "dex" | "callouts" | "liquidity" | "creator" | "presales" | "thesis";
@@ -4667,6 +4668,7 @@ export function MarketBetView({
 }) {
   // USD-first: figures stated at the live rate; withheld when down.
   const { price: markSolUsd } = useSolUsd();
+  const phone = usePhoneLayout();
   void onBack; // exits ride the tab icons, the token chart's own way out
   const hue = hueFor(market.id, 220);
   const motif = motifFor(market.id);
@@ -4879,7 +4881,7 @@ export function MarketBetView({
             data-testid="bet-mark"
             data-side={m.side}
             role="img"
-            aria-label={`${m.simulated ? "Sample bet" : "Bet"} — ${
+            aria-label={`${m.simulated && phone !== true ? "Sample bet" : "Bet"} — ${
               markSolUsd != null
                 ? `$${String(Number((m.sol * markSolUsd).toFixed(2)))} on `
                 : "on "

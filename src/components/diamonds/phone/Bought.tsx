@@ -24,7 +24,7 @@ export interface BoughtNow extends Bought {
   usd: number;
 }
 
-export function BoughtScreen({ now: { one, count, n, usd, sample }, onSell, onClose }: { now: BoughtNow; onSell: () => void; onClose: () => void }) {
+export function BoughtScreen({ now: { one, count, n, usd }, onSell, onClose }: { now: BoughtNow; onSell: () => void; onClose: () => void }) {
   const diamond = "tier" in one ? `${TIERS[one.tier].label} ${serialTag(one.serial)}` : null;
   const collection = "tier" in one ? null : one;
   const name = diamond ?? (count > 1 ? `${count} ${collection?.name}` : `${collection?.name}${n === null ? "" : ` ${pieceNo(n)}`}`);
@@ -32,20 +32,16 @@ export function BoughtScreen({ now: { one, count, n, usd, sample }, onSell, onCl
   return createPortal(
     <>
       <TradeDone
-        done={{ side: "buy", usd, id: "", sample, diamonds: null }}
+        done={{ side: "buy", usd, id: "", diamonds: null }}
         title={name}
         asset={asset}
         imageUrl={collection?.imageUrl ?? null}
         marketMint={null}
         thesesFrom={asset && one.real ? subjectThesesUrl(asset) : null}
         practice={!one.real}
-        words={
-          sample
-            ? { heading: "Sample buy", line: `${collection ? `${collection.name} is a demo collection` : "This is a demo diamond"}. Nothing was bought and nothing was charged.` }
-            : { heading: `You bought ${name}`, line: `${count > 1 ? "They\u2019re" : "It\u2019s"} in your wallet${usd > 0 ? ` for ${usdFull(usd)}` : ""}.` }
-        }
+        words={{ heading: `You bought ${name}`, line: `${count > 1 ? "They\u2019re" : "It\u2019s"} in your wallet${usd > 0 ? ` for ${usdFull(usd)}` : ""}.` }}
         actions={
-          diamond && !sample ? (
+          diamond ? (
             <>
               <button type="button" className={PRIMARY_CLASS} onClick={() => void shareLink(`I bought ${diamond} on Sigma`, "/diamonds")}>
                 Post it

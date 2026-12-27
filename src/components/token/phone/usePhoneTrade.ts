@@ -29,10 +29,11 @@
 // does, instead of the shared guard's sentence about another chain, and
 // never sends anyone to add funds or connect a wallet for it first.
 //
-// THE ONE ADDITION is a demo token (a fixture off terminalData): the dock's
-// rule for it is a SAMPLE fill, nothing sent and nothing charged, said in
-// words. The phone does the same, so the flow can be walked with the Demo
-// switch on, and its after-trade screen says it is a sample.
+// THE ONE ADDITION is a demo token (a fixture off terminalData): nothing about
+// one is ever sent. With the Demo switch on its page trades it as a practice
+// run does (practiceTrade), and it ends as a real trade ends (founder,
+// 2026-12-27: "Make sure [there] is no sample market text after it's done. No
+// preview data badges nothing. Market ready").
 //
 // DIAMONDS. The founder's locked rule D9 (2026-12-11; the decisions register):
 // "The meme-token buy rate equals the perps and stock rate, the same per
@@ -77,7 +78,6 @@ import { getConnection } from "@/lib/solanaConfig";
 import type { StockToken } from "@/lib/stocks/spotEquities";
 import {
   maxStockNotionalUsdFor,
-  stockDemoRefusal,
   stockLateFillSentence,
   stockPendingSentence,
   stockSellRefusal,
@@ -92,17 +92,15 @@ import { useWalletMoved, walletMoved } from "./walletMoved";
 
 export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
 
-/** A trade that happened (or a demo token's sample of one). */
+/** A trade that happened, or a practice run's. */
 export interface TradeDone {
   side: TradeSide;
   /** Dollars, as the order was sized. */
   usd: number;
-  /** The signature, hash or order id. Empty for a sample. */
+  /** The signature, hash or order id; `PRACTICE_ID` where nothing was sent. */
   id: string;
-  /** A demo token's sample fill: nothing was sent and nothing was charged. */
-  sample: boolean;
-  /** Diamonds this trade comes to; null where there is nothing to say (a
-   *  sample, or a sell whose dollars are not known). */
+  /** Diamonds this trade comes to; null where there is nothing to say (an
+   *  NFT, or a sell whose dollars are not known). */
   diamonds: number | null;
 }
 
@@ -132,7 +130,7 @@ export interface TradeGate {
 
 export interface PhoneTrade {
   kind: TradeKind;
-  /** A practice run (development only, see practiceTrade): nothing is sent,
+  /** A practice run, or a sample token (see practiceTrade): nothing is sent,
    *  so no gate stands in the way and cash limits nothing. */
   practice?: boolean;
   gate: (side: TradeSide) => TradeGate | null;
@@ -152,9 +150,11 @@ export interface PhoneTrade {
 
 /** How long a practice fill takes, so the bar's "Buying…" is seen. */
 const PRACTICE_MS = 650;
+/** What stands for the signature where nothing was sent. */
+export const PRACTICE_ID = "practice";
 
-/** DEVELOPMENT ONLY: the same trade with nothing behind it, for walking the
- *  flow on the preview. Founder, 2026-12-23, of the old preview link that
+/** The same trade with nothing behind it: a sample token's, and any token's
+ *  on the preview's practice run. Founder, 2026-12-23, of the old preview link that
  *  opened the success screen with the page: "it rushes me straight through
  *  looking at the chart and pretends I buy right away. I should have to hit
  *  buy then based on my setting for quick buy or regular I should have to
@@ -164,9 +164,9 @@ const PRACTICE_MS = 650;
  *  So on a practice run every step is the real screen and the last one sends
  *  NOTHING: no gate (the preview has no wallet to connect or fund), and the
  *  slide answers after a moment as a filled trade of the dollars typed, with
- *  the diamonds those dollars come to. The page decides when (its
- *  practiceOn: a development build that was asked); a production build never
- *  calls this.
+ *  the diamonds those dollars come to. The page decides when: on a sample
+ *  token always, on any other only in a development build that was asked
+ *  (practiceOn).
  *
  *  SELL IS OFFERED AS IT IS ON A REAL RUN: only with something held (founder,
  *  2026-12-23: "The buy and sell button only display both when the holder
@@ -181,7 +181,7 @@ export function practiceTrade(live: PhoneTrade, pretendHeldUsd: number): PhoneTr
   const fill = (side: TradeSide, usd: number) =>
     new Promise<TradeOutcome>((resolve) => {
       window.setTimeout(
-        () => resolve({ status: "done", done: { side, usd, id: "practice", sample: false, diamonds: tradeDiamonds(side, usd, asset) } }),
+        () => resolve({ status: "done", done: { side, usd, id: PRACTICE_ID, diamonds: tradeDiamonds(side, usd, asset) } }),
         PRACTICE_MS
       );
     });
@@ -209,8 +209,9 @@ const SOL_FEE_RESERVE = 0.01;
 
 const notSent = (message: string): TradeOutcome => ({ status: "refused", message, mayHaveSent: false });
 
-/** The DEX screener's own words for an order no venue can take yet. */
-const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't live yet. Nothing was charged.";
+/** An order no venue can take. The phone names no reason that is ours to fix
+ *  (founder: no deployment or status words on a phone screen). */
+const cannotTrade = (ticker: string) => notSent(`${ticker} can't be traded right now. Nothing was charged.`);
 /** The Solana engines' ways of saying there is no Sigma market for a mint. */
 const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
 
@@ -370,7 +371,7 @@ export function usePhoneTrade(
   const evmNotice: string | null = !isEvm
     ? null
     : !evm.configured
-      ? "Robinhood trading isn't available in this environment."
+      ? "Robinhood trading isn't available right now."
       : !evm.walletAddress
         ? evm.walletStatus === "unavailable"
           ? "Robinhood trading needs your Sigma wallet, which couldn't load. Refresh the page."
@@ -386,7 +387,7 @@ export function usePhoneTrade(
         return null;
       }
       if (isEvm) {
-        if (!evm.configured) return { label: "Not available here", notice: evmNotice ?? undefined };
+        if (!evm.configured) return { label: "Not available right now", notice: evmNotice ?? undefined };
         if (!evm.walletAddress) {
           if (evm.walletStatus === "signed-out") return { label: "Sign in to trade", act: signIn };
           return {
@@ -404,7 +405,7 @@ export function usePhoneTrade(
           const no = venueRefusal(evm.venue, side);
           return no ? { label: "Not available right now", notice: no.message } : null;
         }
-        if (evm.venue.kind === "unavailable") return { label: "Not available here", notice: evm.venue.reason };
+        if (evm.venue.kind === "unavailable") return { label: "Not available right now", notice: evm.venue.reason };
         return null;
       }
       // A mint the Solana engines cannot take has nothing to fund or connect
@@ -440,7 +441,6 @@ export function usePhoneTrade(
         side,
         usd: usd ?? 0,
         id,
-        sample: false,
         diamonds: usd == null ? null : tradeDiamonds(side, usd, isStock ? "stock" : "meme"),
       },
     }),
@@ -466,10 +466,8 @@ export function usePhoneTrade(
       if (!(usd > 0)) return notSent("Enter an amount first.");
       const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
 
-      // ── A demo token: the dock's sample fill. Nothing is sent. ──
-      if (kind === "demo") {
-        return { status: "done", done: { side: "buy", usd, id: "", sample: true, diamonds: null } };
-      }
+      // ── A demo token: never sent. Its page trades with practiceTrade. ──
+      if (kind === "demo") return cannotTrade(launch.ticker);
 
       // ── A registry stock: priced, then bought at that exact total ──
       if (stock) {
@@ -478,8 +476,9 @@ export function usePhoneTrade(
           signIn();
           return { status: "handled" };
         }
-        // Never a real buy beside a sample price: the viewer's own switch.
-        if (demo) return notSent(stockDemoRefusal(symbol));
+        // Never a real buy with the Demo switch on: the chart under the price
+        // is a sample's then.
+        if (demo) return cannotTrade(symbol);
         if (opts?.confirmTotalMicro === undefined) {
           let p: StockPreview;
           try {
@@ -539,7 +538,7 @@ export function usePhoneTrade(
       }
 
       // ── The bonding curve or the Sigma pool ──
-      if (outside && !solanaMint) return notSent(OUTSIDE_NOT_LIVE);
+      if (outside && !solanaMint) return cannotTrade(launch.ticker);
       const g = gate("buy");
       if (g) {
         if (g.act) {
@@ -548,7 +547,7 @@ export function usePhoneTrade(
         }
         return notSent(g.notice ?? g.label);
       }
-      if (!trade.configured) return notSent("Trading isn't set up in this environment.");
+      if (!trade.configured) return cannotTrade(launch.ticker);
       try {
         if (!trade.isAmm && trade.walletAddress) {
           const allow = await curveWhitelist(launch.mint, trade.walletAddress);
@@ -560,16 +559,16 @@ export function usePhoneTrade(
         walletMoved();
         if (isPresale) {
           // A contribution, not a fill: it earns nothing until there is one.
-          return { status: "done", done: { side: "buy", usd, id: result.signature, sample: false, diamonds: null } };
+          return { status: "done", done: { side: "buy", usd, id: result.signature, diamonds: null } };
         }
         return done("buy", usd, result.signature);
       } catch (e) {
         if (e instanceof NoWalletError) return notSent("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return notSent(OUTSIDE_NOT_LIVE);
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return cannotTrade(launch.ticker);
         return notSent(tradeFailureWords(e));
       }
     },
-    [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, solUsd, referrer, outside, solanaMint, isPresale]
+    [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, launch.ticker, solUsd, referrer, outside, solanaMint, isPresale]
   );
 
   // Pricing a stock (the first of its two slides) sends nothing, so it neither
@@ -584,10 +583,7 @@ export function usePhoneTrade(
     async (sizing, opts) => {
       const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
       if (stock) return notSent(stockSellRefusal(stock.symbol));
-      if (kind === "demo") {
-        const usd = "usd" in sizing ? sizing.usd : 0;
-        return { status: "done", done: { side: "sell", usd, id: "", sample: true, diamonds: null } };
-      }
+      if (kind === "demo") return cannotTrade(launch.ticker);
       const g = gate("sell");
       if (g) {
         if (g.act) {
@@ -625,8 +621,8 @@ export function usePhoneTrade(
         }
       }
 
-      if (outside && !solanaMint) return notSent(OUTSIDE_NOT_LIVE);
-      if (!trade.configured) return notSent("Trading isn't set up in this environment.");
+      if (outside && !solanaMint) return cannotTrade(launch.ticker);
+      if (!trade.configured) return cannotTrade(launch.ticker);
       try {
         let tokensRaw: bigint;
         // Right after a trade it is still being read, and what is on screen is the old one.
@@ -641,13 +637,13 @@ export function usePhoneTrade(
           tokensRaw = await trade.tokensForSol(sizing.usd / solUsd);
           if (held && tokensRaw > held.raw) tokensRaw = held.raw;
         }
-        if (tokensRaw <= 0n) return notSent("No live market for this token yet, or the amount is too small.");
+        if (tokensRaw <= 0n) return notSent("That amount is too small to sell.");
         const result = await trade.sell(tokensRaw, slippagePct, { referrer });
         walletMoved();
         return done("sell", usd, result.signature);
       } catch (e) {
         if (e instanceof NoWalletError) return notSent("Wallet not ready. Reconnect and try again.");
-        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return notSent(OUTSIDE_NOT_LIVE);
+        if (e instanceof TxError && outside && NO_MARKET.has(e.code)) return cannotTrade(launch.ticker);
         return notSent(tradeFailureWords(e));
       }
     },

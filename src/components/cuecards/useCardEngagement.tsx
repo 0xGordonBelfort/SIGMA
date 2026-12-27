@@ -27,6 +27,7 @@ import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 // limit, also what the DEX screener rows' star uses today.
 import { onCooldown, stamp } from "@/components/launchpad/CueCardAvatar";
 import { CARD_STAR_EVENT } from "@/lib/launchpad/cardStarEvent";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import type { HeartTapRects } from "./CueCardReactions";
 
 const HEART_COOLDOWN_MS = 60 * 60 * 1000;
@@ -360,8 +361,8 @@ export function useCardEngagement(items: EngagementBaseline[]) {
     (handle: string) => {
       showToast(
         <span>
-          <b className="text-sky-400">@{handle}</b> is a demo creator — no
-          profile yet
+          <b className="text-sky-400">@{handle}</b>{" "}
+          {phoneLayoutNow() ? "has no profile yet" : "is a demo creator — no profile yet"}
         </span>
       );
     },

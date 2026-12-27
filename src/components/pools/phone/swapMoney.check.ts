@@ -39,13 +39,13 @@ async function main() {
     const trades = pretendTrades(on, HAS);
     const bought = await swapBy(trades, { ...base, from: null, to: WIF, amount: units(0.5, 9), usd: 30 });
     assert.ok(bought.ok && bought.coin === WIF);
-    assert.deepEqual(bought.done, { side: "buy", usd: 30, id: "practice-1", sample: false, diamonds: 6 });
+    assert.deepEqual(bought.done, { side: "buy", usd: 30, id: "practice-1", diamonds: 6 });
     assert.equal(trades.now.native, -units(0.5, 9));
     assert.equal(trades.now.coins.get(WIF), swapOf(null, on(WIF), units(0.5, 9)));
 
     const sold = await swapBy(trades, { ...base, from: WIF, to: null, amount: SOME, usd: 120 });
     assert.ok(sold.ok && sold.coin === WIF);
-    assert.deepEqual(sold.done, { side: "sell", usd: 120, id: "practice-2", sample: false, diamonds: 6 });
+    assert.deepEqual(sold.done, { side: "sell", usd: 120, id: "practice-2", diamonds: 6 });
   });
 
   await check("one coin for another comes to what the screen said, to the last unit", async () => {

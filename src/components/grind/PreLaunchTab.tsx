@@ -104,7 +104,7 @@ export function PreLaunchTab({
           grid of sample cards would otherwise read as real campaigns. Same
           chip, same rule: the rows' own `sample` mark, never the route. */}
       {projects.some((p) => p.sample === true) && (
-        <div className="mb-3 flex justify-end">
+        <div className="mb-3 flex justify-end max-lg:hidden">
           <span className="rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
             Preview — sample data
           </span>
@@ -325,7 +325,7 @@ export function TopPreLaunchesPanel({
           Top Pre-launches
         </span>
         {sample ? (
-          <span className="ml-auto rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300">
+          <span className="ml-auto rounded-full border border-amber-400/40 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-amber-300 max-lg:hidden">
             Preview — sample data
           </span>
         ) : (

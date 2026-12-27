@@ -44,9 +44,10 @@ export default async function MerchPage() {
           <span className="text-white font-semibold">card</span> via Stripe.
         </p>
         {/* Said at the top, not only on each disabled button (audit F076):
-            with checkout off nothing on this page can be bought. */}
+            with checkout off nothing on this page can be bought. On a phone
+            each item's own button says it. */}
         {!checkoutEnabled ? (
-          <p className="mt-2 text-[12.5px] font-semibold text-amber-300">
+          <p className="mt-2 text-[12.5px] font-semibold text-amber-300 max-lg:hidden">
             Checkout opens soon — nothing here can be purchased yet.
           </p>
         ) : null}

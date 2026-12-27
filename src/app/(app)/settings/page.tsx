@@ -64,6 +64,7 @@ import { equitiesLinkState } from "@/lib/equities/linkState";
 import { FounderBadgeCard } from "./FounderBadgeCard";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsModalCard } from "./SettingsModalCard";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 
 export const dynamic = "force-dynamic";
 
@@ -427,6 +428,7 @@ export default async function SettingsPage() {
           title="Accessibility, Display & Languages"
           subtitle="Customize how Sigma looks, sounds, and reads."
           icon={<Eye size={16} />}
+          deskOnly
         >
           <div className="space-y-2.5">
             <ModalComingSoonRow
@@ -468,6 +470,7 @@ export default async function SettingsPage() {
           title="Stream Setup"
           subtitle="Coming soon — stream into Sigma from OBS or Streamlabs."
           icon={<Radio size={16} />}
+          deskOnly
         >
           <StreamSetupCard userId={user.id} />
         </SettingsModalCard>
@@ -528,7 +531,12 @@ export default async function SettingsPage() {
             <ModalLinkRow
               href="/support"
               title="Help & support"
-              subtitle="Guides aren't published yet — every way to reach the team, in one place."
+              subtitle={
+                <PhoneWords
+                  desk="Guides aren't published yet — every way to reach the team, in one place."
+                  phone="Every way to reach the team, in one place."
+                />
+              }
               Icon={HelpCircle}
             />
             <ModalLinkRow
@@ -585,7 +593,7 @@ function ModalLinkRow({
 }: {
   href: string;
   title: string;
-  subtitle: string;
+  subtitle: React.ReactNode;
   Icon: React.ComponentType<{ size?: number; className?: string }>;
 }) {
   return (
@@ -621,6 +629,8 @@ function ModalLinkRow({
  * Rows must always be paired with a descriptive `subtitle` that
  * explains what the section will DO when it ships — no row should
  * read as a placeholder.
+ *
+ * A phone shows none of these rows: every row there opens something.
  */
 function ModalComingSoonRow({
   title,
@@ -639,7 +649,7 @@ function ModalComingSoonRow({
 }) {
   return (
     <div
-      className="flex items-center gap-3 px-3.5 py-3 rounded-xl border border-ink-700/80 bg-ink-900/40"
+      className="flex max-lg:hidden items-center gap-3 px-3.5 py-3 rounded-xl border border-ink-700/80 bg-ink-900/40"
       aria-disabled="true"
     >
       <span className="h-9 w-9 shrink-0 rounded-full border border-ink-700 bg-ink-800 inline-flex items-center justify-center">

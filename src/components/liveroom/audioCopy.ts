@@ -14,7 +14,7 @@
 export const AUDIO_COPY = {
   /** NEXT_PUBLIC_LIVEKIT_URL missing — the environment has no LiveKit at all. */
   unconfigured:
-    "Live audio isn't set up in this environment — this room is showing without sound.",
+    "Audio isn't available right now — this room is showing without sound.",
   /** Token minted but the socket never came up, or the token call failed. */
   connectFailed: "Audio couldn't connect — you won't hear this space.",
   /** LiveKit is retrying the socket. Audio is DEAD for the duration, so
@@ -92,7 +92,7 @@ export const STAGE_COPY = {
     notInRoom:
       "They're up on stage. They aren't in the room right now, so their mic will be live as soon as they join.",
     notConfigured:
-      "They're up on stage, but live audio isn't set up in this environment — their mic won't work until they rejoin.",
+      "They're up on stage, but audio isn't available right now — their mic won't work until they rejoin.",
     failed:
       "They're up on stage, but the live room didn't take the change — they'll need to rejoin before their mic works.",
   },
@@ -104,7 +104,7 @@ export const STAGE_COPY = {
     notInRoom:
       "They're off the stage. They weren't connected, so there was nothing to cut off.",
     notConfigured:
-      "They're off the stage and can't rejoin as a speaker, but live audio isn't set up in this environment — nothing was cut off, so they stay on air until they leave.",
+      "They're off the stage and can't rejoin as a speaker, but audio isn't available right now — nothing was cut off, so they stay on air until they leave.",
     failed:
       "They're off the stage and can't rejoin as a speaker, but the live room didn't take the change — they may still be audible until they leave.",
   },

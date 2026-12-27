@@ -20,7 +20,7 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { getCurrentUser } from "@/lib/auth";
-import { demoCollectionBySlug, getCollectionBySlug } from "@/lib/collections/getCollections";
+import { demoCollectionBySlug, getCollectionBySlug, LANDING_SAMPLE_WORDS } from "@/lib/collections/getCollections";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { CollectionCommunity } from "@/components/collections/CollectionCommunity";
 import { CollectionItemGrid } from "@/components/collections/CollectionItemGrid";
@@ -95,7 +95,8 @@ export default async function CollectionProfilePage({
       </div>
 
       {c.description ? (
-        <p className="mt-4 max-w-[65ch] px-4 text-[14px] leading-relaxed text-ink-200 sm:px-6">
+        // The sample's own label is the desktop's alone.
+        <p className={`mt-4 max-w-[65ch] px-4 text-[14px] leading-relaxed text-ink-200 sm:px-6${c.description === LANDING_SAMPLE_WORDS ? " max-lg:hidden" : ""}`}>
           {c.description}
         </p>
       ) : null}
@@ -190,7 +191,7 @@ export default async function CollectionProfilePage({
           write by collection id, and a demo id names no row. Say so instead
           of rendering two panels that would fail on their first fetch. */}
       {c.demo ? (
-        <p className="mt-8 px-4 text-[13px] text-ink-400 sm:px-6">
+        <p className="mt-8 px-4 text-[13px] text-ink-400 max-lg:hidden sm:px-6">
           Sample collection, shown with demo data on. Items and community open on real drops.
         </p>
       ) : (

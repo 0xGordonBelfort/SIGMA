@@ -1266,6 +1266,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                         ),
                   onVideoOverlay: () =>
                     flashItemToast("Video Overlay — coming to Live Rooms"),
+                  soon: pinned.available ? ["onVideoOverlay"] : ["onPinLiveRoom", "onVideoOverlay"],
                   onReactVideo: onReact,
                 })}
               />

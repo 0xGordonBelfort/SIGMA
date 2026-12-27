@@ -140,7 +140,7 @@ export function useRealDiamonds(start: MarketStart): Diamonds {
         }
         setGot((was) => [{ id: one.id, tier: one.tier, serial: one.serial, lamports: null }, ...was]);
         reread();
-        return { count: 1, n: one.serial, sample: false };
+        return { count: 1, n: one.serial };
       }),
     sell: (one, usd) =>
       once(`diamond ${one.id}`, async () => {

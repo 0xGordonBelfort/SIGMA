@@ -29,6 +29,7 @@ import {
   type BurstDiamond,
 } from "@/components/rewards/DiamondRewards";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 
 export interface SuperChatAward {
   /** Monotonic id — bump it on every send so a fresh burst mounts. */
@@ -432,6 +433,9 @@ function rewardCountFor(solIn: number): number {
 }
 
 export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
+  // A phone says "sample" nowhere (founder, 2026-12-27): there a sample's plate
+  // looks like a real one's. It still has no diamond figure and claims no chain.
+  const phone = usePhoneLayout();
   const [active, setActive] = useState<FastBuyFill | null>(null);
   useEffect(() => {
     if (!fill) return;
@@ -446,11 +450,12 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
   // The printed figure: dollars when the fill carries them (every
   // USD-first caller does), the legacy SOL string otherwise.
   const spoken = active.amountText ?? `${sol} SOL`;
-  const simulated = active.simulated === true;
+  const pretend = active.simulated === true;
+  const simulated = pretend && phone !== true;
   // Only a REAL fill may show a diamond figure, and only when the oracle
   // actually priced it. Both conditions, not either.
   const diamonds =
-    !simulated && typeof active.diamonds === "number" ? active.diamonds : null;
+    !pretend && typeof active.diamonds === "number" ? active.diamonds : null;
 
   return (
     <CelebrationBurst
@@ -523,6 +528,8 @@ export function FastBuyCelebration({ fill }: { fill: FastBuyFill | null }) {
         >
           {simulated ? (
             <>Sample fill · nothing charged · no diamonds earned</>
+          ) : pretend ? (
+            <>Confirmed</>
           ) : diamonds !== null ? (
             <>Confirmed on-chain · diamonds credit once the trade indexes</>
           ) : (

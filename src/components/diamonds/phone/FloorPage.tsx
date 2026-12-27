@@ -21,9 +21,8 @@
 //
 // A SAMPLE'S ALONE, with the Demo switch on. No network has yet what it stands on: NFTs for
 // sale from one person to another and offers with money behind them, and so no floor
-// (floorSamples.floorOf). A real collection has CollectionPage. In the preview and on a
-// practice run what is done here is done, and kept until the page is loaded again; anywhere
-// else a slide says that this is a demo, and its limit orders are a sample token's.
+// (floorSamples.floorOf). A real collection has CollectionPage. What is done here is done
+// in memory, and kept until the page is loaded again: nothing is ever sent.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -47,7 +46,6 @@ import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "@/components/token/ph
 import s from "@/components/token/phone/phoneToken.module.css";
 import { RANGES, movePct, pctAbs, usdCompact3, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "@/components/token/phone/phoneTradeMath";
-import { practiceOn } from "@/components/token/phone/practice";
 import type { SeedPad } from "@/components/token/phone/SeedMarket";
 import { shareLink } from "@/components/token/phone/shareLink";
 import { FilterGlyph } from "@/components/token/phone/TabParts";
@@ -230,16 +228,9 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
   // What was paid for the ones that are theirs: the mint price where they minted it.
   const paid = own.map(({ n }) => visit.taken.find((at) => at.n === n)?.usd ?? one.mintUsd ?? priceNow);
   const entryUsd = paid.length > 0 ? paid.reduce((sum, usd) => sum + usd, 0) / paid.length : null;
-  const { pretends } = desk;
-  /** Said in place of doing it, where a sample is not acted on. */
-  const still = (words: string) => {
-    if (!pretends) toast(words);
-    return !pretends;
-  };
   const purse = desk.money(one);
   const money = { ...purse, cashUsd: purse.cashUsd === null ? null : Math.max(0, purse.cashUsd - out) };
 
-  const [practice] = useState(practiceOn);
   const prefs = useChartPrefs(floor.key);
   const chart = useFloorChart(floor, priceNow, prefs.sizes);
   const { range, setRange } = chart;
@@ -333,11 +324,9 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
   const take = async (which: readonly Listing[]): Promise<boolean> => {
     if (which.length === 0) return false;
     const usd = which.reduce((sum, at) => sum + at.usd, 0);
-    if (pretends) {
-      await wait(GOES_MS);
-      change((was) => ({ taken: [...which, ...was.taken], spent: was.spent + usd }));
-    }
-    onBought({ count: which.length, n: which.length === 1 ? which[0].n : null, sample: !pretends, one, usd });
+    await wait(GOES_MS);
+    change((was) => ({ taken: [...which, ...was.taken], spent: was.spent + usd }));
+    onBought({ count: which.length, n: which.length === 1 ? which[0].n : null, one, usd });
     return true;
   };
   const art = <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={48} />;
@@ -445,7 +434,6 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
   // ── offers ──
   const offerOn = (n: number | null) => visit.offers.find((at) => at.n === n) ?? null;
   const setOffer = async (n: number | null, offer: Offer | null) => {
-    if (still("This is a demo collection. No offer was made.")) return;
     const had = offerOn(n);
     if (offer) await wait(GOES_MS);
     change((was) => ({ offers: [...(offer ? [offer] : []), ...was.offers.filter((at) => at.n !== n)] }));
@@ -584,7 +572,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     copied: false,
     onCopy: nothing,
     onShareToken: () => void share(),
-    practice,
+    practice: true,
     quick,
     cash: trade.availableUsd,
     marketOrders: process.env.NODE_ENV === "development",
@@ -594,7 +582,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     renderBuy: ({ market: on, confirm }, close) => <BuyKeypad {...buyScreen} onClose={close} market={{ question: on.question, sides: on.sides, min: 1, max: MARKET_MAX_USD, amounts: [5, 25, 100, 500], confirm }} />,
     seedPad,
     targetPad,
-    renderSeeded: (seeded, close) => <TradeDoneScreen done={{ side: "buy", usd: seeded.usd, id: "", sample: false, diamonds: null }} title={one.name} asset={null} imageUrl={null} marketMint={null} seededAs={seeded} onClose={close} />,
+    renderSeeded: (seeded, close) => <TradeDoneScreen done={{ side: "buy", usd: seeded.usd, id: "", diamonds: null }} title={one.name} asset={null} imageUrl={null} marketMint={null} seededAs={seeded} onClose={close} />,
     // Its activity is in the drawer.
     bodies: (tools) => ({
       holders: <FloorHolders floor={floor} priceNow={priceNow} priceAtOpen={priceAtOpen} tools={tools} />,
@@ -731,7 +719,6 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
           offer={offerOn(piece)}
           onBuy={() => take(listed ? [listed] : [])}
           onAsk={async (usd) => {
-            if (still("This is a demo NFT. Nothing was put up for sale.")) return;
             await wait(GOES_MS);
             change((was) => {
               const asks = { ...was.asks };
@@ -742,7 +729,6 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
             toast(usd === null ? `${pieceNo(piece)} is not for sale any more` : `${pieceNo(piece)} is for sale at ${usdFull(usd)}`);
           }}
           onAccept={async () => {
-            if (still("This is a demo NFT. Nothing was sold.")) return;
             await wait(GOES_MS);
             sold([piece], topUsd);
             toast(`Sold ${pieceNo(piece)} for ${usdFull(topUsd)}`);

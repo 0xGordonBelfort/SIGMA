@@ -39,6 +39,7 @@ import { ChartTimeframeTabs } from "./LaunchMiniChart";
 import { FAKE_SIGMA_LAUNCHES } from "./fakeLaunches";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { cn } from "@/lib/utils";
+import { PhoneWords } from "@/components/ui/PhoneWords";
 import type { ChartRange } from "@/lib/launchpad/useTokenChart";
 
 // Lazy-load the candlestick engine + its `lightweight-charts` (~3 MB
@@ -240,7 +241,9 @@ export function LaunchCandleChart({
             mistake for live market data. */}
         {!demo ? (
           <div className="absolute inset-0 flex items-center justify-center rounded-xl border border-ink-800/70 bg-ink-950/40 text-center">
-            <span className="text-[12px] text-ink-500">Price chart isn&apos;t live yet</span>
+            <span className="text-[12px] text-ink-500">
+              <PhoneWords desk="Price chart isn't live yet" phone="No chart right now" />
+            </span>
           </div>
         ) : (
           <TradingViewCandles

@@ -193,6 +193,7 @@ function CueCardMenuActive({
           <span>Video Overlay — coming to Live Rooms</span>
         </>
       ),
+    soon: pinned.available && quotedLaunch ? ["onVideoOverlay"] : ["onPinLiveRoom", "onVideoOverlay"],
     onReactVideo: () => openReact(reactSubject),
   });
 

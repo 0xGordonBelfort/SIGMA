@@ -107,8 +107,7 @@ export function PoolPage({ pool, market, first = null, onClose }: PoolPageProps)
   const mine = pool.mine !== null && pool.mine > 0n;
   // Only what is held on the same network can pay for it.
   const coins = useMemo(() => market.coins.filter((one) => placeOf(one) === placeOf(coin)), [market.coins, coin]);
-  // On a practice run nothing is sent, whichever pool it is.
-  const pretend = coin.sample || market.sample.move !== null;
+  const pretend = coin.sample || market.practice;
   useEffect(() => setHost(document.body), []);
   useEffect(() => {
     if (!pretend) void realEngine.warm();

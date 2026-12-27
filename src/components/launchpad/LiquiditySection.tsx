@@ -38,6 +38,7 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { PublicKey, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { useSigmaDex } from "@/lib/solana/useSigmaDex";
 import { applySlippage } from "@/lib/solana/dexPoolDecode";
@@ -288,7 +289,9 @@ export function LiquiditySection({
     // not "Pool not found." (e2e 28).
     if (isEvmMintParam(addPoolId.split("-")[0])) {
       toast(
-        "There is no Sigma DEX pool on this token's chain. Sigma DEX liquidity is on Solana only for now."
+        phoneLayoutNow()
+          ? "There is no Sigma pool for this coin."
+          : "There is no Sigma DEX pool on this token's chain. Sigma DEX liquidity is on Solana only for now."
       );
       return;
     }
@@ -300,7 +303,11 @@ export function LiquiditySection({
       if (r.pool) {
         // The demo is the fixture universe: a REAL pool never opens inside it.
         if (demo) {
-          toast(`$${r.pool.ticker}'s pool is not part of the demo. Turn demo mode off to add liquidity.`);
+          toast(
+            phoneLayoutNow()
+              ? `$${r.pool.ticker}'s pool can't be opened right now.`
+              : `$${r.pool.ticker}'s pool is not part of the demo. Turn demo mode off to add liquidity.`
+          );
           return;
         }
         setAction({ mode: "add", pool: r.pool });

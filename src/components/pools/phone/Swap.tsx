@@ -111,7 +111,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
   const [picking, setPicking] = useState<"from" | "to" | null>(null);
   const [end, setEnd] = useState<{ coin: PoolCoin; done: TradeDone } | null>(null);
   const busy = useRunning("swap");
-  const { coins, pools, prices, sample } = market;
+  const { coins, pools, prices, sample, practice } = market;
 
   // Both are looked up on every draw, so they are always as last read.
   const { from, to } = useMemo<Pair>(() => {
@@ -127,8 +127,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
   const toSides = useSides(coinIn(to), market, !hidden);
   const fromCoin = useMemo(() => priced(coinIn(from), fromSides, nativeUsd), [from, fromSides, nativeUsd]);
   const toCoin = useMemo(() => priced(coinIn(to), toSides, nativeUsd), [to, toSides, nativeUsd]);
-  // On a practice run nothing is sent, whichever coin it is.
-  const pretend = main !== null && (main.sample || sample.move !== null);
+  const pretend = main !== null && (main.sample || practice);
   const real = useRealSwap();
 
   const most = from?.kind === "cash" ? MAX_ORDER_USD : MOST_USD;
@@ -422,7 +421,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
       ) : (
         drawn(LOADING)
       )}
-      {ended ? <afterSwap.Component {...ended} practice={sample.move !== null} onClose={() => setEnd(null)} /> : null}
+      {ended ? <afterSwap.Component {...ended} practice={practice || ended.coin.sample} onClose={() => setEnd(null)} /> : null}
     </>
   );
 }

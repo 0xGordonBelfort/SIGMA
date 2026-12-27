@@ -1,8 +1,8 @@
 "use client";
 
-// The marketplace on its samples. On a practice run and in the preview every button acts
-// on them alone, in memory; anywhere else the slide says what they are and nothing moves,
-// as a sample pool's does (pools/phone/sampleEngine.ts).
+// The marketplace on its samples: every button acts on them alone, in memory, and ends as
+// the real one does. The Demo switch's, and all there is on a practice run and in the
+// preview.
 
 import { useMemo, useRef, useState } from "react";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
@@ -24,7 +24,7 @@ const ENDS: Record<string, Outcome> = { gold: "gold", blue: "blue", green: "gree
 const PLANS: Record<string, VaultCostTier> = { maxx: "MAXX_AI", matrix: "MATRIX", delta: "DELTA" };
 
 /** `params`: what the preview's address asks for. */
-export function useSampleDesk(now: number, params: { greens?: string | null; finds?: string | null; plan?: string | null }, moves: boolean): MarketDesk {
+export function useSampleDesk(now: number, params: { greens?: string | null; finds?: string | null; plan?: string | null }): MarketDesk {
   const rate = useNativeUsd("solana").price ?? SOL_USD;
   // The page keeps the figures it opened with: a sample does not follow the market.
   const [solUsd, setSolUsd] = useState<number | null>(null);
@@ -54,9 +54,9 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
       }),
     [start, sol, bids]
   );
-  const act = async (still: string, what: () => string) => {
-    if (moves) await wait(900);
-    toast(moves ? what() : still);
+  const act = async (what: () => string) => {
+    await wait(900);
+    toast(what());
     return true;
   };
   const money = { cashUsd, gate: null, deposit: () => openFundingSheet() };
@@ -68,19 +68,16 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
     finds: listed(useMemo(() => [...found, ...sampleFinds(start)], [found, start])),
     money: () => money,
     sells: () => true,
-    pretends: moves,
     scanCost,
     greens,
     buy: async (one) => {
-      if (!moves) return { count: 1, n: one.serial, sample: true };
       await wait(900);
       setBought((was) => [...was, one.id]);
       setMine([{ ...one, listed: false, usd: null, seller: null }, ...own]);
       setCash((was) => was - (one.usd ?? 0));
-      return { count: 1, n: one.serial, sample: false };
+      return { count: 1, n: one.serial };
     },
     mint: async (one, count, next) => {
-      if (!moves) return { count, n: null, sample: true };
       const solana = one.chain === "solana";
       let got = 0;
       if (solana) for (; got < count && next(got + 1); got += 1) await wait(Math.max(160, 1200 / count));
@@ -89,20 +86,20 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
       const last = one.minted + got;
       setMinted((was) => ({ ...was, [one.slug]: [...Array.from({ length: got }, (_, i) => last - i), ...(was[one.slug] ?? [])] }));
       setCash((was) => was - got * (one.mintUsd ?? 0) * (solana ? 1 + MINT_FEE : 1));
-      return { count: got, n: last, sample: false };
+      return { count: got, n: last };
     },
     sell: (one, usd) =>
-      act("This is a demo diamond. Nothing was put up for sale.", () => {
+      act(() => {
         setMine(own.map((was) => (was.id === one.id ? { ...was, listed: true, usd } : was)));
         return `For sale at ${usdFull(usd)}`;
       }),
     takeDown: (one) =>
-      act("This is a demo diamond. Nothing was taken down.", () => {
+      act(() => {
         setMine(own.map((was) => (was.id === one.id ? { ...was, listed: false, usd: null } : was)));
         return "Taken down";
       }),
     bid: (one, amount) =>
-      act("This is a demo auction. No bid was placed.", () => {
+      act(() => {
         setBids((was) => ({ ...was, [one.id]: amount }));
         return "You have the highest bid";
       }),

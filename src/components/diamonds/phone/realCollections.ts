@@ -98,7 +98,7 @@ export function useRealCollections(on: boolean): { collections: Listed<Collectio
         list.reload();
         if (count === 0) return null;
         held.reload();
-        return { count, n, sample: false };
+        return { count, n };
       }),
   };
 }
