@@ -1,5 +1,5 @@
-// What a sample collection's pieces are for sale at, and the figures its page has. The
-// preview's alone (MarketStage): nothing has a floor yet, on any network.
+// What a sample collection's pieces are for sale at, and the figures its page has. A
+// sample's alone: nothing real has a floor yet, on any network.
 
 import { stepsOf, type Counted, type ReachRange } from "@/components/profile/phone/reachMath";
 import { SAMPLE_HANDLES, unitOf } from "@/components/token/phone/phoneTokenMath";
@@ -49,9 +49,9 @@ export const toFive = (usd: number): number => Math.round(usd * 20) / 20;
 
 const made = new Map<string, Floor>();
 
-/** Null for one with nothing for sale: it has not opened. */
+/** Null for a real one, and for one with nothing for sale: it has not opened. */
 export function floorOf(one: Collection): Floor | null {
-  const figures = FLOORS[one.slug];
+  const figures = one.real ? undefined : FLOORS[one.slug];
   if (!figures) return null;
   const was = made.get(one.slug);
   if (was) return was;

@@ -18,7 +18,7 @@ export function useRealDesk(start: MarketStart, tab: MarketTab, open: string | n
   const auctions = useRealAuctions(tab === "collections", start.me, greens, setGreens);
   // Diamonds are sold on Solana. A collection is minted on its own network.
   const cash = useCash(collections.rows.find((one) => one.slug === open)?.chain ?? "solana");
-  return { ...diamonds, ...vault, ...auctions, greens, collections, mint, money: () => cash };
+  return { ...diamonds, ...vault, ...auctions, greens, collections, mint, pretends: false, money: () => cash };
 }
 
 const joined = <T>(samples: Listed<T>, real: Listed<T>): Listed<T> => ({ ...real, rows: [...samples.rows, ...real.rows] });

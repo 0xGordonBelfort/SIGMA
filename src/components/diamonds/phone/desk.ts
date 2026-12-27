@@ -55,6 +55,9 @@ export interface MarketDesk {
   money: (one: Diamond | Collection | Auction) => Money;
   /** It can be put up for sale. */
   sells: (one: Diamond) => boolean;
+  /** What is done to a sample is done, in memory: the preview and a practice run. Anywhere
+   *  else its slide says that it is one, and nothing moves. */
+  pretends: boolean;
   /** Green Diamonds: what a scan costs this reader, and what they have (null: not known). */
   scanCost: number;
   greens: number | null;
