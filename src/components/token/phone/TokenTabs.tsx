@@ -205,15 +205,6 @@ export function useTokenTabs({
   const router = useRouter();
   const demo = useDemoMode();
   const badges = useBadgesLauncher();
-  // Nothing is sent about a sample token, or on a practice run: what is made
-  // there is here, and nowhere else. Nor is a market on a sample thesis.
-  const pretends = practice || token.kind === "demo";
-  /** The page's asset, to seed a market on. An NFT collection has no address to
-   *  file one under: a sample's is filed under its own. */
-  const seedOn = (start?: MarketStart): SeedOn => {
-    const it = seedOnAsset(asset, start);
-    return it.marketMint === null && pretends ? { ...it, marketMint: token.address } : it;
-  };
   const [opened] = useState(() => Date.now());
   const [now, setNow] = useState(opened);
   useEffect(() => {
@@ -232,7 +223,7 @@ export function useTokenTabs({
   const [tapped, setTapped] = useState<TokenThesis | null>(open?.kind === "page" ? open.thesis : null);
   const [buying, setBuying] = useState(false);
   const [seeding, setSeeding] = useState<SeedOn | null>(() =>
-    open?.kind === "market" ? seedOn({ side: open.side, days: open.days }) : open?.kind === "seed" ? open.thesis : null
+    open?.kind === "market" ? seedOnAsset(asset, { side: open.side, days: open.days }) : open?.kind === "seed" ? open.thesis : null
   );
   const [writing, setWriting] = useState(open?.kind === "thesis" ? open : null);
   const [seeded, setSeeded] = useState<Seeded | null>(null);
@@ -336,7 +327,7 @@ export function useTokenTabs({
     trades,
     theses,
     on,
-    onMarket: () => setSeeding(seedOn()),
+    onMarket: () => setSeeding(seedOnAsset(asset)),
   })[tab];
   const body =
     own !== undefined ? (
@@ -358,7 +349,7 @@ export function useTokenTabs({
         theses={theses}
         on={on}
         onOpen={onHolder}
-        onMarket={() => setSeeding(seedOn())}
+        onMarket={() => setSeeding(seedOnAsset(asset))}
       />
     ) : tab === "thesis" ? (
       <ThesisTab theses={theses} order={order} now={now} priceUsd={priceNow} capUsd={capNow} on={on} />
@@ -393,16 +384,19 @@ export function useTokenTabs({
       },
     [onLink, token.chain, token.address, face]
   );
+  // Nothing is sent about a sample token, or on a practice run: what is made
+  // there is here, and nowhere else. Nor is a market on a sample thesis.
+  const pretends = practice || token.kind === "demo";
   const pretendsSeed = pretends || (seeding !== null && seeding.id !== null && isSample({ id: seeding.id }));
   const standing = (m: SeedMade) => sampleSeed({ ...m, side: m.side === "YES" ? "Yes" : "No" }, Date.now());
   /** The reader has posted a thesis from here, with a market on it where `seed`
    *  is one. The list it is now first in is what they come back to. */
   const posted = (made: ThesisMade, seed: SeedMade | null = null) => {
     if (pretends) {
-      const { assetClass, marketMint } = seedOn();
+      const { assetClass, marketMint } = seedOnAsset(asset);
       const market = seed && standing(seed);
       const { text, stance, targetUsd } = made;
-      theses.add(ownThesis({ ...face, assetClass, marketMint, market, text, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, Date.now()));
+      theses.add(ownThesis({ ...face, assetClass, marketMint: marketMint ?? token.address, market, text, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, Date.now()));
     } else theses.reload();
     onTheses();
   };
@@ -442,7 +436,9 @@ export function useTokenTabs({
         {seeding ? (
           <SeedMarketSheet
             key={seeding.id ?? "token"}
-            thesis={seeding}
+            // An NFT collection has no address to file a market under: a sample
+            // one is filed under the page's own.
+            thesis={pretends ? { ...seeding, marketMint: seeding.marketMint ?? token.address } : seeding}
             priceUsd={priceNow}
             capUsd={capNow}
             pretends={pretendsSeed}
