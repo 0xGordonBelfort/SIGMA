@@ -17,12 +17,25 @@ const TABS: readonly (readonly [key: MarketTab, label: string])[] = [
 ];
 
 /** `maxUnlocked`: the server's answer for the orb, as on the front page. */
-export function MarketFrame({ tab, onTab, maxUnlocked, children }: { tab: MarketTab; onTab: (tab: MarketTab) => void; maxUnlocked: boolean; children: ReactNode }) {
+export function MarketFrame({
+  tab,
+  onTab,
+  maxUnlocked,
+  carousel,
+  children,
+}: {
+  tab: MarketTab;
+  onTab: (tab: MarketTab) => void;
+  maxUnlocked: boolean;
+  /** Over this tab, in place of the coins that trend. */
+  carousel?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <>
       <PhoneGround />
       <div className={p.page}>
-        <PageTop banners={tab !== "vault"} maxUnlocked={maxUnlocked} />
+        <PageTop banners={tab !== "vault"} maxUnlocked={maxUnlocked} carousel={carousel} />
         <div className={p.head} role="tablist" aria-label="Marketplace">
           {TABS.map(([key, label]) => (
             <button key={key} type="button" role="tab" aria-selected={tab === key} className={h.view} onClick={() => onTab(key)}>

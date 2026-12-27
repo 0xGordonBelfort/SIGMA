@@ -1,7 +1,7 @@
 // Runs every rule of tabMath.ts and marketQuestion.ts: npx tsx src/components/token/phone/tabMath.check.ts
 
 import assert from "node:assert/strict";
-import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
+import { QUESTION_MAX, QUESTION_MIN, floorNamed, marketQuestion } from "./marketQuestion";
 import {
   age,
   agoShort,
@@ -345,6 +345,7 @@ ok("the question a thesis's market asks", () => {
   assert.equal(ask({ stance: "SHORT", targetUsd: 0.06, targetCap: 40_000_000 }), "Will PONS trade below a $40M market cap in 7 days?");
   assert.equal(ask({ name: "NVDAc", targetUsd: 250 }), "Will NVDAc trade above $250 in 7 days?");
   assert.equal(ask({ stance: "SHORT", targetUsd: 250 }), "Will PONS trade below $250 in 7 days?");
+  assert.equal(ask({ name: floorNamed("Trenchers"), targetUsd: 28 }), "Will the Trenchers floor trade above $28 in 7 days?", "a collection's floor");
 });
 
 ok("whether a question says what it is decided on", () => {

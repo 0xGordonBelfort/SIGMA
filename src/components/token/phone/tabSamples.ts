@@ -17,6 +17,7 @@ import type { ClosedHolder } from "@/lib/holders/types";
 import { thesisShares } from "@/lib/thesis/fee";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
+import { floorNamed } from "./marketQuestion";
 import { SAMPLE_HANDLES, sampleHolding, sampleThesis, unitOf, usdCompact, usdPrice } from "./phoneTokenMath";
 import { closesWords } from "./phoneTradeMath";
 import { sideAt, yesAt, type MarketBook, type MarketHold, type MarketSide, type MarketTrade, type OddsPoint } from "./tabMath";
@@ -46,7 +47,16 @@ export interface SampleToken {
   /** A perps market, by its highest leverage: its samples are trades on it,
    *  long and short, and its figures are prices. */
   perpMax?: number;
+  /** An NFT collection: what is held is whole pieces, and its figures are its
+   *  floor's. */
+  nft?: boolean;
 }
+
+/** How many pieces of a collection sample holder `i` has: most, one or two. */
+export const samplePieces = (mint: string, i: number): number => 1 + Math.floor(14 * Math.pow(unitOf(`${mint}:pieces${i}`), 3));
+
+/** What sample holder `i` came in at, against the floor the page opened with. */
+export const sampleFloorEntry = (mint: string, i: number): number => 0.54 + 0.6 * unitOf(`${mint}:in${i}`);
 
 /** Sample holder `i`'s trade on a perps market: most are long, none at more
  *  than the market allows, and none past what would have closed it. Their
@@ -285,7 +295,7 @@ export function sampleOdds(m: Pick<LiveThesisMarket, "id" | "sides">, now: numbe
 
 /** How a sample market is decided, in the words its About tab has. */
 export function sampleRule(m: Pick<LiveThesisMarket, "question" | "closesAt">): string | null {
-  const said = /^Will (\S+) trade (above|below) (a \S+ market cap|\$\S+) in /.exec(m.question);
+  const said = /^Will (.+?) trade (above|below) (a \S+ market cap|\$\S+) in /.exec(m.question);
   if (!said) return null;
   const when = new Date(m.closesAt);
   const day = when.toLocaleDateString("en-US", { month: "short", day: "numeric" });
@@ -343,7 +353,7 @@ export function sampleBook(m: LiveThesisMarket, author: string, history: readonl
 /** The sample theses: one of each kind the card can be. */
 export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
   const { mint, priceUsd: price, capUsd: cap } = token;
-  const priced = token.stock || token.perpMax !== undefined;
+  const priced = token.stock || token.nft || token.perpMax !== undefined;
   const spot = (i: number): Partial<TokenThesis> => {
     if (token.perpMax !== undefined) {
       const { side, leverage, coins, entryUsd } = samplePerp(mint, i, price, token.perpMax);
@@ -351,16 +361,16 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       return { stance: way > 0 ? "LONG" : "SHORT", leverage, entryUsd, perp: { positionUsd: coins * price, profitUsd: way * coins * (price - entryUsd) } };
     }
     const h = sampleHolding(mint, i, cap);
-    const ratio = h.entryCapUsd !== null ? h.entryCapUsd / cap : 1;
+    const ratio = token.nft ? sampleFloorEntry(mint, i) : h.entryCapUsd !== null ? h.entryCapUsd / cap : 1;
     return {
-      held: { tokens: h.valueUsd / price, entryRatio: ratio, entryUsd: null },
+      held: { tokens: token.nft ? samplePieces(mint, i) : h.valueUsd / price, entryRatio: ratio, entryUsd: null },
       entryUsd: price * ratio,
-      entryCapUsd: cap * ratio,
+      entryCapUsd: token.nft ? null : cap * ratio,
     };
   };
   const row = (id: string, handle: string, ago: number, over: Partial<TokenThesis>): TokenThesis => ({
     ...blank(`demo-thesis-${mint}-${id}`, handle, now - ago),
-    assetClass: token.perpMax !== undefined ? "PERP" : token.stock ? "STOCK" : "MEME",
+    assetClass: token.perpMax !== undefined ? "PERP" : token.nft ? "NFT" : token.stock ? "STOCK" : "MEME",
     name: token.name,
     ticker: token.perpMax !== undefined ? `${token.ticker}-PERP` : token.ticker,
     imageUrl: token.imageUrl,
@@ -371,7 +381,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
   /** A round level so many times today's, and the way to it. */
   const goal = (times: number): Goal => {
     const level = round((priced ? price : cap) * times);
-    const ask = `Will ${token.ticker} trade ${times < 1 ? "below" : "above"}`;
+    const ask = `Will ${token.nft ? floorNamed(token.name) : token.ticker} trade ${times < 1 ? "below" : "above"}`;
     return priced
       ? { usd: level, ask: `${ask} ${usdPrice(level).replace(/\.00$/, "")}` }
       : { usd: price * (level / cap), ask: `${ask} a ${usdCompact(level, 1)} market cap` };
@@ -382,7 +392,7 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
   const far = goal(second.stance === "SHORT" ? 0.61 : 1.89);
   const perpEntry = price * 0.957;
   const shortEntry = price * 1.142;
-  return [
+  const rows = [
     row("a", SAMPLE_HANDLES[0], OPEN_FOR.yes, {
       ...spot(0),
       text: "Float is tight and the same wallets keep adding on every dip. Holding until that changes.",
@@ -436,8 +446,8 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
             stance: "SHORT",
             targetUsd: price * 0.78,
             entryUsd: price * 0.96,
-            entryCapUsd: cap * 0.96,
-            sold: { tokens: 2_180 / (price * 0.96), entryRatio: 0.691, exitRatio: 0.96, at: now - 4 * DAY - 11 * HOUR },
+            entryCapUsd: token.nft ? null : cap * 0.96,
+            sold: { tokens: token.nft ? 3 : 2_180 / (price * 0.96), entryRatio: 0.691, exitRatio: 0.96, at: now - 4 * DAY - 11 * HOUR },
           }),
       hearts: 22,
       comments: 4,
@@ -469,6 +479,8 @@ export function sampleTheses(token: SampleToken, now: number): TokenThesis[] {
       repostedBy: { handle: SAMPLE_HANDLES[2], avatarUrl: null, at: now - 6 * DAY },
     }),
   ];
+  // There are no perps on a collection.
+  return token.nft ? rows.filter((one) => one.assetClass === "NFT") : rows;
 }
 
 export interface SampleTrade {

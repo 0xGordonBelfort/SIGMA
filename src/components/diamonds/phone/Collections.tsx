@@ -13,12 +13,14 @@ import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { DASH } from "@/components/pools/phone/parts";
 import p from "@/components/pools/phone/pools.module.css";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
-import { usdFull } from "@/components/token/phone/phoneTokenMath";
+import { Tri } from "@/components/token/phone/pageParts";
+import { pctAbs, usdFull } from "@/components/token/phone/phoneTokenMath";
 import { ChainCorner } from "@/components/ui/ChainCorner";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { cn } from "@/lib/utils";
 import type { Listed } from "./desk";
+import type { Floor } from "./floorSamples";
 import { useMarketStars } from "./marketStars";
 import m from "./market.module.css";
 import { Art, ArtTile, BoxTile, GemTile, NoRows, nameOf, untilText } from "./parts";
@@ -80,12 +82,26 @@ export function AuctionArt({ one, size }: { one: Auction; size: number }) {
   return <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={size} />;
 }
 
+/** What one with a floor has at the right: the floor, and its move over a day. */
+function FloorWords({ floor }: { floor: Floor }) {
+  return (
+    <>
+      <span className={p.rowFigure}>{usdFull(floor.usd)}</span>
+      <span className={cn(p.rowUnder, "!inline-flex items-center gap-[4px]", floor.move < 0 ? "!text-[#fb7185]" : "!text-[#4ade80]")}>
+        <Tri n={floor.move} />
+        {pctAbs(floor.move)}
+      </span>
+    </>
+  );
+}
+
 export function Collections({
   collections,
   auctions,
   now,
   first,
   tiles,
+  floorOf,
   onOpen,
   onAuction,
 }: {
@@ -95,6 +111,7 @@ export function Collections({
   /** The address asked for the auctions. */
   first: "auctions" | null;
   tiles: boolean;
+  floorOf?: (one: Collection) => Floor | null;
   onOpen: (one: Collection) => void;
   onAuction: (one: Auction) => void;
 }) {
@@ -139,7 +156,7 @@ export function Collections({
         ) : tiles && pill !== "auctions" ? (
           <div className={m.tiles}>
             {rows.map((one) => (
-              <CollectionTile key={one.slug} one={one} now={now} onOpen={onOpen} />
+              <CollectionTile key={one.slug} one={one} now={now} floor={floorOf?.(one) ?? null} onOpen={onOpen} />
             ))}
           </div>
         ) : (
@@ -147,7 +164,7 @@ export function Collections({
             {sold.map((one) => (
               <AuctionRow key={one.id} one={one} now={now} onOpen={onAuction} />
             ))}
-            {pill === "auctions" && !starred ? null : rows.map((one) => <CollectionRow key={one.slug} one={one} now={now} own={pill === "mine" && !starred} onOpen={onOpen} />)}
+            {pill === "auctions" && !starred ? null : rows.map((one) => <CollectionRow key={one.slug} one={one} now={now} own={pill === "mine" && !starred} floor={floorOf?.(one) ?? null} onOpen={onOpen} />)}
           </div>
         )}
       </div>
@@ -180,7 +197,7 @@ export function Collections({
   );
 }
 
-function CollectionRow({ one, now, own, onOpen }: { one: Collection; now: number; own: boolean; onOpen: (one: Collection) => void }) {
+function CollectionRow({ one, now, own, floor, onOpen }: { one: Collection; now: number; own: boolean; floor: Floor | null; onOpen: (one: Collection) => void }) {
   const stage = stageOf(one, now);
   const numbers = one.mine.flatMap((piece) => (piece.n === null ? [] : pieceNo(piece.n)));
   return (
@@ -199,6 +216,8 @@ function CollectionRow({ one, now, own, onOpen }: { one: Collection; now: number
             <span className={p.rowFigure}>{one.mine.length}</span>
             <span className={p.rowUnder}>{one.mine.length === 1 ? "Piece" : "Pieces"}</span>
           </>
+        ) : floor ? (
+          <FloorWords floor={floor} />
         ) : DONE[stage] ? (
           <span className={p.rowUnder}>{DONE[stage]}</span>
         ) : (
@@ -212,7 +231,7 @@ function CollectionRow({ one, now, own, onOpen }: { one: Collection; now: number
   );
 }
 
-function CollectionTile({ one, now, onOpen }: { one: Collection; now: number; onOpen: (one: Collection) => void }) {
+function CollectionTile({ one, now, floor, onOpen }: { one: Collection; now: number; floor: Floor | null; onOpen: (one: Collection) => void }) {
   const stage = stageOf(one, now);
   return (
     <button type="button" className={m.tile} onClick={() => onOpen(one)}>
@@ -227,8 +246,14 @@ function CollectionTile({ one, now, onOpen }: { one: Collection; now: number; on
         {one.verified ? <VerifiedCheck size={14} /> : null}
       </span>
       <span className={m.tileWords}>
-        <span className={p.rowFigure}>{DONE[stage] ?? priceText(one)}</span>
-        <span className={p.rowUnder}>{DONE[stage] ? "" : stage === "soon" ? `In ${untilText(one.opens ?? 0, now)}` : leftText(one, now)}</span>
+        {floor ? (
+          <FloorWords floor={floor} />
+        ) : (
+          <>
+            <span className={p.rowFigure}>{DONE[stage] ?? priceText(one)}</span>
+            <span className={p.rowUnder}>{DONE[stage] ? "" : stage === "soon" ? `In ${untilText(one.opens ?? 0, now)}` : leftText(one, now)}</span>
+          </>
+        )}
       </span>
     </button>
   );

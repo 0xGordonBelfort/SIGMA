@@ -8,7 +8,7 @@
 // beside them it "can [come] back into view". So the header stays where it is, and the
 // carousel folds away under it and opens again.
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { HomeBalanceHeader } from "@/components/feed/home/HomeBalanceHeader";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { inter } from "@/lib/fonts/inter";
@@ -18,11 +18,14 @@ import p from "./pools.module.css";
 export function PageTop({
   banners,
   maxUnlocked,
+  carousel = <TrendingBanners />,
 }: {
   /** The open tab has the carousel over it. */
   banners: boolean;
   /** The server's answer for the orb (getMaxAiAccess), as on the front page. */
   maxUnlocked: boolean;
+  /** What the carousel shows instead of the coins that trend. */
+  carousel?: ReactNode;
 }) {
   // It starts on the phone, whose list the server does not have, and not before a tab
   // with it has been open. Its place is kept until that list is here, so the tabs under
@@ -38,7 +41,7 @@ export function PageTop({
       <HomeBalanceHeader maxUnlocked={maxUnlocked} />
       <div className={cn(p.banners, !banners && p.bannersAway)} inert={!banners}>
         <div>
-          <div className={p.bannerSpot}>{up ? <TrendingBanners /> : null}</div>
+          <div className={p.bannerSpot}>{up ? carousel : null}</div>
         </div>
       </div>
     </div>

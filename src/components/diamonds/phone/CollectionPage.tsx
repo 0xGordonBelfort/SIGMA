@@ -100,7 +100,8 @@ export function CollectionPage({
               art: <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={48} />,
               each,
               extra: drop.extraUsd,
-              most: Math.min(SWEEP_MOST, left),
+              // Founder, 2026-12-27: "Quick buy snatched one from the floor".
+              most: Math.min(open === "quick" ? 1 : SWEEP_MOST, left),
               money: drop.shut ? { ...money, gate: { label: drop.shut } } : money,
               buy,
             }}

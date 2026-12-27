@@ -1,7 +1,7 @@
 // Self-check for buyMath.ts. Run:
 //   npx tsx --tsconfig tsconfig.json src/components/diamonds/phone/buyMath.check.ts
 // Pure: fetches nothing, sends nothing.
-import { SWEEP_MOST, marksFor, piecesFor, quickAmounts, typedPrice } from "./buyMath";
+import { SWEEP_MOST, costOf, marksFor, piecesFor, quickAmounts, typedPrice } from "./buyMath";
 
 let failed = 0;
 let passed = 0;
@@ -22,6 +22,20 @@ check("no further than the slider", piecesFor(15_000, 5.05, SWEEP_MOST), 50);
 check("no more than there are", piecesFor(250, 5.05, 3), 3);
 check("none left", piecesFor(250, 5.05, 0), 0);
 check("free: one", piecesFor(25, 0, 50), 1);
+
+// For sale at prices of their own: the cheapest first.
+const LADDER = [22.8, 22.95, 23.2, 23.65, 24.3, 31];
+check("one price for all", costOf(4, 5.05), 20.2);
+check("the cheapest three", costOf(3, 22.8, LADDER), 68.95);
+check("none", costOf(0, 22.8, LADDER), 0);
+check("no more than there are", costOf(50, 22.8, LADDER), 147.9);
+check("a cent under the cheapest", piecesFor(22.79, 22.8, 50, LADDER), 0);
+check("exactly the cheapest", piecesFor(22.8, 22.8, 50, LADDER), 1);
+check("two and some over", piecesFor(68.94, 22.8, 50, LADDER), 2);
+check("to the cent three", piecesFor(68.95, 22.8, 50, LADDER), 3);
+check("one, where one is all it takes", piecesFor(250, 22.8, 1, LADDER), 1);
+check("all of them", piecesFor(1_000, 22.8, 50, LADDER), 6);
+check("at every place, what they come to buys them", LADDER.every((_, i) => piecesFor(costOf(i + 1, 22.8, LADDER), 22.8, 50, LADDER) === i + 1), true);
 
 // What the slider writes buys what it says, at every place on it.
 const off: string[] = [];

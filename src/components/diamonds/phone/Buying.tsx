@@ -25,13 +25,13 @@ import { SlideBar } from "@/components/token/phone/SlideBar";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import { marksFor, piecesFor, quickAmounts, typedPrice } from "./buyMath";
+import { costOf, marksFor, piecesFor, quickAmounts, typedPrice } from "./buyMath";
 import { AddFunds, Slide } from "./Confirm";
 import type { Money } from "./desk";
 import m from "./market.module.css";
 
 /** The founder's words, 2026-12-27. */
-const TOO_DEAR = "The current price of this NFT exceeds the allowed quick buy dollar amount. Please adjust.";
+export const TOO_DEAR = "The current price of this NFT exceeds the allowed quick buy dollar amount. Please adjust.";
 const TOO_DEAR_MS = 6_000;
 
 export interface ForSale {
@@ -43,6 +43,8 @@ export interface ForSale {
   art: ReactNode;
   /** What one costs, with everything in it. Null until it is known. */
   each: number | null;
+  /** What each one costs, the cheapest first, where they are not all at `each`. */
+  prices?: readonly number[];
   /** What the network takes for each one after the first, which is kept back already. */
   extra?: number;
   /** As many as can be had at once: 1 for one of its kind. */
@@ -51,6 +53,12 @@ export interface ForSale {
   /** True when it went through. `next` hears of each piece where they are bought one by
    *  one, and says whether to go on. */
   buy: (count: number, next: (n: number) => boolean) => Promise<boolean>;
+  /** A limit order in a few words, where the screen sets how many it is for; and a sell of
+   *  the reader's own, whose `money` is what those come to. */
+  limit?: string;
+  side?: "buy" | "sell";
+  /** How many it opens with. */
+  start?: number;
 }
 
 export type BuyWay = "pad" | "quick";
@@ -84,8 +92,17 @@ export function Buying({ way, what, onClose }: { way: BuyWay; what: ForSale; onC
 }
 
 /** As many as the cash covers, the network's own cost with them. */
-const coveredBy = (cash: number | null, { each, extra = 0, most }: ForSale): number =>
-  cash === null || each === null ? 0 : each + extra > 0 ? piecesFor(cash + extra, each + extra, most) : most;
+const coveredBy = (cash: number | null, { each, prices, extra = 0, most }: ForSale): number =>
+  cash === null || each === null
+    ? 0
+    : each + extra > 0
+      ? piecesFor(
+          cash + extra,
+          each + extra,
+          most,
+          prices?.map((usd) => usd + extra)
+        )
+      : most;
 
 /** Whether what it was asked of is still on the screen. */
 function useAlive() {
@@ -107,12 +124,12 @@ interface Going {
 }
 
 function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
-  const { name, sub, beside, art, each, most, money, buy } = what;
+  const { name, sub, beside, art, each, prices, most, money, buy, limit, side = "buy", start = null } = what;
   const cash = money.cashUsd;
   const typing = useTyping("", { most: MOST_USD });
   // How many, where the slider has said so: the dollars then follow the price. One of its
   // kind is picked from the start.
-  const [picked, setPicked] = useState<number | null>(most === 1 ? 1 : null);
+  const [picked, setPicked] = useState<number | null>(most === 1 ? 1 : start);
   const [share, setShare] = useState<number | null>(null);
   const [going, setGoing] = useState<Going | null>(null);
   const alive = useAlive();
@@ -120,10 +137,10 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
 
   const free = each === 0;
   const set = picked === null ? null : Math.min(picked, most);
-  const text = set !== null && each !== null && !free ? typedPrice(set * each, MOST_USD) : typing.text;
+  const text = set !== null && each !== null && !free ? typedPrice(costOf(set, each, prices), MOST_USD) : typing.text;
   const usd = amountOf(text);
-  const count = each === null ? 0 : free ? (set ?? Math.min(1, most)) : (set ?? piecesFor(usd, each, most));
-  const total = each === null ? null : count * each;
+  const count = each === null ? 0 : free ? (set ?? Math.min(1, most)) : (set ?? piecesFor(usd, each, most, prices));
+  const total = each === null ? null : costOf(count, each, prices);
   const short = usd > 0 && count < 1;
 
   const press = (key: Key) => {
@@ -145,7 +162,7 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
     const of = shareOf(cash, pct);
     if (of === null || each === null) return;
     // No more than what the pieces it covers come to.
-    const whole = Math.max(1, covered) * each;
+    const whole = costOf(Math.max(1, covered), each, prices);
     typing.write(of < whole ? textOf(of, MOST_USD) : typedPrice(whole, MOST_USD));
     setPicked(null);
     setShare(pct);
@@ -172,10 +189,11 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
     if (from !== null && e.clientY - from > 64) onClose();
   };
 
+  const go = limit ? "Slide to confirm limit order" : "Slide to buy";
   const label =
-    each === null || cash === null ? "Loading\u2026" : count < 1 ? (short ? `${usdFull(each)} minimum` : "Enter an amount") : count > covered ? "Not enough funds" : "Slide to buy";
+    each === null || cash === null ? "Loading\u2026" : count < 1 ? (short ? `${usdFull(each)} minimum` : "Enter an amount") : count > covered ? "Not enough funds" : go;
   return (
-    <div className={cn(t.pad, most > 1 && t.padMarket)} role="dialog" aria-modal="true" aria-label={`Buy ${name}`}>
+    <div className={cn(t.pad, most > 1 && t.padMarket)} role="dialog" aria-modal="true" aria-label={`${side === "buy" ? "Buy" : "Sell"} ${name}`}>
       <button type="button" className={t.padGrab} aria-label="Close" onClick={onClose} onPointerDown={pullDown} onPointerUp={pullUp} />
       <div className={t.padHead} onPointerDown={pullDown} onPointerUp={pullUp}>
         {art}
@@ -195,7 +213,7 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
         <PadAmount figure={free ? "Free" : amountLabel(text)} typing={typing} disabled={busy || free} className={free || (text !== "" && !short) ? t.padAmountOn : null} />
         {/* What it comes to, where that is not what was typed: they are bought whole. */}
         <div className={cn(t.padTpsl, t.padLimit)} aria-live="polite">
-          {count > 0 && total !== null && usd - total >= 0.01 ? `${most > 1 ? count : "Yours"} for ${usdFull(total)}` : "\u00a0"}
+          {count > 0 && total !== null && usd - total >= 0.01 ? `${most > 1 ? count : "Yours"} for ${usdFull(total)}` : (limit ?? "\u00a0")}
         </div>
       </div>
 
@@ -238,9 +256,9 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
         <Slide
           gate={money.gate}
           label={label}
-          doing={going && going.at > 0 && going.of > 1 ? `Buying ${going.at} of ${going.of}\u2026` : "Buying\u2026"}
-          side="buy"
-          ready={busy || label === "Slide to buy"}
+          doing={limit ? "Setting it\u2026" : going && going.at > 0 && going.of > 1 ? `Buying ${going.at} of ${going.of}\u2026` : "Buying\u2026"}
+          side={side}
+          ready={busy || label === go}
           busy={busy}
           onConfirm={() => void confirm()}
         />
@@ -254,7 +272,7 @@ const nfts = (n: number) => `${n} ${n === 1 ? "NFT" : "NFTs"}`;
 /** Two taps on an amount, as on the token's: the first arms it, and says how many and for
  *  how much; the second buys. */
 function QuickBuy({ what, onClose }: { what: ForSale; onClose: () => void }) {
-  const { each, most, money, buy } = what;
+  const { each, prices, most, money, buy } = what;
   const [armed, setArmed] = useState<number | null>(null);
   const [going, setGoing] = useState<(Going & { amount: number }) | null>(null);
   const [tooDear, setTooDear] = useState(0);
@@ -271,7 +289,7 @@ function QuickBuy({ what, onClose }: { what: ForSale; onClose: () => void }) {
     return () => window.clearTimeout(id);
   }, [tooDear]);
 
-  const piecesOf = (amount: number) => (each === null ? 0 : piecesFor(amount, each, most));
+  const piecesOf = (amount: number) => (each === null ? 0 : piecesFor(amount, each, most, prices));
   const covered = coveredBy(money.cashUsd, what);
   const tap = async (amount: number) => {
     const { gate } = money;
@@ -315,7 +333,7 @@ function QuickBuy({ what, onClose }: { what: ForSale; onClose: () => void }) {
         wide={count > 9}
         amounts={amounts}
         armed={armed}
-        reads={each === null ? undefined : each === 0 ? "Free" : dollars(count * each)}
+        reads={each === null ? undefined : each === 0 ? "Free" : dollars(costOf(count, each, prices))}
         busy={going?.amount ?? null}
         doing={going && going.at > 0 && going.of > 1 ? `${going.at} / ${going.of}` : undefined}
         locked={going !== null || (each === null && !money.gate)}

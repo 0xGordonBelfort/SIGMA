@@ -581,3 +581,182 @@
     filter: grayscale(1) brightness(0.55);
   }
 }
+
+/* ── A collection that trades (FloorPage) ── */
+
+/* A collection's picture is square: on a banner it stands at the right, clear of the
+   words, and goes over into its own colours. */
+.bannerGround {
+  position: absolute;
+  inset: 0;
+}
+
+.bannerArt {
+  position: absolute;
+  top: -8%;
+  right: -8%;
+  height: 130%;
+  aspect-ratio: 1;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%);
+  mask-image: linear-gradient(90deg, transparent, #000 30%);
+}
+
+/* How many somebody has, beside their name. */
+.holds {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: #1a1d1a;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 18px;
+  color: #9899a3;
+  white-space: nowrap;
+}
+
+/* An offer among the buys and the sells: Sigma's cyan. */
+.tickOffer {
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+/* Beside Buy, on the bolt's own ground. */
+.offer {
+  flex: 1;
+  height: 48px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.offer:active {
+  background: #1e221e;
+}
+
+/* ── the bars beside the floor, and what they open ── */
+.floorAt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* The one beside Rewards on a profile (profile.module.css .square .reach). */
+.barsButton {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 10px;
+  background: #090a09;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.barsButton:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+.info {
+  padding: 0 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.infoHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 26px;
+}
+
+.infoTiles.infoTiles > div {
+  height: 64px;
+  border: 1px solid var(--drawer-line);
+  background: var(--drawer-field);
+}
+
+/* Its rows go as far as the drawer's edge, as a list's do on the page. */
+.infoTape {
+  margin: 6px -12px 0;
+}
+
+/* ── two wide: the pictures, and over each its number and its price ── */
+.wall {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 16px 16px 0;
+}
+
+.label + .wall {
+  margin: 14px 0 0;
+}
+
+.nft {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 14px;
+  isolation: isolate;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.nftWords {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 40px 11px 10px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.82), rgba(0, 0, 0, 0.55) 42%, transparent);
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+  transition:
+    opacity 0.28s ease-out,
+    transform 0.28s ease-out;
+}
+
+/* One after the other, by a hair. */
+.nft:nth-child(2n) .nftWords {
+  transition-delay: 0.05s;
+}
+
+/* The page moves: they are gone at once. */
+.wall[data-moving] .nftWords {
+  opacity: 0;
+  transform: translateY(10px);
+  transition-delay: 0s;
+  transition-duration: 0.12s;
+}
+
+.nftWords > span:first-child {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: rgba(255, 255, 255, 0.82);
+}
+
+.nftWords > span:last-child {
+  flex: none;
+  font-size: 16px;
+  font-weight: 700;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wall[data-moving] .nftWords {
+    transform: none;
+  }
+}

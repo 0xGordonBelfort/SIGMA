@@ -17,6 +17,9 @@ import { targetCapText, targetUsdText } from "./targetPick";
 export const QUESTION_MIN = 15;
 export const QUESTION_MAX = 200;
 
+/** What a question calls a collection: what trades of it is its floor. */
+export const floorNamed = (name: string): string => `the ${name.trim()} floor`;
+
 export function marketQuestion({
   name,
   stance,

@@ -55,7 +55,7 @@ import { cn } from "@/lib/utils";
 import { LinkChip, LinkTokenSheet } from "./LinkToken";
 import type { LinkTo } from "./linkable";
 import { NO_CONNECTION, lookUp } from "./lookUp";
-import { QUESTION_MAX, QUESTION_MIN, marketQuestion } from "./marketQuestion";
+import { QUESTION_MAX, QUESTION_MIN, floorNamed, marketQuestion } from "./marketQuestion";
 import { CLOSES_DEFAULT_DAYS, CLOSES_MAX_DAYS, CLOSES_MIN_DAYS, CLOSES_WEEKS, closesWords } from "./phoneTradeMath";
 import { handToFeed, sendThesis, type SentThesis } from "./sendThesis";
 import { SlideBar } from "./SlideBar";
@@ -422,7 +422,7 @@ export function SeedMarketSheet({
   const draft = useMarketDraft(
     (days) =>
       marketQuestion({
-        name: thesis.ticker.replace(/^\$|-PERP$/g, "").trim() || thesis.name.trim(),
+        name: thesis.assetClass === "NFT" ? floorNamed(thesis.name) : thesis.ticker.replace(/^\$|-PERP$/g, "").trim() || thesis.name.trim(),
         stance,
         days,
         targetUsd: target.priceUsd,

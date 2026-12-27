@@ -148,13 +148,15 @@ interface Held {
   heldUsd: number | null;
   /** Its average entry as a price, where it is on record. */
   entryUsd: number | null;
+  /** What today's price is called, where that is not its price: "Floor". */
+  priceName?: string;
 }
 
 /** Where the reader stands, small and grey under the drawer's title: their
  *  own position in the token (its value and its gain, and its average entry)
  *  beside today's market cap and price. A perps trade's has the price it would
  *  be liquidated at in place of a market cap. */
-export function Standing({ heldUsd, entryUsd, priceNow, capNow, terms }: Held & { priceNow: number; capNow: number | null; terms?: GainTerms }) {
+export function Standing({ heldUsd, entryUsd, priceNow, capNow, terms, priceName = "Price" }: Held & { priceNow: number; capNow: number | null; terms?: GainTerms }) {
   const holds = heldUsd != null && heldUsd > 0;
   const entry = holds && entryUsd != null && entryUsd > 0 ? entryUsd : null;
   const gain = entry != null ? gainOf(entry, priceNow, terms) : null;
@@ -186,7 +188,7 @@ export function Standing({ heldUsd, entryUsd, priceNow, capNow, terms }: Held & 
           </span>
         ) : null}
         <span>
-          <em>Price</em>
+          <em>{priceName}</em>
           {terms ? perpUsdText(priceNow) : usdPrice(priceNow)}
         </span>
         {terms?.liqUsd != null ? (
@@ -650,6 +652,8 @@ export function LimitOrderDrawer({
   onSet,
   onCancel,
   onSell,
+  say,
+  priceName,
   onClose,
 }: Held &
   Drawn & {
@@ -671,6 +675,8 @@ export function LimitOrderDrawer({
   onCancel: (id: string) => void;
   /** Sell what a filled limit buy bought. */
   onSell: (order: TokenOrder) => Promise<void>;
+  /** An order in words, where it is not for dollars of a token. */
+  say?: (order: TokenOrder) => string;
   onClose: () => void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -678,11 +684,11 @@ export function LimitOrderDrawer({
   // the drawer goes back to what it has become.
   const from = orders.find((o) => o.id === editing && o.filledAt == null);
   const inCap = capNow != null && capNow > 0 && unit === "mc";
-  const words = (o: TokenOrder) => orderWords(o, inCap ? `${levelText(o.priceUsd, "mc", priceNow, capNow)} MC` : undefined);
+  const words = (o: TokenOrder) => say?.(o) ?? orderWords(o, inCap ? `${levelText(o.priceUsd, "mc", priceNow, capNow)} MC` : undefined);
 
   return (
     <ChartSheet title={from ? "Edit limit order" : "Limit order"} onClose={onClose} wide>
-      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} />
+      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} priceName={priceName} />
       {from || orders.length === 0 ? (
         <LimitForm
           key={from?.id ?? "new"}
@@ -898,12 +904,12 @@ export function TakeProfitStopDrawer({
   onCancel: () => void | Promise<unknown>;
   onClose: () => void;
 }) {
-  const { heldUsd, entryUsd, priceNow, capNow, takeProfit, stopLoss, terms, drawn, onDrawn } = rest;
+  const { heldUsd, entryUsd, priceNow, capNow, takeProfit, stopLoss, terms, drawn, onDrawn, priceName } = rest;
   const [editing, setEditing] = useState(false);
   const kept = takeProfit !== null || stopLoss !== null;
   return (
     <ChartSheet title={kept && editing ? "Edit TP / SL" : "TP / SL"} onClose={onClose} wide>
-      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} terms={terms} />
+      <Standing heldUsd={heldUsd} entryUsd={entryUsd} priceNow={priceNow} capNow={capNow} terms={terms} priceName={priceName} />
       {editing || !kept ? (
         <ExitForm {...rest} onClose={onClose} />
       ) : (

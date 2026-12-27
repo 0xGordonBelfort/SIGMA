@@ -9,9 +9,21 @@ export const SWEEP_MOST = 50;
 /** An amount is typed to the cent, so half of one is not what it falls short by. */
 const HALF_A_CENT = 0.005;
 
-/** As many as `usd` covers at `each`, and no more than `most`. One of what is free. */
-export function piecesFor(usd: number, each: number, most: number): number {
+/** What `count` of them come to: at `each`, or by their own prices, the cheapest first. */
+export function costOf(count: number, each: number, prices?: readonly number[]): number {
+  if (!prices) return count * each;
+  return Math.round(prices.slice(0, Math.max(0, count)).reduce((sum, usd) => sum + usd, 0) * 100) / 100;
+}
+
+/** As many as `usd` covers at `each`, and no more than `most`. One of what is free. With
+ *  prices of their own it is the cheapest it covers, one after the other. */
+export function piecesFor(usd: number, each: number, most: number, prices?: readonly number[]): number {
   if (!(usd > 0) || most < 1) return 0;
+  if (prices) {
+    let left = usd + HALF_A_CENT;
+    const dear = prices.findIndex((one) => (left -= one) < 0);
+    return Math.min(most, dear < 0 ? prices.length : dear);
+  }
   return each > 0 ? Math.min(most, Math.floor((usd + HALF_A_CENT) / each)) : 1;
 }
 
