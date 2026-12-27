@@ -68,6 +68,7 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
     finds: listed(useMemo(() => [...found, ...sampleFinds(start)], [found, start])),
     money: () => money,
     sells: () => true,
+    pretends: moves,
     scanCost,
     greens,
     buy: async (one) => {

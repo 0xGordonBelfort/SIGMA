@@ -5,7 +5,8 @@
 // it"; "that carousel in particular will be trending and upcoming collections".
 //
 // Trending ones by what was traded in a day, the most first, and one that is coming after
-// each of them while there are any. A tap opens the collection.
+// each of them while there are any. A tap opens the collection. The samples', as the floors
+// are (floorSamples).
 
 import { useMemo, useState } from "react";
 import s from "@/components/feed/home/home.module.css";

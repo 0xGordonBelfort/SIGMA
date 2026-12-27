@@ -6,19 +6,14 @@
 import { BottomMobileNav } from "@/components/nav/BottomMobileNav";
 import p from "@/components/pools/phone/pools.module.css";
 import { FundingSheetHost } from "@/components/wallet/FundingSheetHost";
-import { CollectionBanners } from "./CollectionBanners";
-import { FloorPage } from "./FloorPage";
-import { floorOf } from "./floorSamples";
-import { MarketHome, type Trading } from "./MarketHome";
+import { MarketHome } from "./MarketHome";
 
 const nothing = () => {};
-/** Drawn here first: the collections that trade. */
-const TRADING: Trading = { floorOf, Page: FloorPage, Banners: CollectionBanners };
 
 export function MarketStage() {
   return (
     <div className={p.stage}>
-      <MarketHome maxUnlocked trading={TRADING} />
+      <MarketHome maxUnlocked />
       <BottomMobileNav username="max" onCompose={nothing} />
       <FundingSheetHost />
     </div>
