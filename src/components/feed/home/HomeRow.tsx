@@ -15,7 +15,7 @@
 // Each tab keeps its own choice per device, read AFTER mount so the server's
 // HTML and the first paint agree.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star } from "lucide-react";
 import s from "./home.module.css";
 import { useMouseDragScroll } from "./useMouseDragScroll";
@@ -87,12 +87,15 @@ export function HomeRow<K extends string>({
   listId,
   pills,
   row,
+  end,
 }: {
   label: string;
   /** The list it switches. */
   listId: string;
   pills: HomePills<K>;
   row: HomeRowState<K>;
+  /** A button at the end of the row, which the pills do not scroll. */
+  end?: ReactNode;
 }) {
   const { ref, handlers } = useMouseDragScroll<HTMLDivElement>();
   // A swipe along the pills scrolls the pills; the page's own sideways swipe
@@ -154,6 +157,7 @@ export function HomeRow<K extends string>({
           </button>
         ))}
       </div>
+      {end}
     </div>
   );
 }
