@@ -42,6 +42,8 @@ export interface AuctionVM {
   currency: AuctionCurrency;
   /** Current top bid in DISPLAY units (SOL / whole diamonds). */
   currentBid: number;
+  /** What bidding opened at, in the same units. */
+  startPrice?: number;
   minIncrement: number;
   bids: number;
   endsAt: string; // ISO
@@ -68,6 +70,7 @@ export interface AuctionVM {
 export interface BidRowVM {
   id: string;
   bidder: string;
+  avatarUrl?: string | null;
   /** Display units. */
   amount: number;
   at: string; // ISO

@@ -194,6 +194,8 @@ type Pending = {
   at?: number;
   /** The deploy offer's signed record, re-sent to /evm/confirm. */
   offerToken?: string | null;
+  /** How many tokens a mint asked for; one where it does not say. */
+  quantity?: number;
 };
 
 function readPending(key: string): Pending | null {
@@ -225,7 +227,9 @@ export function hasPendingEvmDeploy(collectionId: string): boolean {
 }
 
 export type DeployResult = { contractAddress: `0x${string}`; deployTx: `0x${string}` };
-export type MintResult = { txHash: `0x${string}`; tokenId: string; minted: number; supply: number; pricePaidWei: bigint };
+/** `tokenId`: the lowest of the `count` tokens the transaction minted, and
+ *  `pricePaidWei` what that one cost. */
+export type MintResult = { txHash: `0x${string}`; tokenId: string; count: number; minted: number; supply: number; pricePaidWei: bigint };
 
 export function useEvmNftCollection() {
   const { sendEvmEoaTransaction, linkedWallets, ready, authenticated } = usePrivySnapshot();
@@ -427,14 +431,14 @@ export function useEvmNftCollection() {
   }, []);
 
   /**
-   * Mint ONE token: the price is read from the contract (exact payment —
-   * mint() reverts on anything else), the buyer signs mint(1) with that value,
-   * and /evm/mints records it from the Minted event. This button sends one
-   * token per transaction; the route itself records every token a
-   * transaction minted (see that route).
+   * Mint `quantity` tokens, one unless told otherwise, in ONE transaction: the
+   * price is read from the contract (exact payment — mint() reverts on
+   * anything else), the buyer signs mint(n) with n times that value, and
+   * /evm/mints records every token of it from the Minted events. With fewer
+   * left than were asked for it mints those that are left, and pays for those.
    */
   const mint = useCallback(
-    async (args: { collectionId: string; chainId: number; contract: `0x${string}`; quantity?: 1 }): Promise<MintResult> => {
+    async (args: { collectionId: string; chainId: number; contract: `0x${string}`; quantity?: number }): Promise<MintResult> => {
       const key = mintKey(args.collectionId);
       let pending = readPending(key);
       if (pending && pending.chainId === args.chainId && (await settlePending(pending)) === "gone") {
@@ -442,8 +446,10 @@ export function useEvmNftCollection() {
         pending = null;
       }
       let txHash: `0x${string}`;
+      let count = 1;
       if (pending && pending.chainId === args.chainId) {
         txHash = pending.txHash;
+        count = pending.quantity ?? 1;
       } else {
         const client = clientFor(args.chainId);
         // ⚠️ PROVE WHAT IS BEING PAID, ON THIS NETWORK (review 2026-11-11).
@@ -471,12 +477,14 @@ export function useEvmNftCollection() {
           );
         }
         const price = live.onChain.mintPriceWei;
-        const data = encodeFunctionData({ abi: NFT_CALL_ABI, functionName: "mint", args: [1n] });
+        count = Math.min(args.quantity ?? 1, Number(live.onChain.maxSupply - live.onChain.totalMinted));
+        if (count < 1) throw new EvmNftError("SOLD_OUT", "They're all minted. Nothing was paid.");
+        const data = encodeFunctionData({ abi: NFT_CALL_ABI, functionName: "mint", args: [BigInt(count)] });
         const chainId = args.chainId;
         try {
-          const { hash } = await sendAndWait(chainId, { to: args.contract, data, value: price }, false, (h) =>
+          const { hash } = await sendAndWait(chainId, { to: args.contract, data, value: price * BigInt(count) }, false, (h) =>
             // Sent: a failure to wait or to record must NOT pay again.
-            writePending(key, { txHash: h, chainId, at: Date.now() })
+            writePending(key, { txHash: h, chainId, at: Date.now(), quantity: count })
           );
           txHash = hash;
         } catch (e) {
@@ -484,7 +492,7 @@ export function useEvmNftCollection() {
           throw e;
         }
       }
-      let rec: { ok: true; tokenId: string; minted: number; supply: number; pricePaidWei?: string };
+      let rec: { ok: true; tokenId: string; tokenCount?: number; minted: number; supply: number; pricePaidWei?: string };
       try {
         rec = await postRecorded(`/api/collections/${args.collectionId}/evm/mints`, { txHash });
       } catch (e) {
@@ -492,7 +500,7 @@ export function useEvmNftCollection() {
         throw e;
       }
       clearPending(key);
-      return { txHash, tokenId: rec.tokenId, minted: rec.minted, supply: rec.supply, pricePaidWei: BigInt(rec.pricePaidWei ?? "0") };
+      return { txHash, tokenId: rec.tokenId, count: rec.tokenCount ?? count, minted: rec.minted, supply: rec.supply, pricePaidWei: BigInt(rec.pricePaidWei ?? "0") };
     },
     [sendAndWait, settlePending]
   );

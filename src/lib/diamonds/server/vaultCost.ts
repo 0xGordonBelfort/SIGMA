@@ -10,9 +10,14 @@ import "server-only";
 // vaultCostTierForBadges() (see src/lib/diamonds/vault.ts for the tier table,
 // the cheapest-wins rule and the GRACE_PERIOD decision).
 //
-// The client is never asked. A request that claims "I am gold check" is ignored;
-// the only input is `userId` from the server session.
+// MAXX AI has no badge there yet, so it comes from the one function that decides
+// who has it (connected-apps/access.ts): when its checkout opens, that function
+// reads the subscription, and this price follows by itself.
+//
+// The client is never asked. A request that claims "I have MAXX AI" is ignored;
+// the only input is the account row from the server session.
 import { getBadgesForUser } from "@/lib/badges";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
 import {
   VAULT_COST_BY_TIER,
   vaultChargeForBadges,
@@ -40,12 +45,13 @@ export const VAULT_CHARGE_FREE: VaultCharge = {
  * guess an amount.
  */
 export async function resolveVaultCharge(
-  userId: string | null | undefined
+  user: { id: string; isAdmin?: boolean | null; email?: string | null } | null | undefined
 ): Promise<VaultCharge> {
-  if (!userId) return VAULT_CHARGE_FREE;
-  // The ONLY thing this wrapper does: fetch the badges the user actually sees, then hand them
-  // to the pure pricer. All the pricing logic lives in vaultChargeForBadges, which is why it
-  // can be exercised end-to-end by scripts/verify-vault-cost-tiers.ts without a session.
-  const badges = await getBadgesForUser(userId);
-  return vaultChargeForBadges(badges);
+  if (!user) return VAULT_CHARGE_FREE;
+  // The ONLY thing this wrapper does: fetch the badges the user actually sees and whether they
+  // have MAXX AI, then hand both to the pure pricer. All the pricing logic lives in
+  // vaultChargeForBadges, which is why it can be exercised end-to-end by
+  // scripts/verify-vault-cost-tiers.ts without a session.
+  const [badges, maxx] = await Promise.all([getBadgesForUser(user.id), getMaxAiAccess(user)]);
+  return vaultChargeForBadges(badges, maxx.unlocked);
 }

@@ -233,10 +233,12 @@ export function useTokenTabs({
   const closeSeeded = () => (alone ? onClose() : setSeeded(null));
 
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
+  const nft = asset.assetClass === "NFT";
   const sample = useMemo<SampleToken | null>(
     () =>
-      // A perp's figures are prices: it needs no market cap.
-      priceAtOpen !== null && (capAtOpen !== null || token.kind === "perp")
+      // A perp's figures are prices, and a collection's its floor's: they need
+      // no market cap.
+      priceAtOpen !== null && (capAtOpen !== null || token.kind === "perp" || nft)
         ? {
             mint: token.address,
             name: launch.name,
@@ -247,9 +249,10 @@ export function useTokenTabs({
             capUsd: capAtOpen ?? priceAtOpen,
             stock: token.kind === "stock",
             perpMax: token.kind === "perp" ? (token.maxLeverage ?? 10) : undefined,
+            nft,
           }
         : null,
-    [token.address, token.kind, token.maxLeverage, launch.name, launch.ticker, launch.imageUrl, chain, priceAtOpen, capAtOpen]
+    [token.address, token.kind, token.maxLeverage, launch.name, launch.ticker, launch.imageUrl, chain, priceAtOpen, capAtOpen, nft]
   );
   const face = useMemo<TokenFace>(
     () => ({ name: launch.name, ticker: launch.ticker.replace(/^\$/, ""), imageUrl: launch.imageUrl ?? null, chain }),
@@ -393,7 +396,7 @@ export function useTokenTabs({
       const { assetClass, marketMint } = seedOnAsset(asset);
       const market = seed && standing(seed);
       const { text, stance, targetUsd } = made;
-      theses.add(ownThesis({ ...face, assetClass, marketMint, market, text, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, Date.now()));
+      theses.add(ownThesis({ ...face, assetClass, marketMint: marketMint ?? token.address, market, text, stance, targetUsd, entryUsd: priceNow, entryCapUsd: capNow }, Date.now()));
     } else theses.reload();
     onTheses();
   };
@@ -433,7 +436,9 @@ export function useTokenTabs({
         {seeding ? (
           <SeedMarketSheet
             key={seeding.id ?? "token"}
-            thesis={seeding}
+            // An NFT collection has no address to file a market under: a sample
+            // one is filed under the page's own.
+            thesis={pretends ? { ...seeding, marketMint: seeding.marketMint ?? token.address } : seeding}
             priceUsd={priceNow}
             capUsd={capNow}
             pretends={pretendsSeed}

@@ -794,8 +794,8 @@ function GreenDiamondCard({ greenDiamonds }: { greenDiamonds: number }) {
 
 // ── Vault scan price on this panel ─────────────────────────────────────
 // The scan-in price is TIERED and resolved SERVER-SIDE from the scanner's
-// badges (500 gold check / 1,000 Δ or Matrix / 2,000 free — see
-// lib/diamonds/vault.ts and lib/diamonds/server/vaultCost.ts). This panel is
+// plan and badges (the table is VAULT_COST_BY_TIER in lib/diamonds/vault.ts;
+// the resolver is lib/diamonds/server/vaultCost.ts). This panel is
 // fed by PortfolioData, which carries no badge information, so it genuinely
 // cannot know the viewer's rate — and a UI must NEVER quote a price cheaper
 // than the server will charge. It therefore states the honest RANGE, both

@@ -20,7 +20,7 @@ import { answered } from "./useLists";
 
 const LABEL: Record<ReachRange, string> = { "24h": "24h", "7d": "7d", "30d": "30d", all: "All" };
 
-function Change({ of, className }: { of: Counted; className?: string }) {
+export function Change({ of, className }: { of: Counted; className?: string }) {
   const pct = change(of);
   if (pct === null) return null;
   if (Math.abs(pct) < 0.005) return <span className={cn(className, r.same)}>0.00%</span>;
@@ -44,12 +44,26 @@ function Tile({ name, value, under }: { name: string; value: number | null; unde
 
 const PLOT = { width: 321, height: 132 };
 
-/** New followers on a grid of cubes: a column for each hour, day or week. A finger on
- *  one reads it. */
-function Bars({ figures, range }: { figures: ReachFigures; range: ReachRange }) {
+/** On a grid of cubes: a column for each hour, day or week. A finger on one reads it. */
+export function StepBars({
+  bars,
+  stepMs,
+  range,
+  label,
+  scaleText = countCompact,
+  reads,
+}: {
+  bars: readonly number[];
+  stepMs: number;
+  range: ReachRange;
+  label: string;
+  /** A number beside the bars. */
+  scaleText?: (n: number) => string;
+  /** The one under the finger, in words. */
+  reads: (n: number) => React.ReactNode;
+}) {
   const [at, setAt] = useState<number | null>(null);
   const [now] = useState(() => Date.now());
-  const { bars, stepMs } = figures;
   const scale = scaleOf(bars);
   const grid = useMemo(() => cubeGrid(bars.length, PLOT.width, PLOT.height), [bars.length]);
   const day = (t: number) =>
@@ -67,7 +81,7 @@ function Bars({ figures, range }: { figures: ReachFigures; range: ReachRange }) 
           at={at}
           className={r.grid}
           role="img"
-          aria-label={`New followers: ${figures.followers.now ?? 0}`}
+          aria-label={label}
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             read(e);
@@ -79,7 +93,7 @@ function Bars({ figures, range }: { figures: ReachFigures; range: ReachRange }) 
           {/* In the grid's own box: its top number is level with the top cube. */}
           <span className={r.scale} aria-hidden="true">
             {scale.map((n) => (
-              <span key={n}>{countCompact(n)}</span>
+              <span key={n}>{scaleText(n)}</span>
             ))}
           </span>
         </CubeBars>
@@ -89,10 +103,23 @@ function Bars({ figures, range }: { figures: ReachFigures; range: ReachRange }) 
           barDates(bars.length, stepMs, now).map((t, i) => <span key={i}>{day(t)}</span>)
         ) : (
           <span className={r.reading}>
-            {day(now - (bars.length - 1 - at) * stepMs)} · <b>{bars[at]}</b> new
+            {day(now - (bars.length - 1 - at) * stepMs)} · {reads(bars[at])}
           </span>
         )}
       </div>
+    </div>
+  );
+}
+
+/** The windows, beside a heading. */
+export function Ranges({ range, onRange }: { range: ReachRange; onRange: (range: ReachRange) => void }) {
+  return (
+    <div className={r.ranges} role="radiogroup" aria-label="Time">
+      {REACH_RANGES.map((k) => (
+        <button key={k} type="button" role="radio" aria-checked={k === range} className={cn(r.range, k === range && r.rangeOn)} onClick={() => onRange(k)}>
+          {LABEL[k]}
+        </button>
+      ))}
     </div>
   );
 }
@@ -129,13 +156,7 @@ function Page({ figures, range, onRange, failed, onAgain, onClose }: PageProps) 
         </button>
         <div className={r.head}>
           <h1 className={r.title}>Reach</h1>
-          <div className={r.ranges} role="radiogroup" aria-label="Time">
-            {REACH_RANGES.map((k) => (
-              <button key={k} type="button" role="radio" aria-checked={k === range} className={cn(r.range, k === range && r.rangeOn)} onClick={() => onRange(k)}>
-                {LABEL[k]}
-              </button>
-            ))}
-          </div>
+          <Ranges range={range} onRange={onRange} />
         </div>
         {figures === null ? (
           failed && onAgain ? (
@@ -158,7 +179,18 @@ function Page({ figures, range, onRange, failed, onAgain, onClose }: PageProps) 
                 "None in the previous period"
               )}
             </p>
-            <Bars key={range} figures={figures} range={range} />
+            <StepBars
+              key={range}
+              bars={figures.bars}
+              stepMs={figures.stepMs}
+              range={range}
+              label={`New followers: ${figures.followers.now ?? 0}`}
+              reads={(n) => (
+                <>
+                  <b>{n}</b> new
+                </>
+              )}
+            />
             <div className={r.tiles}>
               <Tile name="Profile visits" value={figures.visits.now} under={<Change of={figures.visits} />} />
               <Tile name="Thesis posted" value={figures.posted.now} under={<Change of={figures.posted} />} />

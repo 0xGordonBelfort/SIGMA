@@ -12,7 +12,8 @@ import {
 import { getDemoMode } from "@/lib/demoModeServer";
 import type { MintChain } from "@/lib/mint/chains";
 import { adapterFor, logReadinessRefusal } from "@/lib/mint/adapter";
-import type { CollectionCurrency } from "@/lib/collections/types";
+import type { CollectionCurrency, CollectionVM } from "@/lib/collections/types";
+import { classifyCollection, type ConcreteCategory } from "@/lib/marketplace/category";
 import {
   buildEvmDeployOffer,
   priceWeiFromMicroUsd,
@@ -22,12 +23,32 @@ import {
 
 export const dynamic = "force-dynamic";
 
+/** Each row with what kind of collection it is (lib/marketplace/category: the table has no
+ *  such column). One read of the layer names for all of them, as in
+ *  /api/marketplace/collections. */
+async function withKinds(rows: CollectionVM[]): Promise<(CollectionVM & { category: ConcreteCategory })[]> {
+  const layers = await prisma.traitLayer
+    .findMany({ where: { collectionId: { in: rows.map((r) => r.id) } }, select: { collectionId: true, name: true } })
+    .catch(() => [] as { collectionId: string; name: string }[]);
+  return rows.map((r) => ({
+    ...r,
+    category: classifyCollection({
+      name: r.name,
+      symbol: r.symbol,
+      description: r.description,
+      supply: r.supply,
+      layerNames: layers.filter((l) => l.collectionId === r.id).map((l) => l.name),
+      pegged: false,
+    }),
+  }));
+}
+
 // GET /api/collections — the Collections board, PAGED.
 //
 // `?skip=&take=` rather than the whole table. The board previously returned a
 // hardcoded first 60 with no way to ask for the rest, so a 61st collection was
 // unreachable. Paged responses carry `nextSkip` (null at the end) so a caller
-// never has to infer whether there is more.
+// never has to infer whether there is more. `?kinds=1` adds each one's kind.
 export async function GET(req: Request) {
   const [user, demo] = await Promise.all([getCurrentUser(), getDemoMode()]);
   const { searchParams } = new URL(req.url);
@@ -45,7 +66,7 @@ export async function GET(req: Request) {
     countCollections(),
   ]);
   return NextResponse.json({
-    collections,
+    collections: searchParams.get("kinds") === "1" ? await withKinds(collections) : collections,
     total,
     skip,
     take,

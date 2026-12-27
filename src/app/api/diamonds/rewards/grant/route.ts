@@ -15,8 +15,9 @@ import { rateLimit, rateLimited } from "@/lib/rateLimit";
 
 const Schema = z.object({
   recipientId: z.string().min(1).max(64),
-  // Green Diamonds convert 1:1 into real cNFT awards (500 = one scan), so the per-grant
-  // cap is deliberately modest (200 scans). Larger seeds = multiple audited grants.
+  // Green Diamonds are spent on scans that award real cNFTs (1,000 = one scan at the cheapest
+  // rate), so the per-grant cap is deliberately modest (100 scans). Larger seeds = multiple
+  // audited grants.
   amount: z.number().int().min(1).max(100_000),
   context: z.string().max(200).optional(),
 });
@@ -26,7 +27,7 @@ const Schema = z.object({
 // account could loop this endpoint and mint unbounded Vault currency, and the
 // no-self-grant rule is trivially sidestepped by two operators granting each
 // other. The DiamondReward rows make that detectable after the fact — this
-// bounds the blast radius while it's happening. 1M = 2,000 scans/day/operator,
+// bounds the blast radius while it's happening. 1M = 1,000 scans/day/operator,
 // far above any real seeding run; the @@index([senderId, createdAt]) on
 // DiamondReward is what makes the lookback cheap. Raise it here, not per call.
 const DAILY_GRANT_CEILING = 1_000_000;

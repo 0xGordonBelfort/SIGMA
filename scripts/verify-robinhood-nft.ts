@@ -276,8 +276,12 @@ check(!rh.mint.ready, "ROBINHOOD server-side mint is refused (the buyer signs, i
     "the contract-creation send passes a literal `sponsor: false`"
   );
   check(
-    /sendAndWait\(chainId, \{ to: args\.contract, data, value: price \}, false, \(h\) =>/.test(hook),
-    "and so does the mint send"
+    /sendAndWait\(chainId, \{ to: args\.contract, data, value: price \* BigInt\(count\) \}, false, \(h\) =>/.test(hook),
+    "and so does the mint send, which pays the price once for each token"
+  );
+  check(
+    /functionName: "mint", args: \[BigInt\(count\)\]/.test(hook),
+    "the mint asks for as many tokens as it pays for"
   );
   {
     const sends = (hook.match(/\bsendAndWait\(/g) ?? []).length;

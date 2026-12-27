@@ -102,6 +102,9 @@ export interface NftCollectibleVM {
   /** The piece's composited image, else the collection avatar; null = none. */
   imageUrl: string | null;
   chain: "solana" | "ethereum" | "robinhood";
+  /** Its collection, and its place in it from 0 (null: it has none). */
+  slug?: string;
+  itemIndex?: number | null;
 }
 
 /** Anything in the Collectibles tab. Narrow on `kind === "nft"`. */

@@ -126,7 +126,7 @@ import type { ThesisStance } from "@/lib/thesis/types";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { LinkChip } from "./LinkToken";
-import { marketQuestion } from "./marketQuestion";
+import { floorNamed, marketQuestion } from "./marketQuestion";
 import { usdCompact } from "./phoneTokenMath";
 import { priceTargetToCap, saleProfit } from "./phoneTradeMath";
 import { CHIP, SeedMarketPane, seedThesisMarket, useMarketDraft, type SeedMade, type SeedPad } from "./SeedMarket";
@@ -308,7 +308,7 @@ export function ThesisDrawer({
   const draft = useMarketDraft(
     (days) =>
       marketQuestion({
-        name: named,
+        name: asset?.assetClass === "NFT" ? floorNamed(asset.name) : named,
         stance: lean,
         days,
         targetUsd: goal.priceUsd,

@@ -67,7 +67,8 @@
   color: #4ade80;
 }
 
-.bad {
+/* Named twice: it counts over a line's own colour whichever file comes last. */
+.bad.bad {
   color: #fb7185;
 }
 

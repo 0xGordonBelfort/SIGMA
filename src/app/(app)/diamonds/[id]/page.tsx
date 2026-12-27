@@ -6,10 +6,13 @@
 // asks + where this tier's floor sits). Both are DERIVED from the same market
 // the grid renders, so nothing here can disagree with the page you came from —
 // and an empty market simply yields no context sections.
-import { notFound } from "next/navigation";
+//
+// A phone has it open over its own marketplace.
+import { notFound, redirect } from "next/navigation";
 import { getDiamondListingDetail } from "@/lib/diamonds/diamondMarketData";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { DiamondListingView } from "@/components/diamonds/DiamondListingView";
+import { likelyPhone } from "@/lib/likelyPhone";
 
 export const dynamic = "force-dynamic";
 
@@ -23,6 +26,7 @@ export default async function DiamondListingPage({
   // 404s like any listing that is not in the market.
   const detail = await getDiamondListingDetail(id, await getDemoMode());
   if (!detail) notFound();
+  if (await likelyPhone()) redirect(`/diamonds?one=${encodeURIComponent(id)}`);
 
   return (
     <DiamondListingView

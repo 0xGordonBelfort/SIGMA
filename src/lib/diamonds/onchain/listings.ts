@@ -23,12 +23,14 @@ export interface OnchainListing {
 }
 
 function decode(pubkey: PublicKey, data: Buffer): OnchainListing {
+  // Not Buffer's own 64-bit reads: the one a browser is given in development has none.
+  const at = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return {
     listingPda: pubkey,
     assetId: new PublicKey(data.subarray(OFF_ASSET, OFF_ASSET + 32)),
     seller: new PublicKey(data.subarray(OFF_SELLER, OFF_SELLER + 32)),
-    priceLamports: data.readBigUInt64LE(OFF_PRICE),
-    createdAt: Number(data.readBigInt64LE(OFF_CREATED)),
+    priceLamports: at.getBigUint64(OFF_PRICE, true),
+    createdAt: Number(at.getBigInt64(OFF_CREATED, true)),
   };
 }
 

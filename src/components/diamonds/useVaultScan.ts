@@ -37,6 +37,19 @@ export const SCAN_ERROR_COPY: Record<string, string> = {
   NONCE_CONFLICT: "That scan was already submitted — start a fresh scan",
 };
 
+/** A scan that was refused or refunded. `message` is what the desktop's panel prints;
+ *  `code` is the route's own ("" when it gave none), and `outcome` what a refunded one had
+ *  found. */
+export class VaultScanError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly outcome: DiamondTier | null = null
+  ) {
+    super(message);
+  }
+}
+
 // Celebration burst per Vault outcome (null = no burst).
 const WIN_BURST: Record<VaultOutcome, { color: string; intensity: number } | null> = {
   gold: { color: TIERS.gold.rgb, intensity: 1.9 },
@@ -58,8 +71,9 @@ export interface VaultScanWiring {
   tier: VaultCostTier;
   costTierLabel: string;
   /** Run one real scan. Resolves to the server's authoritative outcome (+ the
-   *  delivered cNFT asset id on a win); REJECTS on any failure. */
-  scan: (nonce: string) => Promise<{ outcome: VaultOutcome; assetId: string | null }>;
+   *  delivered cNFT asset id on a win); REJECTS on any failure. `status` is where the
+   *  scan stands when the same nonce is asked about again. */
+  scan: (nonce: string) => Promise<{ outcome: VaultOutcome; assetId: string | null; status: string | null }>;
   /** DiamondVault's onResult — fires the tier-coloured celebration burst. */
   handleResult: (outcome: VaultOutcome) => void;
   /** Fire a burst directly (e.g. a confirmed Marketplace purchase). */
@@ -116,7 +130,7 @@ export function useVaultScan({
   // debit for snappy feedback; reconcile to the server's authoritative balance, restore on
   // error. On a delivered win, hand the awarded cNFT to `onDelivered`.
   const scan = useCallback(
-    async (nonce: string): Promise<{ outcome: VaultOutcome; assetId: string | null }> => {
+    async (nonce: string): Promise<{ outcome: VaultOutcome; assetId: string | null; status: string | null }> => {
       // Snapshot the quoted price for this one scan, so debit and restore always agree even if a
       // server answer re-tiers `cost` mid-flight. The server's `newBalance` is authoritative
       // either way — this is only the optimistic display. An UNKNOWN balance stays unknown
@@ -155,12 +169,13 @@ export function useVaultScan({
           // fall back to a generic line (never the raw server string). This
           // message renders in the Vault's error panel.
           if (r.status === 429) {
-            throw new Error(
-              "The Vault needs a moment — you're scanning too fast. Try again shortly."
+            throw new VaultScanError(
+              "The Vault needs a moment — you're scanning too fast. Try again shortly.",
+              "RATE_LIMITED"
             );
           }
           const code = typeof j.error === "string" ? j.error : "";
-          throw new Error(SCAN_ERROR_COPY[code] ?? "Scan failed");
+          throw new VaultScanError(SCAN_ERROR_COPY[code] ?? "Scan failed", code);
         }
         if (typeof j.newBalance === "number") setBalance(j.newBalance);
         // A refunded WIN (out of stock / transfer failed): the draw was a win the
@@ -173,16 +188,17 @@ export function useVaultScan({
         if (j.refunded) {
           if (typeof j.newBalance === "number") restored = true;
           else restore();
-          const won =
-            j.outcome === "gold" || j.outcome === "blue" || j.outcome === "green"
-              ? TIERS[j.outcome as DiamondTier].label
-              : null;
+          const tierWon =
+            j.outcome === "gold" || j.outcome === "blue" || j.outcome === "green" ? j.outcome : null;
+          const won = tierWon ? TIERS[tierWon].label : null;
           const why =
             j.reason === "OUT_OF_STOCK"
               ? "the Vault is out of stock"
               : "delivery to your wallet failed";
-          throw new Error(
-            `${won ? `You won a ${won}, but ` : ""}${why} — your ${(quoted ?? spend).toLocaleString()} Green Diamonds were refunded`
+          throw new VaultScanError(
+            `${won ? `You won a ${won}, but ` : ""}${why} — your ${(quoted ?? spend).toLocaleString()} Green Diamonds were refunded`,
+            "REFUNDED",
+            tierWon
           );
         }
         const delivered = j.outcome !== "nothing" && typeof j.assetId === "string";
@@ -195,6 +211,7 @@ export function useVaultScan({
         return {
           outcome: j.outcome as VaultOutcome,
           assetId: delivered ? (j.assetId as string) : null,
+          status: typeof j.status === "string" ? j.status : null,
         };
       } catch (e) {
         restore();

@@ -5,6 +5,9 @@
 // layout shift when content swaps in.
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+// A phone waits on its own page instead (MarketWaiting).
+
+import { MarketWaiting } from "@/components/diamonds/phone/MarketWaiting";
 
 function CardSkeleton() {
   return (
@@ -27,11 +30,12 @@ function CardSkeleton() {
 
 export default function DiamondsLoading() {
   return (
-    /* ⚠️ MIRRORS DiamondsView's ROOT, INCLUDING THE lg+ FLEX CHAIN.
+    <MarketWaiting>
+      {/* ⚠️ MIRRORS DiamondsView's ROOT, INCLUDING THE lg+ FLEX CHAIN.
        /diamonds is in FIXED_PANE_PREFIXES, so <main> is lg:overflow-hidden
        and the document never scrolls at lg+. A fallback without this chain
        is clipped at the fold with no scrollbar — the same defect that put
-       the 404 bubbles out of reach on the real view. */
+       the 404 bubbles out of reach on the real view. */}
     <div className="mx-auto max-w-[1600px] pt-4 lg:flex lg:min-h-0 lg:flex-1 lg:flex-col">
       {/* Header row — DiamondsView's is a CENTERED eyeline (mb-[30px],
           justify-center, lg:shrink-0) with the tab strip and a reserved
@@ -72,5 +76,6 @@ export default function DiamondsLoading() {
         </section>
       </div>
     </div>
+    </MarketWaiting>
   );
 }

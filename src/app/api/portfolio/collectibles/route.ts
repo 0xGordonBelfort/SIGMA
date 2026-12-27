@@ -13,6 +13,7 @@
 // authoritative empty list: PortfolioView marks ONLY its Collectibles slice
 // "couldn't load" with its own Retry (the token / LP / activity legs still
 // commit), where a 200 `[]` would assert the user owns nothing.
+// `?only=nfts` answers with the second leg alone.
 import { NextResponse } from "next/server";
 import { getAddress } from "viem";
 import { prisma } from "@/lib/prisma";
@@ -103,6 +104,8 @@ async function loadNfts(owners: string[]): Promise<NftCollectibleVM[]> {
       m.collection.avatarUrl ??
       null,
     chain: CHAIN[m.chain],
+    slug: m.collection.slug,
+    itemIndex: m.itemIndex,
   }));
 }
 
@@ -127,7 +130,7 @@ export async function GET(req: Request) {
 
   // Ops-gated: no on-chain DAS configured → no diamond leg, honestly. No
   // Solana wallet → nothing for DAS to read either.
-  if (!onchain || owners.length === 0) {
+  if (!onchain || owners.length === 0 || new URL(req.url).searchParams.get("only") === "nfts") {
     const collectibles: CollectibleVM[] = nfts;
     return NextResponse.json({ collectibles, onchain });
   }

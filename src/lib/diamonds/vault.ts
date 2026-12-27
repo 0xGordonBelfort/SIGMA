@@ -22,31 +22,39 @@ export interface VaultPrize {
 }
 
 // ── Scan-in price (Green Diamonds) ──────────────────────────────────────────
-// The scan-in price is TIERED by the scanner's badge. There is deliberately no
-// flat `VAULT_COST` any more: a single constant is what made the refund path
-// dangerous (refunding a constant instead of what was actually charged).
-// Every charge writes its amount to DiamondVaultScan.cost, and every refund
-// reads it back from that row (see server/vaultLedger.ts).
+// The scan-in price is TIERED by what the scanner holds. Founder, 2026-12-27:
+// "It's 2000 to scan. And we should give breaks to users. Like 1500 per scan
+// for Matrix badge owners and 1000 to scan for Maxx ai subscribers".
 //
-//     500 — Organization gold check badge holder
-//   1,000 — Delta OR Matrix badge holder
-//   2,000 — free, no subscription
+//   1,000 — MAXX AI subscriber, and whoever still has the gold check of the
+//           plan MAXX AI replaced
+//   1,500 — Matrix badge holder
+//   1,500 — Delta badge holder. Not named in that decision: a Δ has always
+//           cost what Matrix does, and has its own row so it can be moved.
+//   2,000 — everyone else
+//
+// There is deliberately no flat `VAULT_COST` any more: a single constant is
+// what made the refund path dangerous (refunding a constant instead of what was
+// actually charged). Every charge writes its amount to DiamondVaultScan.cost,
+// and every refund reads it back from that row (see server/vaultLedger.ts).
 //
 // A user who qualifies for more than one tier pays the CHEAPEST they qualify
 // for: vaultCostTierForBadges() tests the tiers in ASCENDING PRICE order and
-// returns on the first match, so a gold-check + Δ + Matrix holder pays 500.
-export type VaultCostTier = "GOLD_CHECK" | "DELTA_OR_MATRIX" | "FREE";
+// returns on the first match, so a MAXX AI subscriber with Matrix pays 1,000.
+export type VaultCostTier = "MAXX_AI" | "MATRIX" | "DELTA" | "FREE";
 
 export const VAULT_COST_BY_TIER: Record<VaultCostTier, number> = {
-  GOLD_CHECK: 500,
-  DELTA_OR_MATRIX: 1000,
+  MAXX_AI: 1000,
+  MATRIX: 1500,
+  DELTA: 1500,
   FREE: 2000,
 };
 
 /** Short label shown beside the price so the user can see WHY they pay it. */
 export const VAULT_COST_TIER_LABEL: Record<VaultCostTier, string> = {
-  GOLD_CHECK: "Gold check rate",
-  DELTA_OR_MATRIX: "Δ / Matrix rate",
+  MAXX_AI: "MAXX AI rate",
+  MATRIX: "Matrix rate",
+  DELTA: "Δ rate",
   FREE: "Standard rate",
 };
 
@@ -65,51 +73,57 @@ export type VaultBadgeLike = { kind?: string; goldCheck?: boolean };
  * only ever be as good as the badges the user actually SEES (badges.ts is the
  * single source; there is no second entitlement check to drift from it).
  *
+ * `maxxAi`: whether the account has MAXX AI, from the one place that decides it
+ * (connected-apps/access.ts). It has no badge kind of its own in badges.ts yet.
+ *
  * Tier membership, mapped onto badges.ts' kinds:
- *  • GOLD_CHECK       — any badge carrying `goldCheck` (kind ORG = the $99/mo
- *                       org owner; kind FOUNDER also carries it — the founder
- *                       gets the cheapest tier, matching the existing
- *                       founder-bypass precedent in bagwork/entitlement.ts).
- *  • DELTA_OR_MATRIX  — kind DELTA (paid $9 team seat), PLATFORM_DELTA (the
- *                       founder-granted Δ — it renders as a Δ next to the
- *                       user's name, so it must not price like "no badge"),
- *                       or GREEN_MATRIX (the $18/mo personal tier).
- *  • FREE             — everything else.
+ *  • MAXX_AI  — `maxxAi`, or any badge carrying `goldCheck` (kind ORG = the
+ *               owner of an organization on the old $99 plan; kind FOUNDER also
+ *               carries it — the founder gets the cheapest tier, matching the
+ *               existing founder-bypass precedent in bagwork/entitlement.ts).
+ *  • MATRIX   — kind GREEN_MATRIX (the $18/mo personal plan).
+ *  • DELTA    — kind DELTA (a team seat) or PLATFORM_DELTA (the
+ *               founder-granted Δ — it renders as a Δ next to the user's name,
+ *               so it must not price like "no badge").
+ *  • FREE     — everything else.
  *
  * GRACE_PERIOD: badges.ts grants GREEN_MATRIX in ACTIVE **or** GRACE_PERIOD, so
  * a Matrix subscriber in grace still holds the badge and therefore still pays
- * 1,000 here. That is deliberate — charging 2,000 while their Matrix check is
- * still rendering would be the UI and the server disagreeing.
+ * the Matrix price here. That is deliberate — charging everyone's price while
+ * their Matrix check is still rendering would be the UI and the server
+ * disagreeing.
  */
 export function vaultCostTierForBadges(
-  badges: readonly VaultBadgeLike[]
+  badges: readonly VaultBadgeLike[],
+  maxxAi = false
 ): VaultCostTier {
   // Ascending price — first match wins, so multi-qualifiers pay the cheapest.
-  if (badges.some((b) => b.goldCheck === true)) return "GOLD_CHECK";
-  if (
-    badges.some(
-      (b) =>
-        b.kind === "DELTA" ||
-        b.kind === "PLATFORM_DELTA" ||
-        b.kind === "GREEN_MATRIX"
-    )
-  ) {
-    return "DELTA_OR_MATRIX";
+  if (maxxAi || badges.some((b) => b.goldCheck === true)) return "MAXX_AI";
+  if (badges.some((b) => b.kind === "GREEN_MATRIX")) return "MATRIX";
+  if (badges.some((b) => b.kind === "DELTA" || b.kind === "PLATFORM_DELTA")) {
+    return "DELTA";
   }
   return "FREE";
 }
 
 /** Badges → the tier AND the Green Diamonds owed. This is the function that produces the
  *  number that gets charged; the server wrapper (server/vaultCost.ts) only supplies the
- *  badges. Pure, so it is directly exercisable without a session or a database. */
-export function vaultChargeForBadges(badges: readonly VaultBadgeLike[]): {
+ *  badges and who has MAXX AI. Pure, so it is directly exercisable without a session or a
+ *  database. */
+export function vaultChargeForBadges(
+  badges: readonly VaultBadgeLike[],
+  maxxAi = false
+): {
   tier: VaultCostTier;
   cost: number;
 } {
-  const tier = vaultCostTierForBadges(badges);
+  const tier = vaultCostTierForBadges(badges, maxxAi);
   return { tier, cost: VAULT_COST_BY_TIER[tier] };
 }
 
+/** Half of all scans find something: the three together are the 50% (founder,
+ *  2026-12-27: "50% odds you get something overall"), the green one most often,
+ *  the blue one less, the gold one least. */
 export const VAULT_PRIZES: VaultPrize[] = [
   { key: "gold", label: "Gold Diamond", prob: 0.02, rgb: "251,191,36" },
   { key: "blue", label: "Blue Diamond", prob: 0.1, rgb: "96,165,250" },

@@ -441,7 +441,8 @@
   color: #9899a3;
 }
 
-.padSaid {
+/* Named twice: it counts over the pad's own colour whichever file comes last. */
+.padSaid.padSaid {
   max-width: 300px;
   color: #fb7185;
   text-align: center;

@@ -10,8 +10,10 @@
 // of the default bundle — only the real on-chain list path pulls them in.
 import { PublicKey } from "@solana/web3.js";
 import { DIAMONDS_DAS_RPC_URL } from "./config";
+import { getAsset } from "./dasClient";
 import {
   BUBBLEGUM_PROGRAM_ID,
+  deriveListing,
   type DelegateV2Args,
   type ListCnftAccounts,
 } from "./settlement";
@@ -73,4 +75,25 @@ export async function fetchListArgs(assetId: string): Promise<OnchainListArgs> {
   };
 
   return { cnft, delegateArgs };
+}
+
+/** DAS indexes a confirmed Bubblegum delegate a few seconds late, and the
+ *  server grid only shows a listing whose asset DAS reports as delegated to
+ *  its Listing PDA. Refreshing the (30s-cached) grid the instant the tx
+ *  confirms would cache the new listing as invisible — so wait for DAS to
+ *  catch up first (bounded; refresh anyway at the end). */
+const DELEGATE_POLL_MS = 2000;
+const DELEGATE_POLL_MAX = 15; // ≈30s
+
+export async function waitForDasDelegate(assetId: PublicKey): Promise<void> {
+  const want = deriveListing(assetId)[0].toBase58();
+  for (let i = 0; i < DELEGATE_POLL_MAX; i += 1) {
+    try {
+      const asset = await getAsset(assetId.toBase58());
+      if (asset.ownership?.delegate === want) return;
+    } catch {
+      // transient DAS error — keep polling
+    }
+    await new Promise((r) => setTimeout(r, DELEGATE_POLL_MS));
+  }
 }

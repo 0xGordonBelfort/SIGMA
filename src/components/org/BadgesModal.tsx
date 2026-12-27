@@ -13,7 +13,7 @@
 //   2. $99  Organization        team Delta badges
 //           gold check
 //   3. $9   Delta               the unified referral system, AND the
-//                               lower 1,000-diamond Vault scan cost.
+//                               lower Vault scan cost.
 //                               SOLD ONLY THROUGH A $99 GOLD CHECK — a
 //                               viewer who neither owns a gold check NOR
 //                               already holds a seat sees the tier locked
@@ -29,8 +29,9 @@
 //     (src/lib/referralProgram.ts has the founder's words). It was $18
 //     Matrix or $9 Delta until then, so no card here sells referrals as
 //     a perk of its own: none of them is what unlocks it any more.
-//   • Vault scan cost  = 500 (gold check) / 1,000 (Delta or Matrix) /
-//     2,000 (free).       (src/lib/diamonds/vault.ts)
+//   • Vault scan cost  = VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts,
+//     read here so the cards can never quote another figure than the server
+//     charges. The gold check pays the MAXX AI rate (the plan it became).
 //
 // ── REMOVED CLAIM: "Max AI co-pilot in Live Spaces" ($18 Matrix) ──────
 // The Matrix tier used to sell this. NO SERVER GATE EXISTS for it:
@@ -47,7 +48,7 @@
 //     NOT_ENTITLED (src/app/api/creator-subs/settings/route.ts)
 //   Matrix check beside your name  → src/lib/badges.ts GREEN_MATRIX
 //   Unified referral system        → referralProgram.ts (above)
-//   Vault scans at 1,000           → vault.ts (above)
+//   Vault scans at a lower price   → vault.ts (above)
 // If the product DOES want co-pilot to be a paid perk, the fix is on the
 // write path — gate it in the two stream routes above off the badges the
 // server already computes (getBadgesForUser), never a second hand-rolled
@@ -117,7 +118,7 @@
 // platform-delta grant rows), so a founder-granted holder still lands in
 // the locked branch here. Their real standing also differs from a paid
 // seat's — src/lib/diamonds/vault.ts DOES count PLATFORM_DELTA for the
-// 1,000-diamond scan, while the referral program (open to every account
+// lower scan price, while the referral program (open to every account
 // since 2026-12-23) never depended on it — so this file
 // cannot honestly fold them into the seat branch. Fixing it means the
 // endpoint exposing the grant (or the modal reading badges); flagged,
@@ -162,6 +163,7 @@ import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { cn } from "@/lib/utils";
 import { priceUsd } from "@/lib/pricing";
+import { VAULT_COST_BY_TIER, type VaultCostTier } from "@/lib/diamonds/vault";
 import { MATRIX_USD, useMatrixPlan } from "./useMatrixPlan";
 
 interface BadgesModalProps {
@@ -203,6 +205,8 @@ const PAY_LINE =
  *  prices deliberately: this modal is the desktop/web storefront and the
  *  store-fee markup only applies inside the native wrappers. */
 const ORG_BASE_USD = priceUsd("orgBaseMonthly", "web");
+/** What a Vault scan costs on a plan, as the server charges it. */
+const scanPrice = (tier: VaultCostTier) => VAULT_COST_BY_TIER[tier].toLocaleString("en-US");
 const ORG_SEAT_USD = priceUsd("orgPerSeatMonthly", "web");
 
 export function BadgesModal({
@@ -485,7 +489,7 @@ export function BadgesModal({
               { label: "Run paid content subscriptions" },
               { label: "Matrix check beside your name" },
               { label: "Unified referral system — subscriptions + volume" },
-              { label: "Vault scans at 1,000 diamonds (from 2,000)" },
+              { label: `Vault scans at ${scanPrice("MATRIX")} diamonds (from ${scanPrice("FREE")})` },
             ]}
             rail={
               matrixStatus === "active" ? (
@@ -654,7 +658,7 @@ export function BadgesModal({
             entitlements={[
               { label: `Team Delta badges — $${ORG_SEAT_USD} per member` },
               { label: "Gold check on the org and its owner" },
-              { label: "Vault scans at 500 diamonds — the lowest" },
+              { label: `Vault scans at ${scanPrice("MAXX_AI")} diamonds — the lowest` },
               { label: "2× Diamond rewards", diamond: true },
             ]}
             rail={
@@ -739,7 +743,7 @@ export function BadgesModal({
             name="Delta"
             price={`$${ORG_SEAT_USD}`}
             cadence="USD/member/month"
-            benefit="Access to the unified referral system, and the lower 1,000-diamond Vault scan cost."
+            benefit={`Access to the unified referral system, and the lower ${scanPrice("DELTA")}-diamond Vault scan cost.`}
             gate={
               // A seat holder is NOT gated — they hold the tier. Only a
               // viewer with neither a seat nor a live gold check reads a
@@ -760,7 +764,7 @@ export function BadgesModal({
             }
             entitlements={[
               { label: "Unified referral system — subscriptions + volume" },
-              { label: "Vault scans at 1,000 diamonds (from 2,000)" },
+              { label: `Vault scans at ${scanPrice("DELTA")} diamonds (from ${scanPrice("FREE")})` },
               { label: "Δ badge on every active member" },
               { label: "2× Diamond rewards", diamond: true },
             ]}

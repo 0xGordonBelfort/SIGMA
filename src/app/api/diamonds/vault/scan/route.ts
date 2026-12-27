@@ -10,10 +10,10 @@
 //   3. loss → done. win → transfer a cNFT of the won tier (outside the tx; it's slow).
 //      out-of-stock / transfer-failure → refund WHAT THE ROW SAYS WAS CHARGED and report it.
 //
-// PRICING: tiered by badge — 500 gold check / 1,000 Δ-or-Matrix / 2,000 free (cheapest
-// qualifying tier wins). Resolved SERVER-SIDE from getBadgesForUser via resolveVaultCharge;
-// the request body carries no price and no entitlement claim, so a client asserting "I am gold
-// check" is simply ignored. The resolved amount is used for the balance gate, the decrement and
+// PRICING: tiered — 1,000 with MAXX AI / 1,500 with Matrix or a Δ / 2,000 for everyone else
+// (cheapest qualifying tier wins; the table is VAULT_COST_BY_TIER). Resolved SERVER-SIDE via
+// resolveVaultCharge; the request body carries no price and no entitlement claim, so a client
+// asserting "I have MAXX AI" is simply ignored. The resolved amount is used for the balance gate, the decrement and
 // the persisted `cost` — one variable, three uses, so the charge and the record can never
 // disagree, and every later refund reads that record.
 //
@@ -76,7 +76,7 @@ async function balanceOf(userId: string): Promise<number> {
 // NOT passed and NOT recomputed: refundPendingScan reads DiamondVaultScan.cost — the tiered
 // amount this scan actually paid — from the persisted row. Recomputing it here would be wrong
 // the moment a user's badge changed between the charge and the refund, and refunding a flat
-// constant would over-credit a free-tier scanner by 1,500. The shared helper is idempotent
+// constant would credit most scanners more or less than they paid. The shared helper is idempotent
 // (only credits while the row is still PENDING), so a double-refund — or the reconciliation
 // sweeper racing this path — can never over-credit. Returns the balance for the response.
 async function refund(userId: string, scanId: string): Promise<number> {
@@ -169,7 +169,7 @@ export async function POST(req: Request) {
       // them to thread `tx` through would recreate exactly the entitlement drift we are
       // avoiding. They are reads taken at the top of the tx, before any lock is held, and the
       // single resolved `cost` below is what the debit and the ledger row both use.)
-      const resolved = await resolveVaultCharge(user!.id);
+      const resolved = await resolveVaultCharge(user!);
       const cost = resolved.cost;
       charge.cost = cost;
       charge.tier = resolved.tier;

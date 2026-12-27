@@ -551,6 +551,28 @@ export type BuyMintResult = { asset: string; txSig: string; itemIndex: number; m
 
 const buyKey = (id: string) => `sigma:nft:pending-buy:${id}`;
 
+/** What became of a mint this browser signed and heard nothing definite about, by the
+ *  same bytes, so it is never paid for twice. Null when it has none. */
+export async function resumeBuy(collectionId: string): Promise<BuyMintResult | null> {
+  const pending = readPending<{ tx: string }>(buyKey(collectionId));
+  if (!pending) return null;
+  try {
+    const r = await submitBuy(collectionId, pending.tx);
+    clearPending(buyKey(collectionId));
+    return r;
+  } catch (e) {
+    // A transaction the server will never accept (index taken, price moved,
+    // definitively not landed, drop closed before it was reserved) is
+    // dropped so the buyer can build a fresh one; anything else is kept —
+    // MINT_PENDING above all: that tx may still land, and building another
+    // would charge the buyer twice.
+    if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED|SOLD_OUT|NOT_LIVE|MINT_ENDED|NOT_USD_PRICED/.test(e.code)) {
+      clearPending(buyKey(collectionId));
+    }
+    throw e;
+  }
+}
+
 /**
  * The buyer's mint, one wallet prompt: quote → build (price → creator, 1% →
  * treasury, createV1 with Sigma's mint authority as authority) → the buyer
@@ -565,22 +587,12 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
   const connection = new Connection(SOLANA_RPC_URL, "confirmed");
   const buyer = new PublicKey(signer.address);
 
-  const pending = readPending<{ tx: string }>(buyKey(args.collectionId));
-  if (pending) {
-    try {
-      const r = await submitBuy(args.collectionId, pending.tx);
-      clearPending(buyKey(args.collectionId));
-      return r;
-    } catch (e) {
-      // A transaction the server will never accept (index taken, price moved,
-      // definitively not landed, drop closed before it was reserved) is
-      // dropped so the buyer can build a fresh one; anything else surfaces —
-      // MINT_PENDING above all: that tx may still land, and building another
-      // would charge the buyer twice.
-      if (e instanceof NftPathError && /INDEX_STALE|PRICE_MOVED|SEND_FAILED|TX_SHAPE|UNSIGNED|SOLD_OUT|NOT_LIVE|MINT_ENDED|NOT_USD_PRICED/.test(e.code)) {
-        clearPending(buyKey(args.collectionId));
-      } else throw e;
-    }
+  try {
+    const resumed = await resumeBuy(args.collectionId);
+    if (resumed) return resumed;
+  } catch (e) {
+    // Dropped: this one is built fresh. Still kept: it surfaces.
+    if (readPending(buyKey(args.collectionId))) throw e;
   }
 
   const q = await postRecorded<{

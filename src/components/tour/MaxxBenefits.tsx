@@ -21,8 +21,8 @@
 //   - the old $99 organization tier is replaced by this $49 plan;
 //   - the $18 Matrix plan, retired that day, is back since 2026-12-25 with the
 //     green checkmark and a creator's own subscription;
-//   - the vault scan discount was to follow the gold checkmark, which has since
-//     left this plan: where it goes is open;
+//   - the vault scan discount is this plan's (founder, 2026-12-27): 1,000 a scan,
+//     1,500 with Matrix, 2,000 for everyone else (lib/diamonds/vault.ts);
 //   - 482 surfaces are flagged for the migration pass.
 // Checkout flips live on /subscribe when that migration lands; nothing on this
 // slide changes then.

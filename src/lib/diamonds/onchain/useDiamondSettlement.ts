@@ -27,6 +27,7 @@ import {
   type TransferV2Args,
 } from "./settlement";
 import { fetchListArgs } from "./listFlow";
+import { landSigned } from "@/lib/solana/landSigned";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
 
 // Network-aware (env override, else the active cluster's public endpoint), never
@@ -114,45 +115,27 @@ export function useDiamondSettlement() {
         });
       }
 
-      let signature: string;
-      try {
-        signature = await connection.sendRawTransaction(signed.serialize(), {
-          skipPreflight: false,
-          preflightCommitment: "confirmed",
-        });
-      } catch (e) {
+      // On chain, or not and never will be: a send whose answer is lost is looked up there
+      // (lib/solana/landSigned), as every other trade is.
+      const landing = await landSigned(connection, signed.serialize(), {
+        lastValidBlockHeight: bh.lastValidBlockHeight,
+        send: { skipPreflight: false, preflightCommitment: "confirmed" },
+      });
+      if (!landing.landed) {
         throw new SettlementTxError({
-          message: `Send failed: ${(e as Error).message}`,
+          message: `Send failed: ${landing.error?.message ?? "it never reached the chain"}`,
           code: "SEND_FAILED",
         });
       }
-
-      try {
-        const conf = await connection.confirmTransaction(
-          {
-            signature,
-            blockhash: bh.blockhash,
-            lastValidBlockHeight: bh.lastValidBlockHeight,
-          },
-          "confirmed"
-        );
-        if (conf.value.err) {
-          throw new SettlementTxError({
-            message: `Tx errored on-chain: ${JSON.stringify(conf.value.err)}`,
-            code: "TX_ERROR",
-            signature,
-          });
-        }
-      } catch (e) {
-        if (e instanceof SettlementTxError) throw e;
+      if (landing.err) {
         throw new SettlementTxError({
-          message: `Confirm failed: ${(e as Error).message}`,
-          code: "CONFIRM_FAILED",
-          signature,
+          message: `Tx errored on-chain: ${JSON.stringify(landing.err)}`,
+          code: "TX_ERROR",
+          signature: landing.signature,
         });
       }
 
-      return signature;
+      return landing.signature;
     },
     [connection]
   );

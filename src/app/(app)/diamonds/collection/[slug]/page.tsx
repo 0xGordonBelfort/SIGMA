@@ -13,9 +13,15 @@
 // fixed-pane rules in src/components/dock/constants.ts register it there.
 // Sample (demo) collections have no row behind them and keep opening their
 // brand page, /collections/[slug] — see collectionHref.
+//
+// A phone has the ones it lists open over its own marketplace.
 
 import { Suspense } from "react";
+import { redirect } from "next/navigation";
 import { CollectionBody } from "@/app/preview/CollectionPreviewClient";
+import { isListed } from "@/components/diamonds/phone/desk";
+import { getCollectionBySlug } from "@/lib/collections/getCollections";
+import { likelyPhone } from "@/lib/likelyPhone";
 
 export const dynamic = "force-dynamic";
 
@@ -25,6 +31,10 @@ export default async function CollectionMarketPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
+  if (await likelyPhone()) {
+    const one = await getCollectionBySlug(slug, null);
+    if (one && isListed(one)) redirect(`/diamonds?tab=collections&one=${encodeURIComponent(slug)}`);
+  }
   return (
     // CollectionBody calls useSearchParams, which needs a Suspense boundary.
     <Suspense fallback={null}>

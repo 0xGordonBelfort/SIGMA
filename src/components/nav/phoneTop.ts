@@ -1,7 +1,7 @@
 /** The pages that draw their own top on a phone, from the very edge of the
- *  screen: the homepage, Swap and pools, and a profile (not the lists behind
- *  one). The app's top bar stands down there, and with it the room kept clear
- *  for it. */
+ *  screen: the homepage, Swap and pools, the marketplace, and a profile (not
+ *  the pages behind either). The app's top bar stands down there, and with it
+ *  the room kept clear for it. */
 export function drawsOwnPhoneTop(pathname: string | null | undefined): boolean {
-  return pathname === "/feed" || pathname === "/swap" || /^\/profile\/[^/]+$/.test(pathname ?? "");
+  return pathname === "/feed" || pathname === "/swap" || pathname === "/diamonds" || /^\/profile\/[^/]+$/.test(pathname ?? "");
 }

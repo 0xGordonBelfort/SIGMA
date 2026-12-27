@@ -86,6 +86,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { X } from "lucide-react";
 import { DotRipple, type RippleSpec } from "@/components/rewards/DotRipple";
@@ -194,6 +195,10 @@ export interface TradeDoneProps {
   /** Development only (the page's practice run): the trade was a practice
    *  one, so the thesis and the seed are too. Nothing is sent. */
   practice?: boolean;
+  /** What it says of something that is no token, an NFT (diamonds/phone/
+   *  Bought.tsx), and its buttons where that one takes no thesis. */
+  words?: { heading: string; line: string };
+  actions?: ReactNode;
   onClose: () => void;
 }
 
@@ -248,6 +253,8 @@ export function TradeDone({
   onExit,
   entryUsd = null,
   practice = false,
+  words,
+  actions,
   onClose,
 }: TradeDoneProps) {
   const reduced = useSyncExternalStore(
@@ -328,7 +335,7 @@ export function TradeDone({
   const seedGems = seeded !== null && !seeded.paper && !seeded.sample ? seedDiamonds(seeded.usd) : 0;
   const shown = seeded !== null ? (seedGems > 0 ? seedGems : null) : diamonds;
 
-  const heading = seeded !== null
+  const heading = words ? words.heading : seeded !== null
     ? seeded.sample
       ? "Sample market"
       : "Market seeded"
@@ -341,7 +348,7 @@ export function TradeDone({
     : perp
       ? `You're ${perp.side === "LONG" ? "long" : "short"} ${title}`
       : `You ${bought ? "bought" : "sold"} ${title}`;
-  const line = seeded !== null
+  const line = words ? words.line : seeded !== null
     ? seeded.sample
       ? "This is a sample thesis. No market was opened and nothing was charged."
       : seeded.paper
@@ -376,7 +383,7 @@ export function TradeDone({
       aria-label={heading}
     >
       <style>{AWARD_CSS}</style>
-      {canThesis && seeded === null ? (
+      {(canThesis || actions) && seeded === null ? (
         <button
           type="button"
           aria-label="Close"
@@ -591,14 +598,16 @@ export function TradeDone({
                 ) : null}
               </div>
             ) : (
-              <div className="px-3 pb-5">
-                <button
-                  type="button"
-                  className={PRIMARY_CLASS}
-                  onClick={onClose}
-                >
-                  Done
-                </button>
+              <div className={cn("px-3 pb-5", actions && "flex flex-col gap-3")}>
+                {actions ?? (
+                  <button
+                    type="button"
+                    className={PRIMARY_CLASS}
+                    onClick={onClose}
+                  >
+                    Done
+                  </button>
+                )}
               </div>
             )}
             {composing && asset ? (

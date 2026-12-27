@@ -4,18 +4,19 @@
 // the reader's own.
 
 import { useMemo } from "react";
-import { HomeRow, rowLabelId, useHomeRow } from "@/components/feed/home/HomeRow";
+import { HomeRow, rowLabelId } from "@/components/feed/home/HomeRow";
 import { DASH } from "@/components/pools/phone/parts";
 import p from "@/components/pools/phone/pools.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
-import { EmptyList } from "@/components/ui/EmptyList";
 import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
 import { VAULT_PRIZES } from "@/lib/diamonds/vault";
 import { cn } from "@/lib/utils";
+import type { Listed } from "./desk";
 import { useMarketStars } from "./marketStars";
 import m from "./market.module.css";
-import { GemTile } from "./parts";
+import { GemTile, NoRows, nameOf } from "./parts";
 import type { Diamond } from "./types";
+import { useRowAt } from "./useRowAt";
 
 const PILLS = [
   ["all", "All"],
@@ -51,24 +52,26 @@ export function lowestOf(all: readonly Diamond[], tier: DiamondTier): number | n
 export const rarityText = (tier: DiamondTier) => `${Math.round((VAULT_PRIZES.find((one) => one.key === tier)?.prob ?? 0) * 100)}%`;
 export const starOf = (one: Diamond) => `diamond:${one.id}`;
 
-export function Diamonds({ forSale, mine, tiles, onOpen }: { forSale: readonly Diamond[]; mine: readonly Diamond[]; tiles: boolean; onOpen: (one: Diamond) => void }) {
-  const row = useHomeRow("sigma:market:diamonds", PILLS);
+/** `first`: opened to look at the reader's own. */
+export function Diamonds({ forSale, mine, first, tiles, onOpen }: { forSale: Listed<Diamond>; mine: Listed<Diamond>; first: "mine" | null; tiles: boolean; onOpen: (one: Diamond) => void }) {
+  const row = useRowAt("sigma:market:diamonds", PILLS, first);
   const { isStarred } = useMarketStars();
   const own = !row.starred && row.pill === "mine";
   const rows = useMemo(() => {
-    if (row.starred) return forSale.filter((one) => isStarred(starOf(one)));
-    if (row.pill === "mine") return [...mine].sort(inOrder);
-    if (row.pill === "all") return mixed(forSale);
-    return forSale.filter((one) => one.tier === row.pill).sort(inOrder);
-  }, [forSale, mine, row.pill, row.starred, isStarred]);
-  const worth = (one: Diamond) => one.usd ?? lowestOf(forSale, one.tier);
-  const [whole, cents] = usdFull(mine.reduce((sum, one) => sum + (worth(one) ?? 0), 0)).split(".");
+    if (row.starred) return forSale.rows.filter((one) => isStarred(starOf(one)));
+    if (row.pill === "mine") return [...mine.rows].sort(inOrder);
+    if (row.pill === "all") return mixed(forSale.rows);
+    return forSale.rows.filter((one) => one.tier === row.pill).sort(inOrder);
+  }, [forSale.rows, mine.rows, row.pill, row.starred, isStarred]);
+  const worth = (one: Diamond) => one.usd ?? lowestOf(forSale.rows, one.tier);
+  const known = mine.rows.flatMap((one) => worth(one) ?? []);
+  const [whole, cents] = known.length > 0 ? usdFull(known.reduce((sum, usd) => sum + usd, 0)).split(".") : [DASH];
   return (
     <>
       <HomeRow label="Diamonds" listId={LIST_ID} pills={PILLS} row={row} />
       <div id={LIST_ID} role="tabpanel" aria-labelledby={rowLabelId(LIST_ID, row)}>
         {rows.length === 0 ? (
-          <EmptyList words={row.starred ? "Star one to keep an eye on it here" : own ? "No diamonds yet" : "No diamonds for sale yet"} />
+          <NoRows list={own ? mine : forSale} words={row.starred ? "Star one to keep an eye on it here" : own ? "No diamonds yet" : "No diamonds for sale yet"} />
         ) : (
           <>
             {own ? (
@@ -76,7 +79,7 @@ export function Diamonds({ forSale, mine, tiles, onOpen }: { forSale: readonly D
                 <p className={p.sum}>Your diamonds</p>
                 <p className={p.sumFigure}>
                   {whole}
-                  <span>.{cents}</span>
+                  {cents ? <span>.{cents}</span> : null}
                 </p>
               </>
             ) : null}
@@ -89,7 +92,7 @@ export function Diamonds({ forSale, mine, tiles, onOpen }: { forSale: readonly D
             ) : (
               <div className={p.rows}>
                 {rows.map((one) => (
-                  <DiamondRow key={one.id} one={one} usd={own ? worth(one) : one.usd} says={own ? (one.usd === null ? "Lowest price" : "For sale") : `Rarity ${rarityText(one.tier)}`} sold={own && one.usd !== null} onOpen={onOpen} />
+                  <DiamondRow key={one.id} one={one} usd={own ? worth(one) : one.usd} says={own ? (one.listed ? "For sale" : "Lowest price") : `Rarity ${rarityText(one.tier)}`} sold={own && one.listed} onOpen={onOpen} />
                 ))}
               </div>
             )}
@@ -108,7 +111,7 @@ export function DiamondRow({ one, usd, says, sold = false, onOpen }: { one: Diam
         <span className={p.rowName}>
           {TIERS[one.tier].label} <i>{serialTag(one.serial)}</i>
         </span>
-        <span className={p.rowUnder}>{one.seller ? `@${one.seller.username}` : `Rarity ${rarityText(one.tier)}`}</span>
+        <span className={p.rowUnder}>{one.seller ? nameOf(one.seller) : `Rarity ${rarityText(one.tier)}`}</span>
       </span>
       <span className={p.rowRight}>
         <span className={p.rowFigure}>{usd === null ? DASH : usdFull(usd)}</span>
