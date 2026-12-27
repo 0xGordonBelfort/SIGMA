@@ -15,6 +15,9 @@ import { TokenMaxOrb } from "@/components/token/phone/TokenMaxOrb";
 import { cn } from "@/lib/utils";
 import { useMarketStars } from "./marketStars";
 
+/** A button at the foot with nothing to do now. */
+export const SHUT = { background: "#151815", color: "#6b6c76" } as const;
+
 export interface ItemPageProps {
   /** What it is starred by, and where a link to it goes. */
   id: string;
@@ -73,7 +76,7 @@ export function ItemPage({ id, path, name, art, title, sub, under, onClose, chil
             {art}
             <div className={p.poolNames}>
               <div className={s.titleRow}>
-                <span className={cn(s.title, p.rowName)} style={{ fontSize: 18, fontWeight: 600 }}>
+                <span className={cn(s.title, p.rowName)} style={{ fontSize: 18, fontWeight: 600, lineHeight: "22px", letterSpacing: "-0.01em" }}>
                   {title}
                 </span>
               </div>

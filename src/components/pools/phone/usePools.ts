@@ -18,9 +18,6 @@ import type { Address } from "@/lib/evm/evmTradeCore";
 import { launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { launchTradeChain } from "@/lib/launchpad/tradeChainGuard";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
-import { usePrivySdkStatus, usePrivySnapshot, useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
-import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
-import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { isDexConfigured } from "@/lib/solana/dexPrograms";
 import { getConnection } from "@/lib/solanaConfig";
 import { robinhoodCurves, robinhoodHoldings, robinhoodPools, solanaCurves, solanaHoldings, solanaPools, type FoundCurves, type FoundPools, type Holdings } from "./chainPools";
@@ -29,6 +26,8 @@ import { robinhoodClient } from "./robinhoodPool";
 import type { PracticeMoney, SampleMoney } from "./sampleEngine";
 import { SAMPLE_CASH_USD, samplePools } from "./samples";
 import type { Pool, PoolCoin, PoolHome } from "./types";
+import { useAnswer } from "./useAnswer";
+import { useOwners } from "./useOwners";
 
 export interface PoolMarket {
   pools: readonly Pool[];
@@ -47,8 +46,6 @@ export interface PoolMarket {
 
 const LAUNCHES_MS = 45_000;
 const SIDES_MS = 15_000;
-/** How long after the first, the second and every later read that got nothing. */
-const RETRY_MS = [4_000, 12_000, 30_000];
 const NO_POOLS: FoundPools = new Map();
 const NO_CURVES: FoundCurves = new Map();
 const NOTHING: Holdings = { coins: new Map(), shares: new Map() };
@@ -79,53 +76,6 @@ const NETWORK: Record<PoolHome, Network> = {
   },
 };
 
-interface Answer<T> {
-  data: T | null;
-  failed: boolean;
-  again: () => void;
-}
-
-/** What `read` answers, again whenever it changes and, with `every`, that often while the
- *  page is in view. The last answer stands until there is another, or until it is about
- *  something else (`of`). */
-function useAnswer<T>(of: string, read: (() => Promise<T>) | null, every = 0): Answer<T> {
-  const [state, setState] = useState<{ of: string; data: T | null; failed: boolean }>({ of, data: null, failed: false });
-  const [turn, setTurn] = useState(0);
-  const shown = state.of === of ? state : { of, data: null, failed: false };
-  if (shown !== state) setState(shown);
-  useEffect(() => {
-    if (!read) return;
-    let live = true;
-    let timer = 0;
-    let lost = 0;
-    const askIn = (ms: number) => {
-      timer = window.setTimeout(() => (document.hidden ? askIn(ms) : ask()), ms);
-    };
-    const ask = () => {
-      read().then(
-        (data) => {
-          if (!live) return;
-          lost = 0;
-          setState({ of, data, failed: false });
-          if (every > 0) askIn(every);
-        },
-        () => {
-          if (!live) return;
-          setState((was) => (was.of === of ? { ...was, failed: true } : was));
-          askIn(RETRY_MS[Math.min(lost++, RETRY_MS.length - 1)]);
-        }
-      );
-    };
-    ask();
-    return () => {
-      live = false;
-      window.clearTimeout(timer);
-    };
-  }, [of, read, every, turn]);
-  const again = useCallback(() => setTurn((n) => n + 1), []);
-  return { data: shown.data, failed: shown.failed, again };
-}
-
 /** One network's pools, and what the reader's wallet has there. */
 function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | null) {
   const here = useMemo(() => coins.filter((one) => one.home === home), [coins, home]);
@@ -142,21 +92,6 @@ function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | 
   }, [home, here, held]);
   const curves = useAnswer(home, readCurves);
   return { pools, holdings, curves };
-}
-
-/** The reader's wallet on each network: the one its trades are signed by. `known`
- *  is false until that is settled. */
-function useOwners(): Record<PoolHome, { address: string | null; known: boolean }> {
-  const { address: solana } = useSigmaWallet();
-  const { status } = useSigmaSessionWallet();
-  const sdk = usePrivySdkStatus();
-  const { linkedWallets, ready } = usePrivySnapshot();
-  const robinhood = findEmbeddedWallet(linkedWallets, "ethereum")?.address ?? null;
-  const signedOut = status === "no-session";
-  return {
-    robinhood: { address: robinhood, known: robinhood !== null || signedOut || ready || sdk === "failed" || sdk === "disabled" },
-    solana: { address: solana, known: solana !== null || (status !== "idle" && status !== "loading") },
-  };
 }
 
 /** What a coin trades on as it stands: its pool with us, or its curve. Null for cash,

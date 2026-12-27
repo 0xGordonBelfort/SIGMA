@@ -3,86 +3,47 @@
 //
 // Thin server shell: assembles the market view model server-side (the demo
 // sample with the viewer's demo switch on / empty otherwise, via
-// getDiamondMarketData) and hands it to the client
-// DiamondsView (header + balance + Market | Sell | Auctions tabs + hero + grid).
+// getDiamondMarketData) and hands it to the client. A desktop gets
+// DiamondsView (header + balance + Market | Sell | Auctions tabs + hero + grid;
+// DesktopMarket.tsx reads the rest of what it needs), a phone its own page
+// (components/diamonds/phone). Bag Work's board is the desktop's alone (founder
+// 2026-12-27: "Leave Bagwork out on mobile"): a phone sent to it by an old link
+// gets the marketplace.
 // Mounts inside the (app) AppShell, same as /streams.
-import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
+import { MarketPhone } from "@/components/diamonds/phone/MarketPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 import { getCurrentUser } from "@/lib/auth";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
 import { getDemoMode } from "@/lib/demoModeServer";
-import { DiamondsView } from "@/components/diamonds/DiamondsView";
-import { canPostBounty } from "@/lib/bagwork/entitlement";
-// ── Bag Work moved in here as a tab (founder 2026-10-11) ──
-// These three loaders are `import "server-only"`, and getHighestOpenBounties /
-// getRecentPayouts have no API route at all — so the Bag Work board's data
-// CANNOT be fetched from the client panel, even as a fallback. It is loaded
-// here, in the marketplace's own shell, and handed down as props.
-import { getBounties } from "@/lib/bagwork/getBounties";
-import {
-  getTopBountyEarners,
-  getHighestOpenBounties,
-  getRecentPayouts,
-} from "@/lib/bagwork/leaderboard";
-import type { BagWorkEligibility } from "@/lib/bagwork/types";
-import { isAdminUser } from "@/lib/admin";
+import { getDiamondMarketData } from "@/lib/diamonds/diamondMarketData";
+import { phoneMarket } from "@/lib/diamonds/server/phoneMarket";
 import { resolveVaultCharge, VAULT_CHARGE_FREE } from "@/lib/diamonds/server/vaultCost";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { DesktopMarket } from "./DesktopMarket";
 
 export const dynamic = "force-dynamic";
 
 export default async function DiamondsPage() {
+  const onPhone = await likelyPhone();
   // The viewer's demo switch, read once for this request and passed to every
-  // fixture-backed loader below (the market and the Bag Work board).
+  // fixture-backed loader (the market here, the Bag Work board in DesktopMarket).
   const demo = await getDemoMode();
   const [data, user] = await Promise.all([getDiamondMarketData(demo), getCurrentUser()]);
-  // The Bag Work board, in parallel. Loaded unconditionally alongside the
-  // market data rather than behind `tab === "bagwork"`: this is a server
-  // component and has no idea which tab the client will show, and the ?tab=
-  // param is a client-side concern here.
-  const [bagBoard, earners, highestOpen, recentPayouts] = await Promise.all([
-    getBounties(user?.id ?? null, demo),
-    getTopBountyEarners(demo, 8),
-    getHighestOpenBounties(demo, 3),
-    getRecentPayouts(demo, 5),
-  ]);
-  // Green Diamonds ("Diamond Reward points") are now a real persisted balance. Show the
-  // authenticated viewer's real balance; fall back to the demo/empty value otherwise (the
-  // Vault scan endpoint is auth-gated anyway, so an unauthed viewer can't spend).
-  // Number()-wrapped: greenDiamonds becomes BigInt post-migration and
-  // RSC props / JSON can't serialize BigInt (safe — values ≪ 2^53).
-  const balance = user ? Number(user.greenDiamonds) : data.balance;
-  // Auctions creation shares the bounty-posting gate: active subscription
-  // (Matrix / Gold org / team Δ) or founder bypass.
-  // Keep the WHOLE gate object, not just `.ok` — the Bag Work tab needs the
-  // reason to explain itself, and canPostBounty is already being called here,
-  // so this costs zero extra queries.
-  const bountyGate: BagWorkEligibility = user
-    ? await canPostBounty(user.id).catch(
-        () => ({ ok: false, reason: "UNAUTHENTICATED" }) as BagWorkEligibility
-      )
-    : { ok: false, reason: "UNAUTHENTICATED" };
-  const canCreateAuctions = bountyGate.ok;
-  const canLootAuctions = isAdminUser(user);
   // The Vault's scan-in price is TIERED by the viewer's plan (VAULT_COST_BY_TIER in
   // lib/diamonds/vault.ts). Resolve it on the SERVER, from the same source the scan
   // endpoint charges from, so the Vault quotes the price this viewer will actually be charged
   // rather than a hardcoded number. If the badge lookup fails we fall back to the FREE tier —
   // the most expensive one — because over-stating the price is safe and under-stating it is not.
   const vaultCharge = await resolveVaultCharge(user).catch(() => VAULT_CHARGE_FREE);
+  const { unlocked } = await getMaxAiAccess(user);
+  const phone = <MarketPhone maxUnlocked={unlocked} start={await phoneMarket(data, user, vaultCharge)} />;
   return (
-    <DiamondsView
-      data={{ ...data, balance }}
-      canCreateAuctions={canCreateAuctions}
-      canLootAuctions={canLootAuctions}
-      viewerId={user?.id ?? null}
-      vaultCost={vaultCharge.cost}
-      vaultCostTier={vaultCharge.tier}
-      bagwork={{
-        available: bagBoard.available,
-        mine: bagBoard.mine,
-        earners,
-        highestOpen,
-        recentPayouts,
-        eligibility: bountyGate,
-      }}
+    <TwoLayouts
+      // A browser that calls itself a phone's has the phone's page at any width, and none
+      // of the desktop's reads.
+      desktop={onPhone ? phone : <DesktopMarket data={data} user={user} demo={demo} vaultCharge={vaultCharge} />}
+      phone={phone}
+      likelyPhone={onPhone}
     />
   );
 }

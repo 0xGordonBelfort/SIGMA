@@ -26,7 +26,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       amount: true,
       outbid: true,
       createdAt: true,
-      bidder: { select: { username: true } },
+      bidder: { select: { username: true, avatarUrl: true } },
     },
   });
 
@@ -34,6 +34,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     bids: rows.map((b) => ({
       id: b.id,
       bidder: b.bidder.username,
+      avatarUrl: b.bidder.avatarUrl,
       amount: toDisplay(b.amount, currency),
       at: b.createdAt.toISOString(),
       outbid: b.outbid,

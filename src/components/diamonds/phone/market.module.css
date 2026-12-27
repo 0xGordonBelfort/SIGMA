@@ -376,8 +376,9 @@
   color: #4ade80;
 }
 
-/* Its last hour. */
-.soon {
+/* Its last hour. Named twice, here and below: whichever style file comes last, it is
+   this one that counts. */
+.soon.soon {
   color: #fb7185;
 }
 

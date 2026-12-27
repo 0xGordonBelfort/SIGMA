@@ -1,6 +1,9 @@
-// How a sample collection's pieces differ from one another.
+// A collection's pieces: what each is called, and how those with no picture of their own
+// differ from one another.
 
 import type { Face } from "./types";
+
+export const pieceNo = (n: number) => `#${String(n).padStart(4, "0")}`;
 
 const SKINS = ["#e8b88a", "#c98f63", "#d9a06b", "#f1c9a5", "#8d5a3a", "#7dd3fc", "#a3e635"];
 const HATS = ["#4ade80", "#facc15", "#fb7185", "#38bdf8", "#e5e7eb", "#a78bfa", "#f97316", "#15131f"];

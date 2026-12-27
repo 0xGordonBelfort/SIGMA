@@ -1,13 +1,19 @@
 // What the phone's marketplace shows. Prices are dollars.
+//
+// A real thing carries `real`, which is what its own engine needs of it. A sample has
+// none.
 
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
+import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
 export interface Person {
   username: string;
   avatarUrl: string | null;
   badges?: UserBadge[];
+  /** Nobody here has this wallet: `username` is its short address. */
+  wallet?: true;
 }
 
 /** A diamond for sale, or one of the reader's own. */
@@ -15,13 +21,17 @@ export interface Diamond {
   id: string;
   tier: DiamondTier;
   serial: number;
-  /** What it is for sale at; null while it is not. */
+  /** It is up for sale. */
+  listed: boolean;
+  /** What it is for sale at; null while it is not, and until the rate is known. */
   usd: number | null;
   /** Who sells it; null for the reader's own. */
   seller: Person | null;
+  /** The listing as its network has it; null for the reader's own. */
+  real?: { bundle: DiamondBundleVM | null };
 }
 
-/** The palette a sample's picture is drawn in. */
+/** The palette a picture is drawn in where there is none. */
 export interface Face {
   ground: string;
   wash: [string, string];
@@ -36,6 +46,14 @@ export interface Face {
 
 export type Category = "PFPs" | "404" | "TCG" | "Art" | "Gaming";
 
+/** One piece of a collection. */
+export interface Piece {
+  id: string;
+  /** Its number; null for one that has none. */
+  n: number | null;
+  imageUrl: string | null;
+}
+
 export interface Collection {
   slug: string;
   name: string;
@@ -46,16 +64,24 @@ export interface Collection {
   face: Face;
   imageUrl: string | null;
   about: string;
-  mintUsd: number;
+  /** Null until the rate is known. */
+  mintUsd: number | null;
   minted: number;
   supply: number;
   /** Percent of a resale that goes to the creator. */
   royaltyPct: number;
-  /** When the mint closes; `opens` for one that has not started. */
+  /** When the mint closes, 0 once it has; `opens` for one that has not started. */
   closes: number | null;
   opens: number | null;
   /** The reader's own pieces. */
-  mine: number[];
+  mine: readonly Piece[];
+  real?: {
+    id: string;
+    /** Its contract, on Robinhood and Ethereum. */
+    contract: string | null;
+    /** This reader can mint it. */
+    mintable: boolean;
+  };
 }
 
 export interface Bid {
@@ -68,20 +94,34 @@ export interface Bid {
 export interface Auction {
   id: string;
   name: string;
-  by: Person;
-  chain: Collection["chain"];
+  /** Null where the list does not say: one the reader has won. */
+  by: Person | null;
+  chain: Collection["chain"] | null;
   /** What is sold: a diamond, a loot box, or a piece. */
   tier: DiamondTier | null;
   box: boolean;
   face: Face;
+  imageUrl?: string | null;
   /** Bids in dollars, or in Green Diamonds. */
   inDiamonds: boolean;
   opened: number;
   /** The least the next bid may be over the highest. */
   step: number;
-  bids: Bid[];
+  /** The highest bid; null while there is none. */
+  top: number | null;
+  /** It is the reader's. */
+  yours: boolean;
+  /** The newest first. A real one's are read on its page. */
+  bids: readonly Bid[];
   count: number;
+  /** 0 for one that is over. */
   ends: number;
+  real?: {
+    /** The reader is selling it. */
+    own: boolean;
+    /** The reader has won it, and has until then to say so (null: no end to that). */
+    claim: { until: number | null } | null;
+  };
 }
 
 export type Outcome = DiamondTier | "nothing";

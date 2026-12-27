@@ -18,6 +18,7 @@ import { SECOND_CLASS, SLOWER, TRADE_RIPPLE } from "@/components/token/phone/Tra
 import { TIERS } from "@/lib/diamonds/tiers";
 import { BEAM_MS, SCAN_CHAR_MS, SCAN_HEAVY_GAP_MS, SCAN_HEAVY_LINES, SCAN_LINES, SCAN_LINE_GAP_MS } from "@/lib/diamonds/vault";
 import { cn } from "@/lib/utils";
+import type { ScanEnd } from "./desk";
 import { rarityText } from "./Diamonds";
 import m from "./market.module.css";
 import { GemClip, GemShade } from "./parts";
@@ -27,8 +28,22 @@ const HERO_W = 220;
 const HERO_H = 190;
 /** How many lines stand under the gem. */
 const SHOWN = 4;
+/** How long after the last line there is no answer yet before it can be left. */
+const LATE_MS = 6_000;
 
 const nothing = () => {};
+
+const tellOf = (end: ScanEnd): { title: string; text: string } => {
+  if ("title" in end) return end;
+  if (end.found === "nothing") return { title: "Nothing this time", text: "Half of all scans find a diamond." };
+  return { title: `You found a ${TIERS[end.found].label}`, text: "It\u2019s in your diamonds." };
+};
+
+/** The same in one line, for whoever left before it was known. */
+export function endWords(end: ScanEnd): string {
+  const { title, text } = tellOf(end);
+  return "found" in end && end.found === "nothing" ? title : `${title}. ${text}`;
+}
 
 /** The scanner's lines, a letter at a time; `done` after the last. */
 function useLines(onDone: () => void): { line: number; chars: number } {
@@ -57,8 +72,24 @@ function useLines(onDone: () => void): { line: number; chars: number } {
   return at;
 }
 
-export function ScanScreen({ end, again, onSell, onClose }: { end: Promise<Outcome>; again: ReactNode; onSell: () => void; onClose: () => void }) {
-  const [found, setFound] = useState<Outcome | null>(null);
+/** `onClose`: whether how it ended had been shown by then. */
+export function ScanScreen({ end, again, onSell, onClose }: { end: Promise<ScanEnd>; again: ReactNode; onSell: () => void; onClose: (seen: boolean) => void }) {
+  const [over, setOver] = useState<ScanEnd | null>(null);
+  // The lines are done, and then for how long.
+  const [read, setRead] = useState(false);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    // One that never ran has nothing to find: said at once.
+    void end.then((is) => {
+      if ("title" in is) setOver(is);
+    });
+  }, [end]);
+  useEffect(() => {
+    if (!read || over !== null) return;
+    void end.then(setOver);
+    const timer = setTimeout(() => setLate(true), LATE_MS);
+    return () => clearTimeout(timer);
+  }, [read, over, end]);
   // The bar runs to its far end, where the page's own one was left.
   const [running, setRunning] = useState(false);
   useEffect(() => setRunning(true), []);
@@ -66,15 +97,16 @@ export function ScanScreen({ end, again, onSell, onClose }: { end: Promise<Outco
   const reduced = useSyncExternalStore(subscribeReduced, reducedNow, reducedOnServer);
   // The celebration's animations, at its own pace.
   useLayoutEffect(() => {
-    if (found === null) return;
+    if (over === null) return;
     for (const one of root.current?.getAnimations?.({ subtree: true }) ?? []) one.playbackRate = SLOWER;
-  }, [found]);
-  const won = found !== null && found !== "nothing" ? found : null;
+  }, [over]);
+  const won = over !== null && "found" in over && over.found !== "nothing" ? over.found : null;
+  const tell = over === null ? null : tellOf(over);
   return createPortal(
     <div ref={root} className="fixed inset-0 z-[160] isolate flex flex-col overflow-hidden bg-black text-white antialiased" role="dialog" aria-modal="true" aria-label="Vault">
       <style>{AWARD_CSS}</style>
-      {found !== null ? (
-        <button type="button" aria-label="Close" onClick={onClose} className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8b94]">
+      {over !== null || late ? (
+        <button type="button" aria-label="Close" onClick={() => onClose(over !== null)} className="absolute right-3 top-3 z-20 inline-flex h-10 w-10 items-center justify-center rounded-[12px] text-[#8b8b94]">
           <X size={22} strokeWidth={2.2} aria-hidden />
         </button>
       ) : null}
@@ -83,17 +115,12 @@ export function ScanScreen({ end, again, onSell, onClose }: { end: Promise<Outco
           <div className="flex flex-col items-center text-center">
             <div className="relative flex flex-none items-center justify-center" style={{ width: HERO_W, height: HERO_H }}>
               <div aria-hidden="true" className="pointer-events-none absolute left-1/2 -z-10" style={{ top: HERO_H / 2 - TRADE_RIPPLE.cy, marginLeft: -TRADE_RIPPLE.w / 2 }}>
-                <DotRipple spec={TRADE_RIPPLE} tint="green" animate={found !== "nothing"} className="aw-ripple" />
+                <DotRipple spec={TRADE_RIPPLE} tint="green" animate={over === null || won !== null} className="aw-ripple" />
               </div>
-              {won ? <Won tier={won} /> : <Unknown over={found === "nothing"} />}
+              {won ? <Won tier={won} /> : <Unknown over={over !== null} />}
             </div>
-            {found === null ? (
-              <Scanning
-                reduced={reduced}
-                onDone={() => {
-                  void end.then(setFound);
-                }}
-              />
+            {tell === null ? (
+              <Scanning reduced={reduced} onDone={() => setRead(true)} />
             ) : (
               <div className="aw-fade flex flex-col items-center">
                 {won ? (
@@ -101,13 +128,13 @@ export function ScanScreen({ end, again, onSell, onClose }: { end: Promise<Outco
                     Rarity {rarityText(won)}
                   </div>
                 ) : null}
-                <h1 className={cn("text-balance text-[26px] font-bold leading-[1.2] tracking-[-0.015em] text-white", won ? "mt-[10px]" : "mt-[26px]")}>{won ? `You found a ${TIERS[won].label}` : "Nothing this time"}</h1>
-                <p className="mt-[10px] max-w-[320px] text-balance text-[16px] font-normal leading-6 text-[#c4c4cc]">{won ? "It\u2019s in your diamonds." : "Half of all scans find a diamond."}</p>
+                <h1 className={cn("text-balance text-[26px] font-bold leading-[1.2] tracking-[-0.015em] text-white", won ? "mt-[10px]" : "mt-[26px]")}>{tell.title}</h1>
+                <p className="mt-[10px] max-w-[320px] text-balance text-[16px] font-normal leading-6 text-[#c4c4cc]">{tell.text}</p>
               </div>
             )}
           </div>
           <div className="relative z-10 mt-auto">
-            {found === null ? (
+            {over === null ? (
               <div className="pb-[calc(28px+env(safe-area-inset-bottom))]">
                 <SlideToConfirm label="Scanning" side="buy" ready busy={running} onConfirm={nothing} />
               </div>

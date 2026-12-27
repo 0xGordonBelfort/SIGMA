@@ -11,7 +11,8 @@ import { Gem, Loader2 } from "lucide-react";
 import { Connection, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { formatSol } from "@/lib/diamonds/format";
 import { TIERS, serialTag, type DiamondTier } from "@/lib/diamonds/tiers";
-import { getAsset, getAssetsByOwner, dasAssetToDiamond } from "@/lib/diamonds/onchain/dasClient";
+import { getAssetsByOwner, dasAssetToDiamond } from "@/lib/diamonds/onchain/dasClient";
+import { waitForDasDelegate } from "@/lib/diamonds/onchain/listFlow";
 import type { DiamondNft } from "@/lib/diamonds/onchain/types";
 import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
 import { deriveListing } from "@/lib/diamonds/onchain/settlement";
@@ -61,27 +62,6 @@ function walletAddress(): string | null {
  *  times before giving up on preselecting it. */
 const INDEX_RETRIES = 4;
 const INDEX_RETRY_MS = 4000;
-
-/** DAS indexes a confirmed Bubblegum delegate a few seconds late, and the
- *  server grid only shows a listing whose asset DAS reports as delegated to
- *  its Listing PDA. Refreshing the (30s-cached) grid the instant the tx
- *  confirms would cache the new listing as invisible — so wait for DAS to
- *  catch up first (bounded; refresh anyway at the end). */
-const DELEGATE_POLL_MS = 2000;
-const DELEGATE_POLL_MAX = 15; // ≈30s
-
-async function waitForDasDelegate(assetId: PublicKey): Promise<void> {
-  const want = deriveListing(assetId)[0].toBase58();
-  for (let i = 0; i < DELEGATE_POLL_MAX; i += 1) {
-    try {
-      const asset = await getAsset(assetId.toBase58());
-      if (asset.ownership?.delegate === want) return;
-    } catch {
-      // transient DAS error — keep polling
-    }
-    await new Promise((r) => setTimeout(r, DELEGATE_POLL_MS));
-  }
-}
 
 export function DiamondListOnchainForm({
   onClose,

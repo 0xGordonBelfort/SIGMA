@@ -6,14 +6,27 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import { reducedNow } from "@/components/rewards/SignupAward";
 import { ChartGrid } from "@/components/token/phone/ChartGrid";
+import { ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
 import { ChainCorner } from "@/components/ui/ChainCorner";
+import { EmptyList } from "@/components/ui/EmptyList";
 import { LootBox3D } from "@/components/ui/LootBox3D";
 import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
 import { cn } from "@/lib/utils";
+import type { Listed } from "./desk";
 import m from "./market.module.css";
-import type { Face } from "./types";
+import type { Face, Person } from "./types";
 
 const corner = (size: number) => Math.round(size * 0.22);
+
+/** Somebody's @, or the short address of a wallet that is nobody's here. */
+export const nameOf = (who: Person) => (who.wallet ? who.username : `@${who.username}`);
+
+/** In the place of rows, while there are none: the list is being read, could not be, or
+ *  has none. */
+export function NoRows({ list, words }: { list: Listed<unknown>; words: string }) {
+  if (list.waiting) return <WaitingRows />;
+  return list.failed ? <ReadAgain onAgain={list.again} /> : <EmptyList words={words} />;
+}
 
 /** A diamond, in the tile every picture of ours has. */
 export function GemTile({ tier, size }: { tier: DiamondTier; size: number }) {
@@ -65,8 +78,12 @@ export function BoxTile({ size }: { size: number }) {
  *  place until it plays, and for good where it may not. */
 export function GemClip({ tier, size, className }: { tier: DiamondTier; size: number | string; className?: string }) {
   const clip = useRef<HTMLVideoElement>(null);
+  const still = useRef<HTMLImageElement>(null);
   const [turning, setTurning] = useState(false);
+  // The dark behind it comes with the gem: alone it is a black hole of its shape.
+  const [here, setHere] = useState(false);
   useEffect(() => {
+    if (still.current?.complete) setHere(true); // Loaded before the page was awake.
     if (reducedNow()) return;
     clip.current?.play().then(
       () => setTurning(true),
@@ -76,10 +93,10 @@ export function GemClip({ tier, size, className }: { tier: DiamondTier; size: nu
   const { video, poster } = TIERS[tier];
   return (
     <span className={cn(m.gemBox, className)} style={{ width: size, height: size }} aria-hidden="true">
-      <span className={m.shade} />
+      <span className={m.shade} style={{ opacity: here || turning ? 1 : 0 }} />
       <span className={m.clip}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={poster} alt="" style={{ opacity: turning ? 0 : 1 }} />
+        <img ref={still} src={poster} alt="" onLoad={() => setHere(true)} style={{ opacity: turning ? 0 : 1 }} />
         <video ref={clip} src={`${video}.mp4`} muted loop playsInline preload="auto" style={{ opacity: turning ? 1 : 0 }} />
       </span>
     </span>

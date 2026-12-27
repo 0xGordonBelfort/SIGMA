@@ -8,16 +8,39 @@
 
 import { useState, type ReactNode } from "react";
 import { CirclePlus, Delete } from "lucide-react";
-import { KEYS, MOST_USD } from "@/components/pools/phone/parts";
+import { DASH, Foot, KEYS, MOST_USD } from "@/components/pools/phone/parts";
 import p from "@/components/pools/phone/pools.module.css";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import s from "@/components/token/phone/phoneToken.module.css";
+import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { amountLabel, amountOf, textOf } from "@/components/token/phone/phoneTradeMath";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
+import type { TradeGate } from "@/components/token/phone/usePhoneTrade";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import type { Money } from "./desk";
 import m from "./market.module.css";
+
+/** The slide, or what has to be done before there is anything to slide. */
+function Slide({ gate, label, doing, side, ready, busy, onConfirm }: { gate: TradeGate | null; label: string; doing: string; side: "buy" | "sell"; ready: boolean; busy: boolean; onConfirm: () => void }) {
+  const notice = gate?.notice;
+  return (
+    <Foot gate={busy ? null : gate}>
+      <SlideToConfirm label={busy ? doing : (gate?.label ?? label)} side={side} ready={ready && gate === null} busy={busy} onConfirm={onConfirm} onBlockedTap={notice ? () => toast(notice) : undefined} />
+    </Foot>
+  );
+}
+
+function AddFunds({ deposit }: { deposit: Money["deposit"] }) {
+  if (!deposit) return null;
+  return (
+    <button type="button" className={t.padAvailAdd} aria-label="Add funds" onClick={deposit}>
+      <CirclePlus size={16} strokeWidth={2} />
+    </button>
+  );
+}
 
 export function Confirm({
   title,
@@ -25,10 +48,11 @@ export function Confirm({
   figure,
   under,
   lines = [],
-  available,
+  money,
+  needs,
   slide,
+  doing,
   side,
-  ready = true,
   busy,
   onConfirm,
   onClose,
@@ -38,14 +62,21 @@ export function Confirm({
   figure: ReactNode;
   under?: ReactNode;
   lines?: readonly (readonly [name: string, value: string])[];
-  available?: string;
+  money?: Money;
+  /** What it takes, in dollars: null until it is known, and left out where nothing is
+   *  paid. */
+  needs?: number | null;
   slide: string;
+  /** What the slide says while it is at it. */
+  doing: string;
   side: "buy" | "sell";
-  ready?: boolean;
   busy: boolean;
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  const cash = money?.cashUsd ?? null;
+  const pays = needs !== undefined;
+  const label = !pays ? slide : needs === null || cash === null ? "Loading\u2026" : needs > cash ? "Not enough funds" : slide;
   return (
     <ChartSheet title={title} onClose={onClose} wide>
       <div className={m.pays}>
@@ -65,17 +96,15 @@ export function Confirm({
           ))}
         </dl>
       ) : null}
-      {available ? (
+      {pays ? (
         <div className={t.padAvail} style={{ margin: "0 2px" }}>
-          <span>{available} available</span>
-          <span className={t.padAvailAdd} aria-hidden="true">
-            <CirclePlus size={16} strokeWidth={2} />
-          </span>
+          <span>{cash === null ? DASH : usdFull(cash)} available</span>
+          <AddFunds deposit={money?.deposit ?? null} />
         </div>
       ) : null}
       <div className={s.orderFoot}>
         <div className={s.orderSlideTo}>
-          <SlideToConfirm label={slide} side={side} ready={ready} busy={busy} onConfirm={onConfirm} />
+          <Slide gate={money?.gate ?? null} label={label} doing={doing} side={side} ready={busy || label === slide} busy={busy} onConfirm={onConfirm} />
         </div>
       </div>
     </ChartSheet>
@@ -96,7 +125,9 @@ export function PricePad({
   chips,
   said,
   available,
+  money,
   slide,
+  doing,
   side,
   least = 0,
   short,
@@ -116,13 +147,17 @@ export function PricePad({
   /** The line under what is typed. */
   said: (usd: number) => ReactNode;
   available?: string;
+  /** Left out where no money is needed. */
+  money?: Money;
   slide: string;
+  /** What the slide says while it is at it. */
+  doing: string;
   side: "buy" | "sell";
   least?: number;
   /** What the slide says of an amount under `least`. */
   short?: string;
-  /** What there is to pay it with. */
-  most?: number;
+  /** What there is to pay it with; null until it is known. */
+  most?: number | null;
   /** Typed in Green Diamonds, not dollars. */
   inDiamonds?: boolean;
   busy: boolean;
@@ -134,8 +169,8 @@ export function PricePad({
   const usd = amountOf(typing.text);
   // A typed price is to the cent: one a hair under the least one is that one.
   const enough = usd + 0.005 >= least;
-  const ready = usd > 0 && enough && usd <= most;
-  const label = usd <= 0 ? "Enter a price" : !enough ? (short ?? slide) : usd > most ? (inDiamonds ? "Not enough diamonds" : "Not enough funds") : slide;
+  const ready = usd > 0 && enough && most !== null && usd <= most;
+  const label = usd <= 0 ? "Enter a price" : !enough ? (short ?? slide) : most === null ? "Loading\u2026" : usd > most ? (inDiamonds ? "Not enough diamonds" : "Not enough funds") : slide;
   return (
     <div className={t.pad} role="dialog" aria-modal="true" aria-label={title}>
       <button type="button" className={t.padGrab} aria-label="Close" onClick={onClose} />
@@ -184,6 +219,7 @@ export function PricePad({
             aria-label={key === "back" ? "Delete" : key === "." ? "Point" : key}
             disabled={busy}
             onClick={() => {
+              if (inDiamonds && key === ".") return; // They come whole.
               typing.press(key);
               setChip(null);
             }}
@@ -196,16 +232,12 @@ export function PricePad({
         {available ? (
           <>
             <span>{available} available</span>
-            {inDiamonds ? null : (
-              <span className={t.padAvailAdd} aria-hidden="true">
-                <CirclePlus size={16} strokeWidth={2} />
-              </span>
-            )}
+            <AddFunds deposit={money?.deposit ?? null} />
           </>
         ) : null}
       </div>
       <div className={t.padFoot}>
-        <SlideToConfirm label={label} side={side} ready={ready} busy={busy} onConfirm={() => onConfirm(usd)} />
+        <Slide gate={money?.gate ?? null} label={label} doing={doing} side={side} ready={busy || ready} busy={busy} onConfirm={() => onConfirm(usd)} />
       </div>
     </div>
   );

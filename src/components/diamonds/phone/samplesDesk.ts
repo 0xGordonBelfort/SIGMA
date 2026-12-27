@@ -1,42 +1,31 @@
 "use client";
 
-// The marketplace on its samples: what is for sale, what the reader has, and every
-// button acting on them alone.
+// The marketplace on its samples. On a practice run and in the preview every button acts
+// on them alone, in memory; anywhere else the slide says what they are and nothing moves,
+// as a sample pool's does (pools/phone/sampleEngine.ts).
 
 import { useMemo, useRef, useState } from "react";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
+import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { toast } from "@/lib/ui/toast";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, type VaultCostTier } from "@/lib/diamonds/vault";
-import { sampleAuctions, sampleCollections, sampleDiamonds, sampleFinds, sampleMine, person } from "./samples";
-import type { Auction, Collection, Diamond, Find, Outcome } from "./types";
-
-export interface MarketDesk {
-  forSale: readonly Diamond[];
-  mine: readonly Diamond[];
-  collections: readonly Collection[];
-  auctions: readonly Auction[];
-  finds: readonly Find[];
-  cashUsd: number;
-  /** Green Diamonds: what a scan costs this reader, and what they have. */
-  scanCost: number;
-  greens: number;
-  buy: (one: Diamond) => Promise<boolean>;
-  sell: (one: Diamond, usd: number) => Promise<boolean>;
-  takeDown: (one: Diamond) => Promise<boolean>;
-  mint: (one: Collection) => Promise<boolean>;
-  bid: (one: Auction, amount: number) => Promise<boolean>;
-  scan: () => Promise<Outcome>;
-}
+import type { Listed, MarketDesk } from "./desk";
+import { pieceNo } from "./pieceFace";
+import { person, pieceOf, sampleAuctions, sampleCollections, sampleDiamonds, sampleFinds, sampleMine } from "./samples";
+import type { Diamond, Find, Outcome } from "./types";
 
 /** While the rate is not here yet. */
 const SOL_USD = 60;
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+const nothing = () => {};
+const listed = <T>(rows: readonly T[]): Listed<T> => ({ rows, waiting: false, failed: false, again: nothing });
 const ENDS: Record<string, Outcome> = { gold: "gold", blue: "blue", green: "green", nothing: "nothing" };
 const PLANS: Record<string, VaultCostTier> = { maxx: "MAXX_AI", matrix: "MATRIX", delta: "DELTA" };
 
-export function useSampleDesk(now: number, params: { greens: number | null; finds: string | null; plan: string | null }): MarketDesk {
+/** `params`: what the preview's address asks for. */
+export function useSampleDesk(now: number, params: { greens?: string | null; finds?: string | null; plan?: string | null }, moves: boolean): MarketDesk {
   const rate = useNativeUsd("solana").price ?? SOL_USD;
   // The page keeps the figures it opened with: a sample does not follow the market.
   const [solUsd, setSolUsd] = useState<number | null>(null);
@@ -46,7 +35,7 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
   const [bought, setBought] = useState<readonly string[]>([]);
   const [mine, setMine] = useState<readonly Diamond[] | null>(null);
   const [cashUsd, setCash] = useState(4812.4);
-  const [greens, setGreens] = useState(params.greens ?? 12_480);
+  const [greens, setGreens] = useState(params.greens ? Number(params.greens) : 12_480);
   const [minted, setMinted] = useState<Record<string, number[]>>({});
   const [bids, setBids] = useState<Record<string, number>>({});
   const [found, setFound] = useState<readonly Find[]>([]);
@@ -55,66 +44,69 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
   const all = useMemo(() => sampleDiamonds(sol), [sol]);
   const own = useMemo(() => mine ?? sampleMine(sol), [mine, sol]);
   const collections = useMemo(
-    () => sampleCollections(start).map((one) => ({ ...one, minted: one.minted + (minted[one.slug]?.length ?? 0), mine: [...(minted[one.slug] ?? []), ...one.mine] })),
+    () => sampleCollections(start).map((one) => ({ ...one, minted: one.minted + (minted[one.slug]?.length ?? 0), mine: [...(minted[one.slug] ?? []).map(pieceOf), ...one.mine] })),
     [start, minted]
   );
   const auctions = useMemo(
     () =>
       sampleAuctions(start, sol).map((one) => {
-        const mineIs = bids[one.id];
-        return mineIs === undefined ? one : { ...one, count: one.count + 1, bids: [{ id: "you", by: { ...person("max"), username: "you" }, amount: mineIs, at: start }, ...one.bids] };
+        const amount = bids[one.id];
+        return amount === undefined ? one : { ...one, count: one.count + 1, top: amount, yours: true, bids: [{ id: "you", by: { ...person("max"), username: "you" }, amount, at: start }, ...one.bids] };
       }),
     [start, sol, bids]
   );
+  const act = async (still: string, what: () => string) => {
+    if (moves) await wait(900);
+    toast(moves ? what() : still);
+    return true;
+  };
+  const money = { cashUsd, gate: null, deposit: () => openFundingSheet() };
   return {
-    forSale: useMemo(() => all.filter((one) => !bought.includes(one.id)), [all, bought]),
-    mine: own,
-    collections,
-    auctions,
-    finds: useMemo(() => [...found, ...sampleFinds(start)], [found, start]),
-    cashUsd,
+    forSale: listed(useMemo(() => all.filter((one) => !bought.includes(one.id)), [all, bought])),
+    mine: listed(own),
+    collections: listed(collections),
+    auctions: listed(auctions),
+    finds: listed(useMemo(() => [...found, ...sampleFinds(start)], [found, start])),
+    money: () => money,
+    sells: () => true,
     scanCost,
     greens,
-    buy: async (one) => {
-      await wait(900);
-      setBought((was) => [...was, one.id]);
-      setMine([{ ...one, id: `own-${one.id}`, usd: null, seller: null }, ...own]);
-      setCash((was) => was - (one.usd ?? 0));
-      toast(`${TIERS[one.tier].label} is yours`);
-      return true;
-    },
-    sell: async (one, usd) => {
-      await wait(900);
-      setMine(own.map((was) => (was.id === one.id ? { ...was, usd } : was)));
-      toast(`For sale at ${usdFull(usd)}`);
-      return true;
-    },
-    takeDown: async (one) => {
-      await wait(900);
-      setMine(own.map((was) => (was.id === one.id ? { ...was, usd: null } : was)));
-      toast("Taken down");
-      return true;
-    },
-    mint: async (one) => {
-      await wait(900);
-      setMinted((was) => ({ ...was, [one.slug]: [one.minted + 1, ...(was[one.slug] ?? [])] }));
-      setCash((was) => was - one.mintUsd);
-      toast(`${one.name} #${String(one.minted + 1).padStart(4, "0")} is yours`);
-      return true;
-    },
-    bid: async (one, amount) => {
-      await wait(900);
-      setBids((was) => ({ ...was, [one.id]: amount }));
-      toast("You have the highest bid");
-      return true;
-    },
+    buy: (one) =>
+      act("This is a demo diamond. Nothing was bought.", () => {
+        setBought((was) => [...was, one.id]);
+        setMine([{ ...one, id: `own-${one.id}`, listed: false, usd: null, seller: null }, ...own]);
+        setCash((was) => was - (one.usd ?? 0));
+        return `${TIERS[one.tier].label} is yours`;
+      }),
+    sell: (one, usd) =>
+      act("This is a demo diamond. Nothing was put up for sale.", () => {
+        setMine(own.map((was) => (was.id === one.id ? { ...was, listed: true, usd } : was)));
+        return `For sale at ${usdFull(usd)}`;
+      }),
+    takeDown: (one) =>
+      act("This is a demo diamond. Nothing was taken down.", () => {
+        setMine(own.map((was) => (was.id === one.id ? { ...was, listed: false, usd: null } : was)));
+        return "Taken down";
+      }),
+    mint: (one) =>
+      act(`${one.name} is a demo collection. Nothing was minted.`, () => {
+        setMinted((was) => ({ ...was, [one.slug]: [one.minted + 1, ...(was[one.slug] ?? [])] }));
+        setCash((was) => was - (one.mintUsd ?? 0));
+        return `${one.name} ${pieceNo(one.minted + 1)} is yours`;
+      }),
+    bid: (one, amount) =>
+      act("This is a demo auction. No bid was placed.", () => {
+        setBids((was) => ({ ...was, [one.id]: amount }));
+        return "You have the highest bid";
+      }),
+    claim: async () => true,
     scan: async () => {
       setGreens((was) => was - scanCost);
       const asked = params.finds?.split(",") ?? ["gold", "nothing", "blue", "green"];
       const end = ENDS[asked[scans.current % asked.length]] ?? "nothing";
       scans.current += 1;
       setFound((was) => (end === "nothing" ? was : [{ id: `you-${was.length}`, by: { ...person("max"), username: "you" }, tier: end, at: Date.now() }, ...was]));
-      return end;
+      return { found: end };
     },
   };
 }

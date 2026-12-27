@@ -5,22 +5,21 @@
 
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { Facts } from "@/components/pools/phone/parts";
+import { DASH, Facts } from "@/components/pools/phone/parts";
 import p from "@/components/pools/phone/pools.module.css";
 import { DotRipple, type RippleSpec } from "@/components/rewards/DotRipple";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
-import { EmptyList } from "@/components/ui/EmptyList";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { VAULT_PRIZES } from "@/lib/diamonds/vault";
+import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
+import type { MarketDesk, ScanEnd } from "./desk";
 import { rarityText } from "./Diamonds";
 import m from "./market.module.css";
-import { AnyGemTile, GemClip, GemTile, agoText } from "./parts";
-import { ScanScreen } from "./ScanScreen";
-import type { MarketDesk } from "./samplesDesk";
-import type { Outcome } from "./types";
+import { AnyGemTile, GemClip, GemTile, NoRows, agoText, nameOf } from "./parts";
+import { ScanScreen, endWords } from "./ScanScreen";
 
 /** Of a scan finding any of the three. */
 const CHANCE = VAULT_PRIZES.reduce((sum, one) => sum + (one.key === "nothing" ? 0 : one.prob), 0);
@@ -29,9 +28,9 @@ const CHANCE = VAULT_PRIZES.reduce((sum, one) => sum + (one.key === "nothing" ? 
 const RIPPLE: RippleSpec = { w: 390, h: 172, cx: 195, cy: 84, R: 150, lam: 90, squash: 1.22, edge: 70, fadeTop: [0, 34], fadeBottom: [132, 172] };
 
 export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; onSell: () => void }) {
-  const [scan, setScan] = useState<{ n: number; end: Promise<Outcome> } | null>(null);
-  const { scanCost, greens } = desk;
-  const ready = greens >= scanCost;
+  const [scan, setScan] = useState<{ n: number; end: Promise<ScanEnd> } | null>(null);
+  const { scanCost, greens, finds } = desk;
+  const ready = greens !== null && greens >= scanCost;
   const count = (n: number) => n.toLocaleString("en-US");
   const start = () => {
     const end = desk.scan();
@@ -39,7 +38,7 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
   };
   const available = (
     <div className={t.padAvail} style={{ marginTop: 14 }}>
-      <span>{count(greens)} Green Diamonds available</span>
+      <span>{greens === null ? DASH : count(greens)} Green Diamonds available</span>
     </div>
   );
   const slide = (label: string) => <SlideToConfirm label={ready ? label : "Not enough diamonds"} side="buy" ready={ready} busy={false} onConfirm={start} />;
@@ -94,16 +93,16 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
       <div className={p.foot}>{slide("Slide to scan")}</div>
       <section className={m.finds} aria-label="Recent finds">
         <p className={m.label}>Recent finds</p>
-        {desk.finds.length === 0 ? (
-          <EmptyList words="No finds yet" />
+        {finds.rows.length === 0 ? (
+          <NoRows list={finds} words="No finds yet" />
         ) : (
           <div className={p.rows} style={{ marginTop: 4 }}>
-            {desk.finds.map((one) => (
+            {finds.rows.map((one) => (
               <div key={one.id} className={p.row}>
                 <GemTile tier={one.tier} size={44} />
                 <span className={p.rowWords}>
                   <span className={p.rowName}>{TIERS[one.tier].label}</span>
-                  <span className={p.rowUnder}>@{one.by.username}</span>
+                  <span className={p.rowUnder}>{nameOf(one.by)}</span>
                 </span>
                 <span className={cn(p.rowRight, p.rowUnder)}>{agoText(one.at, now)}</span>
               </div>
@@ -125,7 +124,11 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
             setScan(null);
             onSell();
           }}
-          onClose={() => setScan(null)}
+          onClose={(seen) => {
+            setScan(null);
+            // Left before it was known: it is said when it is.
+            if (!seen) void scan.end.then((end) => toast(endWords(end)));
+          }}
         />
       ) : null}
     </div>

@@ -63,6 +63,7 @@ function toVM(r: Row, viewerId: string | null, badges: Map<string, UserBadge[]>)
     tier: (r.tier as AuctionVM["tier"]) ?? null,
     currency,
     currentBid: toDisplay(current, currency),
+    startPrice: toDisplay(r.startPrice, currency),
     minIncrement: toDisplay(r.minIncrement, currency),
     bids: r.bidCount,
     endsAt: r.endsAt.toISOString(),

@@ -330,11 +330,10 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
       // The page that is about to show, when it is already up, hears what was
       // asked for (dexView.ts). The DEX, Perps and Thesis Markets are the
       // homepage, which may be sitting on another of its surfaces or lists, and
-      // Swap's page may be on another of its tabs. The Marketplace is another page and has
-      // nothing to tell it.
-      if (key === "swap") {
+      // Swap's page and the Marketplace may each be on another of their tabs.
+      if (key === "swap" || key === "market") {
         window.dispatchEvent(new CustomEvent<DexView>(DEX_VIEW_EVENT, { detail: key }));
-      } else if (key !== "market") {
+      } else {
         askHomeView(key);
         window.dispatchEvent(new Event(DEX_HOME_EVENT));
       }

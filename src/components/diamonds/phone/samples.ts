@@ -3,7 +3,7 @@
 
 import { cohortSeller } from "@/lib/diamonds/demoCohort";
 import { demoDiamondMarket } from "@/lib/diamonds/demo";
-import type { Auction, Bid, Collection, Diamond, Face, Find, Person } from "./types";
+import type { Auction, Bid, Collection, Diamond, Face, Find, Person, Piece } from "./types";
 
 export const person = (handle: string): Person => {
   const { username, avatarUrl, badges } = cohortSeller(handle, true);
@@ -28,22 +28,26 @@ export function sampleDiamonds(solUsd: number): Diamond[] {
     id,
     tier,
     serial,
+    listed: true,
     usd: priceSol * solUsd,
     seller: { username: seller.username, avatarUrl: seller.avatarUrl, badges: seller.badges },
   }));
 }
 
 export const sampleMine = (solUsd: number): Diamond[] => [
-  { id: "m1", tier: "gold", serial: 611, usd: null, seller: null },
-  { id: "m2", tier: "blue", serial: 2204, usd: 8.8 * solUsd, seller: null },
-  { id: "m3", tier: "green", serial: 5120, usd: null, seller: null },
-  { id: "m4", tier: "green", serial: 9043, usd: null, seller: null },
+  { id: "m1", tier: "gold", serial: 611, listed: false, usd: null, seller: null },
+  { id: "m2", tier: "blue", serial: 2204, listed: true, usd: 8.8 * solUsd, seller: null },
+  { id: "m3", tier: "green", serial: 5120, listed: false, usd: null, seller: null },
+  { id: "m4", tier: "green", serial: 9043, listed: false, usd: null, seller: null },
 ];
+
+/** A sample's pieces have no pictures: each is drawn by its number. */
+export const pieceOf = (n: number): Piece => ({ id: String(n), n, imageUrl: null });
 
 export function sampleCollections(now: number): Collection[] {
   const make = (one: Omit<Collection, "imageUrl" | "mine" | "opens" | "closes" | "face" | "by"> & { by: string; look: Look; hours?: number; opensIn?: number; mine?: number[] }): Collection => {
     const { by, look, hours, opensIn, mine, ...rest } = one;
-    return { ...rest, by: person(by), face: face(look), imageUrl: null, mine: mine ?? [], closes: hours ? now + hours * HOUR : null, opens: opensIn ? now + opensIn * HOUR : null };
+    return { ...rest, by: person(by), face: face(look), imageUrl: null, mine: (mine ?? []).map(pieceOf), closes: hours ? now + hours * HOUR : null, opens: opensIn ? now + opensIn * HOUR : null };
   };
   return [
     make({ slug: "trenchers", name: "Trenchers", verified: true, by: "kirawave", chain: "robinhood", category: "Gaming", mintUsd: 24, minted: 2890, supply: 3333, royaltyPct: 5, hours: 6.4, mine: [214, 1077], look: { ...NIGHT, eyes: "shades", hat: "#4ade80", torso: "#182244", tie: "#4ade80" }, about: "3,333 trench diggers with a seat in every Trenchers game night." }),
@@ -65,7 +69,7 @@ export function sampleAuctions(now: number, solUsd: number): Auction[] {
   const bids = (seller: string, top: number, step: number, mins: number): Bid[] =>
     bidders.filter((who) => who !== seller).slice(0, 5).map((who, i) => ({ id: `${top}-${i}`, by: person(who), amount: top - step * i * (1 + i * 0.35), at: now - (mins + i * i * 6 + i * 3) * MIN }));
   const none = face(NIGHT);
-  return [
+  const all: Omit<Auction, "top" | "yours">[] = [
     { id: "a4", name: "Gold Diamond #0042", by: person("tobimakes"), chain: "solana", tier: "gold", box: false, face: none, inDiamonds: false, opened: 30 * solUsd, step: 0.5 * solUsd, bids: bids("tobimakes", 41 * solUsd, 0.5 * solUsd, 2), count: 19, ends: now + 9.2 * MIN },
     { id: "a1", name: "Trenchers #0004", by: person("kirawave"), chain: "robinhood", tier: null, box: false, face: face({ ...RED, kind: "crown", hat: "#facc15", torso: "#1f2937", tie: "#facc15", eyes: "shades" }), inDiamonds: false, opened: 150, step: 25, bids: bids("kirawave", 1240, 25, 4), count: 23, ends: now + 47 * MIN },
     { id: "a3", name: "Loot Box, Series 2", by: person("shippingdaily"), chain: "solana", tier: null, box: true, face: none, inDiamonds: true, opened: 4000, step: 400, bids: bids("shippingdaily", 8200, 400, 6), count: 31, ends: now + 95 * MIN },
@@ -73,6 +77,7 @@ export function sampleAuctions(now: number, solUsd: number): Auction[] {
     { id: "a5", name: "Netizens #0077", by: person("ronanmint"), chain: "solana", tier: null, box: false, face: face({ ...MINT, kind: "hood", hat: "#16a34a", torso: "#14532d", tie: "#86efac", skin: "#d9a06b" }), inDiamonds: false, opened: 90, step: 10, bids: bids("ronanmint", 228, 10, 19), count: 7, ends: now + 6.5 * HOUR },
     { id: "a8", name: "Blue Diamond #0339", by: person("leofounder"), chain: "solana", tier: "blue", box: false, face: none, inDiamonds: false, opened: 6 * solUsd, step: 0.25 * solUsd, bids: bids("leofounder", 12 * solUsd, 0.25 * solUsd, 8), count: 11, ends: now + 27 * HOUR },
   ];
+  return all.map((one) => ({ ...one, top: one.bids[0].amount, yours: false }));
 }
 
 export const sampleFinds = (now: number): Find[] =>
