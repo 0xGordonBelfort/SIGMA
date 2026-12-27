@@ -57,6 +57,8 @@ export interface Piece {
 export interface Collection {
   slug: string;
   name: string;
+  /** Its short code, as a ticker. */
+  symbol?: string;
   verified: boolean;
   by: Person;
   chain: Extract<DexChain, "robinhood" | "solana" | "ethereum">;

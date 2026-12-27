@@ -1,9 +1,9 @@
 "use client";
 
 // A diamond's own page: its clip turning where a token's chart is, what it is sold for
-// against the others of its kind, and Buy; the reader's own has Sell there, or Take
-// down once it is for sale. A listing has one price for good: another one is a new
-// listing.
+// against the others of its kind, and Buy with its lightning bolt (Buying.tsx); the
+// reader's own has Sell there, or Take down once it is for sale. A listing has one price
+// for good: another one is a new listing.
 
 import { useCallback, useState } from "react";
 import { DASH, Facts, MOST_USD } from "@/components/pools/phone/parts";
@@ -12,8 +12,10 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { PLATFORM_FEE_PCT, platformFee, sellerProceeds } from "@/lib/diamonds/format";
+import { PLATFORM_FEE_PCT, sellerProceeds } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
+import type { BoughtNow } from "./Bought";
+import { BuyRow, Buying, type BuyWay } from "./Buying";
 import { Confirm, PricePad } from "./Confirm";
 import type { MarketDesk } from "./desk";
 import { DiamondRow, lowestOf, rarityText, starOf } from "./Diamonds";
@@ -25,15 +27,30 @@ import type { Diamond } from "./types";
 const feeText = `${Math.round(PLATFORM_FEE_PCT * 100)}%`;
 const said = (usd: number | null) => (usd === null ? DASH : usdFull(usd));
 
-export type DiamondDrawer = "buy" | "sell" | "down";
+export type DiamondDrawer = BuyWay | "sell" | "down";
 
-export function DiamondPage({ one, desk, first = null, onOpen, onClose }: { one: Diamond; desk: MarketDesk; first?: DiamondDrawer | null; onOpen: (one: Diamond) => void; onClose: () => void }) {
+export function DiamondPage({
+  one,
+  desk,
+  first = null,
+  onOpen,
+  onBought,
+  onClose,
+}: {
+  one: Diamond;
+  desk: MarketDesk;
+  first?: DiamondDrawer | null;
+  onOpen: (one: Diamond) => void;
+  onBought: (now: BoughtNow) => void;
+  onClose: () => void;
+}) {
   const [open, setOpen] = useState<DiamondDrawer | null>(first);
   const [busy, setBusy] = useState(false);
   const shut = useCallback(() => setOpen(null), []);
   const { label, short, rgb } = TIERS[one.tier];
   const kind = short.toLowerCase();
   const own = one.seller === null;
+  const drawer = own === (open === "sell" || open === "down") ? open : null;
   const sells = desk.sells(one);
   const money = desk.money(one);
   const forSale = desk.forSale.rows;
@@ -42,11 +59,17 @@ export function DiamondPage({ one, desk, first = null, onOpen, onClose }: { one:
   const usd = one.usd ?? lowest;
   const over = one.usd !== null && lowest !== null && lowest > 0 ? (one.usd / lowest - 1) * 100 : 0;
   const name = `${label} ${serialTag(one.serial)}`;
+  const lead = over < 0.05 ? null : `${over.toFixed(over >= 10 ? 0 : 1)}% over the lowest`;
   const run = async (what: () => Promise<boolean>) => {
     setBusy(true);
     const done = await what();
     setBusy(false);
     if (done) setOpen(null);
+  };
+  const buy = async () => {
+    const got = await desk.buy(one);
+    if (got) onBought({ ...got, one, usd: one.usd ?? 0 });
+    return got !== null;
   };
   const more = same.filter((other) => other.id !== one.id);
   return (
@@ -70,7 +93,7 @@ export function DiamondPage({ one, desk, first = null, onOpen, onClose }: { one:
           "Yours"
         )
       }
-      under={open !== null}
+      under={drawer !== null}
       onClose={onClose}
       foot={
         own ? (
@@ -78,33 +101,19 @@ export function DiamondPage({ one, desk, first = null, onOpen, onClose }: { one:
             {one.listed ? "Take down" : "Sell"}
           </button>
         ) : (
-          <button type="button" className={s.buy} onClick={() => setOpen("buy")}>
-            Buy
-          </button>
+          <BuyRow onOpen={setOpen} />
         )
       }
       over={
-        open === "buy" && one.seller ? (
-          <Confirm
-            title={`Buy ${name}`}
-            art={<GemTile tier={one.tier} size={72} />}
-            figure={said(one.usd)}
-            lines={[
-              [`${nameOf(one.seller)} gets`, said(one.usd === null ? null : sellerProceeds(one.usd))],
-              [`Sigma fee, ${feeText}`, said(one.usd === null ? null : platformFee(one.usd))],
-            ]}
-            money={money}
-            needs={one.usd}
-            slide="Slide to buy"
-            doing={"Buying\u2026"}
-            side="buy"
-            busy={busy}
-            onConfirm={() => void run(() => desk.buy(one))}
+        drawer === "pad" || drawer === "quick" ? (
+          <Buying
+            way={drawer}
+            what={{ name: label, sub: serialTag(one.serial), beside: lead ?? `Lowest ${kind}`, art: <GemTile tier={one.tier} size={48} />, each: one.usd, most: 1, money, buy }}
             onClose={shut}
           />
-        ) : open === "down" ? (
+        ) : drawer === "down" ? (
           <Confirm title={`Take down ${name}`} art={<GemTile tier={one.tier} size={72} />} figure={said(one.usd)} under="It stays in your wallet" money={money} slide="Slide to take down" doing={"Taking it down\u2026"} side="sell" busy={busy} onConfirm={() => void run(() => desk.takeDown(one))} onClose={shut} />
-        ) : open === "sell" ? (
+        ) : drawer === "sell" ? (
           <PricePad
             art={<GemTile tier={one.tier} size={48} />}
             title={`Sell ${label}`}
@@ -142,10 +151,10 @@ export function DiamondPage({ one, desk, first = null, onOpen, onClose }: { one:
             <span className={s.flat}>Lowest {kind} for sale</span>
           ) : own ? (
             <span className={s.up}>For sale</span>
-          ) : over < 0.05 ? (
+          ) : lead === null ? (
             <span className={s.up}>Lowest {kind} for sale</span>
           ) : (
-            <span className={s.flat}>{over.toFixed(over >= 10 ? 0 : 1)}% over the lowest</span>
+            <span className={s.flat}>{lead}</span>
           )
         }
         stat={rarityText(one.tier)}

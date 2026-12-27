@@ -20,7 +20,7 @@ import { waitForDasDelegate } from "@/lib/diamonds/onchain/listFlow";
 import { fetchListingsBySeller } from "@/lib/diamonds/onchain/listings";
 import { isDiamondsSettlementConfigured } from "@/lib/diamonds/onchain/settlement";
 import { useDiamondSettlement } from "@/lib/diamonds/onchain/useDiamondSettlement";
-import { TIERS, type DiamondTier } from "@/lib/diamonds/tiers";
+import type { DiamondTier } from "@/lib/diamonds/tiers";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { getConnection } from "@/lib/solanaConfig";
 import { toast } from "@/lib/ui/toast";
@@ -129,19 +129,18 @@ export function useRealDiamonds(start: MarketStart): Diamonds {
         if (!bundle || account.spendFor(bundle).feeBufferSol === 0) {
           reread();
           toast("Nothing was bought. Try again in a moment.");
-          return false;
+          return null;
         }
         try {
           await account.buy(bundle);
         } catch (e) {
           reread();
           toast(`Nothing was bought. ${why(e)}`);
-          return false;
+          return null;
         }
         setGot((was) => [{ id: one.id, tier: one.tier, serial: one.serial, lamports: null }, ...was]);
         reread();
-        toast(`${TIERS[one.tier].label} is yours`);
-        return true;
+        return { count: 1, n: one.serial, sample: false };
       }),
     sell: (one, usd) =>
       once(`diamond ${one.id}`, async () => {

@@ -47,7 +47,8 @@ import {
  * The answer describes the lowest token (mintId, tokenId, itemIndex,
  * ownerWallet, pricePaidWei) and the counter. For a transaction of more than
  * one token it also lists every recorded token (tokens) and says how many
- * (tokenCount). The app's own button sends mint(1) (useEvmNftCollection.ts).
+ * (tokenCount). The collection page's button sends mint(1), the phone's
+ * dollar screen as many as were picked on it (useEvmNftCollection.ts).
  *
  * ⚠️ Collection.minted ONLY EVER GOES UP (2026-11-15). totalMinted() is read
  * outside the database transaction, so two recordings racing each other could

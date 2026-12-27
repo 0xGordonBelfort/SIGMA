@@ -22,8 +22,9 @@
 // beside $100.03.
 //
 // The drawer (QuickDrawer) and a line of amounts in it (QuickLine) are also a
-// thesis market's, which has a line for Yes and one for No (MarketBuy), and a
-// perps market's, with one for Long and one for Short (features/perps/phone).
+// thesis market's, which has a line for Yes and one for No (MarketBuy), a
+// perps market's, with one for Long and one for Short (features/perps/phone),
+// and an NFT's (diamonds/phone/Buying.tsx).
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Settings, Zap } from "lucide-react";
@@ -98,16 +99,23 @@ export function QuickDrawer({
 /** One line of it: what is bought, and the three amounts. */
 export function QuickLine({
   name,
+  wide = false,
+  amounts = QUICK_AMOUNTS,
   of,
   way,
   armed,
   reads,
   busy,
+  doing = "…",
   locked,
   over,
   onTap,
 }: {
   name: string;
+  /** Its name says how many as well, in two figures ("Buy 49"). */
+  wide?: boolean;
+  /** Its amounts, where they are not the drawer's three. */
+  amounts?: readonly number[];
   /** The side of a thesis market this line buys, in that side's colour. */
   of?: "Yes" | "No";
   /** The way a perps trade goes on this line, in its colour. */
@@ -116,8 +124,9 @@ export function QuickLine({
    *  that is not the amount itself (a stock's all-in total). */
   armed: number | null;
   reads?: string;
-  /** The amount on its way. */
+  /** The amount on its way, and what it reads meanwhile. */
   busy: number | null;
+  doing?: string;
   /** Something is on its way, on this line or another. */
   locked: boolean;
   /** More than the cash covers. */
@@ -127,10 +136,10 @@ export function QuickLine({
   const does = way === "long" ? "Long" : way === "short" ? "Short" : "Buy";
   const what = of ? ` of ${of}` : "";
   return (
-    <div className={cn(s.quickRow, of === "Yes" && s.quickYes, of === "No" && s.quickNo, way && s.quickWay, way === "short" && s.quickShort)}>
+    <div className={cn(s.quickRow, of === "Yes" && s.quickYes, of === "No" && s.quickNo, way && s.quickWay, way === "short" && s.quickShort, wide && s.quickWide)}>
       <span className={s.quickSide}>{name}</span>
       <div className={s.quickChips}>
-        {QUICK_AMOUNTS.map((amount) => {
+        {amounts.map((amount) => {
           const on = armed === amount;
           return (
             <button
@@ -142,7 +151,7 @@ export function QuickLine({
               disabled={locked || (over?.(amount) ?? false)}
               onClick={() => onTap(amount)}
             >
-              {busy === amount ? "…" : on && reads ? reads : dollars(amount)}
+              {busy === amount ? doing : on && reads ? reads : dollars(amount)}
             </button>
           );
         })}

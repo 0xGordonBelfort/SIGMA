@@ -2,18 +2,17 @@
 
 // The two drawers the marketplace asks for a yes in.
 //
-// CONFIRM is for a price that is already set: buying a diamond, minting a piece, taking
-// a listing down. PRICE PAD is the buy screen's keypad, for a price of the reader's own:
-// what a diamond is listed at, or a bid.
+// CONFIRM is for what has its figure already: taking a listing down, or claiming what was
+// won. PRICE PAD is the buy screen's keypad, for a price of the reader's own: what a
+// diamond is listed at, or a bid. Buying has the token's own screens (Buying.tsx).
 
 import { useState, type ReactNode } from "react";
 import { CirclePlus, Delete } from "lucide-react";
-import { DASH, Foot, KEYS, MOST_USD } from "@/components/pools/phone/parts";
+import { Foot, KEYS, MOST_USD } from "@/components/pools/phone/parts";
 import p from "@/components/pools/phone/pools.module.css";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import s from "@/components/token/phone/phoneToken.module.css";
-import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { amountLabel, amountOf, textOf } from "@/components/token/phone/phoneTradeMath";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
@@ -24,7 +23,7 @@ import type { Money } from "./desk";
 import m from "./market.module.css";
 
 /** The slide, or what has to be done before there is anything to slide. */
-function Slide({ gate, label, doing, side, ready, busy, onConfirm }: { gate: TradeGate | null; label: string; doing: string; side: "buy" | "sell"; ready: boolean; busy: boolean; onConfirm: () => void }) {
+export function Slide({ gate, label, doing, side, ready, busy, onConfirm }: { gate: TradeGate | null; label: string; doing: string; side: "buy" | "sell"; ready: boolean; busy: boolean; onConfirm: () => void }) {
   const notice = gate?.notice;
   return (
     <Foot gate={busy ? null : gate}>
@@ -33,7 +32,7 @@ function Slide({ gate, label, doing, side, ready, busy, onConfirm }: { gate: Tra
   );
 }
 
-function AddFunds({ deposit }: { deposit: Money["deposit"] }) {
+export function AddFunds({ deposit }: { deposit: Money["deposit"] }) {
   if (!deposit) return null;
   return (
     <button type="button" className={t.padAvailAdd} aria-label="Add funds" onClick={deposit}>
@@ -47,9 +46,7 @@ export function Confirm({
   art,
   figure,
   under,
-  lines = [],
   money,
-  needs,
   slide,
   doing,
   side,
@@ -60,12 +57,9 @@ export function Confirm({
   title: string;
   art: ReactNode;
   figure: ReactNode;
-  under?: ReactNode;
-  lines?: readonly (readonly [name: string, value: string])[];
+  under: ReactNode;
+  /** Left out where no wallet is needed. */
   money?: Money;
-  /** What it takes, in dollars: null until it is known, and left out where nothing is
-   *  paid. */
-  needs?: number | null;
   slide: string;
   /** What the slide says while it is at it. */
   doing: string;
@@ -74,9 +68,6 @@ export function Confirm({
   onConfirm: () => void;
   onClose: () => void;
 }) {
-  const cash = money?.cashUsd ?? null;
-  const pays = needs !== undefined;
-  const label = !pays ? slide : needs === null || cash === null ? "Loading\u2026" : needs > cash ? "Not enough funds" : slide;
   return (
     <ChartSheet title={title} onClose={onClose} wide>
       <div className={m.pays}>
@@ -84,27 +75,11 @@ export function Confirm({
         <div className={p.outFigure} style={{ marginTop: 14 }}>
           {figure}
         </div>
-        {under ? <div className={m.payUnder}>{under}</div> : null}
+        <div className={m.payUnder}>{under}</div>
       </div>
-      {lines.length > 0 ? (
-        <dl className={p.lines}>
-          {lines.map(([name, value]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-      ) : null}
-      {pays ? (
-        <div className={t.padAvail} style={{ margin: "0 2px" }}>
-          <span>{cash === null ? DASH : usdFull(cash)} available</span>
-          <AddFunds deposit={money?.deposit ?? null} />
-        </div>
-      ) : null}
       <div className={s.orderFoot}>
         <div className={s.orderSlideTo}>
-          <Slide gate={money?.gate ?? null} label={label} doing={doing} side={side} ready={busy || label === slide} busy={busy} onConfirm={onConfirm} />
+          <Slide gate={money?.gate ?? null} label={slide} doing={doing} side={side} ready busy={busy} onConfirm={onConfirm} />
         </div>
       </div>
     </ChartSheet>

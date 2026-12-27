@@ -1,6 +1,9 @@
-// Minting one piece, and staying with it until it is known: minted, or not. A signed mint
-// whose answer was lost is asked about with the same bytes, or the same transaction, and
-// that never pays a second time.
+// Minting, and staying with it until it is known: minted, or not. A signed mint whose
+// answer was lost is asked about with the same bytes, or the same transaction, and that
+// never pays a second time.
+//
+// On Robinhood and Ethereum any number of pieces is one transaction. On Solana it is one
+// piece each: the server takes one in a transaction, and three is all that fits in one.
 
 import { whyNot } from "@/components/pools/phone/engine";
 import { EvmNftError, type MintResult } from "@/lib/evm/nft/useEvmNftCollection";
@@ -44,20 +47,22 @@ export async function mintOnSolana(id: string, name: string): Promise<number> {
   }
 }
 
-type EvmMint = { collectionId: string; chainId: number; contract: `0x${string}` };
+type EvmMint = { collectionId: string; chainId: number; contract: `0x${string}`; quantity: number };
 
-/** The same on Robinhood and Ethereum. Null when it is theirs and its number is not
- *  written down yet. */
-export async function mintOnEvm(mint: (what: EvmMint) => Promise<MintResult>, what: EvmMint): Promise<number | null> {
+/** The same on Robinhood and Ethereum: how many are theirs, and the number of the first.
+ *  Null when that is not written down yet. */
+export async function mintOnEvm(mint: (what: EvmMint) => Promise<MintResult>, what: EvmMint): Promise<{ count: number; n: number | null }> {
   // Where the engine keeps a transaction it has sent, until it has failed or is recorded.
-  const sent = () => window.localStorage.getItem(`sigma:evm-nft:pending-mint:${what.collectionId}`) !== null;
+  const sent = () => JSON.parse(window.localStorage.getItem(`sigma:evm-nft:pending-mint:${what.collectionId}`) ?? "null") as { quantity?: number } | null;
   for (let unwritten = 0; ; ) {
     try {
-      return Number((await mint(what)).tokenId);
+      const { count, tokenId } = await mint(what);
+      return { count, n: Number(tokenId) };
     } catch (e) {
-      if (!sent()) throw e;
+      const waits = sent();
+      if (!waits) throw e;
       // Anything but "not confirmed yet" comes after the network has confirmed it.
-      if (codeOf(e) !== "TX_PENDING" && ++unwritten >= 10) return null;
+      if (codeOf(e) !== "TX_PENDING" && ++unwritten >= 10) return { count: waits.quantity ?? 1, n: null };
     }
     await sleep(AGAIN_MS);
   }
@@ -68,8 +73,8 @@ const WHY: Record<string, string> = {
   NOT_LIVE: "The mint isn't open right now.",
   PUBLIC_MINT_OFF: "The mint isn't open right now.",
   MINT_ENDED: "The mint has ended.",
-  INDEX_STALE: "Somebody got that piece first. Slide again for the next one.",
-  PRICE_MOVED: "The price just moved. Slide again.",
+  INDEX_STALE: "Somebody got that piece first. Try again for the next one.",
+  PRICE_MOVED: "The price just moved. Try again.",
   NO_WALLET: "Your Sigma wallet isn't ready yet.",
   NO_EVM_WALLET: "Your Sigma wallet isn't ready yet.",
   NOT_SIGMA_COLLECTION: "Its contract isn't the one Sigma has on file.",

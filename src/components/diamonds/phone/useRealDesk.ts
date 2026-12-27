@@ -38,7 +38,7 @@ export function withSamples(samples: MarketDesk, real: MarketDesk): MarketDesk {
     buy: (one) => of(one).buy(one),
     sell: (one, usd) => of(one).sell(one, usd),
     takeDown: (one) => of(one).takeDown(one),
-    mint: (one) => of(one).mint(one),
+    mint: (one, count, next) => of(one).mint(one, count, next),
     bid: (one, amount) => of(one).bid(one, amount),
     claim: (one) => of(one).claim(one),
   };

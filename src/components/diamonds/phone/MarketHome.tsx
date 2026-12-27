@@ -18,6 +18,8 @@ import { DEX_VIEW_EVENT, type DexView } from "@/components/nav/dexView";
 import { practiceOn } from "@/components/token/phone/practice";
 import { WaitingRows } from "@/components/token/phone/TabParts";
 import { AuctionPage } from "./AuctionPage";
+import { BoughtScreen, type BoughtNow } from "./Bought";
+import type { BuyWay } from "./Buying";
 import { CollectionPage } from "./CollectionPage";
 import { Collections } from "./Collections";
 import { tabOf, type MarketDesk, type MarketStart, type MarketTab } from "./desk";
@@ -45,7 +47,7 @@ interface Page {
   params: URLSearchParams;
   /** What is open over the lists: its id, or a collection's slug. */
   shown: { id: string; first: string | null } | null;
-  show: (id: string) => void;
+  show: (id: string, first?: string) => void;
   close: () => void;
   /** Come from the Vault to sell what it found. */
   toSell: boolean;
@@ -82,8 +84,8 @@ export function MarketHome({ maxUnlocked, start = null }: { maxUnlocked: boolean
     const id = params.get("one");
     return id ? { id, first: params.get("open") } : null;
   });
-  const show = useCallback((id: string) => {
-    setShown({ id, first: null });
+  const show = useCallback((id: string, first: string | null = null) => {
+    setShown({ id, first });
     keep({ one: id, open: null });
   }, []);
   const close = useCallback(() => {
@@ -114,7 +116,13 @@ function Drawn({ page }: { page: Page }) {
   return <Market desk={useSampleDesk(page.now, { greens: params.get("greens"), finds: params.get("finds"), plan: params.get("plan") }, true)} page={page} />;
 }
 
+/** The drawer a page opens with. `buy` and `mint` are the dollar screen. */
+const buyWay = (first: string | null | undefined): BuyWay | null => (first === "quick" ? "quick" : first === "buy" || first === "mint" ? "pad" : null);
+const diamondDrawer = (first: string | null | undefined): DiamondDrawer | null => (first === "sell" || first === "down" ? first : buyWay(first));
+
 function Market({ desk, page: { tab, now, params, shown, show, close, toSell, onSell } }: { desk: MarketDesk; page: Page }) {
+  // Held here: a diamond that is bought has left the ones for sale, and its page with it.
+  const [bought, setBought] = useState<BoughtNow | null>(null);
   const { forSale, mine, collections, auctions } = desk;
   const diamond = shown ? [...forSale.rows, ...mine.rows].find((one) => one.id === shown.id) : undefined;
   const collection = shown ? collections.rows.find((one) => one.slug === shown.id) : undefined;
@@ -125,9 +133,19 @@ function Market({ desk, page: { tab, now, params, shown, show, close, toSell, on
       {tab === "diamonds" ? <Diamonds forSale={forSale} mine={mine} first={toSell ? "mine" : null} tiles={tiles} onOpen={(one) => show(one.id)} /> : null}
       {tab === "collections" ? <Collections collections={collections} auctions={auctions} now={now} first={params.get("tab") === "auctions" ? "auctions" : null} tiles={tiles} onOpen={(one) => show(one.slug)} onAuction={(one) => show(one.id)} /> : null}
       {tab === "vault" ? <Vault desk={desk} now={now} onSell={onSell} /> : null}
-      {diamond ? <DiamondPage key={diamond.id} one={diamond} desk={desk} first={shown?.first as DiamondDrawer | null} onOpen={(one) => show(one.id)} onClose={close} /> : null}
-      {collection ? <CollectionPage key={collection.slug} one={collection} now={now} desk={desk} first={shown?.first === "mint"} onClose={close} /> : null}
+      {diamond ? <DiamondPage key={`${diamond.id} ${shown?.first}`} one={diamond} desk={desk} first={diamondDrawer(shown?.first)} onOpen={(one) => show(one.id)} onBought={setBought} onClose={close} /> : null}
+      {collection ? <CollectionPage key={collection.slug} one={collection} now={now} desk={desk} first={buyWay(shown?.first)} onBought={setBought} onClose={close} /> : null}
       {auction ? <AuctionPage key={auction.id} one={auction} now={now} desk={desk} first={shown?.first === "bid"} onClose={close} /> : null}
+      {bought ? (
+        <BoughtScreen
+          now={bought}
+          onSell={() => {
+            setBought(null);
+            if ("tier" in bought.one) show(bought.one.id, "sell");
+          }}
+          onClose={() => setBought(null)}
+        />
+      ) : null}
     </>
   );
 }

@@ -32,6 +32,16 @@ export interface Money {
   deposit: (() => void) | null;
 }
 
+/** A purchase that went through. */
+export interface Bought {
+  /** How many are theirs now. */
+  count: number;
+  /** Its number, where it is one and that is known. */
+  n: number | null;
+  /** A sample: nothing was bought. */
+  sample: boolean;
+}
+
 /** How a scan ended: what it found, or why there was none. */
 export type ScanEnd = { found: Outcome } | { title: string; text: string };
 
@@ -48,11 +58,14 @@ export interface MarketDesk {
   /** Green Diamonds: what a scan costs this reader, and what they have (null: not known). */
   scanCost: number;
   greens: number | null;
+  /** Null: nothing was bought, and it has said why. */
+  buy: (one: Diamond) => Promise<Bought | null>;
+  /** `count` of them at once, or one by one where their network takes them so: `next`
+   *  then hears which one is up, and says whether to go on. */
+  mint: (one: Collection, count: number, next: (n: number) => boolean) => Promise<Bought | null>;
   /** Each says what became of it. False leaves the drawer open. */
-  buy: (one: Diamond) => Promise<boolean>;
   sell: (one: Diamond, usd: number) => Promise<boolean>;
   takeDown: (one: Diamond) => Promise<boolean>;
-  mint: (one: Collection) => Promise<boolean>;
   bid: (one: Auction, amount: number) => Promise<boolean>;
   claim: (one: Auction) => Promise<boolean>;
   /** Always ends. */

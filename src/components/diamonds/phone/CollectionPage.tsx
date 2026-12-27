@@ -1,7 +1,8 @@
 "use client";
 
 // A collection's own page: its picture where a token's chart is, how much of it is
-// minted, the newest pieces, and Mint.
+// minted, the newest pieces, and Buy with its lightning bolt (Buying.tsx), which mints as
+// many as are asked for.
 
 import { useCallback, useState } from "react";
 import { BadgeRow } from "@/components/org/BadgeIcon";
@@ -11,7 +12,9 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { collectionHref } from "@/lib/collections/href";
-import { Confirm } from "./Confirm";
+import type { BoughtNow } from "./Bought";
+import { SWEEP_MOST } from "./buyMath";
+import { BuyRow, Buying, type BuyWay } from "./Buying";
 import { CHAINS, count, stageOf, starOfCollection } from "./Collections";
 import type { MarketDesk } from "./desk";
 import { Hero, ItemPage, SHUT } from "./ItemPage";
@@ -23,27 +26,39 @@ import type { Collection, Piece } from "./types";
 
 const said = (usd: number | null) => (usd === null ? DASH : usdFull(usd));
 
-export function CollectionPage({ one, now, desk, first = false, onClose }: { one: Collection; now: number; desk: MarketDesk; first?: boolean; onClose: () => void }) {
-  const [open, setOpen] = useState(first);
-  const [busy, setBusy] = useState(false);
-  const shut = useCallback(() => setOpen(false), []);
-  const drop = useDrop(one, open);
+export function CollectionPage({
+  one,
+  now,
+  desk,
+  first = null,
+  onBought,
+  onClose,
+}: {
+  one: Collection;
+  now: number;
+  desk: MarketDesk;
+  first?: BuyWay | null;
+  onBought: (now: BoughtNow) => void;
+  onClose: () => void;
+}) {
+  const [open, setOpen] = useState<BuyWay | null>(first);
+  const shut = useCallback(() => setOpen(null), []);
+  const drop = useDrop(one, open !== null);
   const { minted, price } = drop;
   const stage = stageOf({ ...one, minted }, now);
   const pct = one.supply > 0 ? (minted / one.supply) * 100 : 0;
   // Sigma's cut is added to the price on Solana, and comes out of it on the others.
-  const onTop = one.chain === "solana";
-  const total = price && (onTop ? price.usd + price.feeUsd : price.usd);
+  const each = price && (one.chain === "solana" ? price.usd + price.feeUsd : price.usd);
   const done = stage === "out" || stage === "over";
   const mints = stage === "live" && (one.real?.mintable ?? true);
+  const left = Math.max(0, one.supply - minted);
   const money = desk.money(one);
-  const mint = async () => {
-    setBusy(true);
-    const theirs = await desk.mint(one);
-    setBusy(false);
-    if (!theirs) return;
-    setOpen(false);
+  const buy = async (many: number, next: (n: number) => boolean) => {
+    const got = await desk.mint(one, many, next);
+    if (got === null) return false;
     drop.again();
+    onBought({ ...got, one, usd: got.count * (each ?? 0) });
+    return true;
   };
   return (
     <ItemPage
@@ -63,30 +78,32 @@ export function CollectionPage({ one, now, desk, first = false, onClose }: { one
           {one.by.badges?.length ? <BadgeRow badges={one.by.badges} size={13} max={2} /> : null}
         </>
       }
-      under={open}
+      under={open !== null}
       onClose={onClose}
       foot={
-        <button type="button" className={s.buy} disabled={!mints} style={mints ? undefined : SHUT} onClick={() => setOpen(true)}>
-          {stage === "out" ? "Sold out" : stage === "over" ? "Ended" : stage === "soon" ? `Opens in ${untilText(one.opens ?? 0, now)}` : "Mint"}
-        </button>
+        mints ? (
+          <BuyRow onOpen={setOpen} />
+        ) : (
+          <button type="button" className={s.buy} disabled style={SHUT}>
+            {stage === "out" ? "Sold out" : stage === "over" ? "Ended" : stage === "soon" ? `Opens in ${untilText(one.opens ?? 0, now)}` : "Buy"}
+          </button>
+        )
       }
       over={
         open ? (
-          <Confirm
-            title={`Mint ${one.name}`}
-            art={<ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={72} />}
-            figure={said(total)}
-            lines={[
-              onTop ? ["Mint price", said(price && price.usd)] : [`${nameOf(one.by)} gets`, said(price && price.usd - price.feeUsd)],
-              ["Sigma fee, 1%", said(price && price.feeUsd)],
-            ]}
-            money={drop.shut ? { ...money, gate: { label: drop.shut } } : money}
-            needs={total}
-            slide="Slide to mint"
-            doing={"Minting\u2026"}
-            side="buy"
-            busy={busy}
-            onConfirm={() => void mint()}
+          <Buying
+            way={open}
+            what={{
+              name: one.name,
+              sub: `${count(left)} left`,
+              beside: "each",
+              art: <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={48} />,
+              each,
+              extra: drop.extraUsd,
+              most: Math.min(SWEEP_MOST, left),
+              money: drop.shut ? { ...money, gate: { label: drop.shut } } : money,
+              buy,
+            }}
             onClose={shut}
           />
         ) : null

@@ -846,6 +846,12 @@ p.padAskLong {
   width: 62px;
 }
 
+/* An NFT's says how many as well: "Buy 4", and "Buy 49" in the same room. */
+.quickWide .quickSide {
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+
 .quickShort .quickSide,
 .quickShort .quickChip {
   color: #fb7185;

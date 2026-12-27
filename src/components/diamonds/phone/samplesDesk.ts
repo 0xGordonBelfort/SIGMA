@@ -9,10 +9,9 @@ import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { toast } from "@/lib/ui/toast";
-import { TIERS } from "@/lib/diamonds/tiers";
 import { VAULT_COST_BY_TIER, type VaultCostTier } from "@/lib/diamonds/vault";
 import type { Listed, MarketDesk } from "./desk";
-import { pieceNo } from "./pieceFace";
+import { MINT_FEE } from "./realCollections";
 import { person, pieceOf, sampleAuctions, sampleCollections, sampleDiamonds, sampleFinds, sampleMine } from "./samples";
 import type { Diamond, Find, Outcome } from "./types";
 
@@ -71,13 +70,26 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
     sells: () => true,
     scanCost,
     greens,
-    buy: (one) =>
-      act("This is a demo diamond. Nothing was bought.", () => {
-        setBought((was) => [...was, one.id]);
-        setMine([{ ...one, id: `own-${one.id}`, listed: false, usd: null, seller: null }, ...own]);
-        setCash((was) => was - (one.usd ?? 0));
-        return `${TIERS[one.tier].label} is yours`;
-      }),
+    buy: async (one) => {
+      if (!moves) return { count: 1, n: one.serial, sample: true };
+      await wait(900);
+      setBought((was) => [...was, one.id]);
+      setMine([{ ...one, listed: false, usd: null, seller: null }, ...own]);
+      setCash((was) => was - (one.usd ?? 0));
+      return { count: 1, n: one.serial, sample: false };
+    },
+    mint: async (one, count, next) => {
+      if (!moves) return { count, n: null, sample: true };
+      const solana = one.chain === "solana";
+      let got = 0;
+      if (solana) for (; got < count && next(got + 1); got += 1) await wait(Math.max(160, 1200 / count));
+      else await wait(900).then(() => (got = count));
+      if (got === 0) return null;
+      const last = one.minted + got;
+      setMinted((was) => ({ ...was, [one.slug]: [...Array.from({ length: got }, (_, i) => last - i), ...(was[one.slug] ?? [])] }));
+      setCash((was) => was - got * (one.mintUsd ?? 0) * (solana ? 1 + MINT_FEE : 1));
+      return { count: got, n: last, sample: false };
+    },
     sell: (one, usd) =>
       act("This is a demo diamond. Nothing was put up for sale.", () => {
         setMine(own.map((was) => (was.id === one.id ? { ...was, listed: true, usd } : was)));
@@ -87,12 +99,6 @@ export function useSampleDesk(now: number, params: { greens?: string | null; fin
       act("This is a demo diamond. Nothing was taken down.", () => {
         setMine(own.map((was) => (was.id === one.id ? { ...was, listed: false, usd: null } : was)));
         return "Taken down";
-      }),
-    mint: (one) =>
-      act(`${one.name} is a demo collection. Nothing was minted.`, () => {
-        setMinted((was) => ({ ...was, [one.slug]: [one.minted + 1, ...(was[one.slug] ?? [])] }));
-        setCash((was) => was - (one.mintUsd ?? 0));
-        return `${one.name} ${pieceNo(one.minted + 1)} is yours`;
       }),
     bid: (one, amount) =>
       act("This is a demo auction. No bid was placed.", () => {

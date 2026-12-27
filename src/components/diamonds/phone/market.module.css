@@ -382,6 +382,34 @@
   color: #fb7185;
 }
 
+/* ── over the lightning drawer: the amount does not cover one ── */
+.tooDear {
+  position: absolute;
+  right: 16px;
+  bottom: calc(100% + 10px);
+  left: 16px;
+  margin: 0;
+  padding: 11px 14px 12px;
+  border: 1px solid #2f352f;
+  border-radius: 14px;
+  background: #171a17;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  font-size: min(14px, 3.6vw);
+  font-weight: 600;
+  line-height: 19px;
+  color: #fff;
+  text-align: center;
+  text-wrap: balance;
+  animation: tooDear 0.2s ease-out;
+}
+
+@keyframes tooDear {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
 /* ── the Vault ── */
 .vault {
   display: flex;
@@ -538,6 +566,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .box :global(.lootbox-cube),
+  .tooDear,
   .beam,
   .dim {
     animation: none;
