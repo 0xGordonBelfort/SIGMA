@@ -125,7 +125,7 @@ import t from "./phoneTrade.module.css";
  *  stands alone, ends before the top of the screen). */
 const GRID_REACH = 190;
 const GRID_FADE = 70;
-const TRADE_RIPPLE: RippleSpec = {
+export const TRADE_RIPPLE: RippleSpec = {
   ...PHONE_RIPPLE,
   h: PHONE_RIPPLE.cy * 2,
   fadeTop: [PHONE_RIPPLE.cy - GRID_REACH, PHONE_RIPPLE.cy - GRID_REACH + GRID_FADE],
@@ -133,7 +133,7 @@ const TRADE_RIPPLE: RippleSpec = {
 };
 
 /** "A tiny slower": every animation of the celebration at this rate. */
-const SLOWER = 0.78;
+export const SLOWER = 0.78;
 const COUNT_MS = 2000;
 
 export interface TradeDoneProps {
@@ -656,5 +656,5 @@ export function TradeDone({
 }
 
 /** The celebration's second button: the first one's size, at rest. */
-const SECOND_CLASS =
+export const SECOND_CLASS =
   "flex h-14 w-full items-center justify-center gap-2 rounded-[18px] border border-white/[0.12] bg-white/[0.06] text-[17px] font-bold text-white transition active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-black";

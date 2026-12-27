@@ -1,0 +1,485 @@
+/* The marketplace on a phone: Diamonds, Collectibles and the Vault. The page, the
+   tabs, the rows, the drawers and the bars are Swap's, the token page's and the buy
+   screen's own (founder, 2026-12-26: "honor our current mobile design logic and
+   styles"); only what those have no piece for is here. */
+
+/* ── pictures ── */
+.gem {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* The still is a gem on black: only its light is laid on the tile. */
+.gem img {
+  width: 126%;
+  max-width: none;
+  height: 126%;
+  flex: none;
+  mix-blend-mode: screen;
+}
+
+.art {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.artTile {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #1b1e1b;
+}
+
+.artImg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* ── in the chart's place ── */
+.stage {
+  position: relative;
+  display: grid;
+  margin: 14px -16px 0;
+  overflow: hidden;
+  isolation: isolate;
+  place-items: center;
+}
+
+.stage > svg {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+}
+
+.glow {
+  position: absolute;
+  z-index: -1;
+  top: 0;
+  left: calc(50% - 186px);
+  width: 372px;
+  height: 100%;
+}
+
+.gemBox {
+  position: relative;
+  display: inline-block;
+  flex: none;
+}
+
+/* The gem's own outline: nothing of the dots behind it shines through it. */
+.shade {
+  position: absolute;
+  inset: 0;
+  background: #000;
+  clip-path: polygon(21% 43%, 30% 31%, 50% 26.5%, 70% 31%, 78% 43%, 50% 72%);
+}
+
+.clip {
+  position: absolute;
+  inset: 0;
+  -webkit-mask-image: radial-gradient(closest-side, #000 78%, transparent 100%);
+  mask-image: radial-gradient(closest-side, #000 78%, transparent 100%);
+  mix-blend-mode: screen;
+}
+
+.clip > * {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: opacity 0.3s ease;
+}
+
+.picture {
+  width: 236px;
+  height: 236px;
+  overflow: hidden;
+  border-radius: 18px;
+}
+
+/* The app's own cube of rewards (ui/LootBox3D). */
+.box {
+  display: inline-flex;
+}
+
+.box :global(.lootbox-scene) {
+  perspective: 640px;
+}
+
+.box :global(.lootbox-cube) {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  animation: turn 16s linear infinite;
+  transform: rotateX(-22deg) rotateY(-34deg);
+  transform-style: preserve-3d;
+}
+
+.box :global(.lootbox-face) {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  border-radius: 9%;
+  background: linear-gradient(150deg, #123a22, #07150c);
+  place-items: center;
+}
+
+.box :global(.lootbox-front) {
+  transform: translateZ(var(--lootbox-half));
+}
+
+.box :global(.lootbox-back) {
+  transform: rotateY(180deg) translateZ(var(--lootbox-half));
+}
+
+.box :global(.lootbox-right) {
+  transform: rotateY(90deg) translateZ(var(--lootbox-half));
+}
+
+.box :global(.lootbox-left) {
+  transform: rotateY(-90deg) translateZ(var(--lootbox-half));
+}
+
+.box :global(.lootbox-top) {
+  transform: rotateX(90deg) translateZ(var(--lootbox-half));
+}
+
+.box :global(.lootbox-bottom) {
+  transform: rotateX(-90deg) translateZ(var(--lootbox-half));
+}
+
+@keyframes turn {
+  from {
+    transform: rotateX(-22deg) rotateY(-34deg);
+  }
+
+  to {
+    transform: rotateX(-22deg) rotateY(326deg);
+  }
+}
+
+/* ── how much of a collection is minted ── */
+.bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: #1a1d1a;
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: #4ade80;
+}
+
+.barWords {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #85868f;
+}
+
+.barWords b {
+  font-weight: 600;
+  color: #fff;
+}
+
+/* ── words and people on an item's page ── */
+.label {
+  margin: 8px 0 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}
+
+.about {
+  margin: 0;
+  font-size: 15px;
+  line-height: 21px;
+  color: #d4d4d8;
+}
+
+.pieces {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.piece {
+  position: relative;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+.pieceNo {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.62);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+/* ── two to a row ── */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 12px;
+  margin-top: 14px;
+}
+
+.tile {
+  min-width: 0;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tileArt {
+  position: relative;
+  display: block;
+  margin-bottom: 11px;
+}
+
+.tilePic {
+  position: relative;
+  display: grid;
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 16px;
+  isolation: isolate;
+  place-items: center;
+}
+
+.tilePic > img {
+  width: 104%;
+  max-width: none;
+  mix-blend-mode: screen;
+}
+
+.tileWords {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ── a drawer that confirms one thing ── */
+.lineup {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.pays {
+  display: flex;
+  flex-direction: column;
+}
+
+.payUnder {
+  margin-top: 2px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #85868f;
+  text-align: center;
+}
+
+.gemsOf {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28em;
+}
+
+.gemsOf svg {
+  width: 0.92em;
+  height: 0.92em;
+  color: #4ade80;
+}
+
+/* Its last hour. */
+.soon {
+  color: #fb7185;
+}
+
+/* ── the Vault ── */
+.vault {
+  display: flex;
+  flex-direction: column;
+  margin: 0 -16px;
+}
+
+.glyphTile {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  background: #12361f;
+  color: #4ade80;
+}
+
+/* On a short phone it gives way, so the slide stays above the bar. */
+.trio {
+  --tall: clamp(96px, calc(100dvh - 568px), 172px);
+
+  position: relative;
+  display: grid;
+  height: var(--tall);
+  grid-template-rows: 100%;
+  flex: none;
+  overflow: hidden;
+  isolation: isolate;
+  place-items: center;
+}
+
+.trioDots {
+  position: absolute;
+  z-index: -1;
+  top: calc(50% - 86px);
+  left: calc(50% - 195px);
+}
+
+/* Each stands over its own odds in the bubble under it. */
+.trioRow {
+  display: grid;
+  width: calc(100% - 32px);
+  height: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: 100%;
+  align-items: center;
+  justify-items: center;
+}
+
+.trioSide {
+  margin-top: calc(var(--tall) * 0.15);
+}
+
+.trioTop {
+  margin: 0 -34px;
+}
+
+.odds {
+  margin: 0 16px;
+}
+
+.finds {
+  margin: 14px 16px 0;
+}
+
+/* ── the scan ── */
+.lines {
+  display: flex;
+  width: min(300px, 82vw);
+  flex-direction: column;
+  gap: 9px;
+  margin: 50px auto 0;
+  font-size: min(12px, 3.1vw);
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  line-height: 16px;
+  text-align: left;
+}
+
+.lines > span {
+  overflow: hidden;
+  color: #3f5a47;
+  text-overflow: clip;
+  white-space: nowrap;
+}
+
+.lines > span[data-now] {
+  color: #4ade80;
+  text-shadow: 0 0 12px rgba(74, 222, 128, 0.5);
+}
+
+/* The shade of a gem that moves or changes as one: behind it, and on its own. */
+.shadeOf {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+}
+
+/* Only the gem's light is laid on the dots, not the black it was filmed on. */
+.light {
+  mix-blend-mode: screen;
+}
+
+.unknown {
+  filter: grayscale(1) brightness(0.62) contrast(1.15);
+  mix-blend-mode: screen;
+}
+
+.beam {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  width: 250px;
+  height: 54px;
+  border-bottom: 2px solid #4ade80;
+  margin-left: -125px;
+  background: linear-gradient(to bottom, rgba(74, 222, 128, 0), rgba(74, 222, 128, 0.2));
+  box-shadow: 0 6px 18px -4px rgba(74, 222, 128, 0.65);
+  animation: beam 2.6s ease-in-out infinite alternate;
+}
+
+@keyframes beam {
+  from {
+    transform: translateY(-34px);
+  }
+
+  to {
+    transform: translateY(130px);
+  }
+}
+
+.dim {
+  animation: dim 0.9s ease-out both;
+  mix-blend-mode: screen;
+}
+
+@keyframes dim {
+  from {
+    opacity: 1;
+    filter: grayscale(1) brightness(0.8);
+  }
+
+  to {
+    opacity: 0.32;
+    filter: grayscale(1) brightness(0.55);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .box :global(.lootbox-cube),
+  .beam,
+  .dim {
+    animation: none;
+  }
+
+  .beam {
+    transform: translateY(62px);
+  }
+
+  .dim {
+    opacity: 0.32;
+    filter: grayscale(1) brightness(0.55);
+  }
+}
