@@ -47,9 +47,10 @@ export function sampleEngine(pool: Pool, coins: readonly PoolCoin[], { cashUsd, 
     keep(move, { cashUsd: nativeWorth(pool, now.native), coins: [[coin, now.coin], ...sold], pools: { [coin.key]: { sides: now.pool, mine: now.mine } } });
   return {
     cashUsd,
+    kept: 0n,
     gate: () => null,
     deposit: () => openFundingSheet(),
-    add: async (plan, at) => {
+    add: async (plan, at, inHand) => {
       if (!move) return demo("added");
       const hands = pretendPool(pool.sides, pool.mine ?? 0n, moment);
       const sold: (readonly [PoolCoin, bigint])[] = [];
@@ -59,7 +60,7 @@ export function sampleEngine(pool: Pool, coins: readonly PoolCoin[], { cashUsd, 
         const usd = plain(amount, HOMES[one.home].coinDecimals) * (one.priceUsd ?? 0) * (1 - one.feeBps / 10_000);
         return hands.record({ native: units(usd / (pool.nativeUsd ?? Infinity), decimals), coin: 0n });
       };
-      const end = await addBy(hands, { pool, coins, sell }, plan, at);
+      const end = await addBy(hands, { pool, coins, sell, kept: 0n, inHand }, plan, at);
       ended(hands, sold);
       return end;
     },

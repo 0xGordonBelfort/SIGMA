@@ -55,6 +55,14 @@ function useWallets(): Record<PoolHome, Wallet | null> {
 const spendable = ({ availableUsd }: PhoneTrade, home: PoolHome, nativeUsd: number | null) =>
   availableUsd === null || nativeUsd === null ? null : Math.max(0, availableUsd - HOMES[home].keep * nativeUsd);
 
+/** What stays behind of what a sale brings, for the network's own fees: as much as there
+ *  is too little of besides. */
+function keptOf({ availableUsd }: PhoneTrade, wallet: Wallet | null, home: PoolHome, nativeUsd: number | null): bigint {
+  if (!wallet || availableUsd === null || nativeUsd === null) return 0n;
+  const has = units(availableUsd / nativeUsd, HOMES[home].decimals);
+  return has < wallet.keep ? wallet.keep - has : 0n;
+}
+
 const LOADING = "Your wallet is still loading: try again in a moment.";
 
 /** What is inside trades the way the coin's own page does. */
@@ -74,13 +82,15 @@ function ForPool({ pool, coins, children }: RealEngineProps) {
   const { coin, nativeUsd } = pool;
   const trade = usePhoneTrade(null, coin.priceUsd);
   const wallet = useWallets()[coin.home];
+  const kept = keptOf(trade, wallet, coin.home, nativeUsd);
   return children({
     cashUsd: spendable(trade, coin.home, nativeUsd),
+    kept,
     gate: (what) => trade.gate(what === "add" ? "buy" : "sell"),
     deposit: trade.deposit,
-    add: async (plan, at) =>
+    add: async (plan, at, inHand) =>
       wallet
-        ? once(`add ${coin.key}`, () => addBy(wallet.hands(pool), { pool, coins, sell: wallet.sell }, plan, at))
+        ? once(`add ${coin.key}`, () => addBy(wallet.hands(pool), { pool, coins, sell: wallet.sell, kept, inHand }, plan, at))
         : { ok: false, message: `Nothing was added. ${LOADING}` },
     takeOut: async (pct, at) =>
       wallet ? once(`out ${coin.key}`, () => takeOutBy(wallet.hands(pool), pool, pct, at)) : { ok: false, message: `Nothing was taken out. ${LOADING}` },
@@ -104,10 +114,9 @@ export interface RealSwapProps {
 function ForSwap({ coin, buys, nativeUsd, children }: RealSwapProps) {
   const trade = usePhoneTrade(null, coin.priceUsd);
   const wallet = useWallets()[coin.home];
-  const has = trade.availableUsd === null || nativeUsd === null ? null : units(trade.availableUsd / nativeUsd, HOMES[coin.home].decimals);
   return children({
     cashUsd: spendable(trade, coin.home, nativeUsd),
-    kept: wallet && has !== null && has < wallet.keep ? wallet.keep - has : 0n,
+    kept: keptOf(trade, wallet, coin.home, nativeUsd),
     gate: trade.gate(buys ? "buy" : "sell"),
     deposit: trade.deposit,
     swap: async (ask) => (wallet ? swapBy(wallet, ask) : { ok: false, message: `Nothing was swapped. ${LOADING}` }),

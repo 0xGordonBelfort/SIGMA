@@ -4,16 +4,19 @@
 // the network's fees, and what is said and left when a part of it does not go through.
 
 import assert from "node:assert/strict";
-import { plain, swapOf, units, type PoolSides } from "./poolMath";
+import { plain, roomOf, swapOf, units, type PoolSides } from "./poolMath";
 import { pretendTrades } from "./pretendPool";
 import { swapBy, type SwapAsk } from "./swapMoney";
 import type { PoolCoin } from "./types";
 
 const coin = (key: string, home: "robinhood" | "solana" = "solana") => ({ key, home, ticker: key }) as unknown as PoolCoin;
-const [WIF, PONS] = [coin("WIF"), coin("PONS")];
+const [WIF, PONS, LAST] = [coin("WIF"), coin("PONS"), coin("LAST")];
+/** A curve that has nearly sold out: about $60 more buys all of it. */
+const NEARLY_OUT: PoolSides = { native: units(114, 9), coin: units(2.8e8, 6), shares: 0n, feeBps: 130, left: units(2.4e6, 6) };
 const SIDES = new Map<string, PoolSides>([
   ["WIF", { native: units(900, 9), coin: units(4e8, 6), shares: 0n, feeBps: 130 }],
   ["PONS", { native: units(85, 9), coin: units(2e8, 6), shares: 0n, feeBps: 130 }],
+  ["LAST", NEARLY_OUT],
 ]);
 const on = (one: PoolCoin) => SIDES.get(one.key) ?? null;
 const SOL_USD = 60;
@@ -84,6 +87,34 @@ async function main() {
     assert.deepEqual(await swapBy(trades, both), { ok: false, message: "Nothing was swapped. PONS can't be bought right now." });
     assert.equal(trades.now.coins.size, 0);
     close(plain(asked, 9), 2 * 0.98, 1e-6);
+  });
+
+  const room = roomOf(NEARLY_OUT) ?? 0n;
+  await check("more than a coin has left on its curve: nothing is sold for it", async () => {
+    const trades = pretendTrades(on, HAS);
+    assert.deepEqual(await swapBy(trades, { ...both, to: LAST }), { ok: false, message: "Nothing was swapped. LAST is almost sold out. Try a smaller amount." });
+    assert.equal(trades.now.coins.size, 0);
+  });
+
+  await check("just what it has left can be bought with another coin, and the end says what that cost", async () => {
+    const trades = pretendTrades(on, HAS);
+    // It brings a little more than there is room for, and less than that by what was asked for.
+    const usd = (plain(room, 9) * SOL_USD) / 0.985;
+    const end = await swapBy(trades, { ...both, to: LAST, amount: (SOME * BigInt(Math.round(usd * 1e6))) / 120_000_000n, usd });
+    assert.ok(end.ok, JSON.stringify(end));
+    assert.equal(trades.now.coins.get(LAST), NEARLY_OUT.left);
+    close(end.done.usd, plain(room, 9) * SOL_USD, 1e-9);
+    assert.ok(trades.now.native >= 0n);
+  });
+
+  await check("more cash than buys the last of it: only that much is paid, and said", async () => {
+    const trades = pretendTrades(on, units(50, 9));
+    const end = await swapBy(trades, { ...base, from: null, to: LAST, amount: units(5, 9), usd: 300 });
+    assert.ok(end.ok, JSON.stringify(end));
+    assert.equal(trades.now.native, -room);
+    assert.equal(trades.now.coins.get(LAST), NEARLY_OUT.left);
+    close(end.done.usd, plain(room, 9) * SOL_USD, 1e-9);
+    assert.equal(end.done.diamonds, Math.floor(end.done.usd / 5));
   });
 
   await check("a sale that isn't signed: nothing is bought", async () => {

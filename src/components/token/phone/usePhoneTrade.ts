@@ -214,6 +214,20 @@ const OUTSIDE_NOT_LIVE = "Buying and selling tokens launched outside Sigma isn't
 /** The Solana engines' ways of saying there is no Sigma market for a mint. */
 const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
 
+interface Held {
+  raw: bigint;
+  decimals: number;
+}
+
+/** What a Solana wallet holds of a coin. */
+async function readHeld(mint: string, owner: string): Promise<Held> {
+  const connection = getConnection();
+  const ata = await associatedTokenAddressFor(connection, new PublicKey(mint), new PublicKey(owner));
+  if (!(await connection.getAccountInfo(ata, "confirmed"))) return { raw: 0n, decimals: 0 };
+  const { value } = await connection.getTokenAccountBalance(ata, "confirmed");
+  return { raw: BigInt(value.amount), decimals: value.decimals };
+}
+
 /** What kind of token this is, which decides the engine its trades go to.
  *  Fixture first, then the chain (the dock's order: a fixture's mint fails
  *  every parser, and must never be described as a real market). */
@@ -271,34 +285,20 @@ export function usePhoneTrade(
   // ── The position (Solana): the wallet's token account, as the ticket reads
   // it. Null while loading or after a failed read; a real zero when the
   // wallet never held any. ──
-  const [position, setPosition] = useState<{ raw: bigint; decimals: number } | null>(null);
+  const [position, setPosition] = useState<Held | null>(null);
   const [positionVersion, setPositionVersion] = useState(0);
+  // The last read of it, answered or still on its way: what a sale is sized by.
+  const heldRead = useRef<Promise<Held | null>>(Promise.resolve(null));
   // Of another coin, or in another wallet, nothing is known yet.
   useEffect(() => setPosition(null), [kind, wallet.address, launch.mint]);
   useEffect(() => {
     let cancelled = false;
-    if (kind !== "solana" || !wallet.address || !launch.mint) return;
-    (async () => {
-      try {
-        const ata = await associatedTokenAddressFor(
-          getConnection(),
-          new PublicKey(launch.mint),
-          new PublicKey(wallet.address as string)
-        );
-        const info = await getConnection().getAccountInfo(ata, "confirmed");
-        if (cancelled) return;
-        if (!info) {
-          setPosition({ raw: 0n, decimals: 0 });
-          return;
-        }
-        const bal = await getConnection().getTokenAccountBalance(ata, "confirmed");
-        if (cancelled) return;
-        setPosition({ raw: BigInt(bal.value.amount), decimals: bal.value.decimals });
-      } catch {
-        // Not a Solana mint, or the read failed: no position to state.
-        if (!cancelled) setPosition(null);
-      }
-    })();
+    // Not a Solana mint, or the read failed: no position to state.
+    const read = kind === "solana" && wallet.address && launch.mint ? readHeld(launch.mint, wallet.address).catch(() => null) : Promise.resolve(null);
+    heldRead.current = read;
+    void read.then((held) => {
+      if (!cancelled) setPosition(held);
+    });
     return () => {
       cancelled = true;
     };
@@ -598,7 +598,7 @@ export function usePhoneTrade(
       }
       // The dollars this sale comes to, for the after-trade screen: the typed
       // amount, or the share of the position at today's price.
-      const usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
+      let usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
 
       if (isEvm) {
         try {
@@ -629,13 +629,17 @@ export function usePhoneTrade(
       if (!trade.configured) return notSent("Trading isn't set up in this environment.");
       try {
         let tokensRaw: bigint;
+        // Right after a trade it is still being read, and what is on screen is the old one.
+        const held = await heldRead.current;
         if ("pct" in sizing) {
-          if (!position || position.raw <= 0n) return notSent(`You don't hold any ${launch.ticker} in this wallet.`);
-          tokensRaw = (position.raw * BigInt(Math.round(sizing.pct))) / 100n;
+          if (!held) return notSent("Still loading your balance. Try again in a moment.");
+          if (held.raw <= 0n) return notSent(`You don't hold any ${launch.ticker} in this wallet.`);
+          tokensRaw = (held.raw * BigInt(Math.round(sizing.pct))) / 100n;
+          if (usd !== null && position && position.raw > 0n) usd *= Number(held.raw) / Number(position.raw);
         } else {
           if (!solUsd || solUsd <= 0) return notSent("Live price unavailable. Try again in a moment.");
           tokensRaw = await trade.tokensForSol(sizing.usd / solUsd);
-          if (position && tokensRaw > position.raw) tokensRaw = position.raw;
+          if (held && tokensRaw > held.raw) tokensRaw = held.raw;
         }
         if (tokensRaw <= 0n) return notSent("No live market for this token yet, or the amount is too small.");
         const result = await trade.sell(tokensRaw, slippagePct, { referrer });

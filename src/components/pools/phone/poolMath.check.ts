@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { quoteDexBuy, quoteDexSell } from "@/lib/solana/dexPoolDecode";
-import { addOf, afterBuy, afterSell, evenOut, foresee, outOf, plain, units, type PoolSides } from "./poolMath";
+import { maxUsefulSolIn } from "@/lib/solana/marketDecode";
+import { addOf, afterBuy, afterSell, evenOut, foresee, outOf, plain, roomOf, swapOf, units, type PoolSides } from "./poolMath";
 
 let ran = 0;
 const check = (name: string, run: () => void) => {
@@ -67,6 +68,21 @@ check("a round trip costs about both fees and never makes money", () => {
   const back = afterSell(there.pool, there.got);
   assert.ok(back.got < spent);
   assert.ok(Math.abs(Number(back.got) / Number(spent) - (1 - 0.013) ** 2) < 0.0025);
+});
+
+check("what buys all a curve has left buys just that, and a unit less does not; a pool never sells out", () => {
+  for (let i = 0; i < 4_000; i++) {
+    const pool = somePool();
+    const left = part(pool.coin, 1e-7, 0.8);
+    const curve: PoolSides = { ...pool, shares: 0n, left };
+    const room = roomOf(curve);
+    assert.ok(room !== null && room > 0n);
+    assert.equal(room, maxUsefulSolIn({ virtualSol: pool.native, virtualToken: pool.coin, realTokenReserves: left }, pool.feeBps));
+    assert.equal(afterBuy(curve, room).got, left);
+    assert.ok(afterBuy(curve, room - 1n).got < left);
+    assert.equal(swapOf(null, curve, room * 3n), left);
+    assert.equal(roomOf(pool), null);
+  }
 });
 
 check("what is swapped first leaves two halves that match, whatever it started from", () => {

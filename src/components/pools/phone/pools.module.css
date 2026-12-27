@@ -102,30 +102,31 @@
   margin-top: 0;
 }
 
+/* Each over the middle of its half. A long one takes the room on its outer side, and
+   stays clear of the sign between the two. */
 .side {
-  display: flex;
+  display: grid;
   min-width: 0;
-  flex-direction: column;
-  align-items: flex-start;
-  padding: 12px 14px 12px;
-  border: 1px solid #1f231f;
-  border-radius: 16px;
-  background: #0d0f0d;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(15px, 1fr);
+  align-content: start;
+  padding: 5px 0;
   text-align: left;
   -webkit-tap-highlight-color: transparent;
 }
 
-/* The right one clears the sign between the two. */
 .side + .side {
-  padding-left: 24px;
+  grid-template-columns: minmax(15px, 1fr) minmax(0, max-content) minmax(0, 1fr);
+}
+
+.side > * {
+  grid-column: 2;
 }
 
 .sideSays {
   display: flex;
-  width: 100%;
   align-items: center;
   gap: 5px;
-  margin-bottom: 9px;
+  margin-bottom: 10px;
   font-size: 13px;
   font-weight: 500;
   line-height: 16px;
@@ -133,7 +134,6 @@
 }
 
 .sideSays > span {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -153,37 +153,40 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: 100%;
 }
 
-.sideName {
+.sideWords {
   min-width: 0;
+}
+
+.sideName,
+.sideUnder {
+  display: block;
   overflow: hidden;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 22px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.sideName {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 20px;
+}
+
 .sideUnder {
-  margin-top: 9px;
+  margin-top: 1px;
   font-size: 13.5px;
   font-weight: 500;
   line-height: 17px;
   color: #9899a3;
 }
 
-.sideUnder b {
-  color: #fff;
-  font-weight: 600;
-}
-
-/* What joins them: the arrow that turns a swap round, or a pool's plus. */
+/* What joins them, level with their pictures: the arrow that turns a swap round, or a
+   pool's plus. */
 .join {
   position: absolute;
-  top: 50%;
+  top: 50px;
   left: 50%;
   display: grid;
   width: 38px;

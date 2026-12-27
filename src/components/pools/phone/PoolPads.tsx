@@ -28,9 +28,9 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { STEP_WORDS, pairOf, type PoolEngine } from "./engine";
 import { CoinArt, DASH, Facts, Foot, KEYS, MOST_USD, NativeArt, PickSide, SideCard, aprText, coinsText, shareText, sideKey, type PickRow } from "./parts";
-import { CASH, firstPay, foreseen, nativeWorth, payMost, payPlan, type PayPart, type PayWith, type Purse } from "./payWith";
-import { outOf, plain } from "./poolMath";
-import type { PoolStep } from "./poolMoney";
+import { CASH, firstPay, foreseen, nativeWorth, payMost, payPlan, type PayPart, type PayPlan, type PayWith, type Purse } from "./payWith";
+import { foresee, outOf, plain } from "./poolMath";
+import type { InHand, PoolStep } from "./poolMoney";
 import p from "./pools.module.css";
 import { HOMES, type Pool, type PoolCoin } from "./types";
 
@@ -48,6 +48,9 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
   const [picking, setPicking] = useState<"coin" | "native" | null>(null);
   const [picked, setPicked] = useState<PayWith | null>(null);
   const [step, setStep] = useState<PoolStep | null>(null);
+  // What a try that stopped on its way left: the next one takes it from there, however
+  // far behind the wallet's figures are. Another amount is another deposit.
+  const [inHand, setInHand] = useState<InHand | null>(null);
   const { coin } = pool;
   const { native, decimals, coinDecimals } = HOMES[coin.home];
   const purse = useMemo<Purse>(
@@ -59,10 +62,16 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
   );
   const pay = picked ?? firstPay(coin.key, purse);
   const usd = amountOf(typing.text);
-  const plan = payPlan(usd, coin.key, purse, pay);
+  const plan: PayPlan = inHand
+    ? { coin: [{ from: inHand.coin > 0n ? coin.key : CASH, usd: usd / 2 }], native: [{ from: CASH, usd: usd / 2 }], short: false, swaps: inHand.swaps }
+    : payPlan(usd, coin.key, purse, pay);
   const most = payMost(coin.key, purse, pay);
   const other = (key: string) => coins.find((one) => one.key === key);
-  const seen = usd > 0 && !plan.short ? foreseen(plan, pool, (key) => (other(key) ?? coin).feeBps) : null;
+  const seen = inHand
+    ? foresee(pool.sides, inHand.native, inHand.coin, inHand.swaps)
+    : usd > 0 && !plan.short
+      ? foreseen(plan, pool, (key) => (other(key) ?? coin).feeBps, engine.kept)
+      : null;
   // What each side comes to: as it would go in, or half of what is typed.
   const half = seen ? nativeWorth(pool, seen.native) : usd / 2;
   const count = {
@@ -73,7 +82,8 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
   const swaps = usd > 0 ? plan.swaps : pay.coin !== coin.key || pay.native !== CASH;
   const gate = engine.gate("add");
   const known = engine.cashUsd !== null && pool.nativeUsd !== null;
-  const ready = !gate && known && usd > 0 && !plan.short;
+  const none = seen !== null && seen.shares <= 0n;
+  const ready = !gate && known && usd > 0 && !plan.short && !none;
   const label = step
     ? STEP_WORDS[step]
     : gate
@@ -84,27 +94,30 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
           ? "Enter an amount"
           : plan.short
             ? "Not enough funds"
-            : swaps
-              ? "Slide to swap and add"
-              : "Slide to add";
+            : none
+              ? "Enter a larger amount"
+              : swaps
+                ? "Slide to swap and add"
+                : "Slide to add";
   const named = (key: string) => (key === CASH ? "cash" : (other(key) ?? coin).ticker);
-  const under = (coins: number) => (
-    <>
-      <b>{usdFull(half)}</b> · {coinsText(coins)}
-    </>
-  );
+  const goes = usd > 0 ? `${coinsText(count.coin)} ${coin.ticker} + ${coinsText(count.native)} ${native}` : "\u00a0";
 
   const add = async () => {
     setStep(plan.swaps ? "swapping" : "adding");
-    const end = await engine.add(plan, setStep);
+    const end = await engine.add(plan, setStep, inHand);
     toast(end.message);
     if (end.ok) {
       onClose();
       return;
     }
     setStep(null);
+    setInHand(end.inHand ?? null);
     // What was swapped is theirs now, and pays for its own side.
     if (end.swapped) setPicked({ coin: coin.key, native: CASH });
+  };
+  const anew = (share: number | null) => {
+    setShare(share);
+    setInHand(null);
   };
 
   const own = picking === "coin" ? coin.key : CASH;
@@ -131,7 +144,7 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
           swaps={usd > 0 ? plan.coin.some((one) => one.from !== coin.key) : pay.coin !== coin.key}
           art={<CoinArt coin={coin} size={36} />}
           name={coin.ticker}
-          under={under(count.coin)}
+          under={usdFull(half)}
           disabled={step !== null}
           onPick={() => setPicking("coin")}
         />
@@ -140,7 +153,7 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
           swaps={usd > 0 ? plan.native.some((one) => one.from !== CASH) : pay.native !== CASH}
           art={<NativeArt home={coin.home} size={36} />}
           name={native}
-          under={under(count.native)}
+          under={usdFull(half)}
           disabled={step !== null}
           onPick={() => setPicking("native")}
         />
@@ -148,8 +161,11 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
           <Plus size={19} strokeWidth={2.8} />
         </span>
       </div>
-      <div className={t.padAmountArea} style={{ minHeight: 84 }}>
+      <div className={t.padAmountArea} style={{ minHeight: 98 }}>
         <PadAmount figure={amountLabel(typing.text)} typing={typing} className={usd > 0 || typing.text !== "" ? t.padAmountOn : null} disabled={step !== null} />
+        <div className={cn(t.padTpsl, t.padLimit)} style={{ marginTop: 10 }} aria-live="polite">
+          {goes}
+        </div>
       </div>
       <Facts
         className={p.addFacts}
@@ -169,7 +185,7 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
             disabled={most <= 0 || step !== null}
             onClick={() => {
               typing.write(textOf((most * pct) / 100, MOST_USD));
-              setShare(pct);
+              anew(pct);
             }}
           >
             {pct}%
@@ -187,7 +203,7 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
             disabled={step !== null}
             onClick={() => {
               typing.press(key);
-              setShare(null);
+              anew(null);
             }}
           >
             {key === "back" ? <Delete size={30} strokeWidth={2} /> : key}
@@ -212,7 +228,7 @@ export function AddPad({ pool, coins, engine, onClose }: { pool: Pool; coins: re
             rows={rows}
             onPick={(one) => {
               setPicked({ ...pay, [picking]: sideKey(one) });
-              setShare(null);
+              anew(null);
             }}
             onClose={() => setPicking(null)}
           />

@@ -39,7 +39,7 @@ import type { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { units, type PoolSides } from "./poolMath";
-import { answered, pause, type Hands, type Moved, type Wallet } from "./poolMoney";
+import { answered, curveRefusal, pause, type Hands, type Moved, type Wallet } from "./poolMoney";
 import { HOMES } from "./types";
 
 /** The liquidity half of contracts/evm/SigmaPool.sol. The trades' is lib/evm/tradeAbi.ts. */
@@ -194,12 +194,18 @@ export function robinhoodWallet(on: (token: Address) => ExecuteContext, sponsore
     keep: sponsored ? 0n : units(keep, decimals),
     hands: (pool) => robinhoodHands(of(pool.coin.key), pool.address as Address),
     sell: async (coin, amount) => (await executeSell(of(coin.key), amount, getActivePreset().slippagePct)).hash,
-    buy: async (coin, native) => (await executeBuy(of(coin.key), native, getActivePreset().slippagePct)).hash,
+    buy: async (coin, native) => {
+      const { hash, quote } = await executeBuy(of(coin.key), native, getActivePreset().slippagePct);
+      return { id: hash, paid: native - quote.refund };
+    },
     refusal: async (coin, native) => {
       const { client, curve, token } = of(coin.key);
+      const closed = `${coin.ticker} can't be bought right now.`;
       const venue = await resolveVenue(client, curve, token);
-      if (venueRefusal(venue, "buy")) return `${coin.ticker} can't be bought right now.`;
-      return venue.kind === "curve" && native < (await readMinBuyQuote(client, venue.address)) ? "Try a larger amount." : null;
+      if (venueRefusal(venue, "buy")) return closed;
+      if (venue.kind !== "curve") return null;
+      const [sides, least] = await Promise.all([robinhoodCurve(client, venue.address, token), readMinBuyQuote(client, venue.address)]);
+      return sides ? curveRefusal(coin, sides, native, least) : closed;
     },
     moved: (coin, id) => {
       const { client, account, token } = of(coin.key);

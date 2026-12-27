@@ -2,8 +2,8 @@
 // steps are tried on (poolMoney.check.ts, swapMoney.check.ts). They answer as the
 // chains do. Pure.
 
-import { afterBuy, afterSell, type PoolSides } from "./poolMath";
-import type { Hands, Moved, Trades } from "./poolMoney";
+import { afterBuy, afterSell, roomOf, type PoolSides } from "./poolMath";
+import { curveRefusal, type Hands, type Moved, type Trades } from "./poolMoney";
 import type { PoolCoin } from "./types";
 
 export class Slipped extends Error {
@@ -76,25 +76,31 @@ export interface PretendTrades extends Trades {
 export function pretendTrades(on: (coin: PoolCoin) => PoolSides | null, has: bigint, keep = 0n, between: () => Promise<void> = async () => {}): PretendTrades {
   const now: PretendTrades["now"] = { native: 0n, coins: new Map(), sides: new Map() };
   const records = new Map<string, Moved>();
-  const trade = async (coin: PoolCoin, amount: bigint, buys: boolean) => {
-    const at = now.sides.get(coin.key) ?? on(coin);
+  const sidesOf = (coin: PoolCoin) => now.sides.get(coin.key) ?? on(coin);
+  const trade = async (coin: PoolCoin, asked: bigint, buys: boolean) => {
+    const at = sidesOf(coin);
     if (!at) throw new Error("Nothing was swapped. Try again in a moment.");
     await between();
+    const room = buys ? roomOf(at) : null;
+    const amount = room !== null && room < asked ? room : asked;
     const { got, pool } = (buys ? afterBuy : afterSell)(at, amount);
     const moved = buys ? { native: -amount, coin: got } : { native: got, coin: -amount };
-    now.sides.set(coin.key, pool);
+    now.sides.set(coin.key, at.left === undefined ? pool : { ...pool, left: at.left - moved.coin });
     now.native += moved.native;
     now.coins.set(coin, (now.coins.get(coin) ?? 0n) + moved.coin);
     const id = `practice-${records.size + 1}`;
     records.set(id, moved);
-    return id;
+    return { id, paid: amount };
   };
   return {
     now,
     keep,
-    sell: (coin, amount) => trade(coin, amount, false),
+    sell: async (coin, amount) => (await trade(coin, amount, false)).id,
     buy: (coin, native) => trade(coin, native, true),
-    refusal: async () => null,
+    refusal: async (coin, native) => {
+      const at = sidesOf(coin);
+      return at && curveRefusal(coin, at, native);
+    },
     moved: async (_, id) => ({ ...(records.get(id) ?? { native: 0n, coin: 0n }), left: has + now.native }),
   };
 }

@@ -85,9 +85,9 @@ export const PairName = ({ pool }: { pool: Pool }) => (
   </>
 );
 
-/** One of two coins side by side: what it does here, the coin, and a grey line.
- *  `swaps`: it is swapped for before it is used. */
-export function SideCard({ says, swaps = false, art, name, under, disabled, onPick }: { says: string; swaps?: boolean; art: ReactNode; name: string; under: ReactNode; disabled?: boolean; onPick: () => void }) {
+/** One of two coins side by side: what it does here, then the coin, with a grey line
+ *  under its name. `swaps`: it is swapped for before it is used. */
+export function SideCard({ says, swaps = false, art, name, under, disabled, onPick }: { says: string; swaps?: boolean; art: ReactNode; name: string; under: string; disabled?: boolean; onPick: () => void }) {
   return (
     <button type="button" className={p.side} aria-haspopup="dialog" disabled={disabled} onClick={onPick}>
       <span className={cn(p.sideSays, swaps && p.sideSwaps)}>
@@ -97,9 +97,11 @@ export function SideCard({ says, swaps = false, art, name, under, disabled, onPi
       </span>
       <span className={p.sideCoin}>
         {art}
-        <span className={p.sideName}>{name}</span>
+        <span className={p.sideWords}>
+          <span className={p.sideName}>{name}</span>
+          <span className={p.sideUnder}>{under}</span>
+        </span>
       </span>
-      <span className={p.sideUnder}>{under}</span>
     </button>
   );
 }

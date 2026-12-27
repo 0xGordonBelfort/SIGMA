@@ -14,11 +14,11 @@ import { buildPoolBuy, buildPoolSell, executeBuy, executeSell, readTokenBalance,
 import { robinhoodHoldings, robinhoodPools } from "./chainPools";
 import { addBy, takeOutBy } from "./engine";
 import { CASH, payPlan, type PayWith } from "./payWith";
-import { inDollars, plain as figure, swapOf, worth, type PoolSides } from "./poolMath";
-import type { PoolStep } from "./poolMoney";
+import { inDollars, plain as figure, roomOf, swapOf, units, worth, type PoolSides } from "./poolMath";
+import type { InHand, PoolStep } from "./poolMoney";
 import { robinhoodCurve, robinhoodHands, robinhoodSend, robinhoodWallet } from "./robinhoodPool";
 import { swapBy, type SwapPair } from "./swapMoney";
-import type { Pool, PoolCoin } from "./types";
+import { HOMES, type Pool, type PoolCoin } from "./types";
 
 const FORK = process.env.ROBINHOOD_TESTNET_RPC ?? "https://rpc.testnet.chain.robinhood.com/rpc";
 const CURVE: Address = "0x8a6286c6a1eea7564f38287537b940cfd5a786d7";
@@ -72,6 +72,11 @@ async function main() {
     const { logs } = await sendAs(maker, toCurve(encodeFunctionData({ abi: LAUNCH, functionName: "createLaunchSplit", args: [name, name, 0, 255, NOBODY, 0, 70, 0, 0, 0n] })));
     return parseEventLogs({ abi: LAUNCH, logs, eventName: "MarketCreated" })[0].args.token;
   };
+  const roomOn = async (token: Address) => {
+    const curve = await robinhoodCurve(client, CURVE, token);
+    assert.ok(curve);
+    return roomOf(curve) ?? 0n;
+  };
   const graduate = async (token: Address) => {
     await executeBuy(plain(maker, token, await now()), parseEther("8"), 1);
     await sendAs(other, toCurve(encodeFunctionData({ abi: LAUNCH, functionName: "graduate", args: [token] })));
@@ -81,15 +86,17 @@ async function main() {
     await sendAs(authority, toCurve(encodeFunctionData({ abi: LAUNCH, functionName: "migrate", args: [token] })));
   };
 
-  const [pooled, onCurve] = [await launch("POOLED"), await launch("CURVED")];
+  const [pooled, onCurve, nearly] = [await launch("POOLED"), await launch("CURVED"), await launch("NEARLY")];
   await graduate(pooled);
+  // All but the last $60 or so of it is sold.
+  await executeBuy(plain(maker, nearly, await now()), (await roomOn(nearly)) - parseEther("0.02"), 5);
 
   const coinOf = (key: Address): Omit<PoolCoin, "held" | "heldUsd" | "priceUsd"> => ({
     key,
     home: "robinhood",
     sample: false,
     pooled: false,
-    ticker: key === pooled ? "POOLED" : "CURVED",
+    ticker: key === pooled ? "POOLED" : key === nearly ? "NEARLY" : "CURVED",
     name: "",
     imageUrl: null,
     capUsd: null,
@@ -116,17 +123,20 @@ async function main() {
     return { ...own, send, ...(clock ? { nowSec: await now() } : null) };
   };
   const sign = async (tx: TxRequest, gas: bigint) => wallet.sendTransaction({ account: reader, chain: null, ...tx, gas, ...(await fees()) });
-  const add = async (usd: number, pay: PayWith | null, through = sign, clock = true) => {
+  const keep = units(HOMES.robinhood.keep, 18);
+  const add = async (usd: number, pay: PayWith | null, through = sign, { clock = true, inHand = null }: { clock?: boolean; inHand?: InHand | null } = {}) => {
     const at = await read();
-    const cashUsd = (Number(await client.getBalance({ address: reader })) / 1e18 - 0.001) * ETH_USD;
+    const eth = await client.getBalance({ address: reader });
+    const kept = eth < keep ? keep - eth : 0n;
+    const cashUsd = Math.max(0, figure(eth, 18) - HOMES.robinhood.keep) * ETH_USD;
     const purse = { cashUsd, heldUsd: Object.fromEntries(at.coins.map((one) => [one.key, one.heldUsd ?? 0])) };
     const plan = payPlan(usd, pooled, purse, pay ?? { coin: CASH, native: CASH });
     assert.ok(!plan.short);
     const steps: PoolStep[] = [];
     const hands = robinhoodHands(await contextOf(pooled, through, clock), at.pool.address as Address);
     const sell = async (one: PoolCoin, amount: bigint) => (await executeSell(await contextOf(one.key, sign), amount, 5)).hash;
-    const end = await addBy(hands, { pool: at.pool, coins: at.coins, sell }, plan, (step) => steps.push(step));
-    return { end, steps, before: at.pool, after: (await read()).pool };
+    const end = await addBy(hands, { pool: at.pool, coins: at.coins, sell, kept, inHand }, plan, (step) => steps.push(step));
+    return { end, steps, before: at.pool, after: (await read()).pool, eth, left: await client.getBalance({ address: reader }) };
   };
   const mineUsd = (pool: Pool) => pool.mineUsd ?? 0;
   /** A trade on the pool, by the call it makes: what is approved or added is none. */
@@ -202,13 +212,23 @@ async function main() {
     assert.equal(before.mine, after.mine);
     return end.message;
   });
-  await check("it was not signed: said so, and what had been swapped is said too", async () => {
+  await check("it was not signed: said so, and what had been swapped is said too; the next slide adds that, and swaps nothing", async () => {
     const no = () => Promise.reject(new Error("User rejected the request."));
     const first = await add(60, null, no);
-    assert.ok(!first.end.ok && !first.end.swapped);
+    assert.ok(!first.end.ok && !first.end.swapped && !first.end.inHand);
     const second = await add(60, null, (tx, gas) => (isTrade(tx) ? sign(tx, gas) : no()));
-    assert.ok(!second.end.ok && second.end.swapped);
-    return `"${first.end.message}" and "${second.end.message}"`;
+    assert.ok(!second.end.ok && second.end.swapped && second.end.inHand);
+    let swaps = 0;
+    const third = await add(60, null, (tx, gas) => (isTrade(tx) && swaps++, sign(tx, gas)), { inHand: second.end.inHand });
+    assert.ok(third.end.ok, third.end.message);
+    assert.deepEqual([swaps, third.steps], [0, ["adding"]]);
+    // By the shares it came to: the swap has moved the price of those there were.
+    const { mine } = third.after;
+    assert.ok(mine && second.before.mine);
+    near((mineUsd(third.after) * Number(mine - second.before.mine)) / Number(mine), 60, 0.02);
+    // All three slides, their network fees included.
+    near(figure(second.eth - third.left, 18) * ETH_USD, 60, 0.03);
+    return `"${first.end.message}", "${second.end.message}" and "${third.end.message}"`;
   });
   await check("half of it comes back, then all of it, and nothing is left behind", async () => {
     const out = async (pct: number) => {
@@ -226,15 +246,31 @@ async function main() {
     assert.equal((await read()).pool.mine, 0n);
     return `${half}; ${rest}`;
   });
-  await check("with nothing left in it, taking out says so in words", async () => {
+  await check("with none of it theirs, nothing is taken out", async () => {
     const { pool } = await read();
     const end = await takeOutBy(robinhoodHands(await contextOf(pooled, sign), pool.address as Address), pool, 100, () => {});
     assert.ok(!end.ok);
     return end.message;
   });
+  await check("a first deposit from the coin alone, with next to no ETH besides: the network's fee is kept out of it", async () => {
+    const some = parseEther("0.0004");
+    const was = await client.getBalance({ address: reader });
+    await rpc("anvil_setBalance", reader, `0x${some.toString(16)}`);
+    const { end, steps, after, left } = await add(90, { coin: pooled, native: pooled });
+    await rpc("anvil_setBalance", reader, `0x${was.toString(16)}`);
+    assert.ok(end.ok, end.message);
+    assert.deepEqual(steps, ["swapping", "adding"]);
+    assert.ok(left > parseEther("0.0009") && left < parseEther("0.0011"), String(left));
+    near(mineUsd(after), 90, 0.05);
+    return `${end.message}, ${figure(left, 18).toFixed(6)} ETH left`;
+  });
 
   // ── Swap ──
-  const coins = { pooled: { ...coinOf(pooled), launch: { phase: "graduated" } } as PoolCoin, curved: { ...coinOf(onCurve), launch: { phase: "live" } } as PoolCoin };
+  const coins = {
+    pooled: { ...coinOf(pooled), launch: { phase: "graduated" } } as PoolCoin,
+    curved: { ...coinOf(onCurve), launch: { phase: "live" } } as PoolCoin,
+    nearly: { ...coinOf(nearly), launch: { phase: "live" } } as PoolCoin,
+  };
   const sidesOf = async (one: PoolCoin | null): Promise<PoolSides | null> =>
     one && (one.key === pooled ? (await robinhoodPools(client, CURVE, [pooled])).get(pooled)?.sides ?? null : robinhoodCurve(client, CURVE, one.key as Address));
   const has = async (one: PoolCoin | null) => (one ? (one.key === other ? 0n : readTokenBalance(client, one.key as Address, reader)) : client.getBalance({ address: reader }));
@@ -301,6 +337,26 @@ async function main() {
     assert.deepEqual([none.gave, least.gave], [0n, 0n]);
     assert.ok(!none.end.ok && !least.end.ok);
     return `"${none.end.message}" and "${least.end.message}"`;
+  });
+  await check("a coin with little left on its curve: nothing is sold for more than that, and cash pays for no more", async () => {
+    const room = await roomOn(nearly);
+    const { sides } = (await read()).pool;
+    /** Of the first coin, what brings `times` that. */
+    const worthOf = (times: number) => (sides.coin * units(figure(room, 18) * times, 18)) / sides.native;
+    const over = await swap({ from: coins.pooled, to: coins.nearly }, worthOf(1.5));
+    assert.ok(!over.end.ok && over.gave === 0n && over.got === 0n, JSON.stringify(over.end));
+    const some = await swap({ from: coins.pooled, to: coins.nearly }, worthOf(0.4));
+    assert.ok(some.end.ok, JSON.stringify(some.end));
+    same(some.got, some.said, 0.0005);
+    const last = await roomOn(nearly);
+    const paid = await swap({ from: null, to: coins.nearly }, last * 4n);
+    assert.ok(paid.end.ok, JSON.stringify(paid.end));
+    assert.equal(paid.got, paid.said);
+    near(figure(paid.gave, 18), figure(last, 18), 0.01);
+    near(paid.end.done.usd, figure(last, 18) * ETH_USD, 0.001);
+    const gone = await swap({ from: coins.pooled, to: coins.nearly }, worthOf(0.1));
+    assert.ok(!gone.end.ok && gone.gave === 0n, JSON.stringify(gone.end));
+    return `"${over.end.message}", then $${some.end.done.usd.toFixed(2)}, then $${paid.end.done.usd.toFixed(2)} of $${(figure(last * 4n, 18) * ETH_USD).toFixed(2)}, then "${gone.end.message}"`;
   });
   await check("with next to no ETH besides, the network's fee is kept out of what the sale brings", async () => {
     await rpc("anvil_setBalance", reader, `0x${parseEther("0.0001").toString(16)}`);

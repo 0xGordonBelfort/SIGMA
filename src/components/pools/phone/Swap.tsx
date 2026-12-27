@@ -32,7 +32,7 @@ import type { SwapEngine } from "./engine";
 import { once, useRunning } from "./oneAtATime";
 import { DASH, Foot, KEYS, MOST_USD, PickSide, SideArt, SideCard, coinsText, sideKey, sidePrice, sideTicker, type Side } from "./parts";
 import { coinsFor } from "./payWith";
-import { plain, priced, swapOf, units } from "./poolMath";
+import { plain, priced, roomOf, swapOf, units } from "./poolMath";
 import p from "./pools.module.css";
 import { sampleSwap } from "./sampleEngine";
 import type { SwapAsk, SwapPair } from "./swapMoney";
@@ -223,10 +223,13 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     const gets = got === null || !nativeUsd || !main ? "\u00a0" : toCoin ? `${coinsText(plain(got, HOMES[main.home].coinDecimals))} ${toCoin.ticker}` : usdFull(plain(got, decimals) * nativeUsd);
     // A share of a coin is that much of it, whatever its price does meanwhile.
     const short = held !== null && usd > (fromCoin ? (share === null ? held * 1.0005 : Infinity) : held);
+    // No more of a coin is sold than buys what the other one's curve has left.
+    const room = fromCoin && fromSides && toCoin && toSides && nativeUsd ? roomOf(toSides) : null;
+    const over = room !== null && swapOf(fromSides, null, amount) - engine.kept > room;
     const { gate } = engine;
     const pair: SwapPair | null = fromCoin ? { from: fromCoin, to: toCoin } : toCoin ? { from: null, to: toCoin } : null;
     const ask = pair && nativeUsd && held !== null ? { ...pair, amount, usd, nativeUsd, kept: engine.kept } : null;
-    const ready = !busy && !gate && ask !== null && typed && !short && got !== 0n;
+    const ready = !busy && !gate && ask !== null && typed && !short && !over && got !== 0n;
     const label = busy
       ? "Swapping\u2026"
       : gate
@@ -237,9 +240,11 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
             ? "Enter an amount"
             : short
               ? `Not enough ${sideTicker(from ?? CASH)}`
-              : got === 0n
-                ? "Enter a larger amount"
-                : "Slide to swap";
+              : over
+                ? `Only ${usdFull(plain(room, decimals) * (nativeUsd ?? 0))} of ${toCoin?.ticker} left`
+                : got === 0n
+                  ? "Enter a larger amount"
+                  : "Slide to swap";
 
     const card = (which: "from" | "to", side: Side | null, coin: PoolCoin | null) => {
       const now = coin ? coinSide(coin) : side;

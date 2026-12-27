@@ -23,14 +23,16 @@ export interface PoolSides {
 
 const BPS = 10_000n;
 const least = (a: bigint, b: bigint) => (a < b ? a : b);
+const roundUp = (a: bigint, b: bigint) => (a + b - 1n) / b;
 /** A trade's fee, rounded up as both chains do, and the part that stays in. */
-const feeOf = (amount: bigint, bps: number) => (amount * BigInt(bps) + BPS - 1n) / BPS;
+const feeOf = (amount: bigint, bps: number) => roundUp(amount * BigInt(bps), BPS);
 const staysIn = (amount: bigint) => (amount * BigInt(DEX_LP_FEE_BPS)) / BPS;
 
 /** SOL or ETH for the coin: what comes back, and the pool after it. */
 export function afterBuy(pool: PoolSides, native: bigint): { got: bigint; pool: PoolSides } {
   const paid = native - feeOf(native, pool.feeBps);
-  const got = paid > 0n ? (pool.coin * paid) / (pool.native + paid) : 0n;
+  const all = paid > 0n ? (pool.coin * paid) / (pool.native + paid) : 0n;
+  const got = pool.left === undefined ? all : least(all, pool.left);
   return { got, pool: { ...pool, native: pool.native + paid + staysIn(native), coin: pool.coin - got } };
 }
 
@@ -40,14 +42,19 @@ export function afterSell(pool: PoolSides, coins: bigint): { got: bigint; pool: 
   return { got: all - feeOf(all, pool.feeBps), pool: { ...pool, native: pool.native - all + staysIn(all), coin: pool.coin + coins } };
 }
 
+/** The least SOL or ETH that buys all a curve has left: it takes no more than that. Null
+ *  for a pool, which never sells out. */
+export function roomOf({ native, coin, left, feeBps }: PoolSides): bigint | null {
+  if (left === undefined || left >= coin) return null;
+  return roundUp(roundUp(left * native, coin - left) * BPS, BPS - BigInt(feeBps));
+}
+
 /** What `amount` of the first coin comes to in the second, as things stand. Null is
  *  cash, SOL or ETH. `kept`: what stays behind of what the first one brings. */
 export function swapOf(from: PoolSides | null, to: PoolSides | null, amount: bigint, kept = 0n): bigint {
   const native = from ? afterSell(from, amount).got : amount;
   if (!to) return native;
-  if (native <= kept) return 0n;
-  const { got } = afterBuy(to, native - kept);
-  return to.left === undefined ? got : least(got, to.left);
+  return native > kept ? afterBuy(to, native - kept).got : 0n;
 }
 
 /** Is there enough of the coin for that much SOL or ETH: what the pool asks, and

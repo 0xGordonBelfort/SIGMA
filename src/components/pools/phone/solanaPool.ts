@@ -9,13 +9,14 @@ import { FEE_TIERS } from "@/lib/launchpad/fees";
 import { FIRST_BUY_MIN_LAMPORTS } from "@/lib/launchpad/firstBuy";
 import { solanaTradeBlock } from "@/lib/launchpad/tradeChainGuard";
 import { getActivePreset } from "@/lib/launchpad/tradePresets";
-import { applySlippage, dexTotalBps, type DexPoolState } from "@/lib/solana/dexPoolDecode";
-import { decodeMarketAccount } from "@/lib/solana/marketDecode";
-import { deriveSigmaMarket } from "@/lib/solana/programs";
+import { applySlippage, decodeDexConfigAccount, dexTotalBps, type DexPoolState } from "@/lib/solana/dexPoolDecode";
+import { deriveDexConfig } from "@/lib/solana/dexPrograms";
+import { decodeConfigAccount, decodeMarketAccount } from "@/lib/solana/marketDecode";
+import { deriveSigmaConfig, deriveSigmaMarket } from "@/lib/solana/programs";
 import type { UseSigmaApi } from "@/lib/solana/useSigma";
 import type { UseSigmaDexApi } from "@/lib/solana/useSigmaDex";
-import { plain, units, type PoolSides } from "./poolMath";
-import { answered, type Hands, type Moved, type Wallet } from "./poolMoney";
+import { plain, roomOf, units, type PoolSides } from "./poolMath";
+import { answered, curveRefusal, type Hands, type Moved, type Wallet } from "./poolMoney";
 import { HOMES, type PoolCoin } from "./types";
 
 const { decimals, keep } = HOMES.solana;
@@ -94,13 +95,23 @@ export function solanaWallet({ connection, dex, sigma, owner, referrer }: Solana
     keep: units(keep, decimals),
     hands: (pool) => solanaHands(connection, dex, owner, pool.coin),
     sell: (coin, amount) => trade(coin, amount, false),
-    buy: (coin, native) => trade(coin, native, true),
+    buy: async (coin, native) => {
+      const curve = onPool(coin) ? null : solanaCurve(await connection.getAccountInfo(solanaCurveKey(coin.key), "confirmed"));
+      const room = curve && roomOf(curve);
+      const paid = room !== null && room < native ? room : native;
+      return { id: await trade(coin, paid, true), paid };
+    },
     refusal: async (coin, native) => {
       const closed = `${coin.ticker} can't be bought right now.`;
-      if (onPool(coin)) return (await dex.fetchPoolState(new PublicKey(coin.key))) ? null : closed;
-      if (!solanaCurve(await connection.getAccountInfo(solanaCurveKey(coin.key), "confirmed"))) return closed;
-      // The curve takes no less than this at a time.
-      if (native < FIRST_BUY_MIN_LAMPORTS) return "Try a larger amount.";
+      if (onPool(coin)) {
+        const [pool, config] = await Promise.all([dex.fetchPoolState(new PublicKey(coin.key)), connection.getAccountInfo(deriveDexConfig()[0], "confirmed")]);
+        return pool && !(config && decodeDexConfigAccount(config.data)?.paused) ? null : closed;
+      }
+      const [market, config] = await connection.getMultipleAccountsInfo([solanaCurveKey(coin.key), deriveSigmaConfig()[0]], "confirmed");
+      const curve = solanaCurve(market);
+      if (!curve || (config && decodeConfigAccount(config.data)?.paused)) return closed;
+      const no = curveRefusal(coin, curve, native, FIRST_BUY_MIN_LAMPORTS);
+      if (no) return no;
       const { allowed, reason } = await curveWhitelist(coin.key, owner);
       return allowed ? null : reason;
     },

@@ -2,7 +2,8 @@
 // coin's own Buy or Sell. From one coin to another it is both, one after the other,
 // so it pays both of their fees.
 //
-// Nothing of theirs is sold for a coin that cannot be bought, so that is asked first.
+// Nothing of theirs is sold for a coin that cannot be bought, or not for that much, so
+// that is asked first.
 // What the sale really brought is read off the chain before the second half is sized by
 // it; one that does not go through leaves it as cash, and says so.
 
@@ -40,6 +41,7 @@ const NEARLY = 0.98;
 
 export async function swapBy(trades: Trades, ask: SwapAsk): Promise<SwapEnd> {
   const { usd, nativeUsd } = ask;
+  const inUsd = (native: bigint) => plain(native, HOMES[coinOf(ask).home].decimals) * nativeUsd;
   const done = (coin: PoolCoin, side: TradeSide, id: string, usd: number, diamonds = tradeDiamonds(side, usd)): SwapEnd => ({
     ok: true,
     coin,
@@ -47,7 +49,10 @@ export async function swapBy(trades: Trades, ask: SwapAsk): Promise<SwapEnd> {
   });
   let id: string;
   try {
-    if (!ask.from) return done(ask.to, "buy", await trades.buy(ask.to, ask.amount), usd);
+    if (!ask.from) {
+      const { id, paid } = await trades.buy(ask.to, ask.amount);
+      return done(ask.to, "buy", id, paid < ask.amount ? inUsd(paid) : usd);
+    }
     if (ask.to) {
       const brings = units((usd * NEARLY) / nativeUsd, HOMES[ask.to.home].decimals) - ask.kept;
       const no = brings > 0n ? await trades.refusal(ask.to, brings) : whyNot(new TooSmall());
@@ -65,8 +70,9 @@ export async function swapBy(trades: Trades, ask: SwapAsk): Promise<SwapEnd> {
     const over = left - trades.keep;
     const pays = native < over ? native : over;
     if (pays <= 0n) throw new TooSmall();
-    cashUsd = plain(pays, HOMES[from.home].decimals) * nativeUsd;
-    return done(to, "buy", await trades.buy(to, pays), cashUsd, tradeDiamonds("sell", usd) + tradeDiamonds("buy", cashUsd));
+    cashUsd = inUsd(pays);
+    const { id: bought, paid } = await trades.buy(to, pays);
+    return done(to, "buy", bought, inUsd(paid), tradeDiamonds("sell", usd) + tradeDiamonds("buy", inUsd(paid)));
   } catch (e) {
     return { ok: false, cashUsd, message: `${from.ticker} was swapped for cash, but ${to.ticker} wasn't bought. ${whyNot(e)}` };
   }

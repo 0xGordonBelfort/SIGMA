@@ -5,7 +5,7 @@
 import type { TradeGate } from "@/components/token/phone/usePhoneTrade";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { coinsFor, depositOf, nativeWorth, type PayPlan } from "./payWith";
-import { Stopped, TooSmall, addToPool, slipped, takeFromPool, type Hands, type PoolStep } from "./poolMoney";
+import { Stopped, TOO_SMALL, TooSmall, addToPool, slipped, takeFromPool, type Hands, type InHand, type PoolStep } from "./poolMoney";
 import type { SwapAsk, SwapEnd } from "./swapMoney";
 import { HOMES, type Pool, type PoolCoin } from "./types";
 
@@ -14,14 +14,19 @@ export interface PoolOutcome {
   message: string;
   /** It did not go in, and part of it had been swapped by then. */
   swapped?: boolean;
+  /** What that left in hand: another try takes it from there. */
+  inHand?: InHand | null;
 }
 
 export interface PoolEngine {
   /** Dollars of SOL, or of ETH, there are to put in. Null while not known. */
   cashUsd: number | null;
+  /** What stays behind of what the coins sold for it bring. */
+  kept: bigint;
   gate: (what: "add" | "out") => TradeGate | null;
   deposit: () => void;
-  add: (plan: PayPlan, at: (step: PoolStep) => void) => Promise<PoolOutcome>;
+  /** `inHand`: a try before this one stopped with it, and it goes in instead. */
+  add: (plan: PayPlan, at: (step: PoolStep) => void, inHand: InHand | null) => Promise<PoolOutcome>;
   takeOut: (pct: number, at: (step: PoolStep) => void) => Promise<PoolOutcome>;
 }
 
@@ -39,12 +44,10 @@ export const pairOf = (pool: Pool) => `${pool.coin.ticker} / ${HOMES[pool.coin.h
 
 export const STEP_WORDS: Record<PoolStep, string> = { swapping: "Swapping\u2026", adding: "Adding\u2026", taking: "Taking out\u2026" };
 
-const TOO_SMALL = "Try a larger amount.";
-
-/** Why it did not go through, in a few words. */
-export function whyNot(e: unknown): string {
+/** Why it did not go through, in a few words. `next`: what to do about it. */
+export function whyNot(e: unknown, next = "Try again in a moment."): string {
   if (e instanceof TooSmall) return TOO_SMALL;
-  if (slipped(e)) return "The price kept moving. Try again.";
+  if (slipped(e)) return `The price kept moving. ${next}`;
   const { code, message, programError } = (e ?? {}) as { code?: string; message?: string; programError?: { name?: string | null } | null };
   switch (programError?.name ?? code) {
     case "AMOUNT_TOO_SMALL":
@@ -61,43 +64,59 @@ export function whyNot(e: unknown): string {
       return "It wasn't signed.";
     case "INSUFFICIENT_FUNDS":
       return "Keep a little back for the network fee.";
+    // Solana's own words for a wallet with next to nothing but coins in it.
+    case "SEND_FAILED":
+      if (/insufficient (funds for|lamports)/i.test(message ?? "")) return "There's too little cash for the network fee.";
+      break;
     // A coin's own rules on what may leave a wallet: they say it themselves.
     case "HardWall":
     case "PAPER_HANDS_ACK_REQUIRED":
     case "PAPER_HANDS_TAX_UNAFFORDABLE":
       return message ?? "";
   }
-  return "Try again in a moment.";
+  return next;
 }
 
 /** What became of a deposit that did not go in. */
-function stoppedWords({ sold, evened, why }: Stopped, ticker: string): string {
-  if (evened === "bought") return `${ticker} was bought, but it didn't go into the pool. It's in your holdings: slide again to add it.`;
-  if (evened === "sold") return `Part of your ${ticker} was swapped for cash, but it didn't go into the pool. Slide again to add it.`;
-  const reason = whyNot(why);
-  if (sold.length > 0) return `${sold.join(" and ")} ${sold.length > 1 ? "were" : "was"} swapped for cash, but it didn't go into the pool. ${reason}`;
+function stoppedWords({ sold, evened }: Stopped, ticker: string, reason: string): string {
+  const swapped = (what: string) => `${what}, but it didn't go into the pool. ${reason}`;
+  if (evened === "bought") return swapped(`${ticker} was bought`);
+  if (evened === "sold") return swapped(`Part of your ${ticker} was swapped for cash`);
+  if (sold.length > 0) return swapped(`${sold.join(" and ")} ${sold.length > 1 ? "were" : "was"} swapped for cash`);
   return `Nothing was added. ${reason}`;
 }
 
-/** `sell`: some of another coin of theirs, for SOL or ETH. */
-export async function addBy(
-  hands: Hands,
-  { pool, coins, sell }: { pool: Pool; coins: readonly PoolCoin[]; sell: (coin: PoolCoin, amount: bigint) => Promise<string> },
-  plan: PayPlan,
-  at: (step: PoolStep) => void
-): Promise<PoolOutcome> {
-  const ask = depositOf(plan, pool);
+interface AddAsk {
+  pool: Pool;
+  coins: readonly PoolCoin[];
+  /** Some of another coin of theirs, for SOL or ETH. */
+  sell: (coin: PoolCoin, amount: bigint) => Promise<string>;
+  kept: bigint;
+  inHand: InHand | null;
+}
+
+export async function addBy(hands: Hands, { pool, coins, sell, kept, inHand }: AddAsk, plan: PayPlan, at: (step: PoolStep) => void): Promise<PoolOutcome> {
+  const ask = inHand ? { ...inHand, others: [] } : depositOf(plan, pool, kept);
   if (!ask) return { ok: false, message: "Nothing was added. Try again in a moment." };
   const others = ask.others.flatMap(({ from, usd }) => {
     const one = coins.find((coin) => coin.key === from);
     return one ? [{ ticker: one.ticker, sell: () => sell(one, coinsFor(one, usd)) }] : [];
   });
   try {
-    const added = await addToPool({ ...ask, swaps: plan.swaps, others }, hands, at);
+    const added = await addToPool({ ...ask, others }, hands, at);
     return { ok: true, message: `Added ${usdFull(nativeWorth(pool, added.native) * 2)} to ${pairOf(pool)}` };
   } catch (e) {
-    const stopped = e instanceof Stopped ? e : new Stopped([], null, e);
-    return { ok: false, swapped: stopped.sold.length > 0 || stopped.evened !== null, message: stoppedWords(stopped, pool.coin.ticker) };
+    const stopped = e instanceof Stopped ? e : new Stopped([], null, null, e);
+    const { sold, evened, has, why } = stopped;
+    const swapped = sold.length > 0 || evened !== null;
+    // With another coin still to sell, the next one is planned from the start.
+    const goesOn = has !== null && (swapped || inHand !== null) && sold.length === others.length;
+    return {
+      ok: false,
+      swapped,
+      inHand: goesOn ? { ...has, spare: ask.spare, swaps: ask.swaps && evened === null } : null,
+      message: stoppedWords(stopped, pool.coin.ticker, whyNot(why, goesOn ? "Slide again to add it." : undefined)),
+    };
   }
 }
 

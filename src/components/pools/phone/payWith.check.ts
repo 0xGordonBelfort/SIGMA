@@ -1,7 +1,9 @@
 // npx tsx --tsconfig tsconfig.json src/components/pools/phone/payWith.check.ts
 
 import assert from "node:assert/strict";
-import { CASH, firstPay, payMost, payPlan, type PayPart, type Purse } from "./payWith";
+import { CASH, depositOf, firstPay, foreseen, payMost, payPlan, type PayPart, type Purse } from "./payWith";
+import { inDollars, units } from "./poolMath";
+import type { PoolCoin } from "./types";
 
 const GOAT = "goat";
 const WIF = "wif";
@@ -77,5 +79,23 @@ check("the most that can be added always can be, and a dollar more cannot", () =
     // Never the same coin swapped both ways.
     assert.ok(!(plan.coin.some((x) => x.from === CASH) && plan.native.some((x) => x.from === GOAT)), JSON.stringify({ mine, pay, usd, plan }));
   }
+});
+check("what has to stay for the network's fees comes off what the coins sold for it bring", () => {
+  const sides = { native: units(1_000, 9), coin: units(5e8, 6), shares: units(700, 9), feeBps: 130 };
+  const held = units(1e6, 6);
+  const pool = inDollars({ id: GOAT, address: GOAT, coin: { key: GOAT, home: "solana", held } as PoolCoin, sides, mine: 0n, volumeUsd: 0, bornAt: 0 }, 60);
+  const mine = purse(0, { [GOAT]: pool.coin.heldUsd ?? 0 });
+  const plan = payPlan(100, GOAT, mine, firstPay(GOAT, mine));
+  const kept = units(0.009, 9);
+  const ask = depositOf(plan, pool, kept);
+  assert.ok(ask && ask.swaps && ask.others.length === 0);
+  assert.equal(ask.native, -kept);
+  assert.equal(ask.coin + ask.spare, held);
+  const [all, less] = [foreseen(plan, pool, () => 130, 0n), foreseen(plan, pool, () => 130, kept)];
+  assert.ok(all && less);
+  // Half of it from each side, so half of it off each.
+  near((Number(all.native - less.native) / 1e9) * 60, (0.009 * 60) / 2);
+  // With no more than that in it, nothing would go in.
+  assert.equal(foreseen(payPlan(0.5, GOAT, mine, firstPay(GOAT, mine)), pool, () => 130, kept)?.shares, 0n);
 });
 console.log(`${count} checks`);

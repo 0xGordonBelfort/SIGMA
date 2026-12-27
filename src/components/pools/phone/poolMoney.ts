@@ -8,10 +8,10 @@
 //
 // The pool is read again right before each step, and what a step really moved is
 // read off the chain before the next is sized by it. A step that does not go
-// through ends it there: `Stopped` says what had been swapped by then, and nothing
-// is swapped twice for it.
+// through ends it there: `Stopped` says what had been swapped by then and what there is
+// in hand, which the next try goes on from, so nothing is swapped twice for it.
 
-import { addOf, evenOut, outOf, type PoolAdd, type PoolOut, type PoolSides } from "./poolMath";
+import { addOf, evenOut, outOf, roomOf, type PoolAdd, type PoolOut, type PoolSides } from "./poolMath";
 import type { Pool, PoolCoin } from "./types";
 
 /** What a transaction changed in the wallet, its network fee included. */
@@ -41,8 +41,9 @@ export interface Trades {
   keep: bigint;
   /** Some of a coin of theirs for SOL or ETH, on its pool or its curve. */
   sell: (coin: PoolCoin, amount: bigint) => Promise<string>;
-  /** SOL or ETH for a coin, the same way. */
-  buy: (coin: PoolCoin, native: bigint) => Promise<string>;
+  /** SOL or ETH for a coin, the same way, and how much of it was paid: a curve takes no
+   *  more than buys what it has left. */
+  buy: (coin: PoolCoin, native: bigint) => Promise<{ id: string; paid: bigint }>;
   /** Why a coin cannot be bought with that much now, in words. Null when it can. */
   refusal: (coin: PoolCoin, native: bigint) => Promise<string | null>;
   /** What a trade of theirs changed in it, and what there is of SOL or ETH since. */
@@ -75,6 +76,9 @@ export interface Deposit {
   others: readonly { ticker: string; sell: () => Promise<string> }[];
 }
 
+/** What there is towards one, with no other coin left to sell for it. */
+export type InHand = Omit<Deposit, "others">;
+
 export type PoolStep = "swapping" | "adding" | "taking";
 
 /** It ended before the pool was reached. */
@@ -84,6 +88,8 @@ export class Stopped extends Error {
     readonly sold: readonly string[],
     /** The pool's own coin had been bought, or sold, for it. */
     readonly evened: "bought" | "sold" | null,
+    /** What there was towards it by then. Null when that could not be read. */
+    readonly has: Pick<Deposit, "native" | "coin"> | null,
     readonly why: unknown
   ) {
     super("The deposit stopped");
@@ -91,6 +97,15 @@ export class Stopped extends Error {
 }
 
 export class TooSmall extends Error {}
+export const TOO_SMALL = "Try a larger amount.";
+
+/** Why that much SOL or ETH can't buy off a curve, in words. Null when it can. `least`:
+ *  what it takes at a time. */
+export function curveRefusal({ ticker }: PoolCoin, curve: PoolSides, native: bigint, least = 0n): string | null {
+  const room = roomOf(curve);
+  if (room !== null && native > room) return `${ticker} is almost sold out. Try a smaller amount.`;
+  return native < least ? TOO_SMALL : null;
+}
 
 export const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
@@ -129,12 +144,20 @@ export async function addToPool(ask: Deposit, hands: Hands, at: (step: PoolStep)
   let { native, coin } = ask;
   const sold: string[] = [];
   let evened: "bought" | "sold" | null = null;
+  let known = true;
+  const landed = async (id: string) => {
+    known = false;
+    const moved = await hands.moved(id);
+    native += moved.native;
+    coin += moved.coin;
+    known = true;
+  };
   try {
     if (ask.others.length > 0 || ask.swaps) at("swapping");
     for (const other of ask.others) {
       const id = await other.sell();
       sold.push(other.ticker);
-      native += (await hands.moved(id)).native;
+      await landed(id);
     }
     if (ask.swaps) {
       let buys = false;
@@ -147,9 +170,7 @@ export async function addToPool(ask: Deposit, hands: Hands, at: (step: PoolStep)
       });
       if (id !== null) {
         evened = buys ? "bought" : "sold";
-        const moved = await hands.moved(id);
-        native += moved.native;
-        coin += moved.coin;
+        await landed(id);
       }
     }
     at("adding");
@@ -164,13 +185,15 @@ export async function addToPool(ask: Deposit, hands: Hands, at: (step: PoolStep)
     });
     return added;
   } catch (e) {
-    throw new Stopped(sold, evened, e);
+    throw new Stopped(sold, evened, known ? { native, coin } : null, e);
   }
 }
 
 export async function takeFromPool(pct: number, hands: Hands, at: (step: PoolStep) => void): Promise<PoolOut> {
   at("taking");
   const mine = await hands.shares();
+  // Solana's read says none when it got no answer.
+  if (mine === 0n) throw new Error("No shares");
   const shares = pct >= 100 ? mine : (mine * BigInt(Math.round(pct))) / 100n;
   let out: PoolOut = { native: 0n, coin: 0n, leastNative: 0n, leastCoin: 0n };
   await again(async (n) => {

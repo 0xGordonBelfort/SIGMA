@@ -112,8 +112,9 @@ export function coinsFor({ held, heldUsd, priceUsd, home }: PoolCoin, usd: numbe
 }
 
 /** A plan in the chain's own units: what of each goes towards it, and which other
- *  coins are sold for it. Null without a price to size it by. */
-export function depositOf(plan: PayPlan, pool: Pool): { native: bigint; coin: bigint; spare: bigint; others: PayPart[] } | null {
+ *  coins are sold for it. `kept`: what stays behind of that for the network's own fees.
+ *  Null without a price to size it by. */
+export function depositOf(plan: PayPlan, pool: Pool, kept: bigint): { native: bigint; coin: bigint; spare: bigint; swaps: boolean; others: PayPart[] } | null {
   const { coin, nativeUsd } = pool;
   if (nativeUsd === null || coin.priceUsd === null || coin.priceUsd <= 0) return null;
   let cashUsd = 0;
@@ -129,16 +130,16 @@ export function depositOf(plan: PayPlan, pool: Pool): { native: bigint; coin: bi
     }
   }
   const coins = coinsFor(coin, coinUsd);
-  return { native: units(cashUsd / nativeUsd, HOMES[coin.home].decimals), coin: coins, spare: (coin.held ?? 0n) - coins, others };
+  return { native: units(cashUsd / nativeUsd, HOMES[coin.home].decimals) - kept, coin: coins, spare: (coin.held ?? 0n) - coins, swaps: plan.swaps, others };
 }
 
 /** What would go in, paid that way, as the pool stands now. `feeBps`: what selling
  *  another coin costs. */
-export function foreseen(plan: PayPlan, pool: Pool, feeBps: (key: string) => number): (PoolAdd & { pool: PoolSides }) | null {
-  const ask = depositOf(plan, pool);
+export function foreseen(plan: PayPlan, pool: Pool, feeBps: (key: string) => number, kept: bigint): (PoolAdd & { pool: PoolSides }) | null {
+  const ask = depositOf(plan, pool, kept);
   if (ask === null || pool.nativeUsd === null) return null;
   const sold = ask.others.reduce((sum, one) => sum + one.usd * (1 - feeBps(one.from) / 10_000), 0);
-  return foresee(pool.sides, ask.native + units(sold / pool.nativeUsd, HOMES[pool.coin.home].decimals), ask.coin, plan.swaps);
+  return foresee(pool.sides, ask.native + units(sold / pool.nativeUsd, HOMES[pool.coin.home].decimals), ask.coin, ask.swaps);
 }
 
 /** What an amount of a pool's own SOL or ETH is in dollars. */
