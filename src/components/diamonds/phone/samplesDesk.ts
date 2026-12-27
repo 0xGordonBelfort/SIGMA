@@ -19,9 +19,8 @@ export interface MarketDesk {
   auctions: readonly Auction[];
   finds: readonly Find[];
   cashUsd: number;
-  /** Green Diamonds: what a scan costs the reader and why, and what they have. */
+  /** Green Diamonds: what a scan costs this reader, and what they have. */
   scanCost: number;
-  scanTier: VaultCostTier;
   greens: number;
   buy: (one: Diamond) => Promise<boolean>;
   sell: (one: Diamond, usd: number) => Promise<boolean>;
@@ -52,8 +51,7 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
   const [bids, setBids] = useState<Record<string, number>>({});
   const [found, setFound] = useState<readonly Find[]>([]);
   const scans = useRef(0);
-  const scanTier = PLANS[params.plan ?? ""] ?? "FREE";
-  const scanCost = VAULT_COST_BY_TIER[scanTier];
+  const scanCost = VAULT_COST_BY_TIER[PLANS[params.plan ?? ""] ?? "FREE"];
   const all = useMemo(() => sampleDiamonds(sol), [sol]);
   const own = useMemo(() => mine ?? sampleMine(sol), [mine, sol]);
   const collections = useMemo(
@@ -76,7 +74,6 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
     finds: useMemo(() => [...found, ...sampleFinds(start)], [found, start]),
     cashUsd,
     scanCost,
-    scanTier,
     greens,
     buy: async (one) => {
       await wait(900);

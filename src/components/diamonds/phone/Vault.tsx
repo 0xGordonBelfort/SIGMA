@@ -13,7 +13,7 @@ import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { EmptyList } from "@/components/ui/EmptyList";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { VAULT_PRIZES, type VaultCostTier } from "@/lib/diamonds/vault";
+import { VAULT_PRIZES } from "@/lib/diamonds/vault";
 import { cn } from "@/lib/utils";
 import { rarityText } from "./Diamonds";
 import m from "./market.module.css";
@@ -24,9 +24,6 @@ import type { Outcome } from "./types";
 
 /** Of a scan finding any of the three. */
 const CHANCE = VAULT_PRIZES.reduce((sum, one) => sum + (one.key === "nothing" ? 0 : one.prob), 0);
-
-/** Under the price, whose it is when it is not everyone's. */
-const PRICED: Record<VaultCostTier, string> = { MAXX_AI: "With MAXX AI", MATRIX: "With Matrix", DELTA: "With Delta", FREE: "Per scan" };
 
 /** The celebration's ripple, in the strip the three stand in. */
 const RIPPLE: RippleSpec = { w: 390, h: 172, cx: 195, cy: 84, R: 150, lam: 90, squash: 1.22, edge: 70, fadeTop: [0, 34], fadeBottom: [132, 172] };
@@ -59,7 +56,7 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
             </span>
             <span className={p.sideWords}>
               <span className={cn(p.sideName, m.spendName)}>{count(scanCost)}</span>
-              <span className={cn(p.sideUnder, m.spendUnder)}>{PRICED[desk.scanTier]}</span>
+              <span className={cn(p.sideUnder, m.spendUnder)}>Per scan</span>
             </span>
           </span>
         </div>
