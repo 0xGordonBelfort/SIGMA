@@ -160,7 +160,7 @@ export function PoolPage({ pool, market, first = null, onClose }: PoolPageProps)
             <PairArt pool={pool} size={46} />
             <div className={p.poolNames}>
               <div className={s.titleRow}>
-                <span className={cn(s.title, p.rowName)} style={{ fontSize: 18, fontWeight: 600 }}>
+                <span className={cn(s.title, p.rowName)} style={{ fontSize: 18, fontWeight: 600, lineHeight: "22px", letterSpacing: "-0.01em" }}>
                   <PairName pool={pool} />
                 </span>
               </div>
