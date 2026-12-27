@@ -29,6 +29,22 @@ export function GemTile({ tier, size }: { tier: DiamondTier; size: number }) {
   );
 }
 
+/** Any of the three: the likeliest in front. */
+export function AnyGemTile({ className }: { className?: string }) {
+  return (
+    <span className={cn(m.anyGem, className)}>
+      {/* eslint-disable @next/next/no-img-element */}
+      <img data-tier="blue" src={TIERS.blue.poster} alt="" />
+      <img data-tier="gold" src={TIERS.gold.poster} alt="" />
+      <span data-tier="green">
+        <span className={m.shade} />
+      </span>
+      <img data-tier="green" src={TIERS.green.poster} alt="" />
+      {/* eslint-enable @next/next/no-img-element */}
+    </span>
+  );
+}
+
 export function LootBox({ size, paused = false }: { size: number; paused?: boolean }) {
   return (
     <span className={m.box}>

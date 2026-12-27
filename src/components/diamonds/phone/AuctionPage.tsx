@@ -12,7 +12,7 @@ import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { Avatar } from "@/components/ui/Avatar";
 import { TIERS } from "@/lib/diamonds/tiers";
 import { cn } from "@/lib/utils";
-import { AuctionArt, BidText, starOfAuction, topBid } from "./Collectibles";
+import { AuctionArt, BidText, starOfAuction, topBid } from "./Collections";
 import { PricePad } from "./Confirm";
 import { Hero, ItemPage } from "./ItemPage";
 import m from "./market.module.css";

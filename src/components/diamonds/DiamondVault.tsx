@@ -682,13 +682,13 @@ export function DiamondVault({
   balanceKnown = true,
 }: {
   balance: number;
-  /** Green Diamonds THIS viewer pays for one scan. The scan-in price is TIERED by badge
-   *  (500 gold check / 1,000 Δ-or-Matrix / 2,000 free) and is resolved SERVER-SIDE — this
+  /** Green Diamonds THIS viewer pays for one scan. The scan-in price is TIERED
+   *  (VAULT_COST_BY_TIER in lib/diamonds/vault.ts) and is resolved SERVER-SIDE — this
    *  component only renders what it is handed and never derives or defaults a price, so it
    *  cannot quote a discount the scan endpoint would refuse. */
   cost: number;
-  /** Which tier that price came from ("Gold check rate" / "Δ / Matrix rate" / "Standard
-   *  rate"), shown beside it so the number is explained rather than arbitrary. */
+  /** Which tier that price came from (VAULT_COST_TIER_LABEL), shown beside it so the
+   *  number is explained rather than arbitrary. */
   costTierLabel?: string;
   /** Run a real scan: POST the endpoint with the `nonce`, resolve to the server's
    *  authoritative outcome (+ the delivered cNFT asset id on a win). Rejects on failure. */

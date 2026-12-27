@@ -1,7 +1,7 @@
 # MAXX AI and Matrix: the two plans
 
-The founder's decision of 2026-12-20, as changed on 2026-12-25, recorded for the
-backend migration. The plan page and its waitlist are built. MAXX AI's checkout
+The founder's decision of 2026-12-20, as changed on 2026-12-25 and 2026-12-27,
+recorded for the backend migration. The plan page and its waitlist are built. MAXX AI's checkout
 is not live yet; Matrix's is.
 
 ## What changed on 2026-12-25
@@ -22,7 +22,14 @@ is not live yet; Matrix's is.
   migration.
 - The $99 organization plan and its $9 seats are the two that go.
 
-The phone's dashboard shows it this way (`src/components/rewards/phone/Plans.tsx`
+## What changed on 2026-12-27
+
+A scan in the Vault costs 2,000 Green Diamonds, 1,500 with the Matrix badge and
+1,000 with MAXX AI. An account that still has the gold check pays the MAXX AI
+price. A Delta badge was not named: it pays what Matrix does, as it did before,
+from a figure of its own (`VAULT_COST_BY_TIER` in `src/lib/diamonds/vault.ts`).
+
+The phone's dashboard shows the plans this way (`src/components/rewards/phone/Plans.tsx`
 and `Matrix.tsx`). The desktop's storefront, Settings and `/renew` still sell the
 older three tiers.
 
@@ -43,8 +50,7 @@ MAXX AI, at $49 a month, includes:
 
 - The old $99 organization tier (its gold check) and its $9 Delta seats are
   replaced.
-- The vault scan discount was to follow the gold checkmark. With the gold check
-  off the plan, who gets the discount is open.
+- The lowest price for a scan in the Vault, once the gold check's, is MAXX AI's.
 
 ## The migration
 

@@ -120,7 +120,7 @@ model User {
   canGiftPoints Boolean @default(false)
 
   // Green Diamonds ("Diamond Reward points") — the spendable currency for The Vault
-  // scanner (500 per scan). Admin-granted via POST /api/diamonds/rewards/grant
+  // scanner (priced by plan). Admin-granted via POST /api/diamonds/rewards/grant
   // (gated on canGiftPoints) and debited by POST /api/diamonds/vault/scan. Persisted
   // so the cost + awards are tamper-proof (the client can't fake a balance or a win).
   // BigInt (was Int — badge-billing phase 4, M1): whale balances from
@@ -2002,7 +2002,7 @@ model DiamondReward {
 
 // VAULT SCANS — the ledger for The Vault scanner (idempotency + audit + win record).
 //
-// One row per scan: the Green debit (TIERED — 500 / 1,000 / 2,000, see
+// One row per scan: the Green debit (TIERED, see
 // VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts), the server-rolled outcome, and (on a win)
 // the awarded cNFT + its transfer signature. `nonce` is the client idempotency key
 // (a unique constraint stops a double-submit double-charging). `status` lifecycle:
@@ -2017,8 +2017,8 @@ model DiamondVaultScan {
   // Client idempotency key (e.g. a uuid). Unique → a retry returns the same result.
   nonce           String    @unique
   // Green Diamonds spent — the TIERED price resolved at scan time
-  // (VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts: 500 gold-check /
-  // 1,000 Δ-or-Matrix / 2,000 free). There is deliberately NO flat
+  // (VAULT_COST_BY_TIER in src/lib/diamonds/vault.ts).
+  // There is deliberately NO flat
   // `VAULT_COST` constant any more; every refund reads this column back.
   // @default(500) is a leftover from the flat-price era and never applies —
   // the writers (api/diamonds/vault/scan/route.ts and the roundtrip test

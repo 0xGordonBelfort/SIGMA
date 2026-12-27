@@ -8,6 +8,7 @@ import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { toast } from "@/lib/ui/toast";
 import { TIERS } from "@/lib/diamonds/tiers";
+import { VAULT_COST_BY_TIER, type VaultCostTier } from "@/lib/diamonds/vault";
 import { sampleAuctions, sampleCollections, sampleDiamonds, sampleFinds, sampleMine, person } from "./samples";
 import type { Auction, Collection, Diamond, Find, Outcome } from "./types";
 
@@ -18,8 +19,9 @@ export interface MarketDesk {
   auctions: readonly Auction[];
   finds: readonly Find[];
   cashUsd: number;
-  /** Green Diamonds: what a scan costs, and what the reader has. */
+  /** Green Diamonds: what a scan costs the reader and why, and what they have. */
   scanCost: number;
+  scanTier: VaultCostTier;
   greens: number;
   buy: (one: Diamond) => Promise<boolean>;
   sell: (one: Diamond, usd: number) => Promise<boolean>;
@@ -33,8 +35,9 @@ export interface MarketDesk {
 const SOL_USD = 60;
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const ENDS: Record<string, Outcome> = { gold: "gold", blue: "blue", green: "green", nothing: "nothing" };
+const PLANS: Record<string, VaultCostTier> = { maxx: "MAXX_AI", matrix: "MATRIX", delta: "DELTA" };
 
-export function useSampleDesk(now: number, params: { greens: number | null; finds: string | null }): MarketDesk {
+export function useSampleDesk(now: number, params: { greens: number | null; finds: string | null; plan: string | null }): MarketDesk {
   const rate = useNativeUsd("solana").price ?? SOL_USD;
   // The page keeps the figures it opened with: a sample does not follow the market.
   const [solUsd, setSolUsd] = useState<number | null>(null);
@@ -49,6 +52,8 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
   const [bids, setBids] = useState<Record<string, number>>({});
   const [found, setFound] = useState<readonly Find[]>([]);
   const scans = useRef(0);
+  const scanTier = PLANS[params.plan ?? ""] ?? "FREE";
+  const scanCost = VAULT_COST_BY_TIER[scanTier];
   const all = useMemo(() => sampleDiamonds(sol), [sol]);
   const own = useMemo(() => mine ?? sampleMine(sol), [mine, sol]);
   const collections = useMemo(
@@ -70,7 +75,8 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
     auctions,
     finds: useMemo(() => [...found, ...sampleFinds(start)], [found, start]),
     cashUsd,
-    scanCost: 500,
+    scanCost,
+    scanTier,
     greens,
     buy: async (one) => {
       await wait(900);
@@ -106,7 +112,7 @@ export function useSampleDesk(now: number, params: { greens: number | null; find
       return true;
     },
     scan: async () => {
-      setGreens((was) => was - 500);
+      setGreens((was) => was - scanCost);
       const asked = params.finds?.split(",") ?? ["gold", "nothing", "blue", "green"];
       const end = ENDS[asked[scans.current % asked.length]] ?? "nothing";
       scans.current += 1;

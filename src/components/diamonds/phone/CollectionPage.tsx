@@ -11,7 +11,7 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { Confirm } from "./Confirm";
-import { CHAINS, pieceNo, stageOf, starOfCollection } from "./Collectibles";
+import { CHAINS, pieceNo, stageOf, starOfCollection } from "./Collections";
 import { Hero, ItemPage } from "./ItemPage";
 import m from "./market.module.css";
 import { Art, ArtTile, Stage, untilText } from "./parts";

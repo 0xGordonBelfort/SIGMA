@@ -61,12 +61,12 @@ export default async function DiamondsPage() {
     : { ok: false, reason: "UNAUTHENTICATED" };
   const canCreateAuctions = bountyGate.ok;
   const canLootAuctions = isAdminUser(user);
-  // The Vault's scan-in price is TIERED by the viewer's badge (500 gold check / 1,000
-  // Δ-or-Matrix / 2,000 free). Resolve it on the SERVER, from the same badge source the scan
+  // The Vault's scan-in price is TIERED by the viewer's plan (VAULT_COST_BY_TIER in
+  // lib/diamonds/vault.ts). Resolve it on the SERVER, from the same source the scan
   // endpoint charges from, so the Vault quotes the price this viewer will actually be charged
   // rather than a hardcoded number. If the badge lookup fails we fall back to the FREE tier —
   // the most expensive one — because over-stating the price is safe and under-stating it is not.
-  const vaultCharge = await resolveVaultCharge(user?.id).catch(() => VAULT_CHARGE_FREE);
+  const vaultCharge = await resolveVaultCharge(user).catch(() => VAULT_CHARGE_FREE);
   return (
     <DiamondsView
       data={{ ...data, balance }}

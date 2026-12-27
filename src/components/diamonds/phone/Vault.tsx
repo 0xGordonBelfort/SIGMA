@@ -13,17 +13,20 @@ import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { EmptyList } from "@/components/ui/EmptyList";
 import { TIERS } from "@/lib/diamonds/tiers";
-import { VAULT_PRIZES } from "@/lib/diamonds/vault";
+import { VAULT_PRIZES, type VaultCostTier } from "@/lib/diamonds/vault";
 import { cn } from "@/lib/utils";
 import { rarityText } from "./Diamonds";
 import m from "./market.module.css";
-import { GemClip, GemTile, agoText } from "./parts";
+import { AnyGemTile, GemClip, GemTile, agoText } from "./parts";
 import { ScanScreen } from "./ScanScreen";
 import type { MarketDesk } from "./samplesDesk";
 import type { Outcome } from "./types";
 
 /** Of a scan finding any of the three. */
 const CHANCE = VAULT_PRIZES.reduce((sum, one) => sum + (one.key === "nothing" ? 0 : one.prob), 0);
+
+/** Under the price, whose it is when it is not everyone's. */
+const PRICED: Record<VaultCostTier, string> = { MAXX_AI: "With MAXX AI", MATRIX: "With Matrix", DELTA: "With Delta", FREE: "Per scan" };
 
 /** The celebration's ripple, in the strip the three stand in. */
 const RIPPLE: RippleSpec = { w: 390, h: 172, cx: 195, cy: 84, R: 150, lam: 90, squash: 1.22, edge: 70, fadeTop: [0, 34], fadeBottom: [132, 172] };
@@ -45,18 +48,18 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
   const slide = (label: string) => <SlideToConfirm label={ready ? label : "Not enough diamonds"} side="buy" ready={ready} busy={false} onConfirm={start} />;
   return (
     <div className={m.vault} role="tabpanel" aria-label="Vault">
-      <div className={p.duo}>
+      <div className={cn(p.duo, m.spend)}>
         <div className={p.side}>
           <span className={p.sideSays}>
             <span>You spend</span>
           </span>
-          <span className={p.sideCoin}>
-            <span className={m.glyphTile} style={{ width: 36, height: 36, borderRadius: 8 }}>
+          <span className={cn(p.sideCoin, m.spendCoin)}>
+            <span className={cn(m.glyphTile, m.spendTile)}>
               <DiamondGlyph size={22} glow={false} />
             </span>
             <span className={p.sideWords}>
-              <span className={p.sideName}>{count(scanCost)}</span>
-              <span className={p.sideUnder}>Per scan</span>
+              <span className={cn(p.sideName, m.spendName)}>{count(scanCost)}</span>
+              <span className={cn(p.sideUnder, m.spendUnder)}>{PRICED[desk.scanTier]}</span>
             </span>
           </span>
         </div>
@@ -64,11 +67,11 @@ export function Vault({ desk, now, onSell }: { desk: MarketDesk; now: number; on
           <span className={p.sideSays}>
             <span>You could get</span>
           </span>
-          <span className={p.sideCoin}>
-            <GemTile tier="gold" size={36} />
+          <span className={cn(p.sideCoin, m.spendCoin)}>
+            <AnyGemTile className={m.spendTile} />
             <span className={p.sideWords}>
-              <span className={p.sideName}>Diamond</span>
-              <span className={p.sideUnder}>Odds {Math.round(CHANCE * 100)}%</span>
+              <span className={cn(p.sideName, m.spendName)}>Any diamond</span>
+              <span className={cn(p.sideUnder, m.spendUnder)}>{Math.round(CHANCE * 100)}% overall</span>
             </span>
           </span>
         </div>

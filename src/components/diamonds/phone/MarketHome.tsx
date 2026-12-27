@@ -3,10 +3,10 @@
 // The diamond NFT marketplace and the Vault on a phone (/diamonds).
 //
 // Founder, 2026-12-26: "we are [going to] use this same design look for the diamond nft
-// marketplace and vault. The three main options below the [carousel] will be: Diamonds,
-// Collectibles and Vault". So it is Swap's page: the front page's header and carousel,
-// three equal tabs, and under each the DEX page's row of pills and its rows. The Vault
-// takes the page, as Swap does, and has no carousel (pools/phone/PageTop.tsx).
+// marketplace and vault", under three options: Diamonds, Collections and Vault. So it is
+// Swap's page: the front page's header and carousel, three equal tabs, and under each the
+// DEX page's row of pills and its rows. The Vault takes the page, as Swap does, and has no
+// carousel (pools/phone/PageTop.tsx).
 //
 // `?tab=` opens on a tab, by the desktop's names for them too; `?one=` on that thing's
 // own page, with `&open=` its drawer.
@@ -19,8 +19,8 @@ import { PageTop } from "@/components/pools/phone/PageTop";
 import p from "@/components/pools/phone/pools.module.css";
 import { WaitingRows } from "@/components/token/phone/TabParts";
 import { AuctionPage } from "./AuctionPage";
-import { Collectibles } from "./Collectibles";
 import { CollectionPage } from "./CollectionPage";
+import { Collections } from "./Collections";
 import { DiamondPage, type DiamondDrawer } from "./DiamondPage";
 import { Diamonds } from "./Diamonds";
 import { useNow } from "./parts";
@@ -29,13 +29,13 @@ import { Vault } from "./Vault";
 
 const TABS = [
   ["diamonds", "Diamonds"],
-  ["collectibles", "Collectibles"],
+  ["collections", "Collections"],
   ["vault", "Vault"],
 ] as const;
 type Tab = (typeof TABS)[number][0];
 
 const tabOf = (asked: string | null): Tab =>
-  asked === "vault" ? "vault" : asked === "collectibles" || asked === "collections" || asked === "market" || asked === "auctions" ? "collectibles" : "diamonds";
+  asked === "vault" ? "vault" : asked === "collections" || asked === "market" || asked === "auctions" ? "collections" : "diamonds";
 
 /** The address keeps the tab and what is open. */
 function keep(changes: Record<string, string | null>) {
@@ -82,7 +82,7 @@ export function MarketHome({ maxUnlocked }: { maxUnlocked: boolean }) {
 
 function Body({ tab, now, params, toDiamonds }: { tab: Tab; now: number; params: URLSearchParams; toDiamonds: () => void }) {
   const greens = params.get("greens");
-  const desk = useSampleDesk(now, { greens: greens === null ? null : Number(greens), finds: params.get("finds") });
+  const desk = useSampleDesk(now, { greens: greens === null ? null : Number(greens), finds: params.get("finds"), plan: params.get("plan") });
   const [shown, setShown] = useState<{ id: string; first: string | null } | null>(params.get("one") ? { id: params.get("one") ?? "", first: params.get("open") } : null);
   const show = useCallback((id: string) => {
     setShown({ id, first: null });
@@ -98,7 +98,7 @@ function Body({ tab, now, params, toDiamonds }: { tab: Tab; now: number; params:
   return (
     <>
       {tab === "diamonds" ? <Diamonds forSale={desk.forSale} mine={desk.mine} tiles={params.get("look") === "tiles"} onOpen={(one) => show(one.id)} /> : null}
-      {tab === "collectibles" ? <Collectibles collections={desk.collections} auctions={desk.auctions} now={now} first={params.get("tab") === "auctions"} tiles={params.get("look") === "tiles"} onOpen={(one) => show(one.slug)} onAuction={(one) => show(one.id)} /> : null}
+      {tab === "collections" ? <Collections collections={desk.collections} auctions={desk.auctions} now={now} first={params.get("tab") === "auctions"} tiles={params.get("look") === "tiles"} onOpen={(one) => show(one.slug)} onAuction={(one) => show(one.id)} /> : null}
       {tab === "vault" ? <Vault desk={desk} now={now} onSell={toDiamonds} /> : null}
       {diamond ? <DiamondPage key={diamond.id} one={diamond} forSale={desk.forSale} desk={desk} first={shown?.first as DiamondDrawer | null} onOpen={(one) => show(one.id)} onClose={close} /> : null}
       {collection ? <CollectionPage key={collection.slug} one={collection} now={now} desk={desk} first={shown?.first === "mint"} onClose={close} /> : null}

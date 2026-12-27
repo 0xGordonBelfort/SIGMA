@@ -1,5 +1,5 @@
 // Cron-style endpoint: reconciles Vault scans stranded in status PENDING. A win debits the
-// scanner's TIERED scan-in price (500 gold check / 1,000 Δ-or-Matrix / 2,000 free) and writes a
+// scanner's TIERED scan-in price (VAULT_COST_BY_TIER in lib/diamonds/vault.ts) and writes a
 // PENDING DiamondVaultScan row recording that exact `cost`, then delivers a cNFT (→ AWARDED) or
 // refunds (→ REFUNDED) OUTSIDE that transaction. If the process dies in between, the row is stuck
 // PENDING: the user was debited but neither got a diamond nor a refund. This sweeper reconciles

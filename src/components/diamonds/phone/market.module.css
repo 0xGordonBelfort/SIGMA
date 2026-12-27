@@ -1,4 +1,4 @@
-/* The marketplace on a phone: Diamonds, Collectibles and the Vault. The page, the
+/* The marketplace on a phone: Diamonds, Collections and the Vault. The page, the
    tabs, the rows, the drawers and the bars are Swap's, the token page's and the buy
    screen's own (founder, 2026-12-26: "honor our current mobile design logic and
    styles"); only what those have no piece for is here. */
@@ -20,6 +20,66 @@
   height: 126%;
   flex: none;
   mix-blend-mode: screen;
+}
+
+.anyGem {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  overflow: hidden;
+  background: radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.02) 80%), #060706;
+  isolation: isolate;
+}
+
+.anyGem > * {
+  position: absolute;
+  top: 37%;
+  left: 27%;
+  width: 75%;
+  height: 75%;
+  max-width: none;
+  transform: translate(-50%, -50%);
+}
+
+.anyGem > img {
+  mix-blend-mode: screen;
+}
+
+.anyGem > [data-tier="gold"] {
+  left: 73%;
+}
+
+.anyGem > [data-tier="green"] {
+  top: 64%;
+  left: 50%;
+  width: 111%;
+  height: 111%;
+}
+
+/* What a scan costs and what it could turn into: one measure for the pair, its pictures
+   and its words alike, so the words stay whole on a narrow phone. */
+.spend {
+  --u: min(1px, calc(100vw / 390));
+}
+
+.spend .spendCoin {
+  gap: calc(10 * var(--u));
+}
+
+.spend .spendTile {
+  width: calc(36 * var(--u));
+  height: calc(36 * var(--u));
+  border-radius: calc(8 * var(--u));
+}
+
+.spend .spendName {
+  font-size: calc(17 * var(--u));
+  line-height: calc(20 * var(--u));
+}
+
+.spend .spendUnder {
+  font-size: calc(13.5 * var(--u));
+  line-height: calc(17 * var(--u));
 }
 
 .art {

@@ -1,6 +1,6 @@
 "use client";
 
-// Collectibles: the NFT collections, and the auctions as one of their pills (founder,
+// Collections: the NFT collections, and the auctions as one of their pills (founder,
 // 2026-12-26: "Auctions will be a sub tab under collections"). The other pills are the
 // desktop's own, and the network is picked at the end of the row (founder, 2026-10-08:
 // "the chain dropdown on the right using the world icon for all chains").
@@ -34,7 +34,7 @@ const PILLS = [
   ["mine", "Yours"],
 ] as const;
 
-const LIST_ID = "market-collectibles";
+const LIST_ID = "market-collections";
 
 type Chain = Collection["chain"];
 /** Robinhood first, Solana second, wherever they are listed. */
@@ -68,7 +68,7 @@ export function AuctionArt({ one, size }: { one: Auction; size: number }) {
   return <ArtTile face={one.face} chain={one.chain} size={size} />;
 }
 
-export function Collectibles({
+export function Collections({
   collections,
   auctions,
   now,
@@ -86,7 +86,7 @@ export function Collectibles({
   onOpen: (one: Collection) => void;
   onAuction: (one: Auction) => void;
 }) {
-  const row = useHomeRow("sigma:market:collectibles", PILLS);
+  const row = useHomeRow("sigma:market:collections", PILLS);
   const [asked, setAsked] = useState(first);
   const pill = asked ? "auctions" : row.pill;
   const shown = { ...row, pill, starred: !asked && row.starred, pick: (next: typeof pill) => (setAsked(false), row.pick(next)), star: () => (setAsked(false), row.star()) };
@@ -105,11 +105,11 @@ export function Collectibles({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `now` moves by the second; the order only with the list
     [collections, pill, shown.starred, isStarred]
   ).filter(onChain);
-  const words = shown.starred ? "Star one to keep an eye on it here" : pill === "mine" ? "No collectibles yet" : pill === "auctions" ? "No auctions right now" : "Nothing here yet";
+  const words = shown.starred ? "Star one to keep an eye on it here" : pill === "mine" ? "No collections yet" : pill === "auctions" ? "No auctions right now" : "Nothing here yet";
   return (
     <>
       <HomeRow
-        label="Collectibles"
+        label="Collections"
         listId={LIST_ID}
         pills={PILLS}
         row={shown}
