@@ -1,0 +1,294 @@
+/* Live on the phone's home page: LiveGrid.tsx. The timeline's live card (post/phone/
+   liveRoom.module.css) stood up, two to a row: one --u is a pixel of a card of 175. */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 0 14px 26px;
+}
+
+.card {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  overflow: hidden;
+  container-type: inline-size;
+  aspect-ratio: 175 / 214;
+  border-radius: 14px;
+  background: linear-gradient(150deg, #1b1c21, #0b0b0d);
+}
+
+.wait {
+  background: linear-gradient(180deg, #16171a, #0c0c0e);
+}
+
+.ground {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The host's own picture is a face more often than not, and that is above its middle. */
+.portrait {
+  object-position: 50% 32%;
+}
+
+/* What is written stands at the two ends, and the middle is the picture's. */
+.in {
+  --u: calc(100cqw / 175);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--u) * 10) calc(var(--u) * 10) calc(var(--u) * 11);
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.62) 0, rgba(0, 0, 0, 0.12) 30%, rgba(0, 0, 0, 0.26) 46%, rgba(0, 0, 0, 0.66) 70%, rgba(0, 0, 0, 0.88) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+  color: #fff;
+  text-align: left;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.in:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -3px;
+}
+
+/* ── Whose it is ── */
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  height: calc(var(--u) * 19);
+  font-size: calc(var(--u) * 13);
+  font-weight: 700;
+  line-height: calc(var(--u) * 19);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.host {
+  flex: none;
+  width: calc(var(--u) * 18);
+  height: calc(var(--u) * 18);
+  border-radius: calc(var(--u) * 5);
+}
+
+.hostLive {
+  margin-left: calc(var(--u) * 1.5);
+  box-shadow: 0 0 0 calc(var(--u) * 1.5) #ef2b3a;
+}
+
+/* A picture sets its own size on itself. */
+.host > *,
+.face > * {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 calc(var(--u) * 3) 0 calc(var(--u) * 6);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.marks {
+  display: inline-flex;
+  flex: none;
+  margin-right: calc(var(--u) * 4);
+}
+
+.live {
+  flex: none;
+  height: calc(var(--u) * 17);
+  margin-left: auto;
+  padding: 0 calc(var(--u) * 5);
+  border-radius: calc(var(--u) * 4);
+  background: #ef2b3a;
+  font-size: calc(var(--u) * 11.5);
+  font-weight: 700;
+  line-height: calc(var(--u) * 17);
+  letter-spacing: 0;
+  text-shadow: none;
+}
+
+/* ── What it is about ── */
+
+.low {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+  margin-top: auto;
+}
+
+.coin {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 5);
+  max-width: 100%;
+  margin-bottom: calc(var(--u) * 5);
+  font-size: calc(var(--u) * 12.5);
+  font-weight: 500;
+  line-height: calc(var(--u) * 18);
+  font-variant-numeric: tabular-nums;
+  color: #d4d4d8;
+  white-space: nowrap;
+}
+
+.sign {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: #1b1e1b;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  font-size: 12px;
+  line-height: 1;
+  text-shadow: none;
+}
+
+.coin b {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 700;
+  color: #fff;
+  text-overflow: ellipsis;
+}
+
+.title {
+  display: -webkit-box;
+  flex: none;
+  align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(var(--u) * 16);
+  font-weight: 800;
+  line-height: calc(var(--u) * 19.5);
+  letter-spacing: -0.018em;
+  overflow-wrap: anywhere;
+}
+
+.titleTop {
+  margin-top: calc(var(--u) * 1);
+}
+
+/* ── How many there are, and since when it is over ── */
+
+.foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  min-height: calc(var(--u) * 20);
+  margin-top: calc(var(--u) * 8);
+}
+
+.faces {
+  display: flex;
+  flex: none;
+  margin-right: calc(var(--u) * 6);
+}
+
+.face {
+  position: relative;
+  width: calc(var(--u) * 20);
+  height: calc(var(--u) * 20);
+  border-radius: calc(var(--u) * 5);
+  box-shadow: 0 0 0 calc(var(--u) * 1.5) #17171a;
+}
+
+.face + .face {
+  margin-left: calc(var(--u) * -7);
+}
+
+.count {
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(var(--u) * 12.5);
+  font-weight: 700;
+  line-height: calc(var(--u) * 18);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title + .head {
+  margin-top: calc(var(--u) * 8);
+}
+
+.head + .count {
+  margin-top: calc(var(--u) * 4);
+  font-weight: 500;
+  color: #c9cace;
+}
+
+.heard {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--u) * 4);
+  font-size: calc(var(--u) * 12.5);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.heard svg {
+  width: calc(var(--u) * 13);
+  height: calc(var(--u) * 13);
+}
+
+.over {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: calc(var(--u) * 4.5);
+  height: calc(var(--u) * 19);
+  margin-left: auto;
+  padding: 0 calc(var(--u) * 7);
+  border-radius: calc(var(--u) * 6);
+  background: rgba(0, 0, 0, 0.55);
+  font-size: calc(var(--u) * 11.5);
+  font-weight: 600;
+  line-height: calc(var(--u) * 19);
+  white-space: nowrap;
+}
+
+.dot {
+  width: calc(var(--u) * 5);
+  height: calc(var(--u) * 5);
+  border-radius: calc(var(--u) * 2.5);
+  background: #a1a1aa;
+}
+
+.play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin: -24px 0 0 -20px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+}
+
+.playHigh {
+  top: 32%;
+}

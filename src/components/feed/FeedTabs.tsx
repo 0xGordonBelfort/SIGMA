@@ -45,7 +45,7 @@
 // trending module. The Live grid lives on /streams + the dock.)
 //
 // Keyboard- and swipe-friendly across both tabs.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
@@ -62,7 +62,7 @@ import {
 import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
-import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { roomNow, usePhoneRoom } from "@/components/liveroom/phone/openRoom";
 import { roomPage } from "@/components/liveroom/phone/roomLazy";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
@@ -77,14 +77,12 @@ import { HomeBalanceHeader } from "@/components/feed/home/HomeBalanceHeader";
 import { HomeBoard } from "@/components/feed/home/HomeBoard";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
-import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
-import { PhoneDiscover } from "@/components/feed/PhoneDiscover";
-import { phoneFeed } from "@/components/feed/phoneFeed";
-import { PhoneMarket } from "@/components/feed/PhoneMarket";
-import { PhoneRoomPost } from "@/components/feed/PhoneRoomPost";
-import { MakeTimelineSamples } from "@/components/feed/MakeTimelineSamples";
-import type { TimelineSamples } from "@/components/feed/timelineSamples";
-import { DEX_HOME_EVENT } from "@/components/nav/dexView";
+import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { MakeHomeSamples } from "@/components/feed/MakeTimelineSamples";
+import { Home } from "@/components/feed/phone/Home";
+import { homeAgain, leaveHome } from "@/components/feed/phone/homeAgain";
+import type { HomeSamples } from "@/components/feed/phone/homeSamples";
+import { DEX_HOME_EVENT, HOME_PAGE_EVENT, HOME_TABS, homeShown, homeTabOf, type HomeTab } from "@/components/nav/dexView";
 import { Avatar } from "@/components/ui/Avatar";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
 import { ThesisMarketsPanel } from "@/components/feed/ThesisMarketsPanel";
@@ -140,6 +138,7 @@ import {
 } from "@/components/launchpad/fakeLaunches";
 import { demoPredictionMarkets } from "@/lib/launchpad/demoPredictions";
 import {
+  DEMO_FOLLOWED_HANDLES,
   MOCK_CLIPS,
   MOCK_FOR_YOU_POSTS,
   MOCK_LIVE_SPACES,
@@ -152,7 +151,6 @@ import { demoQCards } from "@/components/feed/phase2DemoQCards";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { cn } from "@/lib/utils";
-import { EmptyMark } from "@/components/ui/EmptyList";
 
 /** The TWO SURFACES this page switches between (founder 2026-10-09, which
  *  removed the third):
@@ -176,7 +174,7 @@ import { EmptyMark } from "@/components/ui/EmptyList";
 // switches between them. Restored 2026-10-11: the design pass removed the
 // Feed tile and ~850 lines of machinery with it, and the founder wants it
 // back with its Global/Following dropdown.
-type Tab = "creators" | "foryou" | "following" | "thesis";
+type Tab = "creators" | HomeTab | "thesis";
 
 /** The two modes the single Feed tile covers. `FEED_TABS.includes(tab)` is
  *  how one tile stays lit across both. */
@@ -275,17 +273,6 @@ function demoTimelineTail(demo: boolean): PostCardData[] {
     ...demoClipPosts(demo),
   ].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
-
-/** Handles the demo viewer FOLLOWS — a deliberate SUBSET of the canonical
- *  eight. Following is therefore a narrower, chronological cut of the same
- *  world (≈half the posts, drawn from four of the eight personas) rather than
- *  a byte-identical copy of For You, which would read as a bug. */
-const DEMO_FOLLOWED_HANDLES = new Set([
-  "tobimakes",
-  "kirawave",
-  "ariascout",
-  "ashbuilds",
-]);
 
 /** Following seed — every seeded post authored by someone the viewer follows,
  *  newest-first (this tab is chronological, not ranked). Includes their
@@ -479,6 +466,7 @@ export function FeedTabs({
   viewerUserId,
   railColumns,
   maxAiUnlocked = false,
+  opensOn = null,
 }: {
   /** The server's first ranked page. READ AGAIN as of 2026-10-11 — these
    *  were accepted-and-ignored while the Feed tab was gone, so /feed has
@@ -501,12 +489,16 @@ export function FeedTabs({
    *  SERVER's answer (getMaxAiAccess), asked by the feed page. Absent means
    *  no, and the orb shows the MAXX AI offer instead (home/HomeBalanceHeader). */
   maxAiUnlocked?: boolean;
+  /** The tab of the timeline the address asks for (nav/dexView). */
+  opensOn?: HomeTab | null;
 }) {
   // From the (app) layout's provider, so the SSR render and the hydrating
   // client agree — safe to read inside the useState initializer below.
   const demoOn = useDemoMode();
+  // What a phone had on, where Back has led to it again (phone/homeAgain).
+  const [again] = useState(() => homeAgain(viewerUserId ?? null));
   // Trenches opens the page (founder 2026-10-06).
-  const [tab, setTab] = useState<Tab>("creators");
+  const [tab, setTab] = useState<Tab>(again?.tab ?? opensOn ?? "creators");
   // THE PHONE HOMEPAGE (founder 2026-12-22). Under `lg` this page is a
   // different arrangement, not a narrower one: a balance header, the trending
   // carousel as wide banners, one row of category tabs and flat rows, where a
@@ -524,7 +516,7 @@ export function FeedTabs({
   const roomHere = phone === true && tab === "creators" ? openRoom : null;
   // On a phone the sample posts are the approved cards, on real tokens. They are made while the
   // homepage is on screen, so the timeline has them from the first look.
-  const [samples, setSamples] = useState<TimelineSamples | null>(null);
+  const [samples, setSamples] = useState<HomeSamples | null>(again?.samples ?? null);
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
@@ -541,10 +533,10 @@ export function FeedTabs({
   // only for a viewer who switched demo on). With it off the real path is
   // `initialForYou` unchanged, and an empty feed shows its real empty state.
   const [forYouItems, setForYouItems] = useState<FeedItem[]>(() =>
-    demoOn ? seedDemoForYou(initialForYou, demoOn) : initialForYou
+    again ? again.forYou.items : demoOn ? seedDemoForYou(initialForYou, demoOn) : initialForYou
   );
-  const [forYouCursor, setForYouCursor] = useState<number | null>(initialForYouCursor);
-  const [forYouDone, setForYouDone] = useState(initialForYouCursor === null);
+  const [forYouCursor, setForYouCursor] = useState<number | null>(again ? again.forYou.cursor : initialForYouCursor);
+  const [forYouDone, setForYouDone] = useState(again ? again.forYou.done : initialForYouCursor === null);
   // ⚠️ SEPARATE FROM `done` ON PURPOSE. A failed page must never latch the
   // tab into its "caught up"/empty state — that is how a network blip became
   // a permanent empty feed with no retry.
@@ -559,27 +551,112 @@ export function FeedTabs({
     demoFollowingPosts(demoOn)
   );
   const [followingPosts, setFollowingPosts] =
-    useState<PostCardData[]>(followingSeed);
+    useState<PostCardData[]>(again ? again.following.posts : followingSeed);
   const [followingFailed, setFollowingFailed] = useState(false);
-  const [followingCursor, setFollowingCursor] = useState<string | null>(null);
+  const [followingCursor, setFollowingCursor] = useState<string | null>(again?.following.cursor ?? null);
   // Seeded => the list is complete as rendered, so the footer says "You're
   // caught up." instead of hanging on a sentinel that will never resolve.
   const [followingDone, setFollowingDone] = useState(
-    followingSeed.length > 0
+    again ? again.following.done : followingSeed.length > 0
   );
-  const [followingLoaded, setFollowingLoaded] = useState(false);
+  const [followingLoaded, setFollowingLoaded] = useState(again?.following.loaded ?? false);
   // ⚠️ TWO LOADING FLAGS, NOT ONE. A shared flag let an in-flight For You
   // page make the Following INITIAL load bail on its guard with
   // `followingLoaded` still false — nothing retried and the tab stayed
   // permanently blank until you switched away and back.
   const [followingLoading, setFollowingLoading] = useState(false);
-  const sentinelRef = useRef<HTMLDivElement>(null);
+  /** The end of the list that is up. It comes and goes with it. */
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null);
   /** Whether the Feed tile's Global/Following menu is open. */
   const [feedMenuOpen, setFeedMenuOpen] = useState(false);
   /** Which mode the Feed tile is showing — survives switching to another
    *  tab and back, so the tile does not silently reset to Global. */
-  const [feedMode, setFeedMode] = useState<FeedMode>("global");
+  const [feedMode, setFeedMode] = useState<FeedMode>(opensOn === "following" ? "following" : "global");
   const onFeed = FEED_TABS.includes(tab);
+
+  /* ── A PHONE HAS FOUR, AND THEY HAVE ADDRESSES ─────────────────────
+     The DEX, and behind the bar's house For You, Following and Live (founder,
+     2026-12-28; nav/dexView). The address says which is open, so that Back
+     finds it again. */
+  const home = homeTabOf(tab);
+  const shown = useRef(tab);
+  useLayoutEffect(() => {
+    shown.current = tab;
+  }, [tab]);
+  const phoneBody = useRef<HTMLDivElement>(null);
+  /** How far down each had been read when it was left. */
+  const left = useRef(new Map<Tab, number>());
+  /** How the tab that is about to be drawn was come to. */
+  const come = useRef<"turned" | "back" | null>(null);
+  const turn = useCallback((next: Tab, how: "push" | "replace") => {
+    if (next === shown.current) return;
+    left.current.set(shown.current, window.scrollY);
+    come.current = "turned";
+    setTab(next);
+    if (window.location.pathname !== "/feed") return;
+    const url = new URL(window.location.href);
+    if (homeTabOf(next)) url.searchParams.set("tab", next);
+    else url.searchParams.delete("tab");
+    window.history[how === "push" ? "pushState" : "replaceState"](null, "", url);
+  }, []);
+  // The header stays where it is while it is in sight. Past it, each goes on where it was left.
+  useLayoutEffect(() => {
+    const how = come.current;
+    come.current = null;
+    const body = phoneBody.current;
+    if (!how || !body || !phoneLayoutNow()) return;
+    const was = left.current.get(tab) ?? 0;
+    const top = body.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(body).scrollMarginTop) || 0);
+    if (how === "back") window.scrollTo(0, was);
+    else if (window.scrollY > top) window.scrollTo(0, Math.max(top, was));
+  }, [tab]);
+  useLayoutEffect(() => {
+    const asked = (): Tab => homeTabOf(new URLSearchParams(window.location.search).get("tab")) ?? "creators";
+    const here = () => window.location.pathname === "/feed" && phoneLayoutNow();
+    // A page that is come back to is drawn as it was first asked for, which may have been
+    // another of the four.
+    if (here()) setTab(asked());
+    const onBack = () => {
+      if (!here() || asked() === shown.current) return;
+      left.current.set(shown.current, window.scrollY);
+      come.current = "back";
+      setTab(asked());
+    };
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
+  useLayoutEffect(() => homeShown.set(phone === true && home !== null), [phone, home]);
+  useLayoutEffect(() => () => homeShown.set(false), []);
+  // Left for another page, it is kept as it is, for Back.
+  const leave = useRef<() => void>(() => {});
+  useLayoutEffect(() => {
+    leave.current = () =>
+      leaveHome(
+        home && phoneLayoutNow()
+          ? {
+              viewer: viewerUserId ?? null,
+              tab: home,
+              y: window.scrollY,
+              forYou: { items: forYouItems, cursor: forYouCursor, done: forYouDone },
+              following: { posts: followingPosts, cursor: followingCursor, done: followingDone, loaded: followingLoaded },
+              samples,
+            }
+          : null
+      );
+  });
+  useLayoutEffect(() => {
+    if (!again) return () => leave.current();
+    const there = () => window.scrollTo(0, again.y);
+    there();
+    // The cards above are fitted to the width right after this (ThesisBubble's FitWidth), which
+    // moves the rows under them.
+    const once = requestAnimationFrame(there);
+    return () => {
+      cancelAnimationFrame(once);
+      leave.current();
+    };
+  }, [again]);
+  const followingItems = useMemo(() => followingPosts.map((post): FeedItem => ({ kind: "post", post })), [followingPosts]);
 
   useEffect(() => {
     if (tab === "following" && !followingLoaded) loadFollowing(null, true);
@@ -713,9 +790,9 @@ export function FeedTabs({
   }
 
   // Infinite scroll for the two PostCard modes. The other tabs render no
-  // sentinel, so `sentinelRef.current` is null there and this no-ops.
+  // sentinel, so it is null there and this no-ops.
   useEffect(() => {
-    const node = sentinelRef.current;
+    const node = sentinel;
     if (!node) return;
     const obs = new IntersectionObserver(
       (entries) => {
@@ -728,7 +805,7 @@ export function FeedTabs({
     obs.observe(node);
     return () => obs.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, forYouCursor, forYouDone, followingCursor, followingDone]);
+  }, [sentinel, tab, forYouCursor, forYouDone, followingCursor, followingDone]);
 
   // Round 32 (item 7): the r30 per-page slot registration is GONE — the
   // trending dropdown + gold Σ boost are SHELL DEFAULTS now (TopBarContext
@@ -762,13 +839,11 @@ export function FeedTabs({
     let dx = 0;
     let dy = 0;
     // On a phone the thesis markets are a tab of the landing surface itself
-    // (home/HomeBoard, founder 2026-12-25), so there is no third stop.
-    const order: Tab[] = [
-      "creators",
-      feedMode === "following" ? "following" : "foryou",
-      ...(phone === true ? [] : (["thesis"] as const)),
-    ];
-    const slotOf = (t: Tab) => (FEED_TABS.includes(t) ? 1 : order.indexOf(t));
+    // (home/HomeBoard, founder 2026-12-25), and the timeline's three tabs are a
+    // stop each.
+    const order: Tab[] =
+      phone === true ? ["creators", ...HOME_TABS] : ["creators", feedMode === "following" ? "following" : "foryou", "thesis"];
+    const slotOf = (t: Tab) => (phone !== true && FEED_TABS.includes(t) ? 1 : order.indexOf(t));
     function onStart(e: TouchEvent) {
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
@@ -791,7 +866,8 @@ export function FeedTabs({
         dx < 0
           ? Math.min(order.length - 1, idx + 1)
           : Math.max(0, idx - 1);
-      setTab(order[nextIdx]);
+      if (phone === true) turn(order[nextIdx], "replace");
+      else setTab(order[nextIdx]);
     }
     node.addEventListener("touchstart", onStart, { passive: true });
     node.addEventListener("touchmove", onMove, { passive: true });
@@ -801,23 +877,54 @@ export function FeedTabs({
       node.removeEventListener("touchmove", onMove);
       node.removeEventListener("touchend", onEnd);
     };
-  }, [tab, feedMode, phone]);
+  }, [tab, feedMode, phone, turn]);
 
   // THE PHONE BAR'S SIGMA BUTTON OPENS THE DEX, AND ON A PHONE THE DEX IS THIS
   // PAGE'S LANDING SURFACE (founder 2026-12-22: "That first landing page we
   // have been working on is the Dex page itself"; nav/dexView.ts). Arriving
   // from another page, the page mounts on it. Already here, the push to /feed
-  // changes nothing, and the swipe above may have left the page on Feed or
-  // Thesis with no strip to come back by: so the bar says so, and the page
-  // returns to the landing surface, at its top.
+  // changes nothing: so the bar says so, and the page returns to the landing
+  // surface, at its top. The bar's house does the same for the timeline.
+  //
+  // A room that is opened from the timeline plays under the DEX's header, and
+  // gives the timeline back when it is left.
+  const cameFrom = useRef<HomeTab | null>(null);
   useEffect(() => {
-    const onDexHome = () => {
-      setTab("creators");
+    const onDexHome = (e: Event) => {
+      const room = roomNow() !== null;
+      cameFrom.current = room ? (homeTabOf(shown.current) ?? cameFrom.current) : null;
+      if (phoneLayoutNow()) {
+        e.preventDefault();
+        turn("creators", room ? "replace" : "push");
+      } else setTab("creators");
+      window.scrollTo({ top: 0 });
+    };
+    const onHomePage = (e: Event) => {
+      if (!phoneLayoutNow()) return;
+      e.preventDefault();
+      if (homeTabOf(shown.current)) return window.scrollTo({ top: 0, behavior: "smooth" });
+      turn("foryou", "push");
       window.scrollTo({ top: 0 });
     };
     window.addEventListener(DEX_HOME_EVENT, onDexHome);
-    return () => window.removeEventListener(DEX_HOME_EVENT, onDexHome);
-  }, []);
+    window.addEventListener(HOME_PAGE_EVENT, onHomePage);
+    return () => {
+      window.removeEventListener(DEX_HOME_EVENT, onDexHome);
+      window.removeEventListener(HOME_PAGE_EVENT, onHomePage);
+    };
+  }, [turn]);
+  const roomOpen = openRoom !== null;
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    const over = wasOpen.current && !roomOpen;
+    wasOpen.current = roomOpen;
+    if (!over) return;
+    const back = cameFrom.current;
+    cameFrom.current = null;
+    if (!back || shown.current !== "creators") return;
+    turn(back, "replace");
+    come.current = "back";
+  }, [roomOpen, turn]);
 
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
@@ -861,7 +968,7 @@ export function FeedTabs({
           back to 3 on 2026-10-11. This is the only copy now. */}
       <div className="hidden lg:grid grid-cols-3 gap-2 px-4 py-2 border-b border-ink-600 -mx-4 lg:shrink-0">
         <TabButton
-          active={tab === "creators"}
+          active={!onFeed && tab !== "thesis"}
           onClick={() => setTab("creators")}
           icon={<Coins size={14} />}
           label="Trenches"
@@ -892,15 +999,14 @@ export function FeedTabs({
           ResizeObserver sizes the wrapper to <main>'s border box and
           offsets it out of BOTH the centered 680px dock-page cap and
           main's px-4. */}
-      {/* PHONE: the balance header leads the homepage. The homepage is the
-          Trenches tab, so Feed and Thesis open without it. */}
-      {phoneTree && tab === "creators" && (
+      {/* PHONE: the balance header leads the homepage, whichever of the four is open. */}
+      {phoneTree && tab !== "thesis" && (
         <div className="lg:hidden">
           <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} />
         </div>
       )}
       {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} viewer={viewerUserId ?? null} /> : null}
-      {phone && demoOn && !samples && <MakeTimelineSamples onMade={setSamples} />}
+      {phone && demoOn && !samples && <MakeHomeSamples onMade={setSamples} />}
 
       <div className="lg:shrink-0">
         {desktopTree && (
@@ -919,7 +1025,7 @@ export function FeedTabs({
         )}
         {phoneTree && (
           // PHONE: the same carousel slot, as one wide banner a page. It
-          // stays above all three tabs, as the rail does.
+          // stays above all four, as the rail does.
           <div className={cn("lg:hidden", roomHere && "invisible")}>
             <TrendingBanners columns={railColumns} />
           </div>
@@ -956,33 +1062,7 @@ export function FeedTabs({
         className="lg:relative lg:flex-1 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
         style={{ scrollbarWidth: "none" }}
       >
-        {onFeed ? (
-          // ── FEED ── the X-style PostCard column, in Global or Following.
-          // Restored 2026-10-11 with its Global/Following dropdown.
-          <FeedColumn
-            tab={tab}
-            demoOn={demoOn}
-            samples={samples}
-            viewerUserId={viewerUserId}
-            forYouItems={forYouItems}
-            followingPosts={followingPosts}
-            forYouFailed={forYouFailed}
-            followingFailed={followingFailed}
-            forYouLoading={forYouLoading}
-            followingLoading={followingLoading}
-            forYouDone={forYouDone}
-            followingDone={followingDone}
-            followingLoaded={followingLoaded}
-            onForYouDeleted={handleForYouDeleted}
-            onFollowingDeleted={handleFollowingDeleted}
-            onAuthorBlocked={handleAuthorBlocked}
-            onRetryForYou={() => loadForYou()}
-            onRetryFollowing={() =>
-              loadFollowing(followingCursor, followingPosts.length === 0)
-            }
-            sentinelRef={sentinelRef}
-          />
-        ) : tab === "thesis" ? (
+        {tab === "thesis" ? (
           // ── THESIS MARKETS ── the open markets, in the reading column.
           <ThesisMarketsPanel />
         ) : (
@@ -1007,19 +1087,82 @@ export function FeedTabs({
           // It takes NO props: `viewerUserId` existed for the Feed panel it no
           // longer contains (see CreatorsWorkspace).
           //
+          // ── FEED ── the X-style PostCard column, in Global or Following.
+          // Restored 2026-10-11 with its Global/Following dropdown.
+          //
           // UNDER `lg` THE WORKSPACE GIVES WAY TO THE PHONE BOARD (founder
           // 2026-12-22): one row of category tabs and flat rows, no panel
-          // (home/HomeBoard). `lg:contents` again, so the workspace is still
+          // (home/HomeBoard), and the column to the phone's own home page
+          // (feed/phone/Home). `lg:contents` again, so the workspace is still
           // this scroller's direct flex child from `lg` up.
           <>
             {desktopTree && (
               <div className="max-lg:hidden lg:contents">
-                <CreatorsWorkspace />
+                {onFeed ? (
+                  <FeedColumn
+                    tab={tab}
+                    demoOn={demoOn}
+                    viewerUserId={viewerUserId}
+                    forYouItems={forYouItems}
+                    followingPosts={followingPosts}
+                    forYouFailed={forYouFailed}
+                    followingFailed={followingFailed}
+                    forYouLoading={forYouLoading}
+                    followingLoading={followingLoading}
+                    forYouDone={forYouDone}
+                    followingDone={followingDone}
+                    followingLoaded={followingLoaded}
+                    onForYouDeleted={handleForYouDeleted}
+                    onFollowingDeleted={handleFollowingDeleted}
+                    onAuthorBlocked={handleAuthorBlocked}
+                    onRetryForYou={() => loadForYou()}
+                    onRetryFollowing={() =>
+                      loadFollowing(followingCursor, followingPosts.length === 0)
+                    }
+                    sentinelRef={setSentinel}
+                  />
+                ) : (
+                  <CreatorsWorkspace />
+                )}
               </div>
             )}
             {phoneTree && (
-              <div className="lg:hidden">
-                <HomeBoard />
+              <div ref={phoneBody} className="scroll-mt-[env(safe-area-inset-top,0px)] lg:hidden">
+                {home ? (
+                  <Home
+                    tab={home}
+                    onTab={(next) => turn(next, "replace")}
+                    ready={phone === true}
+                    list={
+                      home === "following"
+                        ? {
+                            items: followingItems,
+                            loading: followingLoading,
+                            failed: followingFailed,
+                            done: followingDone,
+                            settled: followingLoaded || followingFailed,
+                            onAgain: () => loadFollowing(followingCursor, followingPosts.length === 0),
+                            onDeleted: handleFollowingDeleted,
+                          }
+                        : {
+                            items: forYouItems,
+                            loading: forYouLoading,
+                            failed: forYouFailed,
+                            done: forYouDone,
+                            settled: true,
+                            onAgain: () => loadForYou(),
+                            onDeleted: handleForYouDeleted,
+                          }
+                    }
+                    demoOn={demoOn}
+                    samples={samples}
+                    viewerUserId={viewerUserId}
+                    onAuthorBlocked={handleAuthorBlocked}
+                    sentinelRef={setSentinel}
+                  />
+                ) : (
+                  <HomeBoard />
+                )}
               </div>
             )}
           </>
@@ -1029,7 +1172,8 @@ export function FeedTabs({
   );
 }
 
-/** The Feed column — For You (Global) or Following.
+/** The Feed column — For You (Global) or Following. A desktop's: a phone's is
+ *  feed/phone/HomeFeed.
  *
  *  ⚠️ `initialEmpty` IS GUARDED ON THE FAILURE FLAGS. Without that, a failed
  *  first fetch renders "Quiet on Sigma. Start the conversation." over a feed
@@ -1039,7 +1183,6 @@ export function FeedTabs({
 function FeedColumn({
   tab,
   demoOn,
-  samples,
   viewerUserId,
   forYouItems,
   followingPosts,
@@ -1060,8 +1203,6 @@ function FeedColumn({
   tab: Tab;
   /** The viewer's demo switch — only the seeded-feed error rule reads it. */
   demoOn: boolean;
-  /** What stands under the sample posts on a phone, once it is made. */
-  samples: TimelineSamples | null;
   viewerUserId?: string | null;
   forYouItems: FeedItem[];
   followingPosts: PostCardData[];
@@ -1077,7 +1218,7 @@ function FeedColumn({
   onAuthorBlocked: (authorId: string) => void;
   onRetryForYou: () => void;
   onRetryFollowing: () => void;
-  sentinelRef: React.RefObject<HTMLDivElement | null>;
+  sentinelRef: React.Ref<HTMLDivElement>;
 }) {
   const isForYou = tab === "foryou";
   const itemCount = isForYou ? forYouItems.length : followingPosts.length;
@@ -1087,8 +1228,6 @@ function FeedColumn({
   // Following has not "loaded empty" until its first request came back.
   const settled = isForYou ? true : followingLoaded;
   const initialEmpty = itemCount === 0 && !loading && !failed && settled;
-  const phone = usePhoneLayout();
-  const listed = useMemo(() => (phone ? phoneFeed(forYouItems, samples?.suggested ?? []) : forYouItems), [phone, forYouItems, samples]);
 
   return (
     // -mx-4 cancels the column gutter: PostCard draws its own full-bleed
@@ -1096,7 +1235,6 @@ function FeedColumn({
     <div className="-mx-4">
       {initialEmpty && (
         <div className="px-6 py-16 text-center text-ink-400">
-          <EmptyMark className="mb-6 lg:hidden" />
           {isForYou
             ? "Quiet on Sigma. Start the conversation."
             : "Your Following feed is empty. Follow accounts and their posts will land here."}
@@ -1104,7 +1242,7 @@ function FeedColumn({
       )}
 
       {isForYou
-        ? listed.map((item, i) =>
+        ? forYouItems.map((item) =>
             item.kind === "post" ? (
               <PostCard
                 key={item.post.id}
@@ -1112,15 +1250,9 @@ function FeedColumn({
                 viewerUserId={viewerUserId}
                 onDeleted={onForYouDeleted}
                 onAuthorBlocked={onAuthorBlocked}
-                sample={samples?.under.get(item.post.id)}
               />
             ) : (
-              <DiscoveryCard
-                key={item.id}
-                item={item}
-                viewerUserId={viewerUserId}
-                above={(id) => listed.slice(0, i).some((it) => it.kind === "post" && it.post.id === id)}
-              />
+              <DiscoveryCard key={item.id} item={item} />
             )
           )
         : followingPosts.map((p) => (
@@ -1130,7 +1262,6 @@ function FeedColumn({
               viewerUserId={viewerUserId}
               onDeleted={onFollowingDeleted}
               onAuthorBlocked={onAuthorBlocked}
-              sample={samples?.under.get(p.id)}
             />
           ))}
 
@@ -1338,15 +1469,8 @@ function FeedLoadError({
  *  stays here with the union it mirrors instead of moving into the catalog. */
 export function DiscoveryCard({
   item,
-  viewerUserId,
-  above,
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
-  /** Who reads: a room on a phone is a post, with comments. */
-  viewerUserId?: string | null;
-  /** Is this post in the list above it? A market on a phone is its thesis's post, and a room the
-   *  one its host went live with. */
-  above?: (postId: string) => boolean;
 }) {
   const router = useRouter();
   // Same hand-off as the creator-token list: the expanded trading view has no
@@ -1365,7 +1489,6 @@ export function DiscoveryCard({
   // The viewer's demo switch — the space subject's seeded hearts and the
   // backstop below both read it.
   const demoOn = useDemoMode();
-  const phone = usePhoneLayout();
   // The live-space slot's engagement subject. Memoised on the space id so the
   // row below the card keeps ONE stable subject across re-renders (its
   // hydrate / realtime / viewport effects key off `market.slug`). Computed
@@ -1388,27 +1511,6 @@ export function DiscoveryCard({
   // seeded deck and the server's discovery fallback are both gated already).
   if (!demoOn && item.kind === "space" && isDemoRoomId(item.space.id)) {
     return null;
-  }
-  if (phone && item.kind === "space") {
-    return <PhoneRoomPost space={item.space} above={above} viewerUserId={viewerUserId} />;
-  }
-  if (phone && item.kind === "market") {
-    return <PhoneMarket id={item.market.id} above={above} viewerUserId={viewerUserId} />;
-  }
-  // A pre-sale has no chart: it keeps the card with its own sheet behind it.
-  if (phone && item.kind === "token" && item.launch.phase !== "presale") {
-    return (
-      <>
-        <PhoneDiscover
-          launch={item.launch}
-          onOpen={() => {
-            handOffLiveRoom();
-            openTokenSemi(item.launch);
-          }}
-        />
-        {tokenSemiPortal}
-      </>
-    );
   }
   return (
     <div className="border-b border-ink-600 px-4 py-3">

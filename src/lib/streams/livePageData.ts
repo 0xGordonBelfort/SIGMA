@@ -586,6 +586,7 @@ function demoTokenLives(
         ticker: l.ticker,
         name: l.name,
         imageUrl: l.logoUrl ?? l.imageUrl ?? null,
+        ...(l.logoUrl ? {} : { emoji: l.emoji }),
         marketCapUsd: isPresale ? null : l.marketCapUsd,
       },
       // A mix: some token lives open in Trading View by default, others run

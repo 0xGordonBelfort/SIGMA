@@ -17,6 +17,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Star } from "lucide-react";
+import { cn } from "@/lib/utils";
 import s from "./home.module.css";
 import { useMouseDragScroll } from "./useMouseDragScroll";
 import { useOwnSwipes } from "./useOwnSwipes";
@@ -87,6 +88,7 @@ export function HomeRow<K extends string>({
   listId,
   pills,
   row,
+  star = true,
   end,
 }: {
   label: string;
@@ -94,6 +96,8 @@ export function HomeRow<K extends string>({
   listId: string;
   pills: HomePills<K>;
   row: HomeRowState<K>;
+  /** Nothing can be starred in the lists of some rows (feed/phone/LiveGrid). */
+  star?: boolean;
   /** A button at the end of the row, which the pills do not scroll. */
   end?: ReactNode;
 }) {
@@ -130,18 +134,20 @@ export function HomeRow<K extends string>({
 
   return (
     <div className={s.tabsRow}>
-      <button
-        type="button"
-        id={`${listId}-${STARRED}`}
-        className={s.tool}
-        aria-label="Watchlist"
-        aria-pressed={row.starred}
-        aria-controls={listId}
-        onClick={row.star}
-      >
-        <Star size={17} strokeWidth={2} fill={row.starred ? "currentColor" : "none"} aria-hidden="true" />
-      </button>
-      <div ref={ref} role="tablist" aria-label={label} className={s.tabs} {...handlers}>
+      {star ? (
+        <button
+          type="button"
+          id={`${listId}-${STARRED}`}
+          className={s.tool}
+          aria-label="Watchlist"
+          aria-pressed={row.starred}
+          aria-controls={listId}
+          onClick={row.star}
+        >
+          <Star size={17} strokeWidth={2} fill={row.starred ? "currentColor" : "none"} aria-hidden="true" />
+        </button>
+      ) : null}
+      <div ref={ref} role="tablist" aria-label={label} className={cn(s.tabs, !star && s.tabsAlone)} {...handlers}>
         {pills.map(([key, name]) => (
           <button
             key={key}

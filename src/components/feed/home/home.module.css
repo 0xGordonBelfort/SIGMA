@@ -188,6 +188,46 @@
   outline-offset: 2px;
 }
 
+/* ── The page on its way (HomeWait) ──────────────────────────────────── */
+
+/* No taller than the screen (`main` leaves 6.5rem under it for the bar): a page that opens
+   from far down another one starts at its top. */
+.wait {
+  height: calc(100svh - 6.5rem - env(safe-area-inset-bottom));
+  margin: 0 -16px;
+  padding: 0 16px;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+/* The page's own black, which it brings with it once it is here (PhoneGround). */
+.wait::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: #000;
+}
+
+/* Pulled left as the header's own is (HomeBalanceHeader). */
+.waitMark {
+  margin-left: -8.92px;
+  line-height: 0;
+}
+
+.waitSlide {
+  container-type: inline-size;
+  margin: 0 16px;
+}
+
+.waitHead {
+  height: 46px;
+}
+
+.waitList {
+  margin: 0 -16px;
+}
+
 /* ── The Max AI offer (MaxSubscribeDrawer) ───────────────────────────── */
 
 /* The sign-in pass's bottom sheet, as its consent sheet draws it
@@ -580,6 +620,11 @@
 
 .tabs::-webkit-scrollbar {
   display: none;
+}
+
+/* With no star before them the pills start at the page's own margin. */
+.tabsAlone {
+  padding-left: 16px;
 }
 
 .tab {

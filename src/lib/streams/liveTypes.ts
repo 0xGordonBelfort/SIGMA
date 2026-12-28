@@ -15,6 +15,9 @@ export interface LiveStreamToken {
   ticker: string;
   name: string;
   imageUrl: string | null;
+  /** A sample coin's own sign, where all it has for a picture is its maker's face
+   *  (launchpad/fakeLaunches). */
+  emoji?: string;
   /** USD market cap from the launchpad indexer (TokenLaunch.marketCapUsd).
    *  null when unknown / not yet trading (e.g. presale) — such streams are
    *  excluded from the market-cap-ranked carousel. */
@@ -164,6 +167,22 @@ export interface LiveSection {
   key: string;
   title: string;
   items: LiveStreamCardVM[];
+}
+
+/** What the Live tab of the phone's home page is drawn from
+ *  (GET /api/streams/live/grid): the rooms that are on, each of them once. */
+export interface LiveGridData {
+  /** True if a DB query failed. */
+  failed: boolean;
+  /** The most listened to first. */
+  rooms: LiveStreamCardVM[];
+  /** Of those, the ones about a token, by its market cap: their ids. */
+  tokens: string[];
+  /** And the rest, by how many follow whoever hosts them. */
+  creators: string[];
+  clips: ClipCardVM[];
+  /** The rooms that are over, newest first. */
+  past: ReplayCardVM[];
 }
 
 /** Everything the redesigned Live page needs, assembled server-side. */

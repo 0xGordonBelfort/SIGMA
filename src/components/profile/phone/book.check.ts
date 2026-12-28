@@ -60,6 +60,9 @@ check("no tokens to draw it on is an empty book, not a broken one", sampleBook("
 const trades = sampleTrades("max", each[0].book);
 check("every position was bought, every closed one sold again", trades.length === each[0].book.open.length + 2 * each[0].book.closed.length, [trades.length, each[0].book.open.length, each[0].book.closed.length]);
 check("nothing was sold before it was bought", each[0].book.closed.every((p) => { const of = trades.filter((t) => t.key.startsWith(`${p.key}-`)); const [b, s] = [of.find((t) => t.side === "buy"), of.find((t) => t.side === "sell")]; return !!b && !!s && b.at < s.at; }), "every closed row");
+const later = sampleTrades("max", each[0].book, NOW);
+check("bought in two goes, it comes to the same", Math.abs(later.reduce((sum, t) => sum + (t.usd ?? 0), 0) - trades.reduce((sum, t) => sum + (t.usd ?? 0), 0)) < 0.01, [later.length, trades.length]);
+check("the second go is after the first, and not ahead of the clock", later.some((t) => t.more) && later.filter((t) => t.more).every((m) => { const first = later.find((t) => `${t.key.replace(/-buy$/, "")}-more` === m.key); return !!first && first.at < m.at && m.at < NOW; }), later.filter((t) => t.more).map((t) => t.on.ticker));
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

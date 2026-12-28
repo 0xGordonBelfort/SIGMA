@@ -307,7 +307,7 @@ export function MobileNavDrawer({
   // put it below mobile's footer stand-ins, which is not the position it
   // holds on desktop.
   const items: NavItem[] = [
-    { href: "/feed", label: "For You", icon: Home },
+    { href: "/feed?tab=foryou", label: "For You", icon: Home },
     {
       href: "/notifications",
       label: "Notifications",
@@ -318,7 +318,7 @@ export function MobileNavDrawer({
     // "Live" — microphone glyph matches the desktop sidebar +
     // the Go Live CTA on /streams. One consistent on-air symbol
     // across every surface.
-    { href: "/streams", label: "Live", icon: Mic },
+    { href: "/feed?tab=live", label: "Live", icon: Mic },
     // Crypto + earning block — same four rows, same order, same
     // destinations as the desktop LeftSidebar so a user switching
     // devices finds identical surfaces. "Marketplace" is the Diamond
@@ -498,10 +498,7 @@ export function MobileNavDrawer({
           <div className="flex flex-col gap-0.5">
             {items.map((item) => {
               const Icon = item.icon;
-              const active =
-                item.href === "/feed"
-                  ? pathname === "/feed"
-                  : pathname.startsWith(item.href);
+              const active = pathname.startsWith(item.href);
               const isSettings = item.href === "/settings";
               return (
                 <Fragment key={item.href}>

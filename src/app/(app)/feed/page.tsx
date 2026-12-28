@@ -8,6 +8,7 @@ import { getMaxAiAccess } from "@/lib/connected-apps/access";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { FeedTabs } from "@/components/feed/FeedTabs";
+import { homeTabOf } from "@/components/nav/dexView";
 import { grantsPaid, isGrantEligible } from "@/lib/grants";
 import { getConnectedAppsState } from "@/lib/connected-apps/state";
 import { TourEntry } from "@/components/tour/TourEntry";
@@ -17,7 +18,8 @@ export const dynamic = "force-dynamic";
 
 const PAGE_SIZE = 20;
 
-export default async function FeedPage() {
+export default async function FeedPage({ searchParams }: { searchParams: Promise<{ tab?: string | string[] }> }) {
+  const { tab } = await searchParams;
   const me = await getCurrentUser();
   // The welcome grants (founder, 2026-12-20): which of them an eligible
   // account still has to receive. Started before the feed query so it adds
@@ -57,6 +59,7 @@ export default async function FeedPage() {
         // account the server unlocks, the MAXX AI offer for everyone else.
         // Asked here, on the server, by the rule the Connected Apps slide uses.
         maxAiUnlocked={(await getMaxAiAccess(me)).unlocked}
+        opensOn={homeTabOf(tab)}
       />
       {/* The signup award's write failed on /welcome: ask again, silently. */}
       {grants && !grants.signup && <SignupGrantRetry />}

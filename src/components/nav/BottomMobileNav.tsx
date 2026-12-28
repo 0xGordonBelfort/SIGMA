@@ -50,11 +50,11 @@
 // still or touched (2026-12-20: "appears … whenever the screen is still or
 // touched").
 //
-// WHAT EACH ONE OPENS. Home is /feed, the laurel star is the Diamond
-// Leaderboard (/leaderboard), the bell and the picture are /notifications and
-// the member's own profile. The Sigma button's own tap, the DEX, is that same
-// homepage: on a phone the landing page IS the DEX (dexView.ts has his
-// words). The rest of its family is that page's Perps and Thesis tabs, Swap
+// WHAT EACH ONE OPENS. Home is the timeline (/feed?tab=foryou), the laurel star
+// is the Diamond Leaderboard (/leaderboard), the bell and the picture are
+// /notifications and the member's own profile. The Sigma button's own tap, the
+// DEX, is that same page's other face: on a phone the landing page IS the DEX
+// (dexView.ts has his words for both). The rest of its family is that page's Perps and Thesis tabs, Swap
 // (/swap, with the pools), and the Marketplace (/diamonds, the diamond). The
 // plus's four
 // are the create console (/create), Create Thesis (the app-wide modal), Go
@@ -69,6 +69,7 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -82,7 +83,7 @@ import {
   useUnreadNotifications,
 } from "@/components/notifications/UnreadBadge";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
-import { DEX_HOME_EVENT, DEX_VIEW_EVENT, askHomeView, type DexView } from "@/components/nav/dexView";
+import { DEX_HOME_EVENT, DEX_VIEW_EVENT, HOME_PAGE, HOME_PAGE_EVENT, askHomeView, homeShown, type DexView } from "@/components/nav/dexView";
 import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
 import { useThesisCompose, warmPhoneThesis } from "@/components/thesis/ThesisComposeContext";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -307,6 +308,8 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
 
   // ── The Sigma button ──
 
+  const home = useSyncExternalStore(homeShown.subscribe, homeShown.get, () => false);
+
   // One tap opens one page, however the browser reports it.
   const lastGo = useRef(0);
 
@@ -335,7 +338,8 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
         window.dispatchEvent(new CustomEvent<DexView>(DEX_VIEW_EVENT, { detail: key }));
       } else {
         askHomeView(key);
-        window.dispatchEvent(new Event(DEX_HOME_EVENT));
+        // A homepage that is up turns to it by itself.
+        if (!window.dispatchEvent(new Event(DEX_HOME_EVENT, { cancelable: true }))) return;
       }
       router.push(door.href);
     },
@@ -437,10 +441,15 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
 
         <nav aria-label="Mobile navigation" className={cn(s.pill, s.glass)}>
           <Link
-            href="/feed"
+            href={HOME_PAGE}
             aria-label="Home"
-            aria-current={here(pathname === "/feed")}
+            aria-current={here(pathname === "/feed" && home)}
             className={s.item}
+            onClick={(e) => {
+              if (pathname !== "/feed" || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+              // The same page is up: it turns to it by itself.
+              if (!window.dispatchEvent(new Event(HOME_PAGE_EVENT, { cancelable: true }))) e.preventDefault();
+            }}
           >
             <HomeIcon />
           </Link>
