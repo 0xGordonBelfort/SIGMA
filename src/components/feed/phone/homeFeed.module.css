@@ -1,0 +1,448 @@
+/* The phone's home page (Home.tsx): For You and Following. Its first line is the DEX page's own
+   (feed/home/home.module.css), its posts are the timeline's (token/phone/tokenTabs.module.css).
+   What stands here is what the founder's pictures of 2026-12-28 have beside them, at the places
+   measured there at 393 px, in Sigma's colours. */
+
+.feed {
+  margin: 0 -16px;
+}
+
+/* ── What the list is narrowed to ── */
+
+.chips {
+  display: flex;
+  gap: 8px;
+  margin: 0 -16px;
+  padding: 16px 16px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+
+.chips::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 8px 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9px;
+  background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  color: #fff;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chip::after {
+  content: "";
+  position: absolute;
+  inset: -9px -4px;
+}
+
+.chip svg {
+  color: #8b938b;
+}
+
+/* ── A trade ── */
+
+/* .act, .pic, .deed and .when stand beside a class of tokenTabs.module.css on the same thing.
+   They are named twice, so that it does not matter which file is loaded last. */
+.act.act {
+  padding-bottom: 14px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pic.pic {
+  position: relative;
+  height: 28px;
+}
+
+/* A place among the first, on the corner of the picture, as a chain's graphic is. */
+.place {
+  position: absolute;
+  z-index: 1;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 15px;
+  border-radius: 4px;
+  background: #060806;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.7);
+  color: #4de6fb;
+}
+
+.place svg {
+  width: 14px;
+  height: 11.5px;
+}
+
+.first {
+  color: #f5c451;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 19px;
+  font-size: 15px;
+  line-height: 19px;
+}
+
+.name {
+  overflow: hidden;
+  font-weight: 700;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+.deed.deed {
+  background: rgba(77, 230, 251, 0.13);
+  color: #4de6fb;
+}
+
+.when.when {
+  margin-left: 1px;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  margin-top: 6px;
+  font-size: 15px;
+  line-height: 20px;
+  color: #9899a3;
+  text-align: left;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.line b {
+  font-weight: 500;
+  color: #fff;
+}
+
+.ticker {
+  flex: 0 1 auto;
+  min-width: 34px;
+  margin: 0 5px 0 9px;
+  padding-bottom: 1px;
+  overflow: hidden;
+  border-bottom: 1.5px dotted #474b52;
+  font-weight: 600;
+  line-height: 19px;
+  color: #fff;
+  text-overflow: ellipsis;
+}
+
+.figures {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.gain {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #4ade80;
+}
+
+.loss {
+  color: #fb7185;
+}
+
+.sum {
+  margin-left: 9px;
+}
+
+.rise {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: rgba(74, 222, 128, 0.12);
+  color: #4ade80;
+}
+
+/* ── The day's recap ── */
+
+.recapPic {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+  background: #000;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+
+.unpin {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 13px;
+  font-weight: 600;
+  color: #8b938b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.unpin::after {
+  content: "";
+  position: absolute;
+  inset: -12px -8px;
+}
+
+.recap {
+  margin-top: 9px;
+  overflow: hidden;
+  border: 1px solid #1f231f;
+  border-radius: 12px;
+}
+
+.recapHead {
+  margin: 0;
+  padding: 0 14px;
+  background: #121412;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 35px;
+  color: #fff;
+}
+
+.recap ul {
+  margin: 0;
+  padding: 11px 14px 12px;
+  list-style: none;
+}
+
+.recap li {
+  position: relative;
+  padding-left: 13px;
+  font-size: 14px;
+  line-height: 21px;
+  color: #d8dad8;
+  overflow-wrap: anywhere;
+}
+
+.recap li + li {
+  margin-top: 7px;
+}
+
+.recap li::before {
+  content: "";
+  position: absolute;
+  top: 9px;
+  left: 1px;
+  width: 4px;
+  height: 4px;
+  border-radius: 2px;
+  background: #6b6c76;
+}
+
+.coin {
+  border-bottom: 1px solid rgba(77, 230, 251, 0.45);
+  font-weight: 600;
+  line-height: 17px;
+  color: #4de6fb;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.more {
+  position: relative;
+  font-weight: 600;
+  color: #8b938b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.more::after {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
+
+/* ── The foot of the list ── */
+
+.end {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 56px;
+  font-size: 13px;
+  color: #6b6c76;
+}
+
+/* ── The Filters drawer's own rows, on the drawer of the DEX page
+   (feed/home/filtersSheet.module.css) ── */
+
+.section {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #fff;
+}
+
+.quiet {
+  color: #8b938b;
+}
+
+.allOf {
+  position: relative;
+  font-size: 15px;
+  font-weight: 700;
+  color: #4de6fb;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.allOf::after {
+  content: "";
+  position: absolute;
+  inset: -10px -8px;
+}
+
+.kinds {
+  flex: none;
+  margin-top: 3px;
+}
+
+.kind {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  height: 36px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.box {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: 2px solid #3f3f46;
+  border-radius: 5px;
+  color: transparent;
+}
+
+.boxOn {
+  border-color: #4de6fb;
+  background: #4de6fb;
+  color: #04222a;
+}
+
+.tiles {
+  flex: none;
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tile {
+  height: 38px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  color: #a1a1aa;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tile[aria-checked="true"],
+.tile[aria-expanded="true"] {
+  border-color: #4de6fb;
+  background: rgba(77, 230, 251, 0.08);
+  color: #fff;
+}
+
+.whole {
+  grid-column: 1 / -1;
+}
+
+.typed {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* 16px text: anything smaller makes iOS zoom the page on focus. */
+.typed input {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: var(--drawer-field);
+  font-size: 16px;
+  font-weight: 500;
+  text-align: center;
+  color: #fff;
+  outline: none;
+}
+
+.typed input::placeholder {
+  color: #71717a;
+}
+
+.typed input[aria-invalid="true"] {
+  border-color: #fca5a5;
+}
+
+.foot {
+  flex: none;
+  padding-top: 16px;
+}
+
+.chip:focus-visible,
+.line:focus-visible,
+.unpin:focus-visible,
+.coin:focus-visible,
+.more:focus-visible,
+.allOf:focus-visible,
+.kind:focus-visible,
+.tile:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}

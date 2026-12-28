@@ -23,8 +23,12 @@
 // workspace PANEL rather than a post column, because Trenches is what the
 // page commits to.
 //
+// UNDER `lg` THE PAGE IS ANOTHER ONE (founder 2026-12-22): its balance header, a banner and
+// flat rows, and its ghost is home/HomeWait.
+//
 // Pure presentational JSX, no client JS — ships in the initial chunk.
 import { Coins, Globe } from "lucide-react";
+import { HomeWait } from "@/components/feed/home/HomeWait";
 import { ThesisMarketGlyph } from "@/components/icons/ThesisMarketGlyph";
 
 /** Static (non-interactive) stand-in for FeedTabs' TabButton — the same
@@ -37,18 +41,15 @@ function TabGhost({
   active,
   label,
   icon,
-  dense = false,
 }: {
   active?: boolean;
   label: string;
   icon: React.ReactNode;
-  dense?: boolean;
 }) {
   return (
     <div
       className={[
-        "relative inline-flex items-center justify-center gap-1.5 rounded-xl border text-center",
-        dense ? "h-full px-1" : "h-11 px-2",
+        "relative inline-flex items-center justify-center gap-1.5 rounded-xl border text-center h-11 px-2",
         active
           ? "-translate-y-px border-green-400/70 bg-ink-800 shadow-[0_0_14px_-3px_rgba(74,222,128,0.55)]"
           : "border-ink-700/70 bg-ink-950",
@@ -62,8 +63,7 @@ function TabGhost({
       </span>
       <span
         className={[
-          "truncate",
-          dense ? "text-[11px]" : "text-[13px]",
+          "truncate text-[13px]",
           active ? "font-extrabold text-white" : "font-bold text-ink-400",
         ].join(" ")}
       >
@@ -72,10 +72,7 @@ function TabGhost({
       {active && (
         <span
           aria-hidden
-          className={[
-            "absolute left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-green-400",
-            dense ? "bottom-[3px]" : "bottom-1",
-          ].join(" ")}
+          className="absolute left-1/2 h-[3px] w-8 -translate-x-1/2 rounded-full bg-green-400 bottom-1"
         />
       )}
     </div>
@@ -104,17 +101,8 @@ function BoardRowSkeleton() {
 export default function FeedLoading() {
   return (
     <div>
-      {/* ── Mobile fixed header: logo slot + the two tabs, copied from
-          FeedTabs so the bar doesn't jump when the client takes over. ── */}
-      <div className="lg:hidden fixed top-0 inset-x-0 z-30 bg-black/80 backdrop-blur border-b border-ink-600 h-14 flex items-stretch">
-        <div className="ml-2 inline-flex h-10 w-10 shrink-0 items-center justify-center self-center rounded-2xl">
-          <div className="h-[26px] w-[26px] rounded-md bg-ink-800" />
-        </div>
-        <div className="flex-1 grid grid-cols-3 gap-1.5 px-2 py-1.5">
-          <TabGhost active dense label="Trenches" icon={<Coins size={13} />} />
-          <TabGhost dense label="Feed" icon={<Globe size={13} />} />
-          <TabGhost dense label="Thesis" icon={<ThesisMarketGlyph size={13} />} />
-        </div>
+      <div className="lg:hidden">
+        <HomeWait />
       </div>
 
       {/* ── Desktop tab strip — same profile-tile treatment. ── */}
@@ -129,7 +117,7 @@ export default function FeedLoading() {
           header plate carrying its tab row, the chip rail under it, then
           rows. Same vessel WorkspacePanel paints, so the swap is a fill
           rather than a reflow. ── */}
-      <div className="pt-14 lg:pt-0">
+      <div className="max-lg:hidden">
         <div className="mt-2 flex min-h-[60svh] flex-col overflow-hidden rounded-2xl border border-ink-700/70 bg-ink-900/85 animate-pulse">
           <div className="flex h-10 shrink-0 items-center gap-2 border-b border-ink-700/70 bg-ink-800 pl-3 pr-2">
             <div className="h-3 w-12 rounded-sm bg-ink-700" />
@@ -149,7 +137,7 @@ export default function FeedLoading() {
         </div>
       </div>
 
-      <span className="sr-only">Loading the trenches…</span>
+      <span className="sr-only max-lg:hidden">Loading the trenches…</span>
     </div>
   );
 }

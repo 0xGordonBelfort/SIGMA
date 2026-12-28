@@ -21,12 +21,15 @@ export interface ListedPost {
   sample?: PostThesis;
 }
 
-const authorOf = (p: ProfilePerson): PostCardData["author"] => ({ id: p.id, username: p.username, displayName: p.displayName, avatarUrl: p.avatarUrl, badges: p.badges });
+/** What a sample is made from, of whoever it is of. */
+export type SamplePerson = Pick<ProfilePerson, "id" | "username" | "displayName" | "avatarUrl" | "badges" | "portfolio">;
+
+const authorOf = (p: SamplePerson): PostCardData["author"] => ({ id: p.id, username: p.username, displayName: p.displayName, avatarUrl: p.avatarUrl, badges: p.badges });
 
 /** Theses on what the sample book holds, each saying what its row there says:
  *  one a market agrees with, a perp, one a market is against, and one they have
  *  sold out of. */
-export function sampleThesisPosts(person: ProfilePerson, book: Book, tokens: readonly SampleToken[], now: number): ListedPost[] {
+export function sampleThesisPosts(person: SamplePerson, book: Book, tokens: readonly SampleToken[], now: number): ListedPost[] {
   const author = authorOf(person);
   const h = person.username.toLowerCase();
   const tokenOf = (p: Position | undefined) => p && tokens.find((t) => (t.perpMax !== undefined ? `perp:${t.mint}` : t.mint) === p.on.marketMint);
@@ -93,7 +96,7 @@ export function sampleThesisPosts(person: ProfilePerson, book: Book, tokens: rea
 
 /** Their other posts and a room of theirs that has ended, spread between the
  *  trades. The desktop's samples have the dates of the summer. */
-export function samplePosts(person: ProfilePerson, trades: readonly Trade[], now: number): ListedPost[] {
+export function samplePosts(person: SamplePerson, trades: readonly Trade[], now: number): ListedPost[] {
   const author = authorOf(person);
   const posts = demoProfilePosts(
     { id: person.id, username: person.username, displayName: person.displayName, avatarUrl: person.avatarUrl, badges: person.badges ?? [] },
@@ -121,13 +124,13 @@ export interface ProfileSamples {
  *  tab is opened. */
 const made = new Map<string, ProfileSamples>();
 
-export function profileSamples(person: ProfilePerson, board: readonly BoardToken[], perps: readonly UniverseMarket[]): ProfileSamples {
+export function profileSamples(person: SamplePerson, board: readonly BoardToken[], perps: readonly UniverseMarket[]): ProfileSamples {
   const was = made.get(person.id);
   if (was) return was;
   const now = Date.now();
   const { spot, pairs } = sampleTokens(board, perps);
   const book = sampleBook(person.username, person.portfolio?.investedUsd ?? 0, spot, pairs, now);
-  const trades = sampleTrades(person.username, book);
+  const trades = sampleTrades(person.username, book, now);
   const all: ProfileSamples = { book, trades, theses: sampleThesisPosts(person, book, [...spot, ...pairs], now), posts: samplePosts(person, trades, now) };
   made.set(person.id, all);
   return all;

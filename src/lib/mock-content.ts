@@ -1157,6 +1157,17 @@ export function isDemoCohortHandle(
   return DEMO_COHORT_HANDLES.has(username.toLowerCase());
 }
 
+/** Handles the demo viewer FOLLOWS — a deliberate SUBSET of the canonical
+ *  eight. Following is therefore a narrower, chronological cut of the same
+ *  world (≈half the posts, drawn from four of the eight personas) rather than
+ *  a byte-identical copy of For You, which would read as a bug. */
+export const DEMO_FOLLOWED_HANDLES: ReadonlySet<string> = new Set([
+  "tobimakes",
+  "kirawave",
+  "ariascout",
+  "ashbuilds",
+]);
+
 /* ── Callout leaderboard ──────────────────────────────────────────── */
 
 /** Row shape of GET /api/callouts/leaderboard's `rows[]`. */

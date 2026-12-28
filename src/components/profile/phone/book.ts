@@ -181,6 +181,8 @@ export interface Trade {
   sized?: true;
   /** The market cap it was made at, where it is known. */
   capUsd: number | null;
+  /** It was added to what they had of it already. */
+  more?: true;
   at: number;
 }
 
@@ -211,12 +213,20 @@ export interface PublicBook extends Book {
 }
 
 /** The trades behind the sample book: every position was bought, and every
- *  closed one was sold again. A perp's have its size, and are no cash. */
-export function sampleTrades(handle: string, book: Book): Trade[] {
+ *  closed one was sold again. A perp's have its size, and are no cash. With the
+ *  clock, most of what is open was bought in two goes, the second of them lately. */
+export function sampleTrades(handle: string, book: Book, now?: number): Trade[] {
   const cost = (p: Position) => cents((p.valueUsd ?? 0) - (p.perp?.side === "short" ? -1 : 1) * (p.gainUsd ?? 0));
   const row = (p: Position, side: Trade["side"], usd: number, at: number): Trade => ({ key: `${p.key}-${side}`, on: p.on, perp: p.perp, side, usd, ...(p.perp ? { sized: true as const } : {}), capUsd: null, at });
+  const bought = (p: Position): Trade[] => {
+    const u = (k: string) => unitOf(`${handle.toLowerCase()}:more:${p.key}:${k}`);
+    if (now === undefined || u("if") > 0.7) return [row(p, "buy", cost(p), p.at)];
+    const more = cents(cost(p) * (0.2 + 0.4 * u("part")));
+    const late = now - 3 * 60_000 - Math.round((now - p.at) * 0.6 * u("when") ** 3);
+    return [{ ...row(p, "buy", more, late), key: `${p.key}-more`, more: true }, row(p, "buy", cents(cost(p) - more), p.at)];
+  };
   return [
-    ...book.open.map((p) => row(p, "buy", cost(p), p.at)),
+    ...book.open.flatMap(bought),
     ...book.closed.flatMap((p) => [
       row(p, "sell", p.valueUsd ?? 0, p.at),
       row(p, "buy", cost(p), p.at - Math.round((0.05 + 1.9 * unitOf(`${handle.toLowerCase()}:kept:${p.key}`)) * DAY)),

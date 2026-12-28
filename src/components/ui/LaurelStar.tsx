@@ -2,8 +2,9 @@
  *  left and right like brackets and stay apart at the foot (founder,
  *  2026-12-22: "a bigger star with feathers wrapping left and right sides, not
  *  a V at the bottom"). One side is drawn; the other is its mirror. The bottom
- *  bar's, and the mark of a profile that is among the first hundred. */
-export function LaurelStar() {
+ *  bar's, and the mark of a profile that is among the first hundred. `first`: a 1 in
+ *  the star's place, for whoever leads the board. */
+export function LaurelStar({ first = false }: { first?: boolean }) {
   const side = (
     <>
       <path d="M9.35 22.77A11.90 11.90 0 0 1 9.35 3.03" fill="none" strokeWidth="1.35" strokeLinecap="round" />
@@ -24,7 +25,11 @@ export function LaurelStar() {
       stroke="currentColor"
       strokeWidth="0"
     >
-      <path d="M16.00 4.90 L18.00 10.15 L23.61 10.43 L19.23 13.95 L20.70 19.37 L16.00 16.30 L11.30 19.37 L12.77 13.95 L8.39 10.43 L14.00 10.15z" strokeWidth="0.9" strokeLinejoin="round" />
+      {first ? (
+        <path d="M12.60 8.60 L16.90 5.60 L16.90 19.60" fill="none" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
+      ) : (
+        <path d="M16.00 4.90 L18.00 10.15 L23.61 10.43 L19.23 13.95 L20.70 19.37 L16.00 16.30 L11.30 19.37 L12.77 13.95 L8.39 10.43 L14.00 10.15z" strokeWidth="0.9" strokeLinejoin="round" />
+      )}
       <g>{side}</g>
       <g transform="matrix(-1 0 0 1 32 0)">{side}</g>
     </svg>

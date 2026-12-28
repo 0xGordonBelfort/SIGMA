@@ -59,6 +59,9 @@ function start<T>(url: string | null): State<T> {
   return { url, data: good ? (good.data as T) : null, loading: url !== null && !good, failed: false, status: good?.status ?? null };
 }
 
+/** What was read of `url` a moment ago, without asking for it. */
+export const keptRead = <T,>(url: string): T | null => start<T>(url).data;
+
 /** `value` as it stood when `read` last changed. The ledger's figures are
  *  ratios to the price as they were read, so they are kept beside the market
  *  cap and the price of that moment (phoneTokenMath.ratioNow). */

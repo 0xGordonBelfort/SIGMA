@@ -1,4 +1,4 @@
-/* The live bubble of the phone's top row: LiveBubble.tsx. X's own is 48 high with
+/* The live bubble of the phone's top row, and the home page's row of them: LiveBubble.tsx. X's own is 48 high with
    two 26 pictures; this one stands in a row of 34 and reaches past it above and
    below, so the row and everything under it stay where they are when somebody goes
    live. The glass is the bottom bar's (nav/bottomNav.module.css). */
@@ -192,6 +192,54 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* ── On the home page ──
+   Where the front page has its banner: every room side by side, in the header's own
+   glass and height. 294 of the screen's 358, so that the next one's two pictures are
+   in sight. */
+
+.row {
+  display: grid;
+  grid-template-rows: 0fr;
+  margin: 0 -16px;
+  transition: grid-template-rows 0.24s ease-out;
+}
+
+.rowOpen {
+  grid-template-rows: 1fr;
+}
+
+.clip {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.track {
+  display: flex;
+  gap: 10px;
+  padding: 10px 16px 6px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 16px;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.track::-webkit-scrollbar {
+  display: none;
+}
+
+.beside {
+  flex: 0 0 calc(100% - 64px);
+  margin: 0;
+  scroll-snap-align: start;
+}
+
+.only {
+  flex-basis: 100%;
+}
+
 @keyframes speak {
   0%,
   100% {
@@ -213,5 +261,9 @@
   .bubble,
   .bars i {
     animation: none;
+  }
+
+  .row {
+    transition: none;
   }
 }
