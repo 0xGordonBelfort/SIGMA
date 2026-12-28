@@ -220,6 +220,11 @@
   margin: 0 16px;
 }
 
+/* The row of live bubbles (liveroom/phone/liveBubble.module.css, .track). */
+.waitLive {
+  height: 62px;
+}
+
 .waitHead {
   height: 46px;
 }

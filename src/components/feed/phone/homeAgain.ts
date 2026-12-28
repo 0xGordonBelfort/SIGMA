@@ -10,7 +10,8 @@ export interface HomeLeft {
   /** Who was reading. */
   viewer: string | null;
   tab: HomeTab;
-  y: number;
+  /** How far down its list had been read: what stands over the list comes and goes. */
+  down: number;
   forYou: { items: FeedItem[]; cursor: number | null; done: boolean };
   following: { posts: PostCardData[]; cursor: string | null; done: boolean; loaded: boolean };
   samples: HomeSamples | null;

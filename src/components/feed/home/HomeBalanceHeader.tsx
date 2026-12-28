@@ -141,6 +141,9 @@
 // is live. Neither makes the row taller. A tap on search and "that [bubble] disappears
 // and the search bubble takes it[s] place" (search/phone/SearchBubble).
 //
+// Behind the bar's house the bubbles stand under the balance, in the banner's place
+// (founder, 2026-12-28; liveroom/phone/FollowedLive, FollowedRow), and not here (`live`).
+//
 // While a live room is on (`room`), its video stands where the balance does and this
 // row stays at the top of the screen (liveroom/phone/PhoneRoom), with the room's red
 // "Live" pill in the bubble's place, and the reader's own camera in the orb's while they
@@ -222,12 +225,15 @@ function splitUsd(total: number): { whole: string; cents: string } {
 export function HomeBalanceHeader({
   maxUnlocked = false,
   room = null,
+  live = true,
 }: {
   /** The server's answer to "may this account open Max AI from the orb"
    *  (getMaxAiAccess). Absent means no. */
   maxUnlocked?: boolean;
   /** The live room that is on under it. */
   room?: OpenRoom | null;
+  /** The rooms of the people the reader follows are shown in it. */
+  live?: boolean;
 }) {
   const wallet = useSigmaWallet();
   const session = useSigmaSessionWallet();
@@ -327,9 +333,7 @@ export function HomeBalanceHeader({
             {room ? (
               <RoomTop open={room} />
             ) : (
-              <div className={s.live}>
-                <FollowedLive />
-              </div>
+              <div className={s.live}>{live ? <FollowedLive /> : null}</div>
             )}
           </>
         )}

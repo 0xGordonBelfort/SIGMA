@@ -1,15 +1,24 @@
-// The phone's /feed on its way, the DEX or the timeline: the header as it stands before the
-// balance is known, an empty banner, and rows that are waiting. So nothing moves when the page
-// comes. Which of its tabs is coming is not known here (a loading file is not told the
-// address), and none is named.
+"use client";
 
+// The phone's /feed on its way: the header as it stands before the balance is known, an empty
+// banner over the DEX or the live bubbles' place over the timeline, and rows that are waiting.
+// So nothing moves when the page comes. None of the tabs is named.
+
+import { useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { Search } from "lucide-react";
+import { homeTabOf } from "@/components/nav/dexView";
 import { WaitingRows } from "@/components/token/phone/TabParts";
+import { keptRead } from "@/components/token/phone/useRead";
 import { SigmaMark } from "@/components/ui/SigmaMark";
+import { FOLLOWED_ROOMS } from "@/lib/streams/followedRooms";
 import { cn } from "@/lib/utils";
 import s from "./home.module.css";
 
 export function HomeWait() {
+  const dex = homeTabOf(useSearchParams().get("tab")) === null;
+  // As far as that has been read: nobody live, and nothing stands there.
+  const [live] = useState(() => (keptRead<{ rooms: unknown[] }>(FOLLOWED_ROOMS)?.rooms.length ?? 0) > 0);
   return (
     <div className={s.wait}>
       <div className={s.balance} aria-hidden="true">
@@ -31,11 +40,15 @@ export function HomeWait() {
           <span className={s.deposit}>Deposit</span>
         </div>
       </div>
-      <div className={s.banners} aria-hidden="true">
-        <div className={s.waitSlide}>
-          <div className={s.card} />
+      {dex ? (
+        <div className={s.banners} aria-hidden="true">
+          <div className={s.waitSlide}>
+            <div className={s.card} />
+          </div>
         </div>
-      </div>
+      ) : live ? (
+        <div className={s.waitLive} />
+      ) : null}
       <div className={cn(s.head, s.waitHead)} aria-hidden="true" />
       <div className={s.waitList}>
         <WaitingRows />

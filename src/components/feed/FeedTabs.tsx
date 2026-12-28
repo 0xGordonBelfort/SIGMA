@@ -74,6 +74,7 @@ import {
 import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
 import { CreatorsWorkspace } from "@/components/feed/creators/CreatorsWorkspace";
 import { HomeBalanceHeader } from "@/components/feed/home/HomeBalanceHeader";
+import { FollowedRow } from "@/components/liveroom/phone/FollowedLive";
 import { HomeBoard } from "@/components/feed/home/HomeBoard";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
@@ -584,13 +585,18 @@ export function FeedTabs({
     shown.current = tab;
   }, [tab]);
   const phoneBody = useRef<HTMLDivElement>(null);
-  /** How far down each had been read when it was left. */
+  /** Where the list starts on the page: what stands over it comes and goes (the live bubbles). */
+  const startsAt = useCallback(() => {
+    const body = phoneBody.current;
+    return body ? body.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(body).scrollMarginTop) || 0) : 0;
+  }, []);
+  /** How far down its list each had been read when it was left. */
   const left = useRef(new Map<Tab, number>());
   /** How the tab that is about to be drawn was come to. */
   const come = useRef<"turned" | "back" | null>(null);
   const turn = useCallback((next: Tab, how: "push" | "replace") => {
     if (next === shown.current) return;
-    left.current.set(shown.current, window.scrollY);
+    left.current.set(shown.current, window.scrollY - startsAt());
     come.current = "turned";
     setTab(next);
     if (window.location.pathname !== "/feed") return;
@@ -598,18 +604,17 @@ export function FeedTabs({
     if (homeTabOf(next)) url.searchParams.set("tab", next);
     else url.searchParams.delete("tab");
     window.history[how === "push" ? "pushState" : "replaceState"](null, "", url);
-  }, []);
+  }, [startsAt]);
   // The header stays where it is while it is in sight. Past it, each goes on where it was left.
   useLayoutEffect(() => {
     const how = come.current;
     come.current = null;
-    const body = phoneBody.current;
-    if (!how || !body || !phoneLayoutNow()) return;
-    const was = left.current.get(tab) ?? 0;
-    const top = body.getBoundingClientRect().top + window.scrollY - (parseFloat(getComputedStyle(body).scrollMarginTop) || 0);
+    if (!how || !phoneBody.current || !phoneLayoutNow()) return;
+    const top = startsAt();
+    const was = top + (left.current.get(tab) ?? -top);
     if (how === "back") window.scrollTo(0, was);
     else if (window.scrollY > top) window.scrollTo(0, Math.max(top, was));
-  }, [tab]);
+  }, [tab, startsAt]);
   useLayoutEffect(() => {
     const asked = (): Tab => homeTabOf(new URLSearchParams(window.location.search).get("tab")) ?? "creators";
     const here = () => window.location.pathname === "/feed" && phoneLayoutNow();
@@ -618,13 +623,13 @@ export function FeedTabs({
     if (here()) setTab(asked());
     const onBack = () => {
       if (!here() || asked() === shown.current) return;
-      left.current.set(shown.current, window.scrollY);
+      left.current.set(shown.current, window.scrollY - startsAt());
       come.current = "back";
       setTab(asked());
     };
     window.addEventListener("popstate", onBack);
     return () => window.removeEventListener("popstate", onBack);
-  }, []);
+  }, [startsAt]);
   useLayoutEffect(() => homeShown.set(phone === true && home !== null), [phone, home]);
   useLayoutEffect(() => () => homeShown.set(false), []);
   // Left for another page, it is kept as it is, for Back.
@@ -636,7 +641,7 @@ export function FeedTabs({
           ? {
               viewer: viewerUserId ?? null,
               tab: home,
-              y: window.scrollY,
+              down: window.scrollY - startsAt(),
               forYou: { items: forYouItems, cursor: forYouCursor, done: forYouDone },
               following: { posts: followingPosts, cursor: followingCursor, done: followingDone, loaded: followingLoaded },
               samples,
@@ -646,7 +651,7 @@ export function FeedTabs({
   });
   useLayoutEffect(() => {
     if (!again) return () => leave.current();
-    const there = () => window.scrollTo(0, again.y);
+    const there = () => window.scrollTo(0, startsAt() + again.down);
     there();
     // The cards above are fitted to the width right after this (ThesisBubble's FitWidth), which
     // moves the rows under them.
@@ -655,7 +660,7 @@ export function FeedTabs({
       cancelAnimationFrame(once);
       leave.current();
     };
-  }, [again]);
+  }, [again, startsAt]);
   const followingItems = useMemo(() => followingPosts.map((post): FeedItem => ({ kind: "post", post })), [followingPosts]);
 
   useEffect(() => {
@@ -1002,7 +1007,7 @@ export function FeedTabs({
       {/* PHONE: the balance header leads the homepage, whichever of the four is open. */}
       {phoneTree && tab !== "thesis" && (
         <div className="lg:hidden">
-          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} />
+          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} live={!home} />
         </div>
       )}
       {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} viewer={viewerUserId ?? null} /> : null}
@@ -1024,10 +1029,11 @@ export function FeedTabs({
           </div>
         )}
         {phoneTree && (
-          // PHONE: the same carousel slot, as one wide banner a page. It
-          // stays above all four, as the rail does.
+          // PHONE: the same carousel slot, as one wide banner a page, over the
+          // DEX. The timeline's three have the live bubbles there (founder,
+          // 2026-12-28), which leaves them the more room for their list.
           <div className={cn("lg:hidden", roomHere && "invisible")}>
-            <TrendingBanners columns={railColumns} />
+            {home ? <FollowedRow /> : <TrendingBanners columns={railColumns} />}
           </div>
         )}
       </div>

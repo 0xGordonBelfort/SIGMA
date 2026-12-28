@@ -14,9 +14,13 @@
 // host and co host bubbles circle", the same day.
 //
 // Several at once: the bubble shows one and a green "+2" goes to the next, as the
-// orders over a chart do.
+// orders over a chart do. On the home page they stand side by side instead (LiveBubbles):
+// "pull the banner [carousel] out and place the live spaces smaller bubble [carousel] that
+// is in the header in its place" (founder, 2026-12-28).
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { useMouseDragScroll } from "@/components/feed/home/useMouseDragScroll";
+import { useOwnSwipes } from "@/components/feed/home/useOwnSwipes";
 import { othersWords, type FollowedRoom, type RoomPerson } from "@/lib/streams/followedRooms";
 import { cn } from "@/lib/utils";
 import s from "./liveBubble.module.css";
@@ -34,16 +38,26 @@ function Face({ of, host = false }: { of: RoomPerson; host?: boolean }) {
   );
 }
 
-export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
-  const [at, setAt] = useState(0);
-  if (rooms.length === 0) return null;
-  const room = rooms[at % rooms.length];
+function Bubble({
+  room,
+  inside = false,
+  className,
+  onOpen,
+  children,
+}: {
+  room: FollowedRoom;
+  /** The reader is in it already. */
+  inside?: boolean;
+  className?: string;
+  onOpen: (room: FollowedRoom) => void;
+  /** What stands after it, in the same glass. */
+  children?: ReactNode;
+}) {
   const name = room.who.displayName ?? room.who.username;
   const others = othersWords(room.others);
-  const more = rooms.length - 1;
   return (
-    <div className={s.bubble}>
-      <button type="button" className={cn(s.open, more > 0 && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
+    <div className={cn(s.bubble, className)}>
+      <button type="button" className={cn(s.open, children && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
         <span className={cn(s.faces, !room.beside && s.alone)} aria-hidden="true">
           {room.beside ? <Face of={room.beside} /> : null}
           <Face of={room.who} host />
@@ -65,11 +79,37 @@ export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly 
           </span>
         </span>
       </button>
+      {children}
+    </div>
+  );
+}
+
+export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
+  const [at, setAt] = useState(0);
+  if (rooms.length === 0) return null;
+  const more = rooms.length - 1;
+  return (
+    <Bubble room={rooms[at % rooms.length]} inside={inside} onOpen={onOpen}>
       {more > 0 ? (
         <button type="button" className={s.more} aria-label="Show the next live room" onClick={() => setAt((n) => (n + 1) % rooms.length)}>
           +{more}
         </button>
       ) : null}
+    </Bubble>
+  );
+}
+
+/** Every one of them, side by side, to be swiped as the banner is: the next one's two
+ *  pictures are in sight. One alone has the width of the screen. */
+export function LiveBubbles({ rooms, onOpen }: { rooms: readonly FollowedRoom[]; onOpen: (room: FollowedRoom) => void }) {
+  const { ref, handlers } = useMouseDragScroll<HTMLDivElement>();
+  // The page's own sideways swipe (it goes from tab to tab) never hears one along them.
+  useOwnSwipes(ref);
+  return (
+    <div ref={ref} role="group" aria-label="Live now" className={s.track} {...handlers}>
+      {rooms.map((room) => (
+        <Bubble key={room.id} room={room} className={cn(s.beside, rooms.length === 1 && s.only)} onOpen={onOpen} />
+      ))}
     </div>
   );
 }

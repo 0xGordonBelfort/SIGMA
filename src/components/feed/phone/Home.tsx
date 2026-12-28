@@ -4,9 +4,11 @@
 // have our dex header set up that we currently have from the banner up. And then we are
 // adding a third tab: Live. For you, Following and Live."
 //
-// The header and the carousel are the DEX page's own and stay where they are (FeedTabs). This
-// is what is under them: one line, made as that page's first line is, with the filters at its
-// left ("so it all looks unison with the dex design"), and the list of the tab that is open.
+// The header is the DEX page's own and stays where it is (FeedTabs); the banner is not here:
+// the live bubbles stand in its place ("which will raise the height of the overall three tab
+// home system", the same day; liveroom/phone/FollowedLive). This is what is under them: one
+// line, made as that page's first line is, with the filters at its left ("so it all looks
+// unison with the dex design"), and the list of the tab that is open.
 //
 // For You and Following each keep what they are narrowed to, on the device. Live has nothing
 // to filter, so the button is off there, as it is on the DEX page where a list has none.

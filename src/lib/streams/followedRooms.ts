@@ -4,6 +4,9 @@
 
 import type { LiveRoomOf } from "./livePeople";
 
+/** Where a phone reads them: `{ rooms }`. */
+export const FOLLOWED_ROOMS = "/api/streams/live/following";
+
 /** Somebody in a room, as far as a picture and a name go. */
 export interface RoomPerson {
   id: string;
