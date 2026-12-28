@@ -79,6 +79,8 @@ import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { PhoneDiscover } from "@/components/feed/PhoneDiscover";
+import { phoneFeed } from "@/components/feed/phoneFeed";
+import { PhoneMarket } from "@/components/feed/PhoneMarket";
 import { PhoneRoomPost } from "@/components/feed/PhoneRoomPost";
 import { MakeTimelineSamples } from "@/components/feed/MakeTimelineSamples";
 import type { TimelineSamples } from "@/components/feed/timelineSamples";
@@ -520,6 +522,9 @@ export function FeedTabs({
   // A live room on the phone's homepage takes the balance's and the carousel's place.
   const openRoom = usePhoneRoom();
   const roomHere = phone === true && tab === "creators" ? openRoom : null;
+  // On a phone the sample posts are the approved cards, on real tokens. They are made while the
+  // homepage is on screen, so the timeline has them from the first look.
+  const [samples, setSamples] = useState<TimelineSamples | null>(null);
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
@@ -895,6 +900,7 @@ export function FeedTabs({
         </div>
       )}
       {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} viewer={viewerUserId ?? null} /> : null}
+      {phone && demoOn && !samples && <MakeTimelineSamples onMade={setSamples} />}
 
       <div className="lg:shrink-0">
         {desktopTree && (
@@ -956,6 +962,7 @@ export function FeedTabs({
           <FeedColumn
             tab={tab}
             demoOn={demoOn}
+            samples={samples}
             viewerUserId={viewerUserId}
             forYouItems={forYouItems}
             followingPosts={followingPosts}
@@ -1032,6 +1039,7 @@ export function FeedTabs({
 function FeedColumn({
   tab,
   demoOn,
+  samples,
   viewerUserId,
   forYouItems,
   followingPosts,
@@ -1052,6 +1060,8 @@ function FeedColumn({
   tab: Tab;
   /** The viewer's demo switch — only the seeded-feed error rule reads it. */
   demoOn: boolean;
+  /** What stands under the sample posts on a phone, once it is made. */
+  samples: TimelineSamples | null;
   viewerUserId?: string | null;
   forYouItems: FeedItem[];
   followingPosts: PostCardData[];
@@ -1077,15 +1087,13 @@ function FeedColumn({
   // Following has not "loaded empty" until its first request came back.
   const settled = isForYou ? true : followingLoaded;
   const initialEmpty = itemCount === 0 && !loading && !failed && settled;
-  // On a phone the sample posts are the approved cards, on real tokens.
   const phone = usePhoneLayout();
-  const [samples, setSamples] = useState<TimelineSamples | null>(null);
+  const listed = useMemo(() => (phone ? phoneFeed(forYouItems, samples?.suggested ?? []) : forYouItems), [phone, forYouItems, samples]);
 
   return (
     // -mx-4 cancels the column gutter: PostCard draws its own full-bleed
     // row separators, exactly as it does on the profile timeline.
     <div className="-mx-4">
-      {phone && demoOn && !samples && <MakeTimelineSamples onMade={setSamples} />}
       {initialEmpty && (
         <div className="px-6 py-16 text-center text-ink-400">
           <EmptyMark className="mb-6 lg:hidden" />
@@ -1096,7 +1104,7 @@ function FeedColumn({
       )}
 
       {isForYou
-        ? forYouItems.map((item) =>
+        ? listed.map((item, i) =>
             item.kind === "post" ? (
               <PostCard
                 key={item.post.id}
@@ -1104,10 +1112,15 @@ function FeedColumn({
                 viewerUserId={viewerUserId}
                 onDeleted={onForYouDeleted}
                 onAuthorBlocked={onAuthorBlocked}
-                sample={samples?.get(item.post.id)}
+                sample={samples?.under.get(item.post.id)}
               />
             ) : (
-              <DiscoveryCard key={item.id} item={item} viewerUserId={viewerUserId} />
+              <DiscoveryCard
+                key={item.id}
+                item={item}
+                viewerUserId={viewerUserId}
+                above={(id) => listed.slice(0, i).some((it) => it.kind === "post" && it.post.id === id)}
+              />
             )
           )
         : followingPosts.map((p) => (
@@ -1117,7 +1130,7 @@ function FeedColumn({
               viewerUserId={viewerUserId}
               onDeleted={onFollowingDeleted}
               onAuthorBlocked={onAuthorBlocked}
-              sample={samples?.get(p.id)}
+              sample={samples?.under.get(p.id)}
             />
           ))}
 
@@ -1339,10 +1352,13 @@ const asLinked = ({ id, title, backgroundUrl, creator, hosts, listenerEstimate, 
 export function DiscoveryCard({
   item,
   viewerUserId,
+  above,
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
   /** Who reads: a sample room on a phone is a post, with comments. */
   viewerUserId?: string | null;
+  /** Is this post in the list above it? A market on a phone is its thesis's post. */
+  above?: (postId: string) => boolean;
 }) {
   const router = useRouter();
   // Same hand-off as the creator-token list: the expanded trading view has no
@@ -1387,6 +1403,9 @@ export function DiscoveryCard({
   }
   if (phone && item.kind === "space" && isDemoRoomId(item.space.id)) {
     return <PhoneRoomPost space={item.space} viewerUserId={viewerUserId} />;
+  }
+  if (phone && item.kind === "market") {
+    return <PhoneMarket id={item.market.id} above={above} viewerUserId={viewerUserId} />;
   }
   // A pre-sale has no chart: it keeps the card with its own sheet behind it.
   if (phone && item.kind === "token" && item.launch.phase !== "presale") {

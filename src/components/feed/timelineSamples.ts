@@ -8,15 +8,30 @@
 //   demo-qcard-token-quote-2   a perp, "x10 LONG", and no market yet
 //   demo-qcard-market-quote    held, with a target, and a market No leads
 //
+// And the posts that stand where the feed suggests a market (phoneFeed): theses
+// of other people, each with a market open on it.
+//
 // Loaded only when it is needed (FeedTabs).
 
 import type { BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
-import { sampleTokens } from "@/components/feed/home/thesisSamples";
+import { sampleMarkets, sampleTokens } from "@/components/feed/home/thesisSamples";
+import type { PostCardData } from "@/components/post/PostCard";
+import { unitOf } from "@/components/token/phone/phoneTokenMath";
 import { sampleTheses } from "@/components/token/phone/tabSamples";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
+import { getPersonaByHandle } from "@/lib/mock-content";
 import type { PostThesis } from "@/lib/thesis/tokenTheses";
 
-export type TimelineSamples = ReadonlyMap<string, PostThesis>;
+export interface TimelineSamples {
+  /** What stands under a sample post, by the post's id. */
+  under: ReadonlyMap<string, PostThesis>;
+  suggested: readonly PostCardData[];
+}
+
+/** Nobody one of the four is by. */
+const SUGGESTED_BY = ["ashbuilds", "leofounder", "ronanmint", "junodelta"];
+/** As many as there are sample people to have written one (post/phone/sampleReplies). */
+const COMMENTS = 7;
 
 let made: TimelineSamples | null = null;
 
@@ -24,7 +39,7 @@ export function timelineSamples(board: readonly BoardToken[], perps: readonly Un
   if (made) return made;
   const now = Date.now();
   const { spot, pairs } = sampleTokens(board, perps);
-  const out = new Map<string, PostThesis>();
+  const under = new Map<string, PostThesis>();
   const left = [...spot];
   // One of its samples (tabSamples sampleTheses), on the next token whose holder
   // got in under the target.
@@ -36,7 +51,7 @@ export function timelineSamples(board: readonly BoardToken[], perps: readonly Un
     const pick = offered.find(({ thesis: t }) => !t.targetUsd || !t.entryUsd || t.entryUsd < t.targetUsd) ?? offered[0];
     if (!pick) return;
     left.splice(left.indexOf(pick.token), 1);
-    out.set(post, { thesis: pick.thesis, priceUsd: pick.token.priceUsd, capUsd: pick.token.capUsd, ...over });
+    under.set(post, { thesis: pick.thesis, priceUsd: pick.token.priceUsd, capUsd: pick.token.capUsd, ...over });
   };
   put("demo-qcard-token-quote", "a");
   put("demo-qcard-token-repost", "d", { shared: true });
@@ -44,8 +59,43 @@ export function timelineSamples(board: readonly BoardToken[], perps: readonly Un
   const perp = pairs[0];
   const long = perp && sampleTheses(perp, now).find((t) => t.id.endsWith("-c"));
   if (perp && long) {
-    out.set("demo-qcard-token-quote-2", { thesis: { ...long, marketMint: `perp:${perp.mint}` }, priceUsd: perp.priceUsd, capUsd: null });
+    under.set("demo-qcard-token-quote-2", { thesis: { ...long, marketMint: `perp:${perp.mint}` }, priceUsd: perp.priceUsd, capUsd: null });
   }
-  made = out;
-  return out;
+  // On the tokens and perps the four leave free, with the target still ahead.
+  const free = [...left, ...pairs.slice(1)];
+  const suggested = sampleMarkets(board, perps)
+    .flatMap((thesis) => {
+      const on = free.find((t) => thesis.marketMint === (t.perpMax === undefined ? t.mint : `perp:${t.mint}`));
+      const { entryUsd, targetUsd, stance } = thesis;
+      return on && (!entryUsd || !targetUsd || targetUsd > entryUsd === (stance !== "SHORT")) ? [{ thesis, on }] : [];
+    })
+    .slice(0, SUGGESTED_BY.length)
+    .flatMap(({ thesis, on }, i): PostCardData[] => {
+      const who = getPersonaByHandle(SUGGESTED_BY[i]);
+      if (!who) return [];
+      const { id: by, username, displayName, avatarUrl, badges } = who;
+      const id = `demo-suggested-${username}`;
+      const hearts = Math.round(thesis.hearts * (0.4 + unitOf(id)));
+      under.set(id, {
+        thesis: { ...thesis, hearts, author: { id: by, handle: username, name: displayName, avatarUrl, x: null } },
+        priceUsd: on.priceUsd,
+        capUsd: on.perpMax === undefined ? on.capUsd : null,
+      });
+      return [
+        {
+          id,
+          body: thesis.text,
+          type: "TEXT",
+          createdAt: new Date(thesis.at).toISOString(),
+          author: { id: by, username, displayName, avatarUrl, badges },
+          media: [],
+          counts: { likes: hearts, comments: Math.min(thesis.comments ?? 0, COMMENTS), reposts: Math.round(hearts / 9), bookmarks: 0 },
+          viewer: { liked: false, bookmarked: false, reposted: false, reactionEmoji: null },
+          stream: null,
+          quotedPost: null,
+        },
+      ];
+    });
+  made = { under, suggested };
+  return made;
 }

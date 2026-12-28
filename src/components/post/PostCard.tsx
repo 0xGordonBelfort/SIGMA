@@ -1102,13 +1102,7 @@ export const PostCard = memo(function PostCard({
         }
       >
         {post.gated && <GatedContentWall post={post} />}
-        {thesisCard ? (
-          thesisCard
-        ) : quotedMarket && isQcard ? (
-          <div className={x.postCard}>
-            <LivePredictionCard market={quotedMarket} compact />
-          </div>
-        ) : null}
+        {thesisCard}
         {spaceCard(true)}
         {!isQcard && post.quotedPost && <PostCard post={post.quotedPost} embedded />}
         {media}

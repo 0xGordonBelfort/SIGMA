@@ -3355,13 +3355,17 @@ export function ActionBar({
         </span>
 
         {/* Decks — rightmost. The right-drawer command deck (compact DEX +
-            thesis markets) for hosts and audience alike. */}
+            thesis markets) for hosts and audience alike. Without decks (the
+            replay window) it is the old predictions sheet, which a phone no
+            longer opens (founder, 2026-12-27); its place is kept, so the bar
+            stands as drawn. */}
         <span
           className={cn(
             "transition-opacity duration-300",
             controlsVisible
               ? "opacity-100"
-              : "opacity-0 pointer-events-none"
+              : "opacity-0 pointer-events-none",
+            !onOpenDecks && "max-lg:invisible"
           )}
         >
           <RoundIconButton

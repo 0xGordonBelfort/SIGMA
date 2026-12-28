@@ -48,6 +48,7 @@ const open = (): Prisma.PredictionMarketWhereInput => ({
 const read = (orderBy: Order, only: Prisma.PredictionMarketWhereInput = {}, take = LIMIT) =>
   prisma.predictionMarket.findMany({ where: { ...open(), ...only }, orderBy, take, select: { id: true, description: true } });
 type Row = Awaited<ReturnType<typeof read>>[number];
+const one = (ref: string) => read(NEWEST, { OR: [{ id: ref }, { slug: ref }] }, 1);
 
 const thesisOf = (m: { description: string | null } | null) => readMarketNote(m?.description)?.thesis ?? null;
 
@@ -108,4 +109,13 @@ export const openThesisMarkets = async (list: MarketList, viewerId: string | nul
 /** One of them, by its id or its slug: what a shared link names. None once it
  *  has closed. */
 export const openThesisMarket = async (ref: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
-  thesesOf(await read(NEWEST, { OR: [{ id: ref }, { slug: ref }] }, 1), viewerId, demo);
+  thesesOf(await one(ref), viewerId, demo);
+
+/** The post the thesis under one of them is in. Whether the reader may open it is
+ *  the caller's to ask. */
+export async function postOfMarket(ref: string): Promise<string | null> {
+  const [market = null] = await one(ref);
+  const id = thesisOf(market);
+  const thesis = id === null ? null : await prisma.callout.findUnique({ where: { id }, select: { postId: true } });
+  return thesis?.postId ?? null;
+}

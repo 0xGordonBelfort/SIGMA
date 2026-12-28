@@ -13,15 +13,17 @@
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
 
+// On a phone it is the token's own page that is on its way (TokenLink).
+
+import { PhoneWait } from "@/components/ui/PhoneWait";
+
 const CARD = "rounded-2xl border border-[#232723] bg-[#151815]";
 
 export default function TradeViewV2Loading() {
   return (
     <div className="min-h-screen bg-[#0e100e] font-sans text-white antialiased">
-      {/* Mobile geometry must match TradeViewV2 exactly (px-4 below lg,
-          single column below lg) — the two [minmax(0,1fr)_400px] tracks
-          have a 420px minimum and overflowed the 375px viewport here too. */}
-      <div className="mx-auto w-full max-w-[1720px] px-4 py-5 animate-pulse lg:px-6">
+      <PhoneWait />
+      <div className="mx-auto w-full max-w-[1720px] px-4 py-5 animate-pulse max-lg:hidden lg:px-6">
         {/* TOP ROW — token header (chart-column width) + ad slot. */}
         <div className="grid grid-cols-1 items-stretch gap-5 lg:grid-cols-[minmax(0,1fr)_400px]">
           <div className={`${CARD} p-4`}>
