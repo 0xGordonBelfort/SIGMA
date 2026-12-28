@@ -17,12 +17,14 @@
 // ⚠️ ONE BALANCE IS WHAT IS DRAWN, and what a practice run shows. The server
 // pays a withdrawal with the dollars that are on that network already; nothing
 // brings the others over first. Until something does, what can leave is what is
-// there, and the amount says so.
+// there, and the amount says so. And to a person it is cash alone that leaves today:
+// everything else in the wallet (./SendAny) is drawn.
 
 import { PublicKey } from "@solana/web3.js";
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRight, Blocks, Check, ClipboardPaste, SendHorizontal } from "lucide-react";
+import { ArrowUpRight, Blocks, ClipboardPaste, SendHorizontal } from "lucide-react";
+import { warmableLazy } from "@/components/dock/warmableLazy";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { ASK_HANDLE, PersonSheet, type Picked } from "@/components/rewards/phone/PersonSheet";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
@@ -43,6 +45,7 @@ import { ConnectApps, type XReturn } from "./ConnectApps";
 import { depositNetworks, type DepositNetwork } from "./deposit";
 import f from "./funds.module.css";
 import { SendPad } from "./SendPad";
+import { Sent } from "./Sent";
 import { useDepositAddress } from "./useDepositAddress";
 
 /** Somebody on Sigma, and the wallet of theirs that is sent to. */
@@ -52,6 +55,15 @@ export interface Payee {
   avatarUrl: string | null;
   wallet: string;
 }
+
+const sendAny = warmableLazy<typeof import("./SendAny"), { person: Payee; onBack: () => void; onClose: () => void }>(
+  () => import("./SendAny"),
+  (it) => it.SendAny
+);
+/** With the page, so that it opens on the tap. */
+export const warmSend = () => {
+  if (practiceOn()) void sendAny.warm();
+};
 
 type Step =
   | { at: "menu" }
@@ -227,6 +239,8 @@ export function MoreCash({
         <Where networks={networks} typed={step.typed ?? ""} was={step.on ?? null} onBack={menu} onClose={onClose} onNext={(address, n) => setStep({ at: "amount", verb: "withdraw", on: n, to: address })} />
       ) : step.at === "who" ? (
         <PersonSheet title="Send to" act="Send" green ask={ASK_HANDLE} near={{ name: "People you follow", at: `/api/users/${encodeURIComponent(username)}/following?limit=30` }} isWallet={() => false} isOn={() => false} busy={asking} said={said} onPick={(p) => void pick(p)} onClose={menu} />
+      ) : step.at === "amount" && drawn && step.person ? (
+        <sendAny.Component person={step.person} onBack={to ? onClose : () => setStep({ at: "who" })} onClose={onClose} />
       ) : step.at === "amount" ? (
         <SendPad
           verb={step.verb}
@@ -240,18 +254,7 @@ export function MoreCash({
           onSend={(usd) => send(step, usd)}
         />
       ) : (
-        <ChartSheet title={step.verb === "send" ? "Sent" : "Withdrawn"} onClose={onClose} wide>
-          <div className={f.sent}>
-            <span className={f.sentMark} aria-hidden="true">
-              <Check size={34} strokeWidth={3} />
-            </span>
-            <p className={f.sentFigure}>{usdFull(step.usd)}</p>
-            <p className={f.sentWords}>{step.words}</p>
-            <button type="button" className={f.copy} onClick={onClose}>
-              Done
-            </button>
-          </div>
-        </ChartSheet>
+        <Sent title={step.verb === "send" ? "Sent" : "Withdrawn"} figure={usdFull(step.usd)} words={step.words} onDone={onClose} />
       )}
       <ScrollLock />
     </>,

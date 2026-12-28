@@ -15,6 +15,15 @@
 // It opens over the timeline and closes back onto it, where it was. On its own
 // address (/posts/[id]) the same page stands in the page's place.
 //
+// While a live room is on the screen it leaves the room's video in sight, and stands
+// under it as the room's own panel does. The room's own post opens there from the
+// room's comments (liveroom/phone/PhoneRoom), under that name.
+//
+// Its foot there is X's (founder, 2026-12-27): "they can see the spaces navigation bar on
+// the bottom center but more specifically there is a glass reply bar above it, and the
+// circle next to the reply bar is a live view of whomever is speaking". The room's bar over
+// this page is the room's own (PhoneRoom); the glass and the circle (RoomVoice) are here.
+//
 // The post is drawn by the card that opened it, so a heart given here is on the
 // timeline's card too, and each comment is a card whose own page opens over
 // this one. `reply` draws one: the card draws this page, and cannot be drawn
@@ -23,6 +32,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, ChevronLeft, Loader2 } from "lucide-react";
+import { RoomEdge } from "@/components/liveroom/phone/RoomEdge";
+import { RoomVoice } from "@/components/liveroom/phone/RoomVoice";
+import nav from "@/components/nav/bottomNav.module.css";
 import type { PostCardData } from "@/components/post/PostCard";
 import { REPLY_MAX, replyRestrictionNote } from "@/components/post/replies";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
@@ -39,7 +51,7 @@ export interface PageAt {
 }
 
 /** The part of the screen the phone's keyboard leaves, while it is up. */
-function useKeyboardLeaves(): { top: number; height: number } | null {
+export function useKeyboardLeaves(): { top: number; height: number } | null {
   const [box, setBox] = useState<{ top: number; height: number } | null>(null);
   useEffect(() => {
     const view = window.visualViewport;
@@ -62,7 +74,28 @@ function useKeyboardLeaves(): { top: number; height: number } | null {
   return box;
 }
 
-function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElement | null>; up: boolean; send: (words: string) => Promise<string | null>; onSent: () => void }) {
+const REPLY = { label: "Your reply", hint: "Post your reply", act: "Reply", most: REPLY_MAX };
+
+export function ReplyBar({
+  box,
+  up,
+  say = REPLY,
+  stay = false,
+  aside,
+  send,
+  onSent,
+}: {
+  box: RefObject<HTMLTextAreaElement | null>;
+  up: boolean;
+  /** What it says: a reply's words, or a chat's. */
+  say?: typeof REPLY;
+  /** A chat goes on: the reader stays in the box. */
+  stay?: boolean;
+  /** Before the box, given what is written in it and a way to change that. */
+  aside?: (words: string, setWords: (words: string) => void) => ReactNode;
+  send: (words: string) => Promise<string | null>;
+  onSent: () => void;
+}) {
   const [words, setWords] = useState("");
   const [sending, setSending] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
@@ -87,7 +120,7 @@ function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElemen
       return;
     }
     setWords("");
-    box.current?.blur();
+    if (!stay) box.current?.blur();
     onSent();
   };
 
@@ -105,24 +138,29 @@ function ReplyBar({ box, up, send, onSent }: { box: RefObject<HTMLTextAreaElemen
         </p>
       ) : null}
       <div className={s.barRow}>
-        <textarea
-          ref={box}
-          className={s.field}
-          aria-label="Your reply"
-          placeholder="Post your reply"
-          rows={1}
-          maxLength={REPLY_MAX}
-          value={words}
-          onChange={(e) => setWords(e.target.value)}
-        />
+        {aside?.(words, setWords)}
+        {/* No box at all but on a page under a live room's video, where it is glass. */}
+        <span className={cn(nav.glass, s.pane)}>
+          <textarea
+            ref={box}
+            className={s.field}
+            aria-label={say.label}
+            placeholder={say.hint}
+            rows={1}
+            maxLength={say.most}
+            value={words}
+            onChange={(e) => setWords(e.target.value)}
+          />
+        </span>
         <button
           type="submit"
           className={cn(s.send, ready && s.sendOn)}
-          aria-label="Reply"
+          aria-label={say.act}
           disabled={!ready}
           // A tap on it leaves the reader in the box: on a phone the keyboard
-          // would go down and the button move from under the thumb.
-          onPointerDown={(e) => e.preventDefault()}
+          // would go down and the button move from under the thumb. (The mouse
+          // press a tap makes is what moves the focus, not the pointer's.)
+          onMouseDown={(e) => e.preventDefault()}
         >
           {sending ? <Loader2 size={20} className="animate-spin" aria-hidden="true" /> : <ArrowUp size={22} strokeWidth={2.4} aria-hidden="true" />}
         </button>
@@ -138,6 +176,8 @@ export function PhonePostPage({
   signedIn,
   sample,
   first,
+  room = false,
+  me,
   children,
   reply,
   onCount,
@@ -155,6 +195,10 @@ export function PhonePostPage({
   /** On the post's own address: what the server read, and no portal, so the
    *  page is there before anything runs. */
   first?: FirstReplies;
+  /** The open live room's own post, opened as the room's comments. */
+  room?: boolean;
+  /** Whoever reads, as a comment of theirs on a sample has them. */
+  me?: PostCardData["author"];
   /** The post in full. */
   children: ReactNode;
   reply: (post: PostCardData, onGone: (id: string) => void) => ReactNode;
@@ -164,9 +208,9 @@ export function PhonePostPage({
   const scroller = useRef<HTMLDivElement>(null);
   const full = useRef<HTMLDivElement>(null);
   const comments = useRef<HTMLElement>(null);
-  const replies = useReplies({ post, sample, first, onCount });
+  const replies = useReplies({ post, sample, first, me, onCount });
   const left = useKeyboardLeaves();
-  const onTop = useOnTop();
+  const onTop = useOnTop(onClose);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -207,24 +251,26 @@ export function PhonePostPage({
   const total = post.counts?.comments ?? 0;
   const drawn = (
     <div
-      className={cn(s.page, first && s.pageStill)}
+      className={cn(nav.root, s.page, first && s.pageStill, left && s.pageUp)}
       role="dialog"
       aria-modal="true"
-      aria-label={`@${post.author.username}'s post`}
+      aria-label={room ? "Comments" : `@${post.author.username}'s post`}
       data-post-page={post.id}
-      style={left ? { top: left.top, bottom: "auto", height: left.height } : undefined}
+      // Over the keyboard, and still under a live room's video.
+      style={left ? { top: `calc(${left.top}px + var(--room-floor, 12px) - 12px)`, bottom: "auto", height: `calc(${left.height}px - var(--room-floor, 12px) + 12px)` } : undefined}
     >
+      <RoomEdge />
       <header className={s.top}>
         <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
           <ChevronLeft size={22} strokeWidth={2.6} />
         </button>
-        <h1 className={s.title}>Post</h1>
+        <h1 className={s.title}>{room ? "Comments" : "Post"}</h1>
       </header>
       <div className={s.under}>
         <div className={s.scroll} ref={scroller} onPointerDown={letGo} onWheel={letGo}>
           <div ref={full}>{children}</div>
           <section ref={comments} className={cn(s.comments, page.at === "comments" && s.commentsFirst)} aria-label="Comments">
-            <h2 className={s.heading}>Comments</h2>
+            {room ? null : <h2 className={s.heading}>Comments</h2>}
             {list === null ? (
               replies.failed && replies.more ? (
                 <ReadAgain onAgain={replies.more} />
@@ -251,10 +297,15 @@ export function PhonePostPage({
         </div>
         {!signedIn ? null : replies.restriction !== null ? (
           <div className={s.bar}>
-            <p className={s.note}>{replyRestrictionNote(replies.restriction, post.author.username)}</p>
+            <div className={s.barRow}>
+              <RoomVoice me={me} />
+              <span className={cn(nav.glass, s.pane)}>
+                <p className={s.note}>{replyRestrictionNote(replies.restriction, post.author.username)}</p>
+              </span>
+            </div>
           </div>
         ) : (
-          <ReplyBar box={replyBox} up={left !== null} send={replies.send} onSent={() => setSent((n) => n + 1)} />
+          <ReplyBar box={replyBox} up={left !== null} aside={left ? undefined : () => <RoomVoice me={me} />} send={replies.send} onSent={() => setSent((n) => n + 1)} />
         )}
       </div>
       <ScrollLock />

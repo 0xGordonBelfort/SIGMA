@@ -56,12 +56,20 @@
 // standing $3K market-cap floor is one), solid while the filters are on, hollow
 // while the master switch is off.
 //
+// ── WHILE A LIVE ROOM IS ON ──
+// "the filter button remains the Sigma symbol button so the audience can switch
+// between the live room 3 tabs options and the dex tabs options" (founder,
+// 2026-12-27): RoomFlip stands in the filter control's place, and row 1 stays under
+// the video (liveroom/phone/PhoneRoom).
+//
 // Both choices are remembered per device, read AFTER mount so the server's
 // HTML and the first paint agree.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ListFilter } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
+import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { RoomFlip } from "@/components/liveroom/phone/RoomFlip";
 import { HOME_VIEW_EVENT, HOME_VIEW_KEY } from "@/components/nav/dexView";
 import { PERPS_ON_PHONE } from "@/features/perps/config";
 import { DEX_BOARD_TAB } from "@/lib/filters/fields";
@@ -118,6 +126,7 @@ const CATEGORY_KEY = "sigma:home:category";
 const isView = (v: string | null): v is ViewKey => VIEWS.some(([key]) => key === v);
 
 export function HomeBoard() {
+  const live = usePhoneRoom() !== null;
   const [view, setView] = useState<ViewKey>("tokens");
   useEffect(() => {
     try {
@@ -191,28 +200,32 @@ export function HomeBoard() {
 
   return (
     <div data-testid="home-board">
-      <div className={s.head}>
-        <button
-          ref={filterRef}
-          type="button"
-          className={s.tool}
-          disabled={!filterable}
-          aria-label="Filters"
-          aria-haspopup="dialog"
-          aria-expanded={sheetOpen}
-          title={filterable ? "Sigma Filters" : "Filters don't apply here"}
-          onClick={() => setSheetOpen(true)}
-        >
-          <span className={s.filterIcon}>
-            <ListFilter size={17} strokeWidth={2} aria-hidden="true" />
-            {filterable && status.count > 0 ? (
-              <span
-                aria-hidden="true"
-                className={cn(s.filterDot, !status.enabled && s.filterDotOff)}
-              />
-            ) : null}
-          </span>
-        </button>
+      <div className={cn(s.head, live && s.headLive)}>
+        {live ? (
+          <RoomFlip to="room" />
+        ) : (
+          <button
+            ref={filterRef}
+            type="button"
+            className={s.tool}
+            disabled={!filterable}
+            aria-label="Filters"
+            aria-haspopup="dialog"
+            aria-expanded={sheetOpen}
+            title={filterable ? "Sigma Filters" : "Filters don't apply here"}
+            onClick={() => setSheetOpen(true)}
+          >
+            <span className={s.filterIcon}>
+              <ListFilter size={17} strokeWidth={2} aria-hidden="true" />
+              {filterable && status.count > 0 ? (
+                <span
+                  aria-hidden="true"
+                  className={cn(s.filterDot, !status.enabled && s.filterDotOff)}
+                />
+              ) : null}
+            </span>
+          </button>
+        )}
         <div role="tablist" aria-label="Lists" className={s.views}>
           {VIEWS.map(([key, label]) => (
             <button

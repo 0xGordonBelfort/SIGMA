@@ -87,10 +87,12 @@ import { tunedInFor } from "@/lib/mock-content";
 import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { Door, warmDoor } from "@/components/post/phone/door";
 import { EndedRoom } from "@/components/post/phone/EndedRoom";
+import { LiveRoom } from "@/components/post/phone/LiveRoom";
 import { PhonePost } from "@/components/post/phone/PhonePost";
 import { PhonePostPage, type PageAt } from "@/components/post/phone/PhonePostPage";
 import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
 import { usePostThesis } from "@/components/post/phone/usePostThesis";
+import { ownReplies } from "@/components/post/phone/sampleReplies";
 import type { FirstReplies } from "@/components/post/phone/useReplies";
 import { countShort } from "@/components/token/phone/tabMath";
 import { ThesisCard } from "@/components/token/phone/ThesisTab";
@@ -108,6 +110,11 @@ import { RelativeTime } from "@/components/ui/RelativeTime";
 // canonical LiveSpaceCard uses — the overlay card below is a Link for
 // new-tab semantics only; a plain click is intercepted into openRoom().
 import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
+import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { hangInRoom, takeDown } from "@/components/liveroom/phone/pinning";
+import { usePinning, type Sharer } from "@/components/liveroom/phone/roomDesk";
+import { roomOf, useEnterRoom } from "@/components/liveroom/phone/useEnterRoom";
+import { PinnedPost } from "@/components/post/phone/PinnedPost";
 
 export interface LinkedStream {
   id: string;
@@ -276,6 +283,16 @@ export type PostLocalPatch = Partial<
   >
 >;
 
+/** The open live room, to the post it has on the timeline (PostCard `room`). */
+export interface RoomOfPost {
+  /** Its comments are open. */
+  open: boolean;
+  onCount: (by: 1 | -1) => void;
+  onBack: () => void;
+}
+
+const TOP: PageAt = { at: "post", asked: 0 };
+
 export const PostCard = memo(function PostCard({
   post: postProp,
   onQuoteRequested,
@@ -286,6 +303,9 @@ export const PostCard = memo(function PostCard({
   onAuthorBlocked,
   sample,
   page,
+  room,
+  sharedBy,
+  me,
 }: {
   post: PostCardData;
   /** Called when the user wants to quote this post — host should open the composer */
@@ -307,6 +327,16 @@ export const PostCard = memo(function PostCard({
   /** Phone only: this is the post's own address, so the card is its page and
    *  not a row of a list. */
   page?: FirstReplies & { onBack: () => void };
+  /** Phone only: the open live room's own post. No row of it is drawn; its page is the
+   *  room's comments (liveroom/phone/PhoneRoom), and the card stays while that is shut,
+   *  with the hearts, reposts and comments the reader gave it. */
+  room?: RoomOfPost;
+  /** Phone only: it hangs beside a live room's video, and this is who pinned it there
+   *  (liveroom/phone/RoomReel). A page of that is drawn, and not a row. */
+  sharedBy?: Sharer;
+  /** Phone only: whoever reads, as what they write under a sample has them; its comments'
+   *  own cards are given the same. */
+  me?: PostCardData["author"];
 }) {
   const phone = usePhoneLayout();
   // Edits made from the ⋮ menu (body + editedAt, disclosure, label, pin…).
@@ -460,7 +490,7 @@ export const PostCard = memo(function PostCard({
     // comment on setReaction and src/lib/heartCooldown.ts).
     if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
       return;
-    const [gems, handle] = screen
+    const [gems, handle] = shown
       ? [pageGems, pageHandle]
       : phone
         ? [rowGems, rowHandle]
@@ -667,15 +697,28 @@ export const PostCard = memo(function PostCard({
   const { card, reload: reloadCard } = under;
   const [screen, setScreen] = useState<PageAt | null>(page ? { at: "post", asked: 0 } : null);
   const [door, setDoor] = useState<DoorAsk | null>(null);
-  const [repliesHere, setRepliesHere] = useState(0);
+  const pinning = usePinning(post.id, post.stream?.id);
+  const shown = room ? (room.open ? (screen ?? TOP) : null) : screen;
+  const [repliesHere, setRepliesHere] = useState(() => ownReplies(post.id).length);
   const replyBox = useRef<HTMLTextAreaElement>(null);
   const closeDoor = useCallback(() => {
     setDoor(null);
     // It may have been bought there, or a market seeded.
     reloadCard();
   }, [reloadCard]);
-  const closeScreen = useCallback(() => setScreen(null), []);
-  const countReply = useCallback((by: 1 | -1) => setRepliesHere((n) => n + by), []);
+  const roomBack = room?.onBack;
+  const closeScreen = useCallback(() => {
+    setScreen(null);
+    roomBack?.();
+  }, [roomBack]);
+  const roomCount = room?.onCount;
+  const countReply = useCallback(
+    (by: 1 | -1) => {
+      setRepliesHere((n) => n + by);
+      roomCount?.(by);
+    },
+    [roomCount]
+  );
   const onPerp = card?.thesis.assetClass === "PERP";
   const toOpen = under.seen && !card?.href;
   useEffect(() => {
@@ -862,6 +905,7 @@ export const PostCard = memo(function PostCard({
     <LiveSpaceCardOverlay
       phone={onPhone}
       postedAt={post.createdAt}
+      author={post.author}
       stream={post.stream}
       // Un-setting a reminder DELETES the auto-created reminder post
       // server-side. When the deleted post IS this bubble, drop it the
@@ -958,6 +1002,17 @@ export const PostCard = memo(function PostCard({
       bookmarked={bookmarked}
       bookmarkCount={bookmarkCount}
       onToggleBookmark={toggleBookmark}
+      livePin={
+        onPhone && pinning
+          ? {
+              on: pinning === "unpin",
+              toggle: () =>
+                pinning === "unpin"
+                  ? takeDown(post.id)
+                  : hangInRoom(post, sample),
+            }
+          : undefined
+      }
       onDeleted={
         onDeleted ? () => onDeleted(post.id) : undefined
       }
@@ -979,9 +1034,12 @@ export const PostCard = memo(function PostCard({
           : diamondCount;
     const openScreen = (at: PageAt["at"]) => {
       under.near.current?.querySelectorAll("video").forEach((v) => v.pause());
+      // Under a live room's video the keyboard leaves no more than a strip: what nobody has
+      // answered yet stands in it, and not its empty list.
+      const first = at === "comments" && comments === 0 && document.documentElement.dataset.liveRoom !== undefined ? "post" : at;
       // Now, and not on the next render: a phone brings its keyboard up only
       // for a box that is entered inside the tap itself.
-      flushSync(() => setScreen((was) => ({ at, asked: (was?.asked ?? 0) + 1 })));
+      flushSync(() => setScreen((was) => ({ at: first, asked: (was?.asked ?? 0) + 1 })));
       if (at === "comments") replyBox.current?.focus({ preventScroll: true });
     };
     const enter = (to: DoorAsk["to"]) => () => {
@@ -989,11 +1047,22 @@ export const PostCard = memo(function PostCard({
       if (card.href) router.push(card.href);
       else setDoor({ to, card, launch: sample ? undefined : quotedLaunch ?? undefined });
     };
+    const thesisCard = card ? (
+      <ThesisCard
+        t={card.thesis}
+        priceUsd={card.priceUsd}
+        capUsd={card.capUsd}
+        always
+        shared={card.shared}
+        canSeed={!card.waiting}
+        on={{ onToken: enter("chart"), onMarket: enter("market"), onSeed: enter("seed") }}
+      />
+    ) : null;
     const phonePost = (on: "row" | "page") => (
       <PhonePost
         post={post}
         pinned={pinnedHeader}
-        rowRef={on === "row" || page ? under.near : undefined}
+        rowRef={on === "row" || page || room ? under.near : undefined}
         handleRef={on === "row" ? rowHandle : pageHandle}
         pills={pills}
         onOpen={on === "row" ? () => openScreen("post") : undefined}
@@ -1033,16 +1102,8 @@ export const PostCard = memo(function PostCard({
         }
       >
         {post.gated && <GatedContentWall post={post} />}
-        {card ? (
-          <ThesisCard
-            t={card.thesis}
-            priceUsd={card.priceUsd}
-            capUsd={card.capUsd}
-            always
-            shared={card.shared}
-            canSeed={!card.waiting}
-            on={{ onToken: enter("chart"), onMarket: enter("market"), onSeed: enter("seed") }}
-          />
+        {thesisCard ? (
+          thesisCard
         ) : quotedMarket && isQcard ? (
           <div className={x.postCard}>
             <LivePredictionCard market={quotedMarket} compact />
@@ -1056,20 +1117,26 @@ export const PostCard = memo(function PostCard({
     );
     const onPhone = (
       <>
-        {page ? null : phonePost("row")}
+        {page || room ? null : sharedBy ? (
+          <PinnedPost post={post} by={sharedBy} at={under.near} card={thesisCard} menu={actionsMenu(true)} onOpen={() => openScreen("post")} />
+        ) : (
+          phonePost("row")
+        )}
         {/* Before the page under it, which holds the last scroll lock. */}
         {door && <Door.Component ask={door} onGone={closeDoor} />}
-        {screen && (
+        {shown && (
           <PhonePostPage
             post={post}
-            page={screen}
+            page={shown}
             replyBox={replyBox}
             signedIn={!!viewerUserId}
             sample={isFixturePost}
             first={page}
+            room={!!room}
+            me={me}
             onCount={countReply}
             onClose={page ? page.onBack : closeScreen}
-            reply={(r, onGone) => <PostCard key={r.id} post={r} viewerUserId={viewerUserId} onDeleted={onGone} />}
+            reply={(r, onGone) => <PostCard key={r.id} post={r} viewerUserId={viewerUserId} onDeleted={onGone} me={me} />}
           >
             {phonePost("page")}
           </PhonePostPage>
@@ -1077,7 +1144,7 @@ export const PostCard = memo(function PostCard({
         <ReactStudioLauncher source={reactSource} onClose={() => setReactSource(null)} />
       </>
     );
-    if (phone || page) return onPhone;
+    if (phone || page || room || sharedBy) return onPhone;
     return (
       <>
         <div className="lg:hidden">{onPhone}</div>
@@ -1337,7 +1404,7 @@ export const PostCard = memo(function PostCard({
             </div>
           )}
 
-          {spaceCard()}
+          {spaceCard(phone === true)}
 
           {/* Quoted post embed */}
           {!isQcard && post.quotedPost && (
@@ -1863,6 +1930,9 @@ function formatNumber(n: number): string {
 /**
  * Live-space card embedded inside a Post when post.streamId is set.
  *
+ * On a phone a live one is phone/LiveRoom and an ended one phone/EndedRoom
+ * (`phone`); all of the below is the desktop's.
+ *
  * Three states, but only TWO shapes:
  *   • LIVE + ENDED — the SAME big 16:9 graphic-overlay card (founder
  *             reference screenshot, 2026-08-03). Four elements painted
@@ -1894,11 +1964,15 @@ export function LiveSpaceCardOverlay({
   stream,
   phone = false,
   postedAt = null,
+  author,
   onReminderRemoved,
 }: {
   stream: LinkedStream;
-  /** The phone's timeline: an ended room is laid out as phone/EndedRoom. */
+  /** The phone's timeline: a live room is laid out as phone/LiveRoom, an ended one
+   *  as phone/EndedRoom. */
   phone?: boolean;
+  /** Whose post it is: the host of a room comes without their badges. */
+  author?: PostCardData["author"];
   /** When its post went up, which going live does by itself: how old a sample
    *  room is. */
   postedAt?: string | null;
@@ -1923,10 +1997,25 @@ export function LiveSpaceCardOverlay({
   // this card's href did before.
   const { openRoom } = useLiveRoom();
   const demoOn = useDemoMode();
+  // On a phone, in the very room it is the card of, there is nowhere to go.
+  const inIt = usePhoneRoom()?.room.id === stream.id;
+  const enter = useEnterRoom();
   // After every hook (hook order): a fixture space — the For You seed's
   // `ls_*` embed, the `__fake_*` ended spaces — never renders for a viewer
   // whose demo switch is off. Its post still renders; only the embed goes.
   if (!demoOn && isDemoRoomId(stream.id)) return null;
+
+  if (phone && isLive) {
+    const room = roomOf(stream);
+    return (
+      <LiveRoom
+        stream={stream}
+        marks={(author?.id === primaryHost?.id && author?.badges) || []}
+        href={`/streams/${stream.id}`}
+        onOpen={inIt || !room ? undefined : () => enter(room)}
+      />
+    );
+  }
 
   // 2026-08-03 (founder reference screenshot) — REVERSES round 38 item 2.
   // R38 moved LIVE timeline shares onto the canonical LiveSpaceCard

@@ -239,16 +239,18 @@ export async function POST(req: Request) {
 
   // Background resolution waterfall:
   //   1. Explicit upload from the new-space form (`data.backgroundUrl`).
-  //   2. The creator's profile banner (`user.bannerUrl`) if they have
-  //      one set — keeps the room visually consistent with the rest of
-  //      their profile so audiences recognize who's hosting at a glance.
-  //   3. null — surfaces the dark gradient fallback in the existing
+  //   2. The creator's profile picture. Founder, 2026-12-27, of a room's
+  //      card on the timeline: "if they don't put in a graphic the
+  //      application will instantly use your profile picture."
+  //   3. Their profile banner (`user.bannerUrl`), for an account that has
+  //      one and no picture.
+  //   4. null — surfaces the dark gradient fallback in the existing
   //      card / modal renderers.
   // Snapshotted at creation time on purpose: if the user later changes
-  // their banner the existing space keeps the original look so cards
+  // their picture the existing space keeps the original look so cards
   // posted to followers' timelines stay visually stable.
   const resolvedBackgroundUrl =
-    data.backgroundUrl?.trim() || user.bannerUrl?.trim() || null;
+    data.backgroundUrl?.trim() || user.avatarUrl?.trim() || user.bannerUrl?.trim() || null;
 
   // Max AI Co-Pilot extras — split out so the Prisma `data` object
   // can keep its inferred types for the existing columns. The `as

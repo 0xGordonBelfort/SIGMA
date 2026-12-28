@@ -12,7 +12,7 @@ import x from "@/components/token/phone/tokenTabs.module.css";
 import { cn } from "@/lib/utils";
 import p from "./people.module.css";
 
-export function TallSheet({ label, over, room = 0, onEnd, onClose, children }: { label: string; over: ReactNode; /** What the keyboard covers of it. */ room?: number; /** The list is near its end. */ onEnd?: () => void; onClose: () => void; children: ReactNode }) {
+export function TallSheet({ label, over, room = 0, top, onEnd, onClose, children }: { label: string; over: ReactNode; /** What the keyboard covers of it. */ room?: number; /** Where it starts, when not at the top of the screen. */ top?: string; /** The list is near its end. */ onEnd?: () => void; onClose: () => void; children: ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", onKey);
@@ -25,7 +25,7 @@ export function TallSheet({ label, over, room = 0, onEnd, onClose, children }: {
   return createPortal(
     <>
       <div className={x.linkScrim} onClick={onClose} aria-hidden="true" />
-      <div className={x.linkSheet} role="dialog" aria-modal="true" aria-label={label}>
+      <div className={x.linkSheet} style={top ? { top } : undefined} role="dialog" aria-modal="true" aria-label={label}>
         <section className={cn(phone.glass, x.linkGlass)}>
           <button type="button" className={p.grab} aria-label="Close" onClick={onClose}>
             <span className={phone.glassHandle} aria-hidden="true" />

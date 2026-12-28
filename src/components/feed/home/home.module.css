@@ -36,6 +36,56 @@
   overflow-x: clip;
 }
 
+/* A live room is on: its video stands over the balance (liveroom/phone/PhoneRoom), and
+   the row stays at the top of the screen, over the plate the list goes under. */
+.balanceLive {
+  box-sizing: border-box;
+  height: 129px;
+}
+
+.balanceLive .markRow {
+  position: fixed;
+  inset: var(--room-top, 0px) 0 auto;
+  z-index: 98;
+  margin: 0;
+  padding: 14px 16px 0;
+}
+
+.balanceLive .balanceRow {
+  visibility: hidden;
+}
+
+/* The search button after the mark: the round black one of the profile's top
+   (profile/phone .round). The mark's box is wider than the mark, so the gap to its
+   blocks is 9px more than this one. */
+.search {
+  flex: none;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  margin: -1px 10px -1px 5px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.search:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* Between the search button and the orb: the live bubble, or nothing. */
+.live {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  margin-right: 12px;
+}
+
 /* The Max AI orb, opposite the mark and over Deposit. The orb paints its own
    glow; the button around it is bare. */
 .orb {
@@ -394,6 +444,15 @@
   display: flex;
   align-items: center;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Under a live room's video the first row stays put, so the Sigma button in it is
+   always there to go back to the room with. */
+.headLive {
+  position: sticky;
+  top: var(--room-floor);
+  z-index: 95;
+  background: #000;
 }
 
 /* The first tab's line starts where the first pill under it does. */

@@ -32,7 +32,7 @@
 // (OrderMenu): TP / SL, on what is open, or a limit order, long or short
 // (PerpLimitDrawer), which waits on the venue and is filled there.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -54,6 +54,7 @@ import { warmableLazy } from "@/components/dock/warmableLazy";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { Tv2TokenProvider } from "@/components/launchpad/tradeViewV2/tokenContext";
+import { useChartHeight } from "@/components/liveroom/phone/openRoom";
 import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
 import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
@@ -62,7 +63,7 @@ import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
 import { OrderFilled } from "@/components/token/phone/OrderFilled";
 import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "@/components/token/phone/OrderMenu";
 import { OrderNotes } from "@/components/token/phone/OrderNotes";
-import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "@/components/token/phone/pageParts";
+import { CandlesIcon, LinkedFigure, MarksIcon, ROOM_HEAD, Tri, restAt, tone } from "@/components/token/phone/pageParts";
 import s from "@/components/token/phone/phoneToken.module.css";
 import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
@@ -134,6 +135,9 @@ export interface PhonePerpPageProps {
   onClose: () => void;
   /** Leaves for somewhere else in the app, whatever is under this page. */
   onLeave?: () => void;
+  /** It is the chart linked to a live room, as a token's page can be
+   *  (PhoneTokenPage, which has the founder's words). */
+  inRoom?: boolean;
 }
 
 export function PhonePerpPage({ market, ...rest }: PhonePerpPageProps) {
@@ -203,7 +207,9 @@ function Page({
   onLink,
   onClose,
   onLeave = onClose,
+  inRoom = false,
 }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
+  const chartHeight = useChartHeight(inRoom);
   const { coin } = market;
   const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
   const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
@@ -279,20 +285,20 @@ function Page({
   // the price and the move.
   useEffect(() => {
     const root = scroller.current;
-    const target = priceRow.current;
+    const target = priceRow.current ?? hero.current;
     if (!root || !target) return;
-    const io = new IntersectionObserver(([entry]) => setPinned(!entry.isIntersecting), { root, rootMargin: "-111px 0px 0px 0px" });
+    const io = new IntersectionObserver(([entry]) => setPinned(!entry.isIntersecting), { root, rootMargin: `-${inRoom ? ROOM_HEAD : 111}px 0px 0px 0px` });
     io.observe(target);
     return () => io.disconnect();
-  }, [expanded]);
+  }, [expanded, inRoom]);
 
   const showTab = useCallback((next: TokenTab, jump: boolean) => {
     setTab(next);
     const root = scroller.current;
     if (!root) return;
-    const top = restAt(root, hero.current);
+    const top = restAt(root, hero.current, inRoom ? ROOM_HEAD : undefined);
     if (jump || root.scrollTop > top) root.scrollTo({ top });
-  }, []);
+  }, [inRoom]);
   const share = useCallback(() => shareLink(`${title} on Sigma`, perpLink(coin)), [title, coin]);
 
   const chartMove = chart.points && chart.points.length > 0 ? movePct(chart.points) : null;
@@ -374,10 +380,11 @@ function Page({
     </div>
   );
   const padLogo = <PerpLogo coin={coin} logo={market.logo} blank={t.padLogoBlank} />;
-  const titleRow = (
+  const titleRow = (clock: ReactNode = null) => (
     <div className={s.titleRow}>
       <span className={s.title}>{title}</span>
       <MaxLeverageChip max={market.maxLeverage} />
+      {clock}
     </div>
   );
   const priceAndMove = (
@@ -396,7 +403,7 @@ function Page({
       </button>
       {logo}
       <div className={s.names}>
-        {titleRow}
+        {titleRow()}
         <div className={s.subRow}>
           <span className={s.sub}>{name}</span>
         </div>
@@ -820,65 +827,73 @@ function Page({
   if (open?.kind === "page" || open?.kind === "seed") return tokenTabs.sheets;
 
   return (
-    <div className={cn(s.root, open && s.rootStill)} role="dialog" aria-modal="true" aria-label={`${title} market`}>
+    <div className={cn(s.root, open && s.rootStill, inRoom && s.rootRoom)} role="dialog" aria-modal={!inRoom} aria-label={`${title} market`}>
       <div className={s.scroll} ref={scroller}>
         <header className={s.top}>
-          <div className={s.bar}>
-            <div className={s.barLeft}>
-              <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
-                <ChevronLeft size={22} strokeWidth={2.6} />
-              </button>
-              <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
-            </div>
-            <div className={s.barRight}>
-              <div className={s.tools}>
-                <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
-                  <History size={20} strokeWidth={2.2} />
+          {inRoom ? null : (
+            <div className={s.bar}>
+              <div className={s.barLeft}>
+                <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
+                  <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                <button
-                  type="button"
-                  className={cn(s.tool, starred && s.toolOn)}
-                  aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
-                  aria-pressed={starred}
-                  onClick={() => setPerpsWatched(coin, !starred)}
-                >
-                  <Star size={20} strokeWidth={2.2} fill={starred ? "currentColor" : "none"} />
-                </button>
-                <button type="button" className={s.tool} aria-label="Share" onClick={() => void share()}>
-                  <Share size={20} strokeWidth={2.2} />
-                </button>
+                <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
               </div>
-              <TokenMaxOrb />
+              <div className={s.barRight}>
+                <div className={s.tools}>
+                  <button type="button" className={s.tool} aria-label="Activity" onClick={() => showTab("activity", true)}>
+                    <History size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    className={cn(s.tool, starred && s.toolOn)}
+                    aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}
+                    aria-pressed={starred}
+                    onClick={() => setPerpsWatched(coin, !starred)}
+                  >
+                    <Star size={20} strokeWidth={2.2} fill={starred ? "currentColor" : "none"} />
+                  </button>
+                  <button type="button" className={s.tool} aria-label="Share" onClick={() => void share()}>
+                    <Share size={20} strokeWidth={2.2} />
+                  </button>
+                </div>
+                <TokenMaxOrb />
+              </div>
             </div>
-          </div>
+          )}
           <div className={s.identity}>
             {logo}
             <div className={s.names}>
-              {titleRow}
+              {titleRow(inRoom ? <OrderClock small set={ordersSet} onOpen={() => setOrderSheet("choose")} /> : null)}
               <div className={s.subRow}>
                 <span className={s.sub}>{name}</span>
               </div>
             </div>
-            <div className={cn(s.pinned, pinned && s.pinnedOn)} aria-hidden={!pinned}>
-              {priceAndMove}
-            </div>
+            {inRoom ? (
+              <LinkedFigure cap={cap} price={priceNow} move={move} moveWindow={moveWindow} />
+            ) : (
+              <div className={cn(s.pinned, pinned && s.pinnedOn)} aria-hidden={!pinned}>
+                {priceAndMove}
+              </div>
+            )}
           </div>
         </header>
 
         <section className={s.hero} ref={hero} aria-label="Price">
-          <div className={s.priceRow} ref={priceRow}>
-            <div>
-              <div className={s.price}>{usdPrice(priceNow)}</div>
-              <div className={cn(s.move, tone(move))}>
-                <Tri n={move} />
-                {pctAbs(move)}
-                {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
+          {inRoom ? null : (
+            <div className={s.priceRow} ref={priceRow}>
+              <div>
+                <div className={s.price}>{usdPrice(priceNow)}</div>
+                <div className={cn(s.move, tone(move))}>
+                  <Tri n={move} />
+                  {pctAbs(move)}
+                  {move != null ? <span className={s.moveWindow}>{moveWindow}</span> : null}
+                </div>
               </div>
+              {statButton}
             </div>
-            {statButton}
-          </div>
+          )}
           <div className={s.chart}>
-            <TokenChart {...chartProps} height={281} tool={null} editable={false} />
+            <TokenChart {...chartProps} height={chartHeight} tool={null} editable={false} />
             {notesLine}
           </div>
           <div className={s.handle} aria-hidden="true" />

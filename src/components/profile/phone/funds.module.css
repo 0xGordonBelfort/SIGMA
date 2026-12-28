@@ -450,6 +450,89 @@
 }
 
 /* ── it has left ── */
+/* What is sent, under its figure: a tap opens the wallet. */
+.what {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 9px;
+  max-width: calc(100% - 32px);
+  height: 44px;
+  margin-top: 15px;
+  padding: 0 12px 0 9px;
+  border-radius: 14px;
+  background: #151815;
+  color: #fff;
+  font-size: 16.5px;
+  font-weight: 650;
+  line-height: 22px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.what:active {
+  background: #232723;
+}
+
+.what:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+.whatPlain {
+  padding-left: 15px;
+}
+
+.whatName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whatMore {
+  flex: none;
+  color: #6b6c76;
+}
+
+/* How many coins that is, or what the least of the collection costs: its line stays, so
+   that nothing moves when there is nothing to say. */
+.aside {
+  min-height: 20px;
+  margin: 9px 0 0;
+  color: #9899a3;
+  font-size: 15px;
+  line-height: 20px;
+}
+
+/* An NFT, where the figure, the shares and the keys were. */
+.whole {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 0 16px;
+}
+
+.whole > :first-child {
+  align-self: stretch;
+}
+
+.key:disabled {
+  color: #3f3f46;
+}
+
+@media (max-height: 600px) {
+  .what {
+    height: 36px;
+    margin-top: 6px;
+  }
+
+  .aside {
+    margin-top: 4px;
+  }
+}
+
 .sent {
   display: flex;
   flex-direction: column;
@@ -473,6 +556,13 @@
   font-weight: 650;
   letter-spacing: -0.02em;
   line-height: 40px;
+}
+
+/* A name, or a count with its word, in the sum's place. */
+.sentFigure.sentName {
+  font-size: 25px;
+  line-height: 32px;
+  text-align: center;
 }
 
 .sentWords {

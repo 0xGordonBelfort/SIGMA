@@ -1,0 +1,241 @@
+/* A post beside a live room's video: PinnedPost.tsx. X's card, in the video's square.
+   One scale for all of it (the app-wide rule): --u is a pixel of it on a 390 screen, and
+   never over one. */
+
+.page {
+  flex: 0 0 100%;
+  min-width: 0;
+  height: 100%;
+  container-type: size;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+
+.in {
+  --u: min(1px, calc(100cqw / 358));
+  --by: calc(var(--u) * 27);
+  --head: 22px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: calc(100cqh - var(--by));
+  overflow: hidden;
+  padding: calc(var(--u) * 13) calc(var(--u) * 14);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 18px;
+  background: #08080a;
+  color: #fff;
+  /* Safari clips a rounded box's children once it is its own layer. */
+  isolation: isolate;
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  height: var(--head);
+  font-size: calc(var(--u) * 15);
+  color: #8b938b;
+  white-space: nowrap;
+}
+
+.name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: calc(var(--u) * 7);
+  overflow: hidden;
+  font-weight: 700;
+  color: #fff;
+  text-overflow: ellipsis;
+}
+
+.badges {
+  flex: none;
+}
+
+/* A long handle gives way before the name and the time do. */
+.handle {
+  flex: 0 9 auto;
+  min-width: 0;
+  margin-left: calc(var(--u) * 5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.handle:empty {
+  margin: 0;
+}
+
+.when {
+  flex: none;
+  white-space: pre;
+}
+
+.menu {
+  flex: none;
+  margin-left: auto;
+  padding-left: calc(var(--u) * 10);
+}
+
+/* ── A picture, and the words beside it ── */
+
+.row {
+  --art: calc(100cqh - var(--by) - var(--head) - var(--u) * 36 - 2px);
+  display: flex;
+  flex: none;
+  gap: calc(var(--u) * 12);
+  margin-top: calc(var(--u) * 10);
+}
+
+.art {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--art);
+  height: var(--art);
+  overflow: hidden;
+  border-radius: 12px;
+  background: #17171a;
+  color: #8b938b;
+}
+
+.art video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.play {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  filter: drop-shadow(0 1px 6px rgba(0, 0, 0, 0.7));
+}
+
+.words,
+.alone,
+.line {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  color: #fff;
+  overflow-wrap: anywhere;
+}
+
+/* As high as its lines: beside a higher picture the one after the last would show. */
+.words {
+  align-self: flex-start;
+  min-width: 0;
+  max-height: calc(var(--u) * 126);
+  -webkit-line-clamp: 6;
+  font-size: calc(var(--u) * 16);
+  line-height: calc(var(--u) * 21);
+}
+
+/* ── Words alone ── */
+
+.alone {
+  margin-top: calc(var(--u) * 11);
+  -webkit-line-clamp: 5;
+  font-size: calc(var(--u) * 19);
+  line-height: calc(var(--u) * 26);
+}
+
+.alone svg {
+  display: inline;
+  vertical-align: -2px;
+}
+
+/* ── A token or a thesis: its own card, and one line of the words ── */
+
+.withCard {
+  padding: calc(var(--u) * 10) calc(var(--u) * 16) calc(var(--u) * 6);
+}
+
+.line {
+  flex: none;
+  margin-top: calc(var(--u) * 4);
+  -webkit-line-clamp: 1;
+  font-size: calc(var(--u) * 15);
+  line-height: calc(var(--u) * 19);
+}
+
+/* The card brings the timeline's own air over it, 11 (tokenTabs.module.css .postCard). */
+.under {
+  margin-top: calc(var(--u) * 6 - 11px);
+}
+
+/* ── Under the card ── */
+
+.by {
+  display: flex;
+  flex: none;
+  gap: calc(var(--u) * 7);
+  align-items: flex-end;
+  height: var(--by);
+  margin: 0;
+  padding-left: calc(var(--u) * 14);
+  overflow: hidden;
+  font-size: calc(var(--u) * 13.5);
+  line-height: 18px;
+  color: #b4b4bc;
+  white-space: nowrap;
+}
+
+/* ── Over a keyboard the square is lower (openRoom.ts FLOOR) ── */
+
+@container (max-height: 212px) {
+  .in {
+    --by: 0px;
+  }
+
+  .by {
+    display: none;
+  }
+}
+
+/* No more than a strip of it: the words. */
+@container (max-height: 190px) {
+  .under {
+    display: none;
+  }
+
+  .words,
+  .alone,
+  .line {
+    -webkit-line-clamp: 3;
+    font-size: calc(var(--u) * 15);
+    line-height: calc(var(--u) * 19);
+  }
+
+  .card {
+    padding: calc(var(--u) * 9) calc(var(--u) * 14);
+  }
+
+  .row {
+    --art: calc(100cqh - var(--head) - var(--u) * 24 - 2px);
+    margin-top: calc(var(--u) * 6);
+  }
+
+  .alone,
+  .line {
+    margin-top: calc(var(--u) * 6);
+  }
+}

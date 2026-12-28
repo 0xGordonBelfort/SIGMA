@@ -18,7 +18,52 @@ import f from "./funds.module.css";
 
 const KEYS: readonly Key[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"];
 /** The keypad's own ceiling is a trade's; a balance may be more. */
-const MOST = 9_999_999;
+export const MOST = 9_999_999;
+
+/** Who or where it goes to, where the token stands on the buy screen. */
+export function PadHead({ picture, name, under, busy, onBack }: { picture: ReactNode; name: string; under: string; busy: boolean; onBack: () => void }) {
+  return (
+    <>
+      <div className={f.padTop} />
+      <div className={s.padHead}>
+        <button type="button" className={f.padBack} aria-label="Back" disabled={busy} onClick={onBack}>
+          <ChevronLeft size={22} strokeWidth={2.3} />
+        </button>
+        <div className={s.padLogo}>{picture}</div>
+        <div className={s.padNames}>
+          <div className={s.padTitleRow}>
+            <span className={s.padTitle}>{name}</span>
+          </div>
+          <div className={s.padSub}>{under}</div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function PadShares({ on, off, onShare }: { on: number | null; off: boolean; onShare: (pct: number) => void }) {
+  return (
+    <div className={s.padShares}>
+      {SHARES.map((pct) => (
+        <button key={pct} type="button" className={cn(s.padShare, on === pct && s.padShareOn)} aria-pressed={on === pct} disabled={off} onClick={() => onShare(pct)}>
+          {pct}%
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function PadKeys({ whole = false, onPress }: { /** What is counted has no half. */ whole?: boolean; onPress: (key: Key) => void }) {
+  return (
+    <div className={s.padKeys}>
+      {KEYS.map((key) => (
+        <button key={key} type="button" className={cn(s.padKey, f.key)} aria-label={key === "back" ? "Delete" : key === "." ? "Point" : key} disabled={whole && key === "."} onClick={() => onPress(key)}>
+          {key === "back" ? <Delete size={30} strokeWidth={2} /> : key}
+        </button>
+      ))}
+    </div>
+  );
+}
 
 export function SendPad({
   verb,
@@ -70,52 +115,25 @@ export function SendPad({
   };
   return (
     <div className={s.pad} role="dialog" aria-modal="true" aria-label={verb === "send" ? `Send to ${name}` : `Withdraw to ${name}`}>
-      <div className={f.padTop} />
-      <div className={s.padHead}>
-        <button type="button" className={f.padBack} aria-label="Back" disabled={busy} onClick={onBack}>
-          <ChevronLeft size={22} strokeWidth={2.3} />
-        </button>
-        <div className={s.padLogo}>{picture}</div>
-        <div className={s.padNames}>
-          <div className={s.padTitleRow}>
-            <span className={s.padTitle}>{name}</span>
-          </div>
-          <div className={s.padSub}>{under}</div>
-        </div>
-      </div>
+      <PadHead picture={picture} name={name} under={under} busy={busy} onBack={onBack} />
       <div className={s.padAmountArea}>
         <PadAmount figure={figure} typing={typing} disabled={busy} className={text !== "" && s.padAmountOn} />
         <div role="status" className={cn(s.padTpsl, s.padLimit, said && f.padSaid)}>
           {said ?? money}
         </div>
       </div>
-      <div className={s.padShares}>
-        {SHARES.map((pct) => (
-          <button
-            key={pct}
-            type="button"
-            className={cn(s.padShare, share === pct && s.padShareOn)}
-            aria-pressed={share === pct}
-            disabled={busy || !availableUsd}
-            onClick={() => {
-              const of = shareOf(availableUsd, pct);
-              if (of === null) return;
-              typing.write(textOf(of, MOST));
-              setShare(pct);
-              setSaid(null);
-            }}
-          >
-            {pct}%
-          </button>
-        ))}
-      </div>
-      <div className={s.padKeys}>
-        {KEYS.map((key) => (
-          <button key={key} type="button" className={s.padKey} aria-label={key === "back" ? "Delete" : key === "." ? "Point" : key} onClick={() => press(key)}>
-            {key === "back" ? <Delete size={30} strokeWidth={2} /> : key}
-          </button>
-        ))}
-      </div>
+      <PadShares
+        on={share}
+        off={busy || !availableUsd}
+        onShare={(pct) => {
+          const of = shareOf(availableUsd, pct);
+          if (of === null) return;
+          typing.write(textOf(of, MOST));
+          setShare(pct);
+          setSaid(null);
+        }}
+      />
+      <PadKeys onPress={press} />
       <div className={s.padAvail}>
         <span>
           {availableUsd === null ? "—" : usdFull(availableUsd)} available{there ? ` on ${there}` : ""}

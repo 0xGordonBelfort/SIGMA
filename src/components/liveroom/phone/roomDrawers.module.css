@@ -1,0 +1,485 @@
+/* The live room's drawers: RoomGuests.tsx, ShareClip.tsx, RoomHost.tsx. Classes that
+   stand on an element beside another file's are written twice: which file loads last is
+   not the same in development and in a build. */
+
+/* ── Guests ── */
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  margin: -6px -8px 0;
+}
+
+.headTool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.headWords {
+  text-align: center;
+}
+
+.headTitle {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 21px;
+}
+
+.headCount {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  margin: 1px 0 0;
+  color: #9899a3;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pills.pills {
+  gap: 7px;
+  margin: 0 -16px;
+  padding: 12px 16px 14px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pills::-webkit-scrollbar {
+  display: none;
+}
+
+.pills > button {
+  flex: none;
+}
+
+.pillOn.pillOn {
+  border-color: #fff;
+  background: #fff;
+  color: #000;
+  font-weight: 650;
+}
+
+.find.find {
+  margin: 10px 0 12px;
+}
+
+.part {
+  padding: 13px 0 7px;
+}
+
+.part + .part {
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.part:first-child {
+  padding-top: 0;
+}
+
+.partName {
+  margin: 0;
+  padding: 0 8px;
+  color: #fff;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+}
+
+.partCount {
+  margin: 1px 0 0;
+  padding: 0 8px;
+  color: #9899a3;
+  font-size: 13.5px;
+  line-height: 18px;
+}
+
+/* One line high: what does not stand on it whole beside the name is on the next, out of
+   sight. */
+.handle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 7px;
+  height: 18px;
+  margin-top: 1px;
+  overflow: hidden;
+  color: #9899a3;
+  font-size: 14px;
+  line-height: 18px;
+}
+
+.handleWords {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.follows {
+  flex: none;
+  margin: 0.5px 0;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 17px;
+}
+
+.rest {
+  margin: 0;
+  padding: 10px 8px 8px;
+  color: #6b6c76;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.answer {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  margin-left: 10px;
+}
+
+.no,
+.yes {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.045);
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.no::after,
+.yes::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.yes {
+  border-color: transparent;
+  background: #4ade80;
+  color: #052e16;
+}
+
+/* The host's, for one person: outlines side by side, each as tall as the row takes a tap;
+   green while a microphone or a camera is on. */
+.controls {
+  display: flex;
+  flex: none;
+  margin: 0 -8px 0 4px;
+}
+
+.control {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  height: 48px;
+  color: #a1a1aa;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.control > svg {
+  grid-area: 1 / 1;
+}
+
+.control:active > svg {
+  transform: scale(0.9);
+}
+
+.controlOn {
+  color: #4ade80;
+}
+
+.controlArmed {
+  color: #ef2b3a;
+  filter: drop-shadow(0 0 7px rgba(239, 43, 58, 0.75));
+}
+
+.controlFull {
+  color: #52525b;
+}
+
+/* On the corner of the camera, cut out of it. */
+.controlLock {
+  box-sizing: content-box;
+  margin: 15px 0 0 17px;
+  padding: 1px;
+  border-radius: 4px;
+  background: #0a0a0b;
+}
+
+.controlLock rect {
+  fill: currentColor;
+}
+
+/* ── Share Clip ── */
+
+/* Where a drawer of several steps has its arrow (phoneToken.module.css .cardBack). */
+.clipClose {
+  position: absolute;
+  top: 29px;
+  left: 9px;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: #fff;
+}
+
+/* The clip as the timeline shows it. X's is 345 by 297 on a 390 screen. */
+.clip {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 345 / 297;
+  max-height: 46dvh;
+  overflow: hidden;
+  border-radius: 16px;
+  background: linear-gradient(150deg, #19b5ea 0%, #0a86d8 52%, #0a5fb4 100%);
+  color: #fff;
+  isolation: isolate;
+}
+
+.clipMark {
+  position: absolute;
+  inset: 0 0 49px;
+  display: grid;
+  place-items: center;
+  opacity: 0.16;
+  filter: brightness(0) invert(1);
+}
+
+.clipWho {
+  position: absolute;
+  top: 12px;
+  right: 50px;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 20px;
+}
+
+.clipSound {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  color: #fff;
+}
+
+.heard {
+  position: absolute;
+  right: 14px;
+  bottom: 62px;
+  left: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 28px;
+}
+
+.heard > i {
+  width: 2.6px;
+  border-radius: 1.3px;
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.heard > b {
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clipFoot {
+  position: absolute;
+  right: 12px;
+  bottom: 0;
+  left: 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 49px;
+  padding: 0 9px 0 14px;
+  border-radius: 14px 14px 0 0;
+  background: rgba(0, 0, 0, 0.26);
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.joined {
+  flex: none;
+  box-sizing: border-box;
+  height: 31px;
+  padding: 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 16px;
+  font-size: 14px;
+  line-height: 29px;
+}
+
+/* The clip under the words that go with it. */
+.kept {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+}
+
+.keptPicture {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  border-radius: 9px;
+  background: linear-gradient(150deg, #19b5ea 0%, #0a86d8 52%, #0a5fb4 100%);
+  color: #fff;
+}
+
+.keptWords {
+  display: block;
+  min-width: 0;
+}
+
+.keptTitle,
+.keptUnder {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.keptTitle {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 20px;
+}
+
+.keptUnder {
+  margin-top: 1px;
+  color: #9899a3;
+  font-size: 13px;
+  line-height: 17px;
+}
+
+/* ── The host's ── */
+.rows {
+  margin: -3px 2px -2px;
+}
+
+/* A coin's own picture stands without the tile's border. */
+.bare.bare {
+  overflow: hidden;
+  border: 0;
+  background: none;
+}
+
+.lit.lit {
+  color: #fcd34d;
+}
+
+.switch.switch {
+  flex: none;
+  margin-left: 12px;
+}
+
+.rowDoor {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: 61px;
+  text-align: left;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.off {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-right: -11px;
+  color: #9899a3;
+}
+
+.two,
+.three {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.pick.pick {
+  width: 100%;
+  border-radius: 13px;
+  text-align: left;
+  color: #fff;
+}
+
+.picked.picked {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.dot {
+  flex: none;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin-left: 12px;
+  border: 1.5px solid #52525b;
+  border-radius: 10px;
+}
+
+.picked .dot {
+  border: 6px solid #4ade80;
+}
+
+.headTool:focus-visible,
+.no:focus-visible,
+.yes:focus-visible,
+.control:focus-visible,
+.clipClose:focus-visible,
+.clipSound:focus-visible,
+.rowDoor:focus-visible,
+.off:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}

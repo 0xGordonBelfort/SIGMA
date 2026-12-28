@@ -59,9 +59,11 @@ import {
   RotateCw,
   UserCheck,
 } from "lucide-react";
-import { PostCard, type PostCardData } from "@/components/post/PostCard";
+import { LiveSpaceCardOverlay, PostCard, type LinkedStream, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
+import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { roomPage } from "@/components/liveroom/phone/roomLazy";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
   LiveSpaceCard,
@@ -77,9 +79,9 @@ import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
 import { PhoneDiscover } from "@/components/feed/PhoneDiscover";
-import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
+import { PhoneRoomPost } from "@/components/feed/PhoneRoomPost";
+import { MakeTimelineSamples } from "@/components/feed/MakeTimelineSamples";
 import type { TimelineSamples } from "@/components/feed/timelineSamples";
-import { usePerpUniverse } from "@/features/perps/hooks";
 import { DEX_HOME_EVENT } from "@/components/nav/dexView";
 import { Avatar } from "@/components/ui/Avatar";
 import { PageRailAlternator } from "@/components/launchpad/PageRailAlternator";
@@ -114,6 +116,7 @@ import {
 // loaded on demand — they are large, and a timeline must not pay for a
 // surface most sessions never open. Same lazy treatment StreamsView already
 // gives LaunchDetailModal.
+const LiveRoom = roomPage.Component;
 const LaunchDetailModal = dynamic(
   () =>
     import("@/components/launchpad/LaunchDetailModal").then(
@@ -514,6 +517,9 @@ export function FeedTabs({
   const phone = usePhoneLayout();
   const desktopTree = phone !== true;
   const phoneTree = phone !== false;
+  // A live room on the phone's homepage takes the balance's and the carousel's place.
+  const openRoom = usePhoneRoom();
+  const roomHere = phone === true && tab === "creators" ? openRoom : null;
   const swipeRef = useRef<HTMLDivElement>(null);
 
   /* ── FEED TAB STATE (restored 2026-10-11) ──────────────────────────
@@ -885,9 +891,10 @@ export function FeedTabs({
           Trenches tab, so Feed and Thesis open without it. */}
       {phoneTree && tab === "creators" && (
         <div className="lg:hidden">
-          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} />
+          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} />
         </div>
       )}
+      {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} viewer={viewerUserId ?? null} /> : null}
 
       <div className="lg:shrink-0">
         {desktopTree && (
@@ -907,7 +914,7 @@ export function FeedTabs({
         {phoneTree && (
           // PHONE: the same carousel slot, as one wide banner a page. It
           // stays above all three tabs, as the rail does.
-          <div className="lg:hidden">
+          <div className={cn("lg:hidden", roomHere && "invisible")}>
             <TrendingBanners columns={railColumns} />
           </div>
         )}
@@ -1022,21 +1029,6 @@ export function FeedTabs({
  *  that exists and simply did not load — telling the user their network is
  *  empty when it is the request that broke. Empty means empty; broken gets
  *  the Retry strip. */
-/** The theses the sample posts stand for on a phone, made once the tokens and
- *  the perps they are on have been read. Draws nothing. */
-function MakeTimelineSamples({ onMade }: { onMade: (made: TimelineSamples) => void }) {
-  const { every: board } = useWorkspaceTokens();
-  const { markets: perps, state } = usePerpUniverse();
-  const ready = board.length > 0 && (perps.length > 0 || state === "error");
-  useEffect(() => {
-    if (!ready) return;
-    let live = true;
-    void import("@/components/feed/timelineSamples").then((m) => live && onMade(m.timelineSamples(board, perps)));
-    return () => void (live = false);
-  }, [ready, board, perps, onMade]);
-  return null;
-}
-
 function FeedColumn({
   tab,
   demoOn,
@@ -1115,7 +1107,7 @@ function FeedColumn({
                 sample={samples?.get(item.post.id)}
               />
             ) : (
-              <DiscoveryCard key={item.id} item={item} />
+              <DiscoveryCard key={item.id} item={item} viewerUserId={viewerUserId} />
             )
           )
         : followingPosts.map((p) => (
@@ -1318,6 +1310,19 @@ function FeedLoadError({
   );
 }
 
+/** The room of a Discover card, as a post holds one. */
+const asLinked = ({ id, title, backgroundUrl, creator, hosts, listenerEstimate, startedAt }: LiveSpaceCardData): LinkedStream => ({
+  id,
+  title,
+  backgroundUrl,
+  status: "LIVE",
+  recordingUrl: null,
+  recordingEnabled: false,
+  hosts: [creator, ...hosts.filter((h) => h.id !== creator.id)],
+  listenerCount: listenerEstimate,
+  startedAt,
+});
+
 /** Discovery card — the injected token / prediction-market /
  *  live-space items. Each branch reuses the EXACT live component +
  *  frame PostCard already renders for the matching Q-card, under a
@@ -1333,8 +1338,11 @@ function FeedLoadError({
  *  stays here with the union it mirrors instead of moving into the catalog. */
 export function DiscoveryCard({
   item,
+  viewerUserId,
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
+  /** Who reads: a sample room on a phone is a post, with comments. */
+  viewerUserId?: string | null;
 }) {
   const router = useRouter();
   // Same hand-off as the creator-token list: the expanded trading view has no
@@ -1376,6 +1384,9 @@ export function DiscoveryCard({
   // seeded deck and the server's discovery fallback are both gated already).
   if (!demoOn && item.kind === "space" && isDemoRoomId(item.space.id)) {
     return null;
+  }
+  if (phone && item.kind === "space" && isDemoRoomId(item.space.id)) {
+    return <PhoneRoomPost space={item.space} viewerUserId={viewerUserId} />;
   }
   // A pre-sale has no chart: it keeps the card with its own sheet behind it.
   if (phone && item.kind === "token" && item.launch.phase !== "presale") {
@@ -1549,7 +1560,7 @@ export function DiscoveryCard({
         // would be the fake this task exists to delete. The count stays 0
         // (see spaceToEngagementSubject: `sp-` persists nothing).
         <>
-          <LiveSpaceCard space={item.space} layout="overlay" hideMetrics />
+          {phone ? <LiveSpaceCardOverlay phone stream={asLinked(item.space)} /> : <LiveSpaceCard space={item.space} layout="overlay" hideMetrics />}
           {spaceSubject && (
             <div className="mt-1 px-3">
               <MarketEngagementRow

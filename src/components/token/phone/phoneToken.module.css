@@ -13,7 +13,9 @@
      (feed/home/PhoneGround has his words). */
   --token-ground: #000000;
   position: fixed;
-  inset: 0;
+  /* The whole screen, or what a live room's video leaves of it
+     (liveroom/phone/openRoom.ts FLOOR). */
+  inset: calc(var(--room-floor, 12px) - 12px) 0 0;
   z-index: 130;
   display: flex;
   flex-direction: column;
@@ -26,6 +28,25 @@
 /* It takes another token's place: nothing moves but the token. */
 .rootStill {
   animation: none;
+}
+
+/* A room's Chart tab: under the room's own tabs, which are 47 tall. */
+.rootRoom {
+  --token-top: 63px;
+  inset: calc(var(--room-floor) + 47px) 0 0;
+  animation: none;
+}
+
+.rootRoom .top {
+  padding-top: 12px;
+}
+
+.rootRoom .identity {
+  margin-top: 0;
+}
+
+.rootRoom .chart {
+  margin-top: 8px;
 }
 
 @keyframes tokenIn {
@@ -66,7 +87,7 @@
   z-index: 3;
   /* 108px of content and 3px under it: pinned, the range row then sits 17px
      under the token row, as the reference's scrolled page has it. */
-  height: 111px;
+  height: var(--token-top, 111px);
   padding: 8px 16px 0;
   background: var(--token-ground);
 }
@@ -129,6 +150,21 @@
   color: #4de6fb;
 }
 
+/* Beside a ticker, no taller than the row its marks stand in. */
+.headToolSmall {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  margin: -4px 0 -4px 2px;
+}
+
+.headToolSmall::after {
+  position: absolute;
+  inset: -7px;
+  content: "";
+}
+
 /* The tools, then the Max AI orb in the corner. The tools stand where they
    stood, moved left by the orb and its gap. */
 .barRight {
@@ -145,6 +181,11 @@
   height: 34px;
   border-radius: 17px;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* A live room is on over this page: the orb of the top row is still in sight. */
+:global(html[data-live-room]) .orb {
+  display: none;
 }
 
 .orb:focus-visible {
@@ -355,6 +396,41 @@
   color: #6b6c76;
 }
 
+/* The one figure of a chart linked to a live room (pageParts LinkedFigure). */
+.linkedFigure {
+  flex: none;
+  margin-left: 10px;
+  text-align: right;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.linkedFigure:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+.linkedUnit {
+  margin-left: 4px;
+  color: #6b6c76;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.linkedMove {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+}
+
+@media (max-width: 374px) {
+  .linkedUnit {
+    display: none;
+  }
+}
+
 .chart {
   position: relative;
   margin: 18px -16px 0;
@@ -420,7 +496,7 @@
 /* ── The range row and the tabs: they pin under the token row ── */
 .bar2 {
   position: sticky;
-  top: 111px;
+  top: var(--token-top, 111px);
   z-index: 2;
   padding-top: 14px;
   background: var(--token-ground);

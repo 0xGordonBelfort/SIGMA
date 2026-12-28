@@ -31,7 +31,7 @@ import s from "./phonePost.module.css";
 
 const OWN = "a, button, input, textarea, select, label, video, audio, [role=button], [role=link], [role=slider]";
 
-function onThePost(e: MouseEvent<HTMLElement>): boolean {
+export function onThePost(e: MouseEvent<HTMLElement>): boolean {
   const row = e.currentTarget;
   const at = e.target as Element;
   // A menu it opened is drawn elsewhere on the page, and tells React of its

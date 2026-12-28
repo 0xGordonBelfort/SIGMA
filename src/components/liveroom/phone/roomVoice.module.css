@@ -1,0 +1,72 @@
+/* Whoever speaks, beside the reply box: RoomVoice.tsx. X's own, off the founder's picture: a
+   disc of glass as tall as the box (48), and in it the picture (36) with a line around it. */
+
+.voice {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border-radius: 24px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.voice:active {
+  transform: scale(0.95);
+}
+
+.voice:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* circle-ok: founder, 2026-12-27: "the circle next to the reply bar is a live view of
+   whomever is speaking". */
+.face {
+  display: grid;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  border-radius: 50%;
+  background: #1c1c20;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.3);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+  transition: box-shadow 0.25s ease;
+  animation: come 0.24s ease;
+}
+
+.face img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+/* The green of a microphone that is on. */
+.speaking .face {
+  box-shadow:
+    0 0 0 2px #4ade80,
+    0 0 12px 2px rgba(74, 222, 128, 0.55);
+}
+
+@keyframes come {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .face {
+    animation: none;
+  }
+}
+
+/* Away from a room's video there is nobody to hear. */
+:global(html:not([data-live-room])) .voice {
+  display: none;
+}
