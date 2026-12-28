@@ -32,9 +32,13 @@ import {
   FAKE_SIGMA_LAUNCHES,
   liveFairLaunches,
   activePresales,
+  type FakeSigmaLaunch,
 } from "@/components/launchpad/fakeLaunches";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { TradeViewV2Preview } from "@/components/launchpad/tradeViewV2/TradeViewV2Preview";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { TokenLink } from "@/components/token/phone/TokenLink";
+import { likelyPhone } from "@/lib/likelyPhone";
 import type {
   Tv2Creator,
   Tv2TokenData,
@@ -163,8 +167,10 @@ export default async function TradeViewV2MintPage({
             : null,
         description: null,
       };
-      return <TradeViewV2Preview token={token} />;
+      return pageOf(token, fixture);
     }
+    // One launched elsewhere: a phone finds it by its address, here.
+    if (await likelyPhone()) return <TokenLink mint={rawMint} />;
     // Unknown to the DB and the fixture pools: hand off to the Terminal's
     // in-page ?v2= resolver (it API-fetches the mint and shows an honest
     // in-page "Token not found" panel with a way back) — never a 404 page.
@@ -217,5 +223,13 @@ export default async function TradeViewV2MintPage({
     description: row.description ?? null,
   };
 
-  return <TradeViewV2Preview token={token} />;
+  return pageOf(token, launch as unknown as FakeSigmaLaunch);
+}
+
+/** The desktop's trading page, and on a phone the page the token's row in any
+ *  list opens. A pre-sale has that page on neither (useOpenTokenSemi). */
+async function pageOf(token: Tv2TokenData, launch: FakeSigmaLaunch) {
+  const desktop = <TradeViewV2Preview token={token} />;
+  if (launch.phase === "presale") return desktop;
+  return <TwoLayouts desktop={desktop} phone={<TokenLink mint={launch.mint} launch={launch} />} likelyPhone={await likelyPhone()} />;
 }

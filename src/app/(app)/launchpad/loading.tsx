@@ -24,6 +24,10 @@
 // All inside the same fixed-height flex column so nothing shifts on swap.
 //
 // Pure presentational JSX, no client JS — ships in the initial chunk.
+//
+// None of it is on a phone, whose boards are its own.
+
+import { Loader2 } from "lucide-react";
 
 /** One h-14 rail card placeholder — mirrors the 256×56 cue cards both the
  *  TrendingCueRail and DexBoostRail render. */
@@ -60,12 +64,22 @@ function ScreenerRowSkeleton() {
 
 export default function LaunchpadLoading() {
   return (
+    <div className="contents">
+      <Loader2 size={22} className="mx-auto mt-[30dvh] block animate-spin text-[#8b938b] lg:hidden" aria-hidden="true" />
+      <Outline />
+      <span className="sr-only">Loading the Sigma Terminal…</span>
+    </div>
+  );
+}
+
+function Outline() {
+  return (
     // Same fixed-height flex column as the real board tabs, so the page
     // never parallax-scrolls during the swap. Base height is dvh to match
     // LaunchpadPageLayout's four shells (100vh = the LARGE mobile viewport,
     // which buried the bottom of the scroller under the browser chrome);
     // the lg: value stays vh, exactly as there.
-    <div className="flex h-[calc(100dvh-5.5rem)] flex-col lg:h-[calc(100vh-2.5rem)]">
+    <div className="flex h-[calc(100dvh-5.5rem)] flex-col max-lg:hidden lg:h-[calc(100vh-2.5rem)]">
       {/* ── Terminal nav ghost — the CURRENT row-2 chrome only (round 31).
           Row 1 (search / trending / Σ / wallet) is the shell-level
           SigmaTopBar, rendered by AppShell around this fallback, so the
@@ -160,8 +174,6 @@ export default function LaunchpadLoading() {
           </div>
         </div>
       </div>
-
-      <span className="sr-only">Loading the Sigma Terminal…</span>
     </div>
   );
 }

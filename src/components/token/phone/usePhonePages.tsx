@@ -34,8 +34,10 @@ export interface PhonePages {
 }
 
 /** `markets`: the caller's own list of perps, whose figures move. Without one, a
- *  perp's page has the list as it was last read. */
-export function usePhonePages(markets: readonly UniverseMarket[] = NONE): PhonePages {
+ *  perp's page has the list as it was last read.
+ *  `away`: back from the first page, where that is all there is at its address
+ *  (TokenLinkPage). Leaving it for somewhere else in the app is that move alone. */
+export function usePhonePages(markets: readonly UniverseMarket[] = NONE, away?: () => void): PhonePages {
   // With the Demo switch off a token's page carries only the launch's own
   // fields.
   const demo = useDemoMode();
@@ -87,8 +89,9 @@ export function usePhonePages(markets: readonly UniverseMarket[] = NONE): PhoneP
     },
     [openPerp, openToken]
   );
-  const back = useCallback(() => setPages((was) => was.slice(0, -1)), []);
-  const leave = useCallback(() => setPages([]), []);
+  const first = pages.length === 1;
+  const back = useCallback(() => (away && first ? away() : setPages((was) => was.slice(0, -1))), [away, first]);
+  const leave = useCallback(() => (away ? undefined : setPages([])), [away]);
 
   // A perp's page waits for its market, and what is under it stays until then.
   let portal: ReactNode = null;

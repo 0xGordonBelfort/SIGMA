@@ -14,12 +14,15 @@ import { chainSign } from "@/lib/marketTokens/chainSign";
 import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 
+/** A coin of that name would read as the app's own word for a test network. */
+const TEST_NET = /\b(test|dev)\s?net/i;
+
 /** The tokens and the perps samples are made on: what traded most in a day, with
  *  a price, a picture and a chain to its name. The timeline's are on them too
  *  (feed/timelineSamples). */
 export function sampleTokens(board: readonly BoardToken[], perps: readonly UniverseMarket[]): { spot: SampleToken[]; pairs: SampleToken[] } {
   const priced = board
-    .filter((r) => (r.priceUsd ?? 0) > 0 && (r.marketCapUsd ?? 0) > 0 && r.imageUrl)
+    .filter((r) => (r.priceUsd ?? 0) > 0 && (r.marketCapUsd ?? 0) > 0 && r.imageUrl && !TEST_NET.test(`${r.symbol} ${r.name}`))
     .sort((a, b) => (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0));
   const isStock = (r: BoardToken) => stockTokenFor(r.chain, r.tokenAddress) !== null;
   const spot = [

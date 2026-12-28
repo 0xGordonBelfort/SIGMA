@@ -93,7 +93,7 @@ export function RoomReel({
         <PostCard
           key={p.post.id}
           post={p.post}
-          sample={p.sample ?? samples?.get(p.post.id)}
+          sample={p.sample ?? samples?.under.get(p.post.id)}
           viewerUserId={viewer}
           me={me}
           sharedBy={p.by ?? reader}

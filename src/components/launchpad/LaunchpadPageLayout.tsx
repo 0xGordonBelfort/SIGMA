@@ -210,6 +210,8 @@ import { CommunitiesSkeleton } from "@/components/communities/CommunitiesSkeleto
 import type { CreatorsHub } from "@/lib/communities/creatorsHub";
 import { EmptyMark } from "@/components/ui/EmptyList";
 import { PhoneWords } from "@/components/ui/PhoneWords";
+import { PhoneWait } from "@/components/ui/PhoneWait";
+import { TokenLink } from "@/components/token/phone/TokenLink";
 
 // Padre-style full-page trading view — replaces the board (keeping the
 // left nav) when a board card or trending cue card is opened. URL-driven
@@ -1662,10 +1664,31 @@ export function LaunchpadPageLayout({
   // through the shared cold deep-link gate below (loading / not-found /
   // error) — the $Bread fixture is reserved for the /trade-view-v2
   // design route and never impersonates a linked token here.
+  const linkedMint = v2Mint ?? tokenMint;
+  const linkedEntry = v2Mint ? v2Entry : activeTokenEntry;
+  // On a phone it is the page the token's row in any list opens. A pre-sale has
+  // no such page (useOpenTokenSemi).
+  if (linkedMint && phoneLayout && linkedEntry?.launch.phase !== "presale") {
+    return (
+      <TokenLink
+        key={linkedMint}
+        mint={linkedMint}
+        launch={linkedEntry && linkedEntry.isSigma !== false ? linkedEntry.launch : null}
+        asking={deepLinkStatus === "loading"}
+      />
+    );
+  }
+  // Which of the two it is, the server cannot measure: a phone waits for its own.
+  const desktopLink = (page: React.ReactNode) => (
+    <>
+      {phoneLayout === null && <PhoneWait />}
+      <div className={cn("contents", phoneLayout === null && "max-lg:hidden")}>{page}</div>
+    </>
+  );
   if (v2Mint) {
     if (!v2Entry) {
       // Same states + grammar as the ?token= gate below.
-      return (
+      return desktopLink(
         <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
           {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
             <>
@@ -1696,7 +1719,7 @@ export function LaunchpadPageLayout({
         </div>
       );
     }
-    return (
+    return desktopLink(
       <Suspense fallback={null}>
         <TradeViewV2Preview token={entryToTv2Token(v2Entry)} />
       </Suspense>
@@ -1708,7 +1731,7 @@ export function LaunchpadPageLayout({
   // genuinely doesn't exist. Without this gate a real-launch deep link
   // silently fell through to the board.
   if (tokenMint && !activeTokenEntry) {
-    return (
+    return desktopLink(
       <div className="flex flex-col items-center justify-center gap-3 py-32 px-6 text-center">
         {deepLinkStatus === "notFound" || deepLinkStatus === "error" ? (
           <>
@@ -1745,7 +1768,7 @@ export function LaunchpadPageLayout({
   // ?token param drives this, so browser back / the left nav return to
   // the board automatically.
   if (activeTokenEntry) {
-    return (
+    return desktopLink(
       <Suspense fallback={null}>
         <TokenTradingView
           entry={activeTokenEntry}
