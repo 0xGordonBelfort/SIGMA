@@ -64,6 +64,14 @@ export function followedRooms(
   return mine.sort((a, b) => Math.sign(a.at) - Math.sign(b.at) || b.room.others - a.room.others).map((m) => m.room);
 }
 
+/** Read again, they come the fullest first again. In front of the reader, who may be swiping
+ *  through them, each keeps its place and the new ones come after. */
+export function inPlace(seen: readonly FollowedRoom[], now: readonly FollowedRoom[]): FollowedRoom[] {
+  const at = new Map(seen.map((room, i) => [room.id, i]));
+  const placeOf = (room: FollowedRoom) => at.get(room.id) ?? seen.length;
+  return [...now].sort((a, b) => placeOf(a) - placeOf(b));
+}
+
 /** Who may stand beside the host: the ones the reader follows first. */
 export function listenersOf(inside: readonly string[], who: string, follows: ReadonlySet<string>): string[] {
   const all = inside.filter((id) => id !== who);

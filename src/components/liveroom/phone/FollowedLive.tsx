@@ -5,7 +5,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRead } from "@/components/token/phone/useRead";
-import { FOLLOWED_ROOMS, type FollowedRoom } from "@/lib/streams/followedRooms";
+import { FOLLOWED_ROOMS, inPlace, type FollowedRoom } from "@/lib/streams/followedRooms";
 import { cn } from "@/lib/utils";
 import { LiveBubble, LiveBubbles } from "./LiveBubble";
 import s from "./liveBubble.module.css";
@@ -23,7 +23,10 @@ const hosting = () => process.env.NODE_ENV === "development" && !hosted && new U
 function useFollowed() {
   const { data } = useRead<{ rooms: FollowedRoom[] }>(FOLLOWED_ROOMS, AGAIN_MS);
   const enter = useEnterRoom();
-  const rooms = data?.rooms ?? NOBODY;
+  const read = data?.rooms ?? NOBODY;
+  const [seen, setSeen] = useState({ read, rooms: read });
+  if (seen.read !== read) setSeen({ read, rooms: inPlace(seen.rooms, read) });
+  const { rooms } = seen;
   const first = rooms[0];
   useEffect(() => {
     if (!first) return;

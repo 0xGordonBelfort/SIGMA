@@ -2,7 +2,7 @@
 // The live bubble's rooms: only those somebody the reader follows is live in, whose
 // pictures it shows, and what it counts.
 
-import { followedRooms, listenersOf, othersWords, type RoomNow, type RoomPerson } from "./followedRooms";
+import { followedRooms, inPlace, listenersOf, othersWords, type RoomNow, type RoomPerson } from "./followedRooms";
 
 let bad = 0;
 function check(name: string, ok: boolean, got?: unknown): void {
@@ -46,6 +46,13 @@ check("the listeners, the followed ones first, without the host", listenersOf(["
 const [sample] = followedRooms([room("s", ["kim"], [], 893)], new Set(["kim"]));
 check("a sample room's own count", sample.others === 893, sample.others);
 check("it does not say who is inside", !("inside" in byHost) && !("hosts" in byHost));
+
+const live = (...hosts: string[]) => hosts.map((id) => followedRooms([room(id, [id], [])], new Set([id]))[0]);
+check("the first time they stand as they come", ids(inPlace([], live("c", "a"))) === "c,a");
+check("read again, each keeps its place", ids(inPlace(live("a", "b", "c"), live("c", "a", "b"))) === "a,b,c");
+check("the new ones after them, as they come", ids(inPlace(live("a", "b"), live("x", "b", "y", "a"))) === "a,b,x,y", ids(inPlace(live("a", "b"), live("x", "b", "y", "a"))));
+check("the ended ones gone", ids(inPlace(live("a", "b", "c"), live("c", "a"))) === "a,c");
+check("and it says what was read last", inPlace(live("a"), [{ ...live("a")[0], others: 7 }])[0].others === 7);
 
 const said = (n: number) => {
   const w = othersWords(n);
