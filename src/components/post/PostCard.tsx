@@ -697,7 +697,7 @@ export const PostCard = memo(function PostCard({
   const { card, reload: reloadCard } = under;
   const [screen, setScreen] = useState<PageAt | null>(page ? { at: "post", asked: 0 } : null);
   const [door, setDoor] = useState<DoorAsk | null>(null);
-  const pinning = usePinning(post.id, post.stream?.id);
+  const pinning = usePinning(post.id, post.stream?.id, isFixturePost);
   const shown = room ? (room.open ? (screen ?? TOP) : null) : screen;
   const [repliesHere, setRepliesHere] = useState(() => ownReplies(post.id).length);
   const replyBox = useRef<HTMLTextAreaElement>(null);

@@ -71,6 +71,14 @@
   animation: grow 0.38s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* What its host put on a real room, in the place of a video. */
+.graphic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 /* The carousel's banner, growing up over the balance. */
 @keyframes grow {
   from {
@@ -162,6 +170,14 @@
 .half {
   position: absolute;
   inset: 0;
+}
+
+/* The linked chart did not come: where its page would stand (token/phone/phoneToken.module.css
+   .rootRoom). */
+.chartLost {
+  position: fixed;
+  inset: calc(var(--room-floor) + 47px) 0 0;
+  z-index: 101;
 }
 
 /* The list, and room under it for the bar that floats over its end. */

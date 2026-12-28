@@ -26,6 +26,9 @@ import { MaxxName } from "./maxx";
 import s from "./phoneRoom.module.css";
 import { shortName, type Seat, type SeatRole } from "./roomDesk";
 
+/** As many as are drawn, those on stage among them. The rest is a number. */
+const DRAWN = 80;
+
 const PART: Readonly<Record<SeatRole, string>> = { host: "Host", cohost: "Co-host", speaker: "Speaker", listener: "Listener" };
 
 /** A reaction over somebody's picture; another tap, another `key`. */
@@ -96,7 +99,9 @@ function MaxxTile({ onOpen }: { onOpen?: () => void }) {
   );
 }
 
-export function RoomStage({ seats, more, pop, copilot, onCopilot }: { seats: readonly Seat[]; more: number; pop: Pop | null; /** MAXX AI is on stage. */ copilot: boolean; onCopilot?: () => void }) {
+export function RoomStage({ seats: all, more: others, pop, copilot, onCopilot }: { seats: readonly Seat[]; more: number; pop: Pop | null; /** MAXX AI is on stage. */ copilot: boolean; onCopilot?: () => void }) {
+  const seats = all.slice(0, DRAWN);
+  const more = others + all.length - seats.length;
   return (
     <div className={s.scroll}>
       <ul className={s.seats}>

@@ -327,6 +327,12 @@
   padding-bottom: 118px;
 }
 
+/* Over the keyboard as much as the box takes: a reply just sent is there whole, in what a
+   live room's video leaves of the screen too. */
+.pageUp .comments {
+  padding-bottom: 72px;
+}
+
 /* Opened at its comments, the page can always be scrolled down to them. */
 .commentsFirst {
   min-height: 100%;

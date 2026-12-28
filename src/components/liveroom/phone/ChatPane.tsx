@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, type ComponentProps, type RefObject } from "react";
 import { LockKeyhole } from "lucide-react";
-import { BadgeRow } from "@/components/org/BadgeIcon";
+import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { ReplyBar } from "@/components/post/phone/PhonePostPage";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
@@ -23,6 +23,8 @@ export interface Said {
   /** A handle, YOU, or MAXX_AI. */
   who: string;
   picture?: string | null;
+  /** What they wear beside their name, in a real room. */
+  badges?: readonly UserBadge[];
   words: string;
   /** What it answers. */
   to?: string;
@@ -35,7 +37,7 @@ export interface Said {
 function Line({ of, me }: { of: Said; me: Reader | null }) {
   const mine = of.who === YOU;
   const name = mine ? (me?.username ?? "You") : of.who;
-  const marks = mine ? (me?.badges ?? []) : marksFor(of.who);
+  const marks = mine ? (me?.badges ?? []) : (of.badges ?? marksFor(of.who));
   return (
     <div className={cn(s.line, of.paid && s.paid)}>
       {of.who === MAXX_AI ? (

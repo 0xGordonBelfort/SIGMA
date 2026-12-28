@@ -38,9 +38,13 @@ export function useRoomAudio(): RoomConnection | null {
 export function RoomAudioProvider({
   connection,
   children,
+  silent,
 }: {
   connection: RoomConnection;
   children: ReactNode;
+  /** The phone's room has a button that turns its sound off: nothing is sent
+   *  to it while it is. The desktop has none and leaves this out. */
+  silent?: boolean;
 }) {
   const { token, serverUrl } = connection;
 
@@ -75,7 +79,7 @@ export function RoomAudioProvider({
       className="h-full"
     >
       {/* Plays every remote audio track — the piece the v2 room never had. */}
-      <RoomAudioRenderer />
+      <RoomAudioRenderer muted={silent} />
       {/* Renders nothing; reports LiveKit's own reconnect lifecycle upward so
           the room can SAY audio is down while the socket retries. Without it
           `status: "reconnecting"` was declared but never assigned, and a dead

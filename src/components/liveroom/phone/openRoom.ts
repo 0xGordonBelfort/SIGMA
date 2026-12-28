@@ -22,12 +22,23 @@ export interface OpenRoom {
 }
 
 let now: OpenRoom | null = null;
+/** Its video is on the screen, with one of the two halves under it. Anywhere else a real room
+ *  is heard and has a bubble (real/RoomAway). */
+let shown = false;
 const readers = new Set<() => void>();
 
-function say(next: OpenRoom | null) {
-  now = next;
+function tell() {
   for (const read of readers) read();
 }
+function say(next: OpenRoom | null) {
+  now = next;
+  tell();
+}
+const show = (next: boolean) => {
+  if (shown === next) return;
+  shown = next;
+  tell();
+};
 
 export const enterRoom = (room: FollowedRoom, mine = false) => say({ room, under: "room", mine, searching: false });
 export const leaveRoom = () => {
@@ -38,6 +49,13 @@ export const leaveRoom = () => {
 export const handedOver = () => {
   if (now) say({ ...now, mine: false });
 };
+export const roomNow = (): OpenRoom | null => now;
+/** What its server says of a real room, over what whoever opened it knew (roomAsOpened). */
+export function foundOut(id: string, room: Partial<FollowedRoom>, mine: boolean) {
+  if (now?.room.id !== id) return;
+  const news = (Object.keys(room) as (keyof FollowedRoom)[]).some((key) => JSON.stringify(room[key]) !== JSON.stringify(now?.room[key]));
+  if (news || now.mine !== mine) say({ ...now, room: news ? { ...now.room, ...room } : now.room, mine });
+}
 export const showUnder = (under: Under) => {
   if (now && now.under !== under) say({ ...now, under });
 };
@@ -59,6 +77,12 @@ export function usePhoneRoom(): OpenRoom | null {
     () => null
   );
 }
+export const useRoomShown = (): boolean =>
+  useSyncExternalStore(
+    listen,
+    () => shown,
+    () => false
+  );
 
 /** Where the tabs under a room's video start: the front page's own tabs do there
  *  (home.module.css: the top row and the balance, the carousel, 6 of air). The
@@ -83,6 +107,7 @@ export function placeRoom(typing: { top: number; height: number } | null) {
   dataset.liveRoom = "";
   style.setProperty(TOP, `${typing?.top ?? 0}px`);
   style.setProperty(FLOOR, typing ? `min(${FLOOR_AT}, ${Math.max(STRIP, typing.height - SAID)}px)` : FLOOR_AT);
+  show(true);
 }
 
 export function clearRoom() {
@@ -90,6 +115,7 @@ export function clearRoom() {
   delete dataset.liveRoom;
   style.removeProperty(TOP);
   style.removeProperty(FLOOR);
+  show(false);
 }
 
 /** The chart of a token's and a perp's page: lower under a room's video, so that

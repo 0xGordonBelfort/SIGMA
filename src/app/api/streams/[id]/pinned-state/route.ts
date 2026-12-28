@@ -26,10 +26,10 @@
 // pinnedTickers, one for addresses, one for overlay, one for trade
 // token) hit the same endpoint without needing the full state.
 //
-// Race note: two simultaneous host actions can clobber each other
-// because we read-modify-write without a transaction. Acceptable
-// trade-off for a low-frequency UI surface; the next host action
-// re-syncs everyone.
+// Two host actions at once are both kept: each one reads the column with
+// the room's row held (lib/streams/layout), which the pins route does as
+// well. Whoever is in the room on a phone then hears that it changed, and
+// reads it again.
 
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -38,6 +38,7 @@ import { requireUser } from "@/lib/auth";
 import { parsePinnedState } from "@/lib/pinned-state";
 import { syncStreamTokens } from "@/lib/stream/streamTokens";
 import { checkStreamAccess } from "@/lib/streams/access";
+import { holdLayout, sayLayoutChanged } from "@/lib/streams/layout";
 import { getCurrentUser } from "@/lib/auth";
 
 // FakePumpFunToken's serialized shape — kept loose because the
@@ -223,26 +224,14 @@ export async function PUT(
     );
   }
 
-  // Read-modify-write merge. The current column is `Json | null`
-  // from Prisma's perspective; coerce to a plain object and shallow-
-  // merge the patch on top. Defensive `typeof === "object"` guards
-  // against legacy rows that might somehow hold a string / array.
-  const rawExisting = stream.pinnedState as unknown;
-  const existing =
-    rawExisting &&
-    typeof rawExisting === "object" &&
-    !Array.isArray(rawExisting)
-      ? (rawExisting as Record<string, unknown>)
-      : {};
-
-  const merged = { ...existing, ...patch };
-
   // Persist the snapshot AND reconcile the StreamToken index in ONE
   // transaction, so the denormalized join can never disagree with the
-  // pinnedState column. `merged` is the full post-merge state; parse it
-  // through the canonical parser to extract the surfaced mints + roles.
-  const snapshot = parsePinnedState(merged);
-  await prisma.$transaction(async (tx) => {
+  // pinnedState column. `merged` is the full post-merge state (the patch
+  // shallow-merged over the column as it stands now); parse it through the
+  // canonical parser to extract the surfaced mints + roles.
+  const merged = await prisma.$transaction(async (tx) => {
+    const merged = { ...(await holdLayout(tx, id)), ...patch };
+    const snapshot = parsePinnedState(merged);
     await tx.stream.update({
       where: { id },
       // Cast at the boundary — `StreamUpdateInput` doesn't include
@@ -250,7 +239,9 @@ export async function PUT(
       data: { pinnedState: merged } as any,
     });
     await syncStreamTokens(tx, id, snapshot);
+    return merged;
   });
+  await sayLayoutChanged(id);
 
   return NextResponse.json({ pinnedState: merged });
 }

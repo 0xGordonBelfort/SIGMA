@@ -32,6 +32,11 @@ export function isDemoRoomId(id: string | null | undefined): boolean {
   );
 }
 
+/** Whose room a synthesized one is, which carries nothing but their handle. */
+const OF_HANDLE = DEMO_ROOM_ID_PREFIXES[0];
+export const demoRoomHandle = (id: string): string | null =>
+  id.startsWith(OF_HANDLE) ? id.slice(OF_HANDLE.length) || null : null;
+
 /** The admin audio harness (/streams/test-audio-space) upserts a LIVE row
  *  with this id on every visit. It is a real DB row but never a real space. */
 export const TEST_AUDIO_SPACE_ID = "test-audio-space";

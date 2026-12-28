@@ -25,6 +25,7 @@ import {
   useOptionalLiveRoom,
   type LiveRoomMeta,
 } from "@/components/liveroom/LiveRoomController";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 
 export function OpenLiveRoom({
@@ -44,7 +45,8 @@ export function OpenLiveRoom({
     if (!live || fired.current) return;
     fired.current = true;
     live.openRoom(id, { surface: "modal", meta });
-    router.replace("/streams");
+    // On a phone the room is on the front page, and opening it has gone there.
+    if (!phoneLayoutNow()) router.replace("/streams");
   }, [live, id, meta, router]);
 
   if (!live) {

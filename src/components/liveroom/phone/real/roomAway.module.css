@@ -1,0 +1,54 @@
+/* The room the reader hears while they look at another page: RoomAway.tsx. It stands over the
+   bottom bar (nav/bottomNav.module.css: 59 high, 12 off either side), and the cross over the
+   bar's plus. Under every page that covers that bar, as the bar is. */
+
+.away {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(var(--nav-bottom) + 59px + 10px);
+  z-index: 101;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* Not in the moment the front page takes to come. No fading: glass inside something that fades
+     has nothing behind it to blur. */
+  animation: come 0.24s ease-out 0.6s both;
+}
+
+.bubble {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  border-radius: 24px;
+}
+
+/* The bubble in it has its own glass, for the top row's black. Here it is this one's. */
+.bubble.bubble > div {
+  margin: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+  animation: none;
+}
+
+.cross.cross {
+  width: 48px;
+  height: 48px;
+  margin: 0 5.5px;
+  border-radius: 24px;
+  color: #fff;
+}
+
+@keyframes come {
+  from {
+    visibility: hidden;
+    transform: translateY(14px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .away {
+    animation-duration: 0.01s;
+  }
+}

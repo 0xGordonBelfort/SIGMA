@@ -33,7 +33,7 @@ import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
 import { Avatar } from "@/components/ui/Avatar";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import { YOU, inviteToVideo, mute, offVideo, place, sayNo, speakAgain, type Seat, type SeatRole } from "./roomDesk";
+import { YOU, inviteToVideo, isMuted, mute, offVideo, place, sayNo, speakAgain, type Can, type Seat, type SeatRole } from "./roomDesk";
 import g from "./roomDrawers.module.css";
 
 const PARTS: readonly { role: SeatRole; name: string; one: string; many: string }[] = [
@@ -68,9 +68,11 @@ export const VIDEO_FULL = "Four fit on the video";
 
 /** The second tap on the way off the stage did not come. */
 const ARMED_MS = 4_000;
+/** As many of one part as are drawn. The rest is a number, and the search finds them. */
+const DRAWN = 80;
 
 /** The host's buttons for somebody on stage. */
-function OnStage({ of, full }: { of: Seat; full: boolean }) {
+function OnStage({ of, video: films, full }: { of: Seat; /** The room has cameras. */ video: boolean; full: boolean }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => {
     if (!armed) return;
@@ -79,24 +81,27 @@ function OnStage({ of, full }: { of: Seat; full: boolean }) {
   }, [armed]);
   const who = `@${of.username}`;
   const { video } = of;
+  const muted = isMuted(of);
   return (
     <>
-      <button type="button" className={cn(g.control, of.live && g.controlOn)} aria-label={of.live ? `Mute ${who}` : `Unmute ${who}`} onClick={() => (of.live ? mute(of.id) : speakAgain([of.id]))}>
-        {of.live ? <Mic size={19} strokeWidth={2.1} aria-hidden="true" /> : <MicOff size={19} strokeWidth={2.1} aria-hidden="true" />}
+      <button type="button" className={cn(g.control, of.live && g.controlOn)} aria-label={muted ? `Unmute ${who}` : `Mute ${who}`} onClick={() => (muted ? speakAgain([of.id]) : mute(of.id))}>
+        {muted ? <MicOff size={19} strokeWidth={2.1} aria-hidden="true" /> : <Mic size={19} strokeWidth={2.1} aria-hidden="true" />}
       </button>
-      <button
-        type="button"
-        className={cn(g.control, video !== "none" && g.controlOn, video === "none" && full && g.controlFull)}
-        aria-label={video === "none" ? `Unlock ${who}'s video` : `Lock ${who}'s video`}
-        onClick={() => {
-          if (video !== "none") offVideo(of.id);
-          else if (full) toast(VIDEO_FULL);
-          else inviteToVideo(of.id);
-        }}
-      >
-        {video === "off" ? <VideoOff size={20} strokeWidth={2.1} aria-hidden="true" /> : <Video size={20} strokeWidth={2.1} aria-hidden="true" />}
-        {video === "none" ? <Lock size={11} strokeWidth={3} className={g.controlLock} aria-hidden="true" /> : null}
-      </button>
+      {films ? (
+        <button
+          type="button"
+          className={cn(g.control, video !== "none" && g.controlOn, video === "none" && full && g.controlFull)}
+          aria-label={video === "none" ? `Unlock ${who}'s video` : `Lock ${who}'s video`}
+          onClick={() => {
+            if (video !== "none") offVideo(of.id);
+            else if (full) toast(VIDEO_FULL);
+            else inviteToVideo(of.id);
+          }}
+        >
+          {video === "off" ? <VideoOff size={20} strokeWidth={2.1} aria-hidden="true" /> : <Video size={20} strokeWidth={2.1} aria-hidden="true" />}
+          {video === "none" ? <Lock size={11} strokeWidth={3} className={g.controlLock} aria-hidden="true" /> : null}
+        </button>
+      ) : null}
       <button type="button" className={cn(g.control, armed && g.controlArmed)} aria-label={armed ? `Take ${who} off the stage: tap again` : `Take ${who} off the stage`} onClick={() => (armed ? place(of.id, "listener") : setArmed(true))}>
         <UserMinus size={19} strokeWidth={2.1} aria-hidden="true" />
       </button>
@@ -107,12 +112,14 @@ function OnStage({ of, full }: { of: Seat; full: boolean }) {
 export function RoomGuests({
   seats,
   more,
+  can,
   top,
   host,
   onClose,
 }: {
   seats: readonly Seat[];
   more: number;
+  can: Can;
   /** Where the drawer starts: under the video. */
   top?: string;
   /** The host's own: everybody's controls, and whether the video has every square taken.
@@ -131,7 +138,8 @@ export function RoomGuests({
   const parts = PARTS.filter((k) => part === "all" || part === k.role)
     .map((k) => {
       const people = found.filter((s) => s.role === k.role && !asking.includes(s));
-      return { ...k, people, count: seats.filter((s) => s.role === k.role).length + (k.role === "listener" ? more : 0) };
+      const count = seats.filter((s) => s.role === k.role).length + (k.role === "listener" ? more : 0);
+      return { ...k, people: people.slice(0, DRAWN), rest: Math.max(0, people.length - DRAWN) + (k.role === "listener" ? more : 0), count };
     })
     .filter((k) => k.people.length > 0);
   // Inside the tap: a phone brings its keyboard up for nothing later.
@@ -196,7 +204,7 @@ export function RoomGuests({
             </div>
           ) : (
             <div className={cn(p.pills, g.pills)} role="radiogroup" aria-label="Show">
-              {([["all", "All"], ...PARTS.slice(1).map((k) => [k.role, k.name] as const)] as const).map(([key, name]) => (
+              {([["all", "All"], ...PARTS.slice(1).flatMap((k) => (can.speakers || k.role !== "speaker" ? [[k.role, k.name] as const] : []))] as const).map(([key, name]) => (
                 <button key={key} type="button" role="radio" aria-checked={part === key} className={cn(p.pill, part === key && g.pillOn)} onClick={() => setPart(key)}>
                   {name}
                 </button>
@@ -244,7 +252,7 @@ export function RoomGuests({
               end={
                 host && s.id !== YOU ? (
                   <span className={g.controls}>
-                    {s.role === "listener" ? null : <OnStage of={s} full={host.full} />}
+                    {s.role === "listener" ? null : <OnStage of={s} video={can.video} full={host.full} />}
                     <button type="button" className={g.control} aria-label={`Controls for @${s.username}`} aria-haspopup="dialog" onClick={() => host.onManage(s.id)}>
                       <Ellipsis size={20} strokeWidth={2.2} aria-hidden="true" />
                     </button>
@@ -253,7 +261,7 @@ export function RoomGuests({
               }
             />
           ))}
-          {k.role === "listener" && more > 0 && !words ? <p className={g.rest}>+{countCompact(more)} more</p> : null}
+          {k.rest > 0 && !words ? <p className={g.rest}>+{countCompact(k.rest)} more</p> : null}
         </section>
       ))}
       {parts.length + asking.length === 0 ? <EmptyList words={words ? "Nobody by that name" : `No ${PARTS.find((k) => k.role === part)?.name.toLowerCase() ?? "guests"} yet`} /> : null}

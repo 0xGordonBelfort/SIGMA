@@ -5,11 +5,12 @@
 // app's own search for a token, perps among them, over the room.
 
 import { LinkTokenSheet } from "@/components/token/phone/LinkToken";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { showUnder } from "./openRoom";
 import { link, useDesk, type Linked } from "./roomDesk";
 
 export function LinkChart({ onDone, onClose }: { /** It is linked, and the room shows it. */ onDone: () => void; onClose: () => void }) {
-  const now = useDesk()?.linked ?? null;
+  const desk = useDesk();
   const show = (next: Linked) => {
     link(next);
     showUnder("room");
@@ -17,9 +18,10 @@ export function LinkChart({ onDone, onClose }: { /** It is linked, and the room 
   };
   return (
     <LinkTokenSheet
-      linked={now?.token ?? null}
+      linked={desk?.linked?.token ?? null}
       // No NFT collections: the tab is a chart to trade on.
       market
+      real={desk !== null && !isDemoRoomId(desk.room)}
       onPick={(found) => {
         const { launch, opts } = found.open();
         show({ ticker: found.row.symbol, imageUrl: found.row.imageUrl, token: { chain: found.row.chain, address: found.row.tokenAddress }, page: { launch, opts } });

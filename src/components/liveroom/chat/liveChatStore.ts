@@ -22,6 +22,8 @@ export type LiveChatMsg = {
   avatarUrl?: string | null;
   badges?: UserBadge[];
   replyTo?: { username: string; bodySnippet: string };
+  /** When it was said, in a real room. */
+  at?: number;
 };
 
 /* ── The room's chat cast ──────────────────────────────────────────────
@@ -105,7 +107,7 @@ const AUTO_LINES: { username: string; body: string }[] = [
   { username: "zaramints", body: "we so back" },
 ];
 
-const CAP = 60;
+export const CAP = 60;
 const EMPTY: LiveChatMsg[] = [];
 
 // SEED is a fabricated conversation between the canonical demo personas. It
