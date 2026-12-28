@@ -23,6 +23,7 @@
 import { useSyncExternalStore } from "react";
 
 let speakingVideoId: string | null = null;
+let lastSpeakerId: string | null = null;
 const listeners = new Set<() => void>();
 
 /** Set the currently-talking video tile (userId), or null for none. Called
@@ -31,6 +32,7 @@ const listeners = new Set<() => void>();
 export function setSpeakingVideoId(id: string | null): void {
   if (speakingVideoId === id) return;
   speakingVideoId = id;
+  if (id !== null) lastSpeakerId = id;
   for (const l of listeners) l();
 }
 
@@ -39,6 +41,16 @@ function subscribe(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+/** Whoever is talking, and in a silence whoever talked last: the phone keeps their picture
+ *  beside the box of a page over the room (phone/RoomVoice). */
+export function useLastSpeakerId(): string | null {
+  return useSyncExternalStore(
+    subscribe,
+    () => lastSpeakerId,
+    () => null
+  );
 }
 
 /** Is THIS user the tile currently talking? Subscribes the caller to the

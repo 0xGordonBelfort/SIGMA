@@ -1,0 +1,42 @@
+/* The middle of the top edge of whatever stands under a live room's video: RoomEdge.tsx. */
+
+.handle {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 4px;
+  margin-left: -20px;
+  border-radius: 2px;
+  background: #3f3f46;
+}
+
+/* X's own, 9 across and 19 apart on its 393 wide card, in the size of this one. */
+.dots {
+  position: absolute;
+  top: 5px;
+  right: 0;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 3.5px;
+  background: #57575e;
+  transition: background 0.18s ease;
+}
+
+.here {
+  background: #fff;
+}
+
+/* Away from a room's video a post's page has the whole screen, and no such edge. */
+:global(html:not([data-live-room])) .handle,
+:global(html:not([data-live-room])) .dots {
+  display: none;
+}

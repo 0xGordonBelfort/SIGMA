@@ -256,6 +256,9 @@ interface PostActionsMenuProps {
    *  saved it, so a card held in client state (FeedTabs) shows an edit — new
    *  body and the "edited" tag — without a reload. */
   onPostUpdated?: (patch: PostMenuPatch) => void;
+  /** On a phone, to whoever is on stage in the live room they are in: the post hangs
+   *  beside its video, or comes down again (liveroom/phone/pinning.ts). */
+  livePin?: { on: boolean; toggle: () => void };
   /** Fired after the viewer blocks the author. Present = the Block item is
    *  offered (non-authors, signed in, real rows); the parent removes the
    *  author's cards from whatever list it holds. */
@@ -567,9 +570,20 @@ export function PostActionsMenu(props: PostActionsMenuProps) {
               }
             />
           )}
-          {/* "Pin to Live Space" is intentionally absent — the item was a
-              dead-end (console.log, menu stayed open). It returns when the
-              pin-to-live-room flow is wired to a real API. */}
+          {/* Only where the phone's live room can take it: elsewhere the item was a
+              dead end (console.log, menu stayed open), and stays away. */}
+          {props.livePin && (
+            <MenuItem
+              icon={<Pin size={14} />}
+              label={
+                props.livePin.on ? "Unpin from Live Room" : "Pin to Live Room"
+              }
+              onClick={() => {
+                setOpen(false);
+                props.livePin?.toggle();
+              }}
+            />
+          )}
           {isAuthor && !props.isReply && (
             <MenuItem
               icon={<Star size={14} />}

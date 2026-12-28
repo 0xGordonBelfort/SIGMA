@@ -15,16 +15,54 @@
   background: #000;
 }
 
-/* ── The video ── */
+/* ── The square: the video, and what is pinned beside it (RoomReel) ── */
 
-.stage {
+.reel {
   position: fixed;
   top: calc(var(--room-top) + 64px);
-  right: 16px;
-  left: 16px;
+  right: 0;
+  left: 0;
   z-index: 97;
+  display: flex;
+  gap: 16px;
   height: calc(var(--room-floor) - 82px);
+  padding: 0 16px;
+  scrollbar-width: none;
+}
+
+.reel::-webkit-scrollbar {
+  display: none;
+}
+
+/* The front page's carousel (home.module.css .track). */
+.reelOn {
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 16px;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Where the panel's top edge is, on the half that has no panel: the dots stand there. */
+.edge {
+  position: fixed;
+  top: calc(var(--room-top) + var(--room-floor) - 12px);
+  right: 0;
+  left: 0;
+  z-index: 97;
+  height: 12px;
+  pointer-events: none;
+}
+
+.stage {
+  position: relative;
+  flex: 0 0 100%;
+  min-width: 0;
+  height: 100%;
   overflow: hidden;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 18px;
   background: #08080a;
@@ -104,18 +142,7 @@
   display: none !important;
 }
 
-.handle {
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  width: 40px;
-  height: 4px;
-  margin-left: -20px;
-  border-radius: 2px;
-  background: #3f3f46;
-}
-
-/* The page's own tab row, whose air above it is the handle's here. */
+/* The page's own tab row, whose air above it is the handle's here (RoomEdge). */
 .head.head {
   flex: none;
   margin: 11px 0 0;
@@ -575,7 +602,9 @@
 
 /* ── The room's bar ── X's row, measured off the founder's picture (RoomBar.tsx): the
    microphone 52 across, the three beside it 34 with 12 between, the pill 87 by 34, all
-   on one line, which is the home bar's own. In the home bar's glass. */
+   on one line, which is the home bar's own. In the home bar's glass. On a narrow phone the
+   pill gives way first and the air between them after it: whoever is on stage has one
+   button more (Guests). */
 
 /* The list is gone by the time it is behind them. */
 .foot {
@@ -597,9 +626,25 @@
   z-index: 100;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: clamp(7px, calc((100vw - 299px) / 5), 12px);
   height: 52px;
   transition: opacity 0.18s ease;
+}
+
+/* The same bar over a post's page (z 115), where the panel's own is behind it: it is there
+   at once, so that nothing of it moves while the page comes in under it. */
+.over {
+  position: relative;
+  z-index: 116;
+}
+
+.over .bar {
+  animation: none;
+}
+
+/* The page has its own ground there (post/phone/phonePost.module.css). */
+.over .foot {
+  display: none;
 }
 
 .tool {
@@ -653,7 +698,7 @@
   justify-content: center;
   gap: 7px;
   width: auto;
-  min-width: 87px;
+  min-width: min(87px, calc(100vw - 281px));
   padding: 0 14px;
   color: #fff;
   font-size: 14.5px;
@@ -744,7 +789,7 @@
 .sky {
   position: fixed;
   inset: 0;
-  z-index: 103;
+  z-index: 117;
   pointer-events: none;
 }
 

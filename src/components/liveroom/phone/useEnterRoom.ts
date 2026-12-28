@@ -1,13 +1,23 @@
 "use client";
 
-// Into a live room from the phone's top row: its bubble, or one the search found.
+// Into a live room on a phone: from its bubble in the top row, one the search found, or its
+// card on the timeline.
 
 import { useCallback } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { DEX_HOME_EVENT } from "@/components/nav/dexView";
+import type { LinkedStream } from "@/components/post/PostCard";
 import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
 import { useLiveRoom } from "../LiveRoomController";
 import { enterRoom } from "./openRoom";
+
+/** The room of a card on the timeline, as the bubble in the top row has one. */
+export function roomOf({ id, title, backgroundUrl, hosts, listenerCount }: LinkedStream): FollowedRoom | null {
+  const [host, beside] = hosts;
+  if (!host) return null;
+  return { id, title, backgroundUrl, creator: host, who: host, beside: beside ?? null, others: listenerCount ?? 0 };
+}
 
 export function useEnterRoom(): (room: FollowedRoom, /** As its host. */ mine?: boolean) => void {
   const { openRoom } = useLiveRoom();
@@ -15,11 +25,13 @@ export function useEnterRoom(): (room: FollowedRoom, /** As its host. */ mine?: 
   const pathname = usePathname();
   return useCallback(
     (room: FollowedRoom, mine = false) => {
-      // The new room is drawn on the Demo switch's rooms until it is signed off
-      // (founder, 2026-12-27, edit by edit); a real one opens as it did.
+      // The new room (signed off by the founder, 2026-12-27) is drawn on the Demo switch's
+      // rooms; a real one opens as it did until it is connected.
       if (isDemoRoomId(room.id)) {
         enterRoom(room, mine);
-        if (pathname !== "/feed") router.push("/feed");
+        // It is on the front page, which has the same address as the timeline.
+        if (pathname === "/feed") window.dispatchEvent(new Event(DEX_HOME_EVENT));
+        else router.push("/feed");
         return;
       }
       openRoom(room.id, {
@@ -30,6 +42,7 @@ export function useEnterRoom(): (room: FollowedRoom, /** As its host. */ mine?: 
           hostUserId: room.creator.id,
           hostAvatarUrl: room.creator.avatarUrl,
           backgroundUrl: room.backgroundUrl,
+          listenerCount: room.others,
         },
       });
     },

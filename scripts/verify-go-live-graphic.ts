@@ -54,7 +54,7 @@ section("§A  One field, end to end");
   const composer = read("src/components/streams/NewStreamComposer.tsx");
   check("the Go Live form uploads to /api/upload/stream-bg and sends backgroundUrl on POST /api/streams", /\/api\/upload\/stream-bg/.test(composer) && /backgroundUrl: backgroundUrl \?\? undefined/.test(composer));
   const create = read("src/app/api/streams/route.ts");
-  check("POST /api/streams accepts it and writes it (falling back to the creator's banner)", /backgroundUrl: z\.string\(\)\.url\(\)\.nullable\(\)\.optional\(\)/.test(create) && /resolvedBackgroundUrl/.test(create));
+  check("POST /api/streams accepts it and writes it (falling back to the creator's profile picture, then their banner)", /backgroundUrl: z\.string\(\)\.url\(\)\.nullable\(\)\.optional\(\)/.test(create) && /const resolvedBackgroundUrl =\s*data\.backgroundUrl\?\.trim\(\) \|\| user\.avatarUrl\?\.trim\(\) \|\| user\.bannerUrl\?\.trim\(\) \|\| null;/.test(create));
   const schema = readFileSync(join(ROOT, "prisma/schema.prisma"), "utf8");
   check("Stream.backgroundUrl exists", /model Stream \{[\s\S]*?backgroundUrl\s+String\?/.test(schema));
   const meta = read("src/components/liveroom/LiveRoomController.tsx");

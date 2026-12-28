@@ -16,7 +16,9 @@
 //                    listeners will never see the [people] icon or the stage chat icon"
 //   heart and plus   a reaction
 //   scissors         a clip of the last half minute (ShareClip)
-//   the pill         what is being said and how much of it: into the box to say more
+//   the pill         the comments on the room's post and how many there are, as in X:
+//                    PhoneRoom has the founder's words for what it opens. "These differ
+//                    from the live chat texts"
 //
 // And, the same hour: "Make the icons match our DEX Home Screen icons glass look. The
 // heart with a + symbol has our original emojis in it", "The speaker icon can be an
@@ -26,12 +28,11 @@
 // The Chart tab has the token page's Buy bar in this one's place. The bolt is in that;
 // share is over the chat, and so is a listener's Super Chat (ChatTools).
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Mic, MicOff, Scissors, Send } from "lucide-react";
 import nav from "@/components/nav/bottomNav.module.css";
 import { countCompact } from "@/components/token/phone/phoneTokenMath";
 import { cn } from "@/lib/utils";
-import { useLiveChat } from "../chat/liveChatStore";
 import { ACTION_REACTION_EMOJIS } from "../chrome/LiveActionBar";
 import s from "./phoneRoom.module.css";
 import { useHold } from "./still";
@@ -86,7 +87,9 @@ export function RoomBar({
   onReact,
   onClip,
   onWrite,
-  backstage,
+  comments,
+  reading,
+  onComments,
 }: {
   mic: MicState;
   onMic: () => void;
@@ -97,12 +100,13 @@ export function RoomBar({
   onReact: (emoji: string) => void;
   onClip: () => void;
   onWrite: () => void;
-  /** How much has been said in the Stage Chat, while that is the one open. */
-  backstage?: number;
+  comments: number;
+  /** They are open: the pill closes them. */
+  reading: boolean;
+  onComments: () => void;
 }) {
-  const live = useLiveChat().length;
-  const said = backstage ?? live;
   const [tray, setTray] = useState(false);
+  const trayId = useId();
   useHold(tray);
   useEffect(() => {
     if (!tray) return;
@@ -117,7 +121,7 @@ export function RoomBar({
           puts it away. */}
       {tray ? <div className={s.trayScrim} onClick={() => setTray(false)} aria-hidden="true" /> : null}
       {tray ? (
-        <div id="room-reactions" className={cn(nav.glass, s.tray)} role="group" aria-label="Reactions">
+        <div id={trayId} className={cn(nav.glass, s.tray)} role="group" aria-label="Reactions">
           {REACTIONS.map((emoji) => (
             <button key={emoji} type="button" className={s.reaction} aria-label={`React with ${emoji}`} onClick={() => onReact(emoji)}>
               {emoji}
@@ -143,15 +147,25 @@ export function RoomBar({
             ) : null}
           </button>
         ) : null}
-        <button type="button" className={cn(nav.glass, s.tool, tray && s.lit)} aria-label="React" aria-expanded={tray} aria-controls="room-reactions" onClick={() => setTray(!tray)}>
+        <button type="button" className={cn(nav.glass, s.tool, tray && s.lit)} aria-label="React" aria-expanded={tray} aria-controls={trayId} onClick={() => setTray(!tray)}>
           <HeartPlus />
         </button>
         <button type="button" className={cn(nav.glass, s.tool)} aria-label="Share a clip" aria-haspopup="dialog" onClick={onClip}>
           <Scissors size={19} strokeWidth={2.2} aria-hidden="true" />
         </button>
-        <button type="button" className={cn(nav.glass, nav.trade, s.tool, s.talk)} aria-label={`Send a message, ${said} said`} onClick={onWrite}>
+        <button
+          type="button"
+          className={cn(nav.glass, nav.trade, s.tool, s.talk, reading && s.lit)}
+          aria-label={`Comments, ${comments}`}
+          aria-haspopup="dialog"
+          aria-expanded={reading}
+          onClick={() => {
+            setTray(false);
+            onComments();
+          }}
+        >
           <Bubble />
-          {countCompact(said)}
+          {countCompact(comments)}
         </button>
       </div>
     </>

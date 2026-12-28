@@ -11,6 +11,8 @@ import { useSyncExternalStore } from "react";
 import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { UserBadge } from "@/components/org/BadgeIcon";
+import type { PostCardData } from "@/components/post/PostCard";
+import type { PostThesis } from "@/lib/thesis/tokenTheses";
 
 export type SeatRole = "host" | "cohost" | "speaker" | "listener";
 
@@ -81,6 +83,22 @@ export interface Pilot {
   knows: string;
 }
 
+/** Whoever hung something in the room. */
+export interface Sharer {
+  username: string;
+  name: string | null;
+  avatarUrl: string | null;
+}
+
+/** A post of the timeline, hung beside the room's video. */
+export interface PinnedPost {
+  post: PostCardData;
+  /** The thesis a sample post stands for, as the timeline has it. */
+  sample?: PostThesis;
+  /** Null is the reader. */
+  by: Sharer | null;
+}
+
 export interface Desk {
   room: string;
   /** Everybody with a name here but the reader. */
@@ -89,6 +107,8 @@ export interface Desk {
   more: number;
   you: Pick<Seat, "role" | "live" | "hand" | "video">;
   linked: Linked | null;
+  /** The last one pinned first: it is the page next to the video. */
+  pins: readonly PinnedPost[];
   /** Those "Mute everyone" took the microphone from; null while it is off. */
   hushed: readonly string[] | null;
   /** What those on stage say among themselves, and how many answers MAXX AI owes them. */
@@ -198,6 +218,34 @@ export function askToSpeak(hand: boolean) {
 }
 /** A co-host becomes the host, and the reader a co-host in their place. */
 export const handOver = (id: string) => change((d) => ({ seats: inOrder(d.seats.map((p) => (p.id === id ? { ...p, role: "host" as const, live: true } : p))), you: { ...d.you, role: "cohost" } }));
+
+/** As many pages as a thumb still goes through. One more is refused: nobody's is taken
+ *  down for it. */
+export const PINS = 10;
+export function pinPost(pin: PinnedPost): boolean {
+  if (!now || now.pins.length >= PINS) return false;
+  if (!now.pins.some((p) => p.post.id === pin.post.id)) change((d) => ({ pins: [pin, ...d.pins] }));
+  return true;
+}
+export const unpinPost = (postId: string) => change((d) => ({ pins: d.pins.filter((p) => p.post.id !== postId) }));
+
+/** What the reader may do with a post in the open room. "Only a host/ co host or speaker can
+ *  pin" (founder, 2026-12-27); whoever pinned one takes it down again, and a host or a
+ *  co-host anybody's. */
+export type Pinning = "pin" | "unpin" | null;
+const pinning = (postId: string, streamId?: string): Pinning => {
+  // The room is not pinned to itself.
+  if (!now || now.you.role === "listener" || streamId === now.room) return null;
+  const hung = now.pins.find((p) => p.post.id === postId);
+  if (!hung) return "pin";
+  return hung.by === null || now.you.role !== "speaker" ? "unpin" : null;
+};
+export const usePinning = (postId: string, streamId?: string): Pinning =>
+  useSyncExternalStore(
+    listen,
+    () => pinning(postId, streamId),
+    () => null
+  );
 
 let lines = 0;
 export const sayOnStage = (who: string, words: string, quiet = false) => change((d) => ({ stage: [...d.stage, { id: `stage-${++lines}`, who, words, quiet }] }));

@@ -14,7 +14,7 @@ import type { PostCardData } from "@/components/post/PostCard";
 import { REPLY_UNSENT, replyFailureCopy, rowToCard, type ThreadRow } from "@/components/post/replies";
 import { practiceOn } from "@/components/token/phone/practice";
 import type { ReplyRestriction } from "@/lib/replyAudience";
-import { ownReply, sampleReplies } from "./sampleReplies";
+import { keepReply, ownReplies, ownReply, sampleReplies } from "./sampleReplies";
 
 const PAGE = 50;
 
@@ -51,17 +51,20 @@ export function useReplies({
   post,
   sample,
   first,
+  me,
   onCount,
 }: {
   post: PostCardData;
   sample: boolean;
   first?: FirstReplies;
+  /** Whoever reads, as a reply that is made here has them. */
+  me?: PostCardData["author"];
   /** The post has one reply more, or one fewer. */
   onCount: (by: 1 | -1) => void;
 }): Replies {
   const url = `/api/posts/${encodeURIComponent(post.id)}/comments`;
   const [served, setServed] = useState<PostCardData[] | null>(() => (sample ? sampleReplies(post) : (first?.replies ?? null)));
-  const [mine, setMine] = useState<PostCardData[]>([]);
+  const [mine, setMine] = useState<PostCardData[]>(() => [...ownReplies(post.id)]);
   // The last row the SERVER served is where the next page starts.
   const [next, setNext] = useState<string | null>(first?.hasMore ? (first.replies.at(-1)?.id ?? null) : null);
   const [restriction, setRestriction] = useState(first?.restriction ?? null);
@@ -112,7 +115,9 @@ export function useReplies({
   const send = useCallback(
     async (words: string) => {
       if (sample || practiceOn()) {
-        setMine((was) => [...was, ownReply(post, words)]);
+        const said = ownReply(post, words, me);
+        keepReply(post.id, said);
+        setMine((was) => [...was, said]);
         onCount(1);
         return null;
       }
@@ -132,7 +137,7 @@ export function useReplies({
         return REPLY_UNSENT;
       }
     },
-    [post, sample, url, onCount]
+    [post, sample, url, me, onCount]
   );
   const drop = useCallback(
     (id: string) => {

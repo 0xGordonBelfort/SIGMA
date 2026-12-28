@@ -1,0 +1,197 @@
+/* A live room's card on the phone: LiveRoom.tsx. X's, off the founder's picture of it
+   (2026-12-27), where it is 320 by 172: one --u is a pixel of that, so the whole of it is
+   one size with the column it stands in. */
+
+.card {
+  position: relative;
+  isolation: isolate;
+  display: block;
+  margin-top: 11px;
+  overflow: hidden;
+  container-type: inline-size;
+  aspect-ratio: 320 / 172;
+  border-radius: 13px;
+  background: linear-gradient(150deg, #1b1c21, #0b0b0d);
+  color: #fff;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.card:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.ground {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The host's own picture is a face more often than not, and that is above its middle. */
+.portrait {
+  object-position: 50% 32%;
+}
+
+.veil {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.52) 0, rgba(0, 0, 0, 0.4) 55%, rgba(0, 0, 0, 0.72) 100%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.in {
+  --u: calc(100cqw / 320);
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(var(--u) * 12.5) calc(var(--u) * 10) calc(var(--u) * 11.5);
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* ── Whose room it is ── */
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(var(--u) * 20);
+  font-size: calc(var(--u) * 16);
+  font-weight: 700;
+  line-height: calc(var(--u) * 20);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.host {
+  flex: none;
+  width: calc(var(--u) * 17);
+  height: calc(var(--u) * 17);
+  margin: 0 calc(var(--u) * 2);
+  border-radius: calc(var(--u) * 5);
+  box-shadow: 0 0 0 calc(var(--u) * 1.5) #ef2b3a;
+}
+
+/* A picture sets its own size on itself. */
+.host > *,
+.face > * {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+.name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: calc(var(--u) * 5);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.marks {
+  flex: none;
+  margin-left: calc(var(--u) * 1);
+}
+
+.role,
+.live {
+  flex: none;
+  height: calc(var(--u) * 17);
+  padding: 0 calc(var(--u) * 4.5);
+  border-radius: calc(var(--u) * 4);
+  font-size: calc(var(--u) * 13);
+  font-weight: 600;
+  line-height: calc(var(--u) * 17);
+  letter-spacing: 0;
+  text-shadow: none;
+}
+
+.role {
+  margin-left: calc(var(--u) * 5);
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.live {
+  margin-left: auto;
+  background: #ef2b3a;
+  font-weight: 700;
+}
+
+/* ── What it is about ── */
+
+.title {
+  display: -webkit-box;
+  flex: none;
+  margin: calc(var(--u) * 12.9) 0 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  font-size: calc(var(--u) * 24);
+  font-weight: 800;
+  line-height: calc(var(--u) * 28.7);
+  letter-spacing: -0.022em;
+  overflow-wrap: anywhere;
+}
+
+.short {
+  -webkit-line-clamp: 2;
+  font-size: calc(var(--u) * 27.5);
+  line-height: calc(var(--u) * 32.7);
+}
+
+.long {
+  font-size: calc(var(--u) * 20.5);
+  line-height: calc(var(--u) * 24.6);
+}
+
+/* ── Who speaks, and how many listen ── */
+
+.foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: calc(var(--u) * 27);
+  margin-top: auto;
+}
+
+.faces {
+  display: flex;
+  flex: none;
+  margin-right: calc(var(--u) * 7);
+}
+
+.face {
+  position: relative;
+  width: calc(var(--u) * 27);
+  height: calc(var(--u) * 27);
+  border-radius: calc(var(--u) * 6);
+  box-shadow: 0 0 0 calc(var(--u) * 1.5) #17171a;
+}
+
+.face + .face {
+  margin-left: calc(var(--u) * -9);
+}
+
+.words {
+  display: flex;
+  min-width: 0;
+  font-size: calc(var(--u) * 15);
+  font-weight: 700;
+  line-height: calc(var(--u) * 20);
+  letter-spacing: -0.012em;
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.who {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rest {
+  flex: none;
+}
