@@ -241,10 +241,10 @@ export function PhonePostPage({
     holding.current = false;
   };
 
-  const end = useRef<HTMLDivElement>(null);
+  // To what the reader has just written, over the bar.
   const [sent, setSent] = useState(0);
   useEffect(() => {
-    if (sent > 0) end.current?.scrollIntoView({ block: "end", behavior: "smooth" });
+    if (sent > 0) scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
   }, [sent]);
 
   const { list } = replies;
@@ -292,7 +292,6 @@ export function PhonePostPage({
                 ) : null}
               </>
             )}
-            <div ref={end} />
           </section>
         </div>
         {!signedIn ? null : replies.restriction !== null ? (

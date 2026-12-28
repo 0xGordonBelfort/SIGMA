@@ -34,7 +34,7 @@ function Face({ of, host = false }: { of: RoomPerson; host?: boolean }) {
   );
 }
 
-export function LiveBubble({ rooms, onOpen }: { rooms: readonly FollowedRoom[]; onOpen: (room: FollowedRoom) => void }) {
+export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
   const [at, setAt] = useState(0);
   if (rooms.length === 0) return null;
   const room = rooms[at % rooms.length];
@@ -43,7 +43,7 @@ export function LiveBubble({ rooms, onOpen }: { rooms: readonly FollowedRoom[]; 
   const more = rooms.length - 1;
   return (
     <div className={s.bubble}>
-      <button type="button" className={cn(s.open, more > 0 && s.openBeside)} aria-label={`Join ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
+      <button type="button" className={cn(s.open, more > 0 && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
         <span className={cn(s.faces, !room.beside && s.alone)} aria-hidden="true">
           {room.beside ? <Face of={room.beside} /> : null}
           <Face of={room.who} host />

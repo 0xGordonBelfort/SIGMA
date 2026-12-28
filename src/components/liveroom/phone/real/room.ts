@@ -2,10 +2,12 @@
 // Pure: room.check.ts runs it.
 
 import type { UserBadge } from "@/components/org/BadgeIcon";
+import { chartOf, figure, type KeptChart } from "@/lib/streams/chart";
 import type { RoomPerson } from "@/lib/streams/followedRooms";
+import { pinsOf } from "@/lib/streams/pins";
 import type { LiveParticipantRow } from "../../stage/liveAudience";
 import { graphicOf } from "../firstDesk";
-import type { Desk, Pilot, Seat, SeatRole, Shut } from "../roomDesk";
+import type { Desk, Linked, Pilot, Seat, SeatRole, Shut } from "../roomDesk";
 
 interface PersonRow {
   id: string;
@@ -27,6 +29,8 @@ export interface RoomAnswer {
     superChatsEnabled?: boolean;
     coPilotEnabled?: boolean;
     coPilotContext?: string | null;
+    /** What is up in it. None to whoever it is shut to. */
+    pinnedState?: unknown;
   };
 }
 
@@ -47,6 +51,10 @@ export interface ServerRoom {
   asking: readonly Asking[];
   superChats: boolean;
   pilot: Pick<Pilot, "on" | "knows">;
+  /** What is linked to its Chart tab. */
+  chart: KeptChart | null;
+  /** The posts that hang beside its video, by their ids, the last one pinned first. */
+  pinned: readonly string[];
 }
 
 const person = (row: PersonRow | null | undefined): RoomPerson | null =>
@@ -75,7 +83,23 @@ export function readRoom({ stream }: RoomAnswer): ServerRoom | null {
     asking: [...asking.values()].map(({ who, asked }) => ({ who, ids: asked.sort((a, b) => b.at - a.at).map((r) => r.id) })),
     superChats: stream.superChatsEnabled ?? false,
     pilot: { on: stream.coPilotEnabled ?? false, knows: stream.coPilotContext ?? "" },
+    chart: chartOf(stream.pinnedState),
+    pinned: pinsOf(stream.pinnedState).map((p) => p.postId),
   };
+}
+
+/** Its chart as a link of the desk, and back again: what the host has just picked, as the room
+ *  keeps it. A perp has no address there, so it is no coin's room, and its page needs no figures. */
+export const linkedOf = (kept: KeptChart): Linked => {
+  const { ticker, imageUrl, chain, address, coin } = kept;
+  return coin ? { ticker, imageUrl, token: null, page: { coin } } : { ticker, imageUrl, token: { chain, address }, page: { kept } };
+};
+export function keptOf({ ticker, imageUrl, token, page }: Linked): KeptChart {
+  if ("kept" in page) return page.kept;
+  const bare = { ticker, name: ticker, imageUrl, chain: token?.chain ?? "", address: token?.address ?? "", launch: false, priceUsd: 0, change24h: 0, marketCapUsd: 0 };
+  if ("coin" in page) return { ...bare, coin: page.coin };
+  const { launch, opts } = page;
+  return { ...bare, name: launch.name, launch: opts?.aggregated === undefined, priceUsd: figure(launch.priceUsd), change24h: figure(launch.change24h), marketCapUsd: figure(launch.marketCapUsd) };
 }
 
 /** What the reader has just done to somebody, until its server says so itself. */

@@ -16,48 +16,17 @@
 // In the glass of the row at the foot, at the size of its small ones; both are away while
 // the screen is still (still.ts). The search opens where it always has, in the top
 // row (search/phone/SearchBubble): the phone's keyboard comes up over the chat.
-//
-// The cross: "Make the leave X double tap. So it's black on first look. Tap once arms it
-// to red, tap again to end space". The host's ends the room, as the desktop's End does
-// (chrome/LiveTopBar, whose four seconds these are); anybody else's takes only them out.
 
-import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
-import { ChevronDown, MessagesSquare, Search, Share, X } from "lucide-react";
+import { ChevronDown, MessagesSquare, Search, Share } from "lucide-react";
 import nav from "@/components/nav/bottomNav.module.css";
 import { shareLink } from "@/components/token/phone/shareLink";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
 import { cn } from "@/lib/utils";
-import { leave } from "./leave";
+import { LeaveCross } from "./LeaveCross";
 import { searchRoom } from "./openRoom";
 import s from "./phoneRoom.module.css";
-
-/** Nobody has tapped again: it goes back to black. */
-const ARMED_MS = 4_000;
-
-function Leave({ ends }: { ends: boolean }) {
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const timer = window.setTimeout(() => setArmed(false), ARMED_MS);
-    return () => window.clearTimeout(timer);
-  }, [armed]);
-  const what = ends ? "End the live room" : "Leave the live room";
-  return (
-    <button
-      type="button"
-      className={cn(nav.glass, s.tool, armed && s.armed)}
-      aria-label={armed ? `${what}: tap again` : what}
-      onClick={() => {
-        setArmed(!armed);
-        if (armed) leave(ends);
-      }}
-    >
-      <X size={19} strokeWidth={2.6} aria-hidden="true" />
-    </button>
-  );
-}
 
 export function ChatTools({
   room,
@@ -101,7 +70,7 @@ export function ChatTools({
       <button type="button" className={cn(nav.glass, s.tool)} aria-label="Share the live room" onClick={() => void shareLink(room.title, `/streams/${room.id}`)}>
         <Share size={16} strokeWidth={2.3} aria-hidden="true" />
       </button>
-      <Leave ends={ends} />
+      <LeaveCross ends={ends} />
     </div>
   );
 }

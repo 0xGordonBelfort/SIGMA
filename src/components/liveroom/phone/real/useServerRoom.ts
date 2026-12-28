@@ -125,6 +125,7 @@ export function useServerRoom({ id, me, asHost, onOver }: { id: string; me: stri
       onBroadcast(`${topic}:requests`, ["request_created", "request_resolved"], next, back),
       onBroadcast(`${topic}:moderation`, "*", next, back),
       onBroadcast(`${topic}:copilot`, ["toggled"], next),
+      onBroadcast(`${topic}:layout`, ["changed"], next, back),
     ];
     const seen = () => {
       if (document.visibilityState === "visible") next();

@@ -2,7 +2,8 @@
 // A real room's people on its page: who is on stage, who asks, who is muted and who is counted,
 // from what its server says, what its sound says and what the reader has just done.
 
-import { deskOf, isRefusal, readRoom, shutBy, type Facts, type RoomAnswer } from "./room";
+import type { Linked } from "../roomDesk";
+import { deskOf, isRefusal, keptOf, linkedOf, readRoom, shutBy, type Facts, type RoomAnswer } from "./room";
 
 let bad = 0;
 function check(name: string, ok: boolean, got?: unknown): void {
@@ -24,6 +25,26 @@ check("one person asks once, their newest question first", read?.asking.length =
 check("a picture of the room's own is its graphic", readRoom(answer({ backgroundUrl: "sunset.png" }))?.graphic === "sunset.png");
 check("the host's picture or banner is none", readRoom(answer({ backgroundUrl: "ana.png" }))?.graphic === null && readRoom(answer({ backgroundUrl: "ana-wide.png" }))?.graphic === null);
 check("over once it has ended", readRoom(answer({ status: "ENDED" }))?.over === true && read?.over === false);
+
+// ── What is up in it ──
+const up2 = (pinnedState: unknown) => readRoom(answer({ pinnedState }));
+const GOAT = { ticker: "GOAT", name: "Goatseus", address: "0xAbC", chain: "robinhood", imageUrl: "https://goat.png", launch: false, priceUsd: 0.5, change24h: 4, marketCapUsd: 5e8, athUsd: null };
+const goat = up2({ tradeToken: GOAT })?.chart;
+check("a token its host linked", goat?.address === "0xAbC" && goat.chain === "robinhood" && !goat.launch && goat.marketCapUsd === 5e8, goat);
+const tagged = up2({ tradeToken: { ticker: "SPACE", name: "Space", address: "7xsigma", priceUsd: 0, change24h: 0, marketCapUsd: 0, athUsd: 0 } })?.chart;
+check("a room started from a coin's page has that coin's chart", tagged?.chain === "solana" && tagged.launch && tagged.address === "7xsigma", tagged);
+check("nothing linked, and nothing that is no chart", [null, {}, { tradeToken: null }, { tradeToken: { ticker: "GOAT", address: "" } }, { tradeToken: { address: "0x1" } }].every((s) => up2(s)?.chart === null));
+const odd = up2({ tradeToken: { ...GOAT, priceUsd: "9", imageUrl: "javascript:x", chain: 7 } })?.chart;
+check("a figure, a picture or a network that is none is left out", odd?.priceUsd === 0 && odd.imageUrl === null && odd.chain === "solana", odd);
+check("its pins in their order, and nothing that is no pin", up2({ pinnedPosts: [{ postId: "b", by: "ana", at: 2 }, { postId: "a", by: "ben", at: 1 }, { postId: 3, by: "ben" }, null, "x"] })?.pinned.join() === "b,a" && up2(null)?.pinned.length === 0);
+const perp: Linked = { ticker: "HYPE", imageUrl: null, token: null, page: { coin: "HYPE" } };
+const there = (l: Linked) => up2(JSON.parse(JSON.stringify({ tradeToken: { ...keptOf(l), athUsd: null } })))?.chart;
+const perpBack = there(perp);
+check("a perp goes there and back, with no address", keptOf(perp).address === "" && !!perpBack && JSON.stringify(linkedOf(perpBack)) === JSON.stringify(perp), perpBack);
+const pick = { ticker: "GOAT", imageUrl: null, token: { chain: "solana", address: "So1" }, page: { launch: { name: "Goatseus", priceUsd: Number.NaN, change24h: 4, marketCapUsd: 5e8 }, opts: { aggregated: true } } } as unknown as Linked;
+const pickBack = there(pick);
+check("so does a token, an outside one as such", pickBack?.launch === false && pickBack.name === "Goatseus" && pickBack.priceUsd === 0 && linkedOf(pickBack).token?.address === "So1", pickBack);
+check("a launch of Sigma's as such", there({ ...pick, page: { ...pick.page, opts: {} } } as Linked)?.launch === true);
 
 // ── Its people ──
 const facts = (more: Partial<Facts> = {}): Facts => ({

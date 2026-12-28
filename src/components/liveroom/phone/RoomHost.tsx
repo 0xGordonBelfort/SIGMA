@@ -28,7 +28,6 @@ import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { CHIP } from "@/components/token/phone/SeedMarket";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { EmptyList } from "@/components/token/phone/TabParts";
-import { PANE } from "@/components/token/phone/TargetField";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import { ArtImg } from "@/components/ui/ArtImg";
 import { Avatar } from "@/components/ui/Avatar";
@@ -95,7 +94,7 @@ function Person({ of, desk, onBack, onClose }: { of: Seat; desk: Desk; onBack: (
     <ChartSheet title={nameOf(of)} under={`@${of.username}`} onBack={onBack} onClose={onClose} wide>
       <div className={can.speakers ? g.three : g.two} role="radiogroup" aria-label="Their part in the room">
         {parts.map((k) => (
-          <button key={k.role} type="button" role="radio" aria-checked={of.role === k.role} disabled={k.full} className={cn(CHIP, "px-0 text-[14px] normal-case tracking-normal", of.role === k.role ? "bg-white text-black" : cn(PANE, k.full ? "text-[#6b6c76]" : "text-white"))} onClick={() => place(of.id, k.role)}>
+          <button key={k.role} type="button" role="radio" aria-checked={of.role === k.role} disabled={k.full} className={cn(CHIP, "px-0 text-[14px] normal-case tracking-normal", g.choice, of.role === k.role && g.chosen)} onClick={() => place(of.id, k.role)}>
             {k.name}
           </button>
         ))}
@@ -158,7 +157,7 @@ function HandOff({ desk, onBack, onClose }: { desk: Desk; onBack: () => void; on
           </div>
           <div className={g.two} role="radiogroup" aria-label="And you">
             {([false, true] as const).map((out) => (
-              <button key={String(out)} type="button" role="radio" aria-checked={go === out} className={cn(CHIP, "px-0 text-[14px] normal-case tracking-normal", go === out ? "bg-white text-black" : cn(PANE, "text-white"))} onClick={() => setGo(out)}>
+              <button key={String(out)} type="button" role="radio" aria-checked={go === out} className={cn(CHIP, "px-0 text-[14px] normal-case tracking-normal", g.choice, go === out && g.chosen)} onClick={() => setGo(out)}>
                 {out ? "Leave the room" : "Stay as co-host"}
               </button>
             ))}

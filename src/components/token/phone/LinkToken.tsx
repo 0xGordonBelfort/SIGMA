@@ -31,6 +31,7 @@ import { stockBoardToken } from "@/components/feed/creators/panels/TokensPanel";
 import { TokenRow } from "@/components/feed/creators/TokenRow";
 import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
 import { boardTokenFor } from "@/components/feed/home/LaunchRows";
+import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { ArtImg } from "@/components/ui/ArtImg";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { equityBoardRows } from "@/lib/stocks/equityFixture";
@@ -104,24 +105,24 @@ function useOthers(query: string, nft: boolean) {
   };
 }
 
-/** `nft`: NFT collections too. */
-export function useFound(query: string, nft: boolean) {
+/** `nft`: NFT collections too. `real`: no samples, which the Demo switch has among them. */
+export function useFound(query: string, nft: boolean, real = false) {
   const demo = useDemoMode();
   const board = useWorkspaceTokens();
   const live = useTerminalColumns("trending", { seedFromLastGood: true });
-  const mock = useMemo(() => (demo ? getMockTerminalColumns("trending") : undefined), [demo]);
+  const mock = useMemo(() => (demo && !real ? getMockTerminalColumns("trending") : undefined), [demo, real]);
   const marks = useStockMarks();
   const columns = mock ?? live.columns;
   const launches = useMemo(
     () =>
       [...columns.graduated, ...columns.mid, ...columns.new]
-        .filter((e) => e.launch.phase !== "presale")
+        .filter((e) => e.launch.phase !== "presale" && !(real && getTerminalEntryByMint(e.launch.mint)))
         .map((e) => foundLaunch(boardTokenFor(e), e.launch)),
-    [columns]
+    [columns, real]
   );
   const stocks = useMemo(() => equityBoardRows(marks).map((r) => foundRow(stockBoardToken(r))), [marks]);
-  const rows = useMemo(() => [...board.rows.map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks]);
-  const every = useMemo(() => board.every.map((r) => foundRow(r)), [board.every]);
+  const rows = useMemo(() => [...board.rows.filter((r) => !(real && r.sample)).map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks, real]);
+  const every = useMemo(() => board.every.filter((r) => !(real && r.sample)).map((r) => foundRow(r)), [board.every, real]);
   const others = useOthers(query, nft);
   const found = useMemo(
     () => linkable(query, { launches, stocks, board: rows, every, others: others.found }),
@@ -141,6 +142,7 @@ export function useFound(query: string, nft: boolean) {
 export function LinkTokenSheet({
   linked,
   market = false,
+  real,
   onPick,
   onAsset,
   onClose,
@@ -149,6 +151,8 @@ export function LinkTokenSheet({
   linked: { chain: string; address: string } | null;
   /** For a market: NFT collections take none, and are not searched for. */
   market?: boolean;
+  /** Everybody in a real live room sees what is linked: no samples. */
+  real?: boolean;
   onPick: (found: FoundToken) => void;
   /** A perp or an NFT collection. */
   onAsset: (asset: PromptAsset) => void;
@@ -156,7 +160,7 @@ export function LinkTokenSheet({
 }) {
   const [query, setQuery] = useState("");
   const asked = useDeferredValue(query);
-  const { found, waiting, failed, reload } = useFound(asked, !market);
+  const { found, waiting, failed, reload } = useFound(asked, !market, real);
   const keyboard = useKeyboardRoom();
 
   useEffect(() => {

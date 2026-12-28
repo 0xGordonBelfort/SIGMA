@@ -29,11 +29,14 @@ import { REAL, YOU, drive, openDesk, write, type Driver } from "../roomDesk";
 import { useMarks } from "../useMarks";
 import { send } from "./ask";
 import { deskOf, isRefusal, shutBy } from "./room";
+import { RoomAway } from "./RoomAway";
 import { RoomSoundBridge } from "./RoomSoundBridge";
 import { useHand } from "./useHand";
 import { useHearts } from "./useHearts";
 import { useHosting } from "./useHosting";
+import { useLinked } from "./useLinked";
 import { usePilot } from "./usePilot";
+import { usePins } from "./usePins";
 import { useServerRoom } from "./useServerRoom";
 import { useStageChat } from "./useStageChat";
 import { useSuperChats } from "./useSuperChats";
@@ -70,7 +73,7 @@ export interface RealRoomProps {
   onEnded: () => void;
 }
 
-export function RealRoom({ roomId, meta, currentUser, onClose, onEnded }: RealRoomProps) {
+export function RealRoom({ roomId, meta, currentUser, onBack, onClose, onEnded }: RealRoomProps) {
   const me = useMemo<RoomPerson | null>(() => (currentUser ? { id: currentUser.id, username: currentUser.username, displayName: currentUser.displayName ?? null, avatarUrl: currentUser.avatarUrl ?? null } : null), [currentUser]);
   const [opened] = useState(() => roomAsOpened(roomId, meta ?? undefined));
   const [asHost] = useState(meta?.viewerIsHost === true);
@@ -175,14 +178,16 @@ export function RealRoom({ roomId, meta, currentUser, onClose, onEnded }: RealRo
   );
   const { you } = desk;
   const { pilot, setPilot } = usePilot({ id: roomId, room, read, stale });
+  const { linked, link } = useLinked({ id: roomId, room, read, stale });
+  const { pins, ready: hung, pin, unpin } = usePins({ id: roomId, me: me?.id ?? null, room, read, stale });
   const { stage, answering, sayOnStage } = useStageChat({ id: roomId, me: me?.id ?? null, onStage: you.role !== "listener" });
   const sound = wanted && !blocked && status !== "failed" && status !== "unavailable";
   const superChats = room?.superChats === true;
   const { paid, paying, payable, superChat } = useSuperChats({ id: roomId, me, enabled: shut === null && superChats, aloud: pilot.aloud && you.role === "host" });
   const can = useMemo(() => ({ ...REAL, superChat: superChats && payable }), [superChats, payable]);
   useLayoutEffect(() => {
-    write(roomId, { can, ready: room !== null && !chat.loading, shut, sound, reader: me ? { username: me.username, name: me.displayName, avatarUrl: me.avatarUrl } : undefined, ...desk, stage, answering, paid, paying, pilot: { on: pilot.on, aloud: pilot.aloud, knows: pilot.knows }, ...(room ? { graphic: room.graphic } : {}) });
-  }, [roomId, can, room, chat.loading, shut, sound, me, desk, stage, answering, paid, paying, pilot.on, pilot.aloud, pilot.knows]);
+    write(roomId, { can, ready: room !== null && !chat.loading && hung, shut, sound, reader: me ? { username: me.username, name: me.displayName, avatarUrl: me.avatarUrl } : undefined, ...desk, linked, pins, stage, answering, paid, paying, pilot: { on: pilot.on, aloud: pilot.aloud, knows: pilot.knows }, ...(room ? { graphic: room.graphic } : {}) });
+  }, [roomId, can, room, chat.loading, hung, shut, sound, me, desk, linked, pins, stage, answering, paid, paying, pilot.on, pilot.aloud, pilot.knows]);
   useLayoutEffect(() => {
     if (room) foundOut(roomId, { ...(room.title ? { title: room.title } : {}), backgroundUrl: room.backgroundUrl, ...(room.creator ? { creator: room.creator, who: room.creator } : {}), beside: room.stage[0] ?? null }, mine);
   }, [roomId, room, mine]);
@@ -215,9 +220,9 @@ export function RealRoom({ roomId, meta, currentUser, onClose, onEnded }: RealRo
   const driver: Driver = {
     ...hosting,
     room: roomId,
-    link: () => undefined,
-    pin: () => undefined,
-    unpin: () => undefined,
+    link,
+    pin,
+    unpin,
     mic: (on) => {
       if (on && you.muted) toast(HOST_MUTED);
       else if (on !== micOn) void connection.toggleMic();
@@ -257,6 +262,7 @@ export function RealRoom({ roomId, meta, currentUser, onClose, onEnded }: RealRo
           <RoomSoundBridge onAir={(ids) => setOnAir(new Set(ids))} onBlocked={setBlocked} onGone={gone} start={start} />
         </RoomAudioProvider>
       </div>
+      <RoomAway onBack={onBack} />
       {refused === "SUBSCRIBER_ONLY" ? (
         <Subscribe
           creator={{ username: connection.gate?.creatorUsername ?? host }}

@@ -59,7 +59,7 @@ import {
   RotateCw,
   UserCheck,
 } from "lucide-react";
-import { LiveSpaceCardOverlay, PostCard, type LinkedStream, type PostCardData } from "@/components/post/PostCard";
+import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { usePhoneRoom } from "@/components/liveroom/phone/openRoom";
@@ -1323,19 +1323,6 @@ function FeedLoadError({
   );
 }
 
-/** The room of a Discover card, as a post holds one. */
-const asLinked = ({ id, title, backgroundUrl, creator, hosts, listenerEstimate, startedAt }: LiveSpaceCardData): LinkedStream => ({
-  id,
-  title,
-  backgroundUrl,
-  status: "LIVE",
-  recordingUrl: null,
-  recordingEnabled: false,
-  hosts: [creator, ...hosts.filter((h) => h.id !== creator.id)],
-  listenerCount: listenerEstimate,
-  startedAt,
-});
-
 /** Discovery card — the injected token / prediction-market /
  *  live-space items. Each branch reuses the EXACT live component +
  *  frame PostCard already renders for the matching Q-card, under a
@@ -1355,9 +1342,10 @@ export function DiscoveryCard({
   above,
 }: {
   item: Exclude<FeedItem, { kind: "post" }>;
-  /** Who reads: a sample room on a phone is a post, with comments. */
+  /** Who reads: a room on a phone is a post, with comments. */
   viewerUserId?: string | null;
-  /** Is this post in the list above it? A market on a phone is its thesis's post. */
+  /** Is this post in the list above it? A market on a phone is its thesis's post, and a room the
+   *  one its host went live with. */
   above?: (postId: string) => boolean;
 }) {
   const router = useRouter();
@@ -1401,8 +1389,8 @@ export function DiscoveryCard({
   if (!demoOn && item.kind === "space" && isDemoRoomId(item.space.id)) {
     return null;
   }
-  if (phone && item.kind === "space" && isDemoRoomId(item.space.id)) {
-    return <PhoneRoomPost space={item.space} viewerUserId={viewerUserId} />;
+  if (phone && item.kind === "space") {
+    return <PhoneRoomPost space={item.space} above={above} viewerUserId={viewerUserId} />;
   }
   if (phone && item.kind === "market") {
     return <PhoneMarket id={item.market.id} above={above} viewerUserId={viewerUserId} />;
@@ -1579,7 +1567,7 @@ export function DiscoveryCard({
         // would be the fake this task exists to delete. The count stays 0
         // (see spaceToEngagementSubject: `sp-` persists nothing).
         <>
-          {phone ? <LiveSpaceCardOverlay phone stream={asLinked(item.space)} /> : <LiveSpaceCard space={item.space} layout="overlay" hideMetrics />}
+          <LiveSpaceCard space={item.space} layout="overlay" hideMetrics />
           {spaceSubject && (
             <div className="mt-1 px-3">
               <MarketEngagementRow

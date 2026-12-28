@@ -15,6 +15,9 @@ import type { OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type { PostCardData } from "@/components/post/PostCard";
+import type { KeptChart } from "@/lib/streams/chart";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
+import { PINS } from "@/lib/streams/pins";
 import type { PostThesis } from "@/lib/thesis/tokenTheses";
 
 export type SeatRole = "host" | "cohost" | "speaker" | "listener";
@@ -61,8 +64,8 @@ export interface Linked {
   imageUrl: string | null;
   /** A token, as the search for one keeps it. */
   token: { chain: string; address: string } | null;
-  /** Its page: a token's, or a perp's by its coin. */
-  page: { launch: FakeSigmaLaunch; opts?: OpenTokenSemiOpts } | { coin: string };
+  /** Its page: a token's, a perp's by its coin, or a token's from what a real room keeps of it. */
+  page: { launch: FakeSigmaLaunch; opts?: OpenTokenSemiOpts } | { coin: string } | { kept: KeptChart };
 }
 
 /** MAXX AI, by its own handle, among those who speak in the room's chats. */
@@ -371,9 +374,6 @@ export function askToSpeak(hand: boolean) {
 /** A co-host becomes the host, and the reader a co-host in their place. */
 export const handOver = (id: string) => change((d) => ({ seats: inOrder(d.seats.map((p) => (p.id === id ? { ...p, role: "host" as const, live: true } : p))), you: { ...d.you, role: "cohost" } }));
 
-/** As many pages as a thumb still goes through. One more is refused: nobody's is taken
- *  down for it. */
-export const PINS = 10;
 export function pinPost(pin: PinnedPost): boolean {
   if (!now || now.pins.length >= PINS) return false;
   if (!now.pins.some((p) => p.post.id === pin.post.id))
@@ -393,17 +393,17 @@ export const unpinPost = (postId: string) =>
  *  pin" (founder, 2026-12-27); whoever pinned one takes it down again, and a host or a
  *  co-host anybody's. */
 export type Pinning = "pin" | "unpin" | null;
-const pinning = (postId: string, streamId?: string): Pinning => {
-  // The room is not pinned to itself.
-  if (!now || now.you.role === "listener" || streamId === now.room) return null;
+const pinning = (postId: string, streamId: string | undefined, sample: boolean): Pinning => {
+  // The room is not pinned to itself, and a sample post to no real one.
+  if (!now || now.you.role === "listener" || streamId === now.room || (sample && !isDemoRoomId(now.room))) return null;
   const hung = now.pins.find((p) => p.post.id === postId);
   if (!hung) return "pin";
   return hung.by === null || now.you.role !== "speaker" ? "unpin" : null;
 };
-export const usePinning = (postId: string, streamId?: string): Pinning =>
+export const usePinning = (postId: string, streamId: string | undefined, sample: boolean): Pinning =>
   useSyncExternalStore(
     listen,
-    () => pinning(postId, streamId),
+    () => pinning(postId, streamId, sample),
     () => null
   );
 

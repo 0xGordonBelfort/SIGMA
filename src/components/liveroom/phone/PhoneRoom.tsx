@@ -48,7 +48,6 @@ import nav from "@/components/nav/bottomNav.module.css";
 import { PostCard } from "@/components/post/PostCard";
 import { closePages, usePostPageOnTop } from "@/components/post/phone/onTop";
 import { useKeyboardLeaves } from "@/components/post/phone/PhonePostPage";
-import { ownReplies } from "@/components/post/phone/sampleReplies";
 import { practiceOn } from "@/components/token/phone/practice";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { EmptyList } from "@/components/ui/EmptyList";
@@ -74,7 +73,6 @@ import { RoomDots, RoomEdge } from "./RoomEdge";
 import { RoomFlip } from "./RoomFlip";
 import { RoomGuests } from "./RoomGuests";
 import { hostDrawer } from "./roomLazy";
-import { asAuthor, samplePost } from "./roomPost";
 import { RoomReel } from "./RoomReel";
 import { RoomStage, type Pop } from "./RoomStage";
 import { ShareClip } from "./ShareClip";
@@ -82,6 +80,7 @@ import { StageChat } from "./StageChat";
 import { useStill, useUnused } from "./still";
 import { RealSuperChat, SampleSuperChat, type Paid } from "./SuperChatSheet";
 import { useReader } from "./useReader";
+import { useRoomPost } from "./useRoomPost";
 import s from "./phoneRoom.module.css";
 
 const RoomHost = hostDrawer.Component;
@@ -268,13 +267,8 @@ export function PhoneRoom({
   }, [room]);
 
   // Its post on the timeline, and the comments under that.
-  const [now] = useState(() => Date.now());
-  const inside = desk ? desk.seats.length + 1 + desk.more : room.others + 1;
-  const post = useMemo(() => (sample ? samplePost(room, mine, me, inside, now) : null), [sample, room, mine, me, inside, now]);
-  const author = useMemo(() => (sample ? asAuthor(me) : undefined), [sample, me]);
+  const { post, comments, author, onCount, onDeleted } = useRoomPost(room, mine, me, desk ? desk.seats.length + 1 + desk.more : room.others + 1);
   const [commenting, setCommenting] = useState(false);
-  const [written, setWritten] = useState(() => (post ? ownReplies(post.id).length : 0));
-  const countComment = useCallback((by: 1 | -1) => setWritten((n) => n + by), []);
   const shutComments = useCallback(() => setCommenting(false), []);
 
   // The first tab is one of two chats: the room's, or that of those on stage.
@@ -327,7 +321,7 @@ export function PhoneRoom({
 
   // The icons over the chat and the bar under it are away while nobody touches the screen.
   const body = useRef<HTMLDivElement>(null);
-  const still = useStill(inRoom && tab !== "chart" && !writing && !drawer && !commenting && !replying && !open.searching, body);
+  const still = useStill(inRoom && tab !== "chart" && !writing && !drawer && !(commenting && post) && !replying && !open.searching, body);
 
   // The token page has the bar of this tab; a room with nothing linked keeps its own.
   const charting = tab === "chart" && linked !== null;
@@ -346,8 +340,8 @@ export function PhoneRoom({
       }}
       onClip={desk?.can.clip ? () => setDrawer("clip") : undefined}
       onWrite={write}
-      comments={post ? Math.max(0, (post.counts?.comments ?? 0) + written) : null}
-      reading={commenting}
+      comments={comments}
+      reading={commenting && post !== null}
       onComments={() => {
         closePages();
         setCommenting(!commenting);
@@ -494,7 +488,7 @@ export function PhoneRoom({
         />
       ) : null}
       {drawer === "offer" ? <MaxSubscribeDrawer onClose={shut} /> : null}
-      {post ? <PostCard post={post} viewerUserId={viewer} me={author} room={{ open: commenting, onCount: countComment, onBack: shutComments }} /> : null}
+      {post ? <PostCard post={post} viewerUserId={viewer} me={author} room={{ open: commenting, onCount, onBack: shutComments }} onDeleted={onDeleted} /> : null}
       {inRoom ? <ScrollLock /> : null}
     </div>,
     document.body

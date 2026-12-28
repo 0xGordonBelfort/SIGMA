@@ -10,15 +10,22 @@
 // Every post in the app has this with it, so it carries nothing of the room.
 
 import type { PostCardData } from "@/components/post/PostCard";
+import { PINS_FULL } from "@/lib/streams/pins";
 import type { PostThesis } from "@/lib/thesis/tokenTheses";
 import { toast } from "@/lib/ui/toast";
-import { PINS, pinPost, unpinPost } from "./roomDesk";
+import { engine, pinPost, unpinPost } from "./roomDesk";
+
+/** A real room's engine says it once its server has it (real/usePins). */
+const done = (words: string) => {
+  if (!engine()) toast(words);
+};
 
 export function hangInRoom(post: PostCardData, sample?: PostThesis) {
-  toast(pinPost({ post, sample, by: null }) ? "Pinned to the live room" : `${PINS} posts are pinned. Take one down first`);
+  if (pinPost({ post, sample, by: null })) done("Pinned to the live room");
+  else toast(PINS_FULL);
 }
 
 export function takeDown(postId: string) {
   unpinPost(postId);
-  toast("Unpinned from the live room");
+  done("Unpinned from the live room");
 }

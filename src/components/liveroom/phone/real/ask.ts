@@ -1,6 +1,7 @@
 // What is done in a real room, asked of its server. What that refuses is said in a line, and
 // nothing in the room stands as done.
 
+import { PINS_FULL } from "@/lib/streams/pins";
 import { toast } from "@/lib/ui/toast";
 
 const FULL = "The stage is full. Take somebody off first";
@@ -12,6 +13,10 @@ const REFUSALS: Readonly<Record<string, string>> = {
   ALREADY_RESOLVED: "That one has its answer already",
   STAGE_CHANGED: "The stage has just changed. Try again",
   USER_NOT_FOUND: "That account is gone",
+  PINS_FULL,
+  POST_NOT_FOUND: "That post is gone",
+  NOT_ON_STAGE: "You're not on stage any more",
+  STREAM_NOT_LIVE: "The live room has ended",
   FORBIDDEN: HOSTS_ALONE,
   CREATOR_ONLY: HOSTS_ALONE,
   CANNOT_MODERATE_COHOST: HOSTS_ALONE,

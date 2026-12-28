@@ -172,6 +172,14 @@
   inset: 0;
 }
 
+/* The linked chart did not come: where its page would stand (token/phone/phoneToken.module.css
+   .rootRoom). */
+.chartLost {
+  position: fixed;
+  inset: calc(var(--room-floor) + 47px) 0 0;
+  z-index: 101;
+}
+
 /* The list, and room under it for the bar that floats over its end. */
 .scroll {
   position: absolute;
