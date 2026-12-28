@@ -13,12 +13,14 @@
 // circles, here alone (circle-ok): "in that header live space [carousel] let's make the
 // host and co host bubbles circle", the same day.
 //
-// Several at once: the bubble shows one and a green "+2" goes to the next, as the
-// orders over a chart do. On the home page they stand side by side instead (LiveBubbles):
-// "pull the banner [carousel] out and place the live spaces smaller bubble [carousel] that
-// is in the header in its place" (founder, 2026-12-28).
+// Several at once are swiped through: "if there is multiple spaces live the user can
+// scroll through them left or right to see who is live" (founder, 2026-12-28). In the top
+// row they go by inside the one glass, where a green "+2" goes to the next as well, as the
+// orders over a chart do. On the home page they stand side by side (LiveBubbles): "pull
+// the banner [carousel] out and place the live spaces smaller bubble [carousel] that is in
+// the header in its place", the same day.
 
-import { useState, type ReactNode } from "react";
+import { useRef } from "react";
 import { useMouseDragScroll } from "@/components/feed/home/useMouseDragScroll";
 import { useOwnSwipes } from "@/components/feed/home/useOwnSwipes";
 import { othersWords, type FollowedRoom, type RoomPerson } from "@/lib/streams/followedRooms";
@@ -38,77 +40,108 @@ function Face({ of, host = false }: { of: RoomPerson; host?: boolean }) {
   );
 }
 
-function Bubble({
+function Room({
   room,
   inside = false,
-  className,
+  beside = false,
   onOpen,
-  children,
 }: {
   room: FollowedRoom;
   /** The reader is in it already. */
   inside?: boolean;
-  className?: string;
+  /** "+2" stands after it. */
+  beside?: boolean;
   onOpen: (room: FollowedRoom) => void;
-  /** What stands after it, in the same glass. */
-  children?: ReactNode;
 }) {
   const name = room.who.displayName ?? room.who.username;
   const others = othersWords(room.others);
   return (
-    <div className={cn(s.bubble, className)}>
-      <button type="button" className={cn(s.open, children && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
-        <span className={cn(s.faces, !room.beside && s.alone)} aria-hidden="true">
-          {room.beside ? <Face of={room.beside} /> : null}
-          <Face of={room.who} host />
-        </span>
-        <span className={s.words}>
-          <span className={s.title}>{room.title}</span>
-          <span className={s.under}>
-            <span className={s.lead}>
-              <span className={s.bars} aria-hidden="true">
-                <i />
-                <i />
-                <i />
-              </span>
-              <span className={s.name}>{name}</span>
-              {others ? <span className={s.count}>&nbsp;• {others.count}</span> : null}
+    <button type="button" className={cn(s.open, beside && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
+      <span className={cn(s.faces, !room.beside && s.alone)} aria-hidden="true">
+        {room.beside ? <Face of={room.beside} /> : null}
+        <Face of={room.who} host />
+      </span>
+      <span className={s.words}>
+        <span className={s.title}>{room.title}</span>
+        <span className={s.under}>
+          <span className={s.lead}>
+            <span className={s.bars} aria-hidden="true">
+              <i />
+              <i />
+              <i />
             </span>
-            {/* The word goes first where the line is short: see .under. */}
-            {others ? <span>&nbsp;{others.word}</span> : null}
+            <span className={s.name}>{name}</span>
+            {others ? <span className={s.count}>&nbsp;• {others.count}</span> : null}
           </span>
+          {/* The word goes first where the line is short: see .under. */}
+          {others ? <span>&nbsp;{others.word}</span> : null}
         </span>
-      </button>
-      {children}
-    </div>
+      </span>
+    </button>
   );
 }
 
+/** A thumb's swipe along several of them is the browser's own scrolling, and the page never
+ *  hears it (a sideways swipe goes from tab to tab there). A mouse drags them: snapping
+ *  would pull them back on its every move. */
+function useSwipes(rooms: number) {
+  const strip = useMouseDragScroll<HTMLDivElement>({
+    onGrab: (el) => {
+      el.style.scrollSnapType = "none";
+    },
+    onRelease: (el) => {
+      el.style.scrollSnapType = "";
+    },
+  });
+  useOwnSwipes(strip.ref, rooms > 1);
+  return strip;
+}
+
+/** How long a tap on "+2" is on its way to the next one. */
+const ON_ITS_WAY_MS = 400;
+
 export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
-  const [at, setAt] = useState(0);
+  const { ref, handlers } = useSwipes(rooms.length);
+  const going = useRef({ to: 0, until: 0 });
   if (rooms.length === 0) return null;
   const more = rooms.length - 1;
+  // After the last comes the first. Tapped again on the way, it goes on from where it was going.
+  const next = () => {
+    const el = ref.current;
+    if (!el) return;
+    const step = el.scrollWidth / rooms.length;
+    const now = Date.now();
+    const from = now < going.current.until ? going.current.to : Math.round(el.scrollLeft / step);
+    const to = (from + 1) % rooms.length;
+    going.current = { to, until: now + ON_ITS_WAY_MS };
+    el.scrollTo({ left: to * step, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+  };
   return (
-    <Bubble room={rooms[at % rooms.length]} inside={inside} onOpen={onOpen}>
+    <div className={s.bubble}>
+      <div ref={ref} role="group" aria-label="Live now" className={s.strip} {...handlers}>
+        {rooms.map((room) => (
+          <Room key={room.id} room={room} inside={inside} beside={more > 0} onOpen={onOpen} />
+        ))}
+      </div>
       {more > 0 ? (
-        <button type="button" className={s.more} aria-label="Show the next live room" onClick={() => setAt((n) => (n + 1) % rooms.length)}>
+        <button type="button" className={s.more} aria-label="Show the next live room" onClick={next}>
           +{more}
         </button>
       ) : null}
-    </Bubble>
+    </div>
   );
 }
 
 /** Every one of them, side by side, to be swiped as the banner is: the next one's two
  *  pictures are in sight. One alone has the width of the screen. */
 export function LiveBubbles({ rooms, onOpen }: { rooms: readonly FollowedRoom[]; onOpen: (room: FollowedRoom) => void }) {
-  const { ref, handlers } = useMouseDragScroll<HTMLDivElement>();
-  // The page's own sideways swipe (it goes from tab to tab) never hears one along them.
-  useOwnSwipes(ref);
+  const { ref, handlers } = useSwipes(rooms.length);
   return (
     <div ref={ref} role="group" aria-label="Live now" className={s.track} {...handlers}>
       {rooms.map((room) => (
-        <Bubble key={room.id} room={room} className={cn(s.beside, rooms.length === 1 && s.only)} onOpen={onOpen} />
+        <div key={room.id} className={cn(s.bubble, s.beside, rooms.length === 1 && s.only)}>
+          <Room room={room} onOpen={onOpen} />
+        </div>
       ))}
     </div>
   );
