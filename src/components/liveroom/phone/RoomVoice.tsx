@@ -19,14 +19,15 @@ import { useIsSpeakingVideo, useLastSpeakerId } from "../stage/speakingVideoStor
 import { YOU, useDesk } from "./roomDesk";
 import s from "./roomVoice.module.css";
 
-/** Whoever reads, who may be the one speaking. */
+/** Whoever reads, who may be the one speaking. A real room's desk knows them. */
 interface Me {
   username: string;
   avatarUrl: string | null;
 }
 
-export function RoomVoice({ me }: { me?: Me }) {
+export function RoomVoice({ me: reader }: { me?: Me }) {
   const desk = useDesk();
+  const me = reader ?? desk?.reader;
   const last = useLastSpeakerId();
   const talks = useIsSpeakingVideo(last ?? "");
   if (!desk) return null;

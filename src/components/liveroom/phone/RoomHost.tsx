@@ -36,7 +36,7 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { LinkChart } from "./LinkChart";
 import { UNDER_VIDEO, handedOver, leaveRoom } from "./openRoom";
-import { COHOSTS, SPEAKERS, everybody, handOver, inviteToVideo, link, mute, muteAll, offVideo, place, sendOut, speakAgain, useDesk, videoFull, type Desk, type Seat, type SeatRole } from "./roomDesk";
+import { COHOSTS, SPEAKERS, everybody, handOver, inviteToVideo, isMuted, link, mute, muteAll, offVideo, place, sendOut, speakAgain, useDesk, videoFull, type Desk, type Seat, type SeatRole } from "./roomDesk";
 import g from "./roomDrawers.module.css";
 import { RoomGuests, VIDEO_FULL } from "./RoomGuests";
 import { useReader } from "./useReader";
@@ -84,14 +84,16 @@ const nameOf = (s: Seat) => s.name || `@${s.username}`;
 
 function Person({ of, desk, onBack, onClose }: { of: Seat; desk: Desk; onBack: () => void; onClose: () => void }) {
   const many = (role: SeatRole) => desk.seats.filter((s) => s.role === role && s.id !== of.id).length;
+  const { can } = desk;
+  const muted = isMuted(of);
   const parts: readonly { role: SeatRole; name: string; full: boolean }[] = [
     { role: "listener", name: "Listener", full: false },
-    { role: "speaker", name: "Speaker", full: many("speaker") >= SPEAKERS },
+    ...(can.speakers ? [{ role: "speaker" as const, name: "Speaker", full: many("speaker") >= SPEAKERS }] : []),
     { role: "cohost", name: "Co-host", full: many("cohost") >= COHOSTS },
   ];
   return (
     <ChartSheet title={nameOf(of)} under={`@${of.username}`} onBack={onBack} onClose={onClose} wide>
-      <div className={g.three} role="radiogroup" aria-label="Their part in the room">
+      <div className={can.speakers ? g.three : g.two} role="radiogroup" aria-label="Their part in the room">
         {parts.map((k) => (
           <button key={k.role} type="button" role="radio" aria-checked={of.role === k.role} disabled={k.full} className={cn(CHIP, "px-0 text-[14px] normal-case tracking-normal", of.role === k.role ? "bg-white text-black" : cn(PANE, k.full ? "text-[#6b6c76]" : "text-white"))} onClick={() => place(of.id, k.role)}>
             {k.name}
@@ -100,18 +102,20 @@ function Person({ of, desk, onBack, onClose }: { of: Seat; desk: Desk; onBack: (
       </div>
       {of.role === "listener" ? null : (
         <div>
-          <Row mark={<MicOff size={19} strokeWidth={2.1} />} name="Muted" on={!of.live} onClick={() => (of.live ? mute(of.id) : speakAgain([of.id]))} />
-          <Row
-            mark={<Video size={20} strokeWidth={2} />}
-            name="On video"
-            under={of.video === "off" ? "Their camera is off" : undefined}
-            on={of.video !== "none"}
-            onClick={() => {
-              if (of.video !== "none") offVideo(of.id);
-              else if (videoFull(desk)) toast(VIDEO_FULL);
-              else inviteToVideo(of.id);
-            }}
-          />
+          <Row mark={<MicOff size={19} strokeWidth={2.1} />} name="Muted" on={muted} onClick={() => (muted ? speakAgain([of.id]) : mute(of.id))} />
+          {can.video ? (
+            <Row
+              mark={<Video size={20} strokeWidth={2} />}
+              name="On video"
+              under={of.video === "off" ? "Their camera is off" : undefined}
+              on={of.video !== "none"}
+              onClick={() => {
+                if (of.video !== "none") offVideo(of.id);
+                else if (videoFull(desk)) toast(VIDEO_FULL);
+                else inviteToVideo(of.id);
+              }}
+            />
+          ) : null}
         </div>
       )}
       <SlideToConfirm
@@ -120,8 +124,7 @@ function Person({ of, desk, onBack, onClose }: { of: Seat; desk: Desk; onBack: (
         ready
         busy={false}
         onConfirm={() => {
-          sendOut(of.id);
-          toast(`@${of.username} is out of the room`);
+          if (sendOut(of.id)) toast(`@${of.username} is out of the room`);
           onBack();
         }}
       />
@@ -203,7 +206,7 @@ export function RoomHost({ first, onClose }: { first: "menu" | "guests" | "link"
 
   let shown: ReactNode;
   if (at === "link") shown = <LinkChart onDone={onClose} onClose={home} />;
-  else if (at === "guests") shown = <RoomGuests seats={everybody(desk, me)} more={desk.more} top={UNDER_VIDEO} host={{ full: videoFull(desk), onManage: (id) => setAt({ person: id }) }} onClose={home} />;
+  else if (at === "guests") shown = <RoomGuests seats={everybody(desk, me)} more={desk.more} can={desk.can} top={UNDER_VIDEO} host={{ full: videoFull(desk), onManage: (id) => setAt({ person: id }) }} onClose={home} />;
   else if (person) shown = <Person of={person} desk={desk} onBack={() => setAt("guests")} onClose={onClose} />;
   else if (at === "hand") shown = <HandOff desk={desk} onBack={home} onClose={onClose} />;
   else
@@ -226,7 +229,7 @@ export function RoomHost({ first, onClose }: { first: "menu" | "guests" | "link"
           />
           <Row mark={asking > 0 ? <Hand size={19} strokeWidth={2} /> : <UsersRound size={19} strokeWidth={2} />} name="Guests" under={asking > 0 ? `${asking} asking to speak` : `${onStage} on stage`} lit={asking > 0} onClick={() => setAt("guests")} />
           <Row mark={<MicOff size={19} strokeWidth={2.1} />} name="Mute everyone" on={desk.hushed !== null} onClick={() => (desk.hushed ? speakAgain(desk.hushed) : muteAll())} />
-          <Row mark={<Crown size={19} strokeWidth={2} />} name="Hand off the room" onClick={() => setAt("hand")} />
+          {desk.can.handOff ? <Row mark={<Crown size={19} strokeWidth={2} />} name="Hand off the room" onClick={() => setAt("hand")} /> : null}
         </div>
       </ChartSheet>
     );

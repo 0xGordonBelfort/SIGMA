@@ -15,7 +15,7 @@
 //   people           everybody in the room (RoomGuests), to whoever is on stage: "the
 //                    listeners will never see the [people] icon or the stage chat icon"
 //   heart and plus   a reaction
-//   scissors         a clip of the last half minute (ShareClip)
+//   scissors         a clip of the last half minute (ShareClip), in a room that can make one
 //   the pill         the comments on the room's post and how many there are, as in X:
 //                    PhoneRoom has the founder's words for what it opens. "These differ
 //                    from the live chat texts"
@@ -98,9 +98,10 @@ export function RoomBar({
   /** To whoever is on stage. */
   onGuests?: () => void;
   onReact: (emoji: string) => void;
-  onClip: () => void;
+  onClip?: () => void;
   onWrite: () => void;
-  comments: number;
+  /** Null without a post of the room's to comment on. */
+  comments: number | null;
   /** They are open: the pill closes them. */
   reading: boolean;
   onComments: () => void;
@@ -150,23 +151,27 @@ export function RoomBar({
         <button type="button" className={cn(nav.glass, s.tool, tray && s.lit)} aria-label="React" aria-expanded={tray} aria-controls={trayId} onClick={() => setTray(!tray)}>
           <HeartPlus />
         </button>
-        <button type="button" className={cn(nav.glass, s.tool)} aria-label="Share a clip" aria-haspopup="dialog" onClick={onClip}>
-          <Scissors size={19} strokeWidth={2.2} aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          className={cn(nav.glass, nav.trade, s.tool, s.talk, reading && s.lit)}
-          aria-label={`Comments, ${comments}`}
-          aria-haspopup="dialog"
-          aria-expanded={reading}
-          onClick={() => {
-            setTray(false);
-            onComments();
-          }}
-        >
-          <Bubble />
-          {countCompact(comments)}
-        </button>
+        {onClip ? (
+          <button type="button" className={cn(nav.glass, s.tool)} aria-label="Share a clip" aria-haspopup="dialog" onClick={onClip}>
+            <Scissors size={19} strokeWidth={2.2} aria-hidden="true" />
+          </button>
+        ) : null}
+        {comments === null ? null : (
+          <button
+            type="button"
+            className={cn(nav.glass, nav.trade, s.tool, s.talk, reading && s.lit)}
+            aria-label={`Comments, ${comments}`}
+            aria-haspopup="dialog"
+            aria-expanded={reading}
+            onClick={() => {
+              setTray(false);
+              onComments();
+            }}
+          >
+            <Bubble />
+            {countCompact(comments)}
+          </button>
+        )}
       </div>
     </>
   );

@@ -28,9 +28,9 @@ import nav from "@/components/nav/bottomNav.module.css";
 import { shareLink } from "@/components/token/phone/shareLink";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
-import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
-import { leaveRoom, searchRoom } from "./openRoom";
+import { leave } from "./leave";
+import { searchRoom } from "./openRoom";
 import s from "./phoneRoom.module.css";
 
 /** Nobody has tapped again: it goes back to black. */
@@ -50,12 +50,8 @@ function Leave({ ends }: { ends: boolean }) {
       className={cn(nav.glass, s.tool, armed && s.armed)}
       aria-label={armed ? `${what}: tap again` : what}
       onClick={() => {
-        if (!armed) {
-          setArmed(true);
-          return;
-        }
-        leaveRoom();
-        if (ends) toast("Live room ended");
+        setArmed(!armed);
+        if (armed) leave(ends);
       }}
     >
       <X size={19} strokeWidth={2.6} aria-hidden="true" />

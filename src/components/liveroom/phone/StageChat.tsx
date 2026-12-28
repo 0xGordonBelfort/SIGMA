@@ -7,15 +7,14 @@
 // speakers would see therefore they can have a team option", "with the ability to chat with
 // maxx AI inside that chat". It is the desktop's (chat/ChatDrawer, StageChatTab): MAXX AI
 // reads all that is said here and answers, unless it is said in private, and that is blue.
-//
-// ⚠️ Drawn, like the rest of the room. What it will speak to is there already:
-// POST /api/streams/[id]/max-stage-chat, for whoever is on stage.
+// In a sample room its answers are samples too.
 
 import { useMemo, useState, type RefObject } from "react";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { ChatPane, type Said } from "./ChatPane";
 import { MaxxMenu } from "./MaxxMenu";
 import { pictureOf, sampleAnswer } from "./roomCast";
-import { YOU, answerSoon, sayOnStage, type Desk, type Reader } from "./roomDesk";
+import { YOU, answerSoon, engine, sayOnStage, type Desk, type Reader } from "./roomDesk";
 
 const SAY = { label: "Your message to the stage", hint: "Ask MAXX AI", act: "Send", most: 2000 };
 const IN_PRIVATE = { ...SAY, label: "Your private message to the stage", hint: "Just the stage" };
@@ -43,10 +42,14 @@ export function StageChat({
 }) {
   // How the reader speaks here until they change it.
   const [quiet, setQuiet] = useState(false);
+  const sample = isDemoRoomId(desk.room);
   const lines = useMemo(() => {
-    const pictures = new Map(desk.seats.map((p) => [p.username, p.avatarUrl]));
-    return desk.stage.map((l): Said => ({ ...l, picture: pictures.get(l.who) ?? pictureOf(l.who) }));
-  }, [desk.stage, desk.seats]);
+    const people = new Map(desk.seats.map((p) => [p.username, p]));
+    return desk.stage.map((l): Said => {
+      const of = people.get(l.who);
+      return sample ? { ...l, picture: of?.avatarUrl ?? pictureOf(l.who) } : { ...l, picture: of?.avatarUrl, badges: of?.badges ?? [] };
+    });
+  }, [sample, desk.stage, desk.seats]);
   const menu = (at: "top" | "box") => <MaxxMenu at={at} quiet={quiet} onQuiet={setQuiet} part={desk.you.role} pilot={desk.pilot} onPilot={onPilot} onKnows={onKnows} />;
   return (
     <>
@@ -64,6 +67,8 @@ export function StageChat({
         aside={() => menu("box")}
         blue={quiet}
         send={(words) => {
+          const real = engine();
+          if (real) return real.sayOnStage(words, quiet);
           sayOnStage(YOU, words, quiet);
           if (!quiet) answerSoon(sampleAnswer());
         }}

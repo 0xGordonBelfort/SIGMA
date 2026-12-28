@@ -76,6 +76,7 @@ function toStoreMsg(m: WireMessage): LiveChatMsg | null {
     // The chat route's PUBLIC_USER-style select carries no badges, and this
     // hook does not fabricate them — a row simply renders without.
     badges: undefined as UserBadge[] | undefined,
+    at: m.createdAt ? Date.parse(m.createdAt) || undefined : undefined,
   };
 }
 
@@ -86,10 +87,16 @@ export function useRoomChat(
     viewer?: { username: string; avatarUrl?: string | null } | null;
     /** False in demo/preview spaces — the hook stays completely inert. */
     enabled?: boolean;
+    /** Every message that was refused, with the words `error` has. The phone's
+     *  room says them by itself (phone/real/RealRoom): two refusals in a row
+     *  are two. */
+    onRefused?: (words: string) => void;
   }
 ): RoomChat {
   const enabled = (opts?.enabled ?? true) && !!streamId;
   const viewer = opts?.viewer ?? null;
+  const onRefusedRef = useRef(opts?.onRefused);
+  onRefusedRef.current = opts?.onRefused;
 
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
@@ -222,6 +229,7 @@ export function useRoomChat(
         username: viewer?.username ?? "you",
         body,
         avatarUrl: viewer?.avatarUrl ?? null,
+        at: Date.now(),
       });
 
       try {
@@ -232,13 +240,14 @@ export function useRoomChat(
         });
         if (!res.ok) {
           dropLiveChat(tempId);
-          setError(
+          const refusal =
             res.status === 429
               ? "You're sending messages too quickly."
               : res.status === 401
                 ? "Sign in to chat."
-                : "That message didn't send."
-          );
+                : "That message didn't send.";
+          setError(refusal);
+          onRefusedRef.current?.(refusal);
           return;
         }
         const json = await res.json().catch(() => null);
@@ -247,7 +256,9 @@ export function useRoomChat(
         setError(null);
       } catch {
         dropLiveChat(tempId);
-        setError("That message didn't send.");
+        const refusal = "That message didn't send.";
+        setError(refusal);
+        onRefusedRef.current?.(refusal);
       }
     },
     [streamId, viewer?.username, viewer?.avatarUrl]

@@ -41,7 +41,12 @@ import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { useRouter } from "next/navigation";
 import { reloadLiveSpaces } from "@/lib/liveSpaces/liveSpacesFeed";
 import { flashItemToast } from "@/components/launchpad/standardItemActions";
+import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { DEX_HOME_EVENT } from "@/components/nav/dexView";
 import type { PreviewCurrentUser } from "./NewLiveRoomPreview";
+import { firstDesk, roomAsOpened } from "./phone/firstDesk";
+import { enterRoom, leaveRoom, roomNow, showUnder } from "./phone/openRoom";
+import { openDesk } from "./phone/roomDesk";
 
 // The heavy room graph stays out of the shared layout chunk — it only loads
 // once a room is actually opened.
@@ -49,6 +54,14 @@ const NewLiveRoomPreview = dynamic(
   () => import("./NewLiveRoomPreview").then((m) => m.NewLiveRoomPreview),
   { ssr: false, loading: () => null }
 );
+// What a real room runs on, on a phone. Its screen is the front page's.
+const PhoneRealRoom = dynamic(
+  () => import("./phone/real/RealRoom").then((m) => m.RealRoom),
+  { ssr: false, loading: () => null }
+);
+
+const overWords = () =>
+  phoneLayoutNow() ? "That live room has ended" : "That space has ended.";
 
 /** Where the room lives when it is NOT minimized. */
 type HomeSurface = "modal" | "dock";
@@ -153,12 +166,57 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
   const endedIdsRef = useRef(new Set<string>());
   const router = useRouter();
 
+  // ON A PHONE the room is a part of the front page, in the phone's own design
+  // (phone/PhoneRoom): its video in the carousel's place, its tabs under it.
+  // Every door in the app still comes through openRoom, and from there the
+  // reader is taken to that page instead of having the modal put over the one
+  // they were on. LiveRoomHost then mounts what a real room runs on and no
+  // screen (phone/real/RealRoom); a demo room runs on nothing. To whoever reads
+  // this context such a room is minimized: it takes nobody's page away.
+  const toFrontPage = () => {
+    const { pathname } = window.location;
+    if (pathname === "/feed") window.dispatchEvent(new Event(DEX_HOME_EVENT));
+    // A room's own link, or the form that started it: Back must not open it again.
+    else if (pathname.startsWith("/streams/")) router.replace("/feed");
+    else router.push("/feed");
+  };
+  const onPhone = useRef<{
+    open: (id: string, opts?: OpenOpts) => boolean;
+    back: () => boolean;
+  } | null>(null);
+  onPhone.current = {
+    open: (id, opts) => {
+      if (!phoneLayoutNow()) return false;
+      if (roomNow()?.room.id === id) showUnder("room");
+      else {
+        const mine = opts?.meta?.viewerIsHost === true;
+        const room = roomAsOpened(id, opts?.meta);
+        const real = !isDemoRoomId(id);
+        enterRoom(room, mine);
+        if (real) openDesk(firstDesk(room, mine));
+        setRoomId(real ? id : null);
+        setHomeSurface("modal");
+        setMeta(opts?.meta ?? null);
+        setMinimized(true);
+      }
+      toFrontPage();
+      return true;
+    },
+    back: () => {
+      if (!phoneLayoutNow() || !roomNow()) return false;
+      showUnder("room");
+      toFrontPage();
+      return true;
+    },
+  };
+
   const openRoom = useCallback((id: string, opts?: OpenOpts) => {
     if (isDemoRoomId(id) && !demoOn) return;
     if (endedIdsRef.current.has(id)) {
-      flashItemToast("That space has ended.");
+      flashItemToast(overWords());
       return;
     }
+    if (onPhone.current?.open(id, opts)) return;
     setRoomId(id);
     setHomeSurface(opts?.surface ?? "modal");
     setMeta(opts?.meta ?? null);
@@ -170,11 +228,14 @@ export function LiveRoomProvider({ children }: { children: React.ReactNode }) {
     setOpenChatSignal((n) => (opts?.openChat ? n + 1 : 0));
   }, [demoOn]);
   const minimize = useCallback(() => setMinimized(true), []);
-  const restore = useCallback(() => setMinimized(false), []);
+  const restore = useCallback(() => {
+    if (!onPhone.current?.back()) setMinimized(false);
+  }, []);
   const close = useCallback(() => {
     setRoomId(null);
     setMinimized(false);
     setMeta(null);
+    leaveRoom();
   }, []);
   const closeEnded = useCallback(
     (id: string) => {
@@ -333,6 +394,7 @@ export function LiveRoomHost({
     closeEnded,
     dockSlotEl,
   } = useLiveRoom();
+  const phone = usePhoneLayout();
 
   // Measure the dock column so the "dock" surface sits exactly over it.
   const [dockRect, setDockRect] = useState<{
@@ -444,6 +506,19 @@ export function LiveRoomHost({
   }, [surface, dockSlotEl]);
 
   if (!roomId) return null;
+
+  if (phone)
+    return (
+      <PhoneRealRoom
+        key={roomId}
+        roomId={roomId}
+        meta={meta}
+        currentUser={currentUser}
+        onBack={restore}
+        onClose={close}
+        onEnded={() => closeEnded(roomId)}
+      />
+    );
 
   // Wrapper geometry per surface. The room element itself is identical across
   // all of them (same tree position) — only this wrapper changes — so switching

@@ -32,6 +32,12 @@
 //
 // The names on it: "supposed to fade away as they start to talk and fade back in 2-4
 // seconds after they stop", and whole, however long (the founder, the same day).
+//
+// ⚠️ ONE PAGE FOR BOTH KINDS OF ROOM. A sample one has its people from roomCast.ts and does
+// everything here, in memory. A real one runs on real/RealRoom, mounted for the whole app: it
+// writes the desk this shows (roomDesk.ts) and takes from it whatever is done here. What a real
+// room's server has nothing for yet is not on the page (Desk.can): cameras, a clip, the room
+// handed to another.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
@@ -47,6 +53,7 @@ import { practiceOn } from "@/components/token/phone/practice";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { EmptyList } from "@/components/ui/EmptyList";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
+import { isDemoRoomId } from "@/lib/streams/demoRoomIds";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { sendLiveChat } from "../chat/liveChatStore";
@@ -54,6 +61,7 @@ import { ReactionsOverlay, type FloatingReaction } from "../stage/ReactionsOverl
 import { setSpeakingVideoId } from "../stage/speakingVideoStore";
 import { VideoStageGrid, type VideoParticipant } from "../stage/VideoStageGrid";
 import { ChatTools } from "./ChatTools";
+import { firstDesk } from "./firstDesk";
 import { inFull } from "./inFull";
 import { MaxxKnows } from "./MaxxKnows";
 import { UNDER_VIDEO, clearRoom, isStrip, placeRoom, showUnder, type OpenRoom } from "./openRoom";
@@ -61,7 +69,7 @@ import { RoomBar, type MicState } from "./RoomBar";
 import { pinnedSoon, sampleDesk } from "./roomCast";
 import { RoomChart } from "./RoomChart";
 import { RoomChat } from "./RoomChat";
-import { YOU, askToSpeak, everybody, openDesk, pinPost, setPilot, useDesk, you, type PinnedPost, type Seat } from "./roomDesk";
+import { SQUARES, YOU, askToSpeak, engine, everybody, openDesk, pinPost, setPilot, turnMic, turnSound, useDesk, type Desk, type PinnedPost, type Seat } from "./roomDesk";
 import { RoomDots, RoomEdge } from "./RoomEdge";
 import { RoomFlip } from "./RoomFlip";
 import { RoomGuests } from "./RoomGuests";
@@ -72,7 +80,7 @@ import { RoomStage, type Pop } from "./RoomStage";
 import { ShareClip } from "./ShareClip";
 import { StageChat } from "./StageChat";
 import { useStill, useUnused } from "./still";
-import { SuperChatSheet, type Paid } from "./SuperChatSheet";
+import { RealSuperChat, SampleSuperChat, type Paid } from "./SuperChatSheet";
 import { useReader } from "./useReader";
 import s from "./phoneRoom.module.css";
 
@@ -94,10 +102,12 @@ const SAMPLE_CAMERAS: Readonly<Record<string, string>> = {
 const OTHER_CAMERAS = [1011, 996, 839, 342, 646].map((id) => `https://picsum.photos/id/${id}/900/600`);
 const cameraOf = (p: Seat) => SAMPLE_CAMERAS[p.username] ?? (p.id === YOU ? OTHER_CAMERAS[0] : OTHER_CAMERAS[1 + (p.username.length % (OTHER_CAMERAS.length - 1))]);
 
-/** Whoever has a square: with their camera in it, or their picture until that is on. */
+/** Whoever has a square: with their camera in it, or their picture until that is on. Where
+ *  there are no cameras it is whoever is on stage. */
 const isOnVideo = (p: Seat) => p.video !== "none";
-const onVideo = (seats: readonly Seat[]): VideoParticipant[] =>
-  seats.filter(isOnVideo).map((p) => ({
+const inSquares = (desk: Desk, seats: readonly Seat[]) => (desk.can.video ? seats.filter(isOnVideo) : seats.filter((p) => p.role !== "listener").slice(0, SQUARES));
+const onVideo = (people: readonly Seat[]): VideoParticipant[] =>
+  people.map((p) => ({
     host: {
       userId: p.id,
       username: p.username,
@@ -161,23 +171,28 @@ function useReactions(): { floats: FloatingReaction[]; pop: Pop | null; react: (
 
 /** No handle is this long: they all stand whole. */
 const WHOLE = 40;
+const NOBODY: readonly Seat[] = [];
 
-function Stage({ room, seats, strip }: { room: FollowedRoom; seats: readonly Seat[]; /** The keyboard has left it no more than a strip. */ strip: boolean }) {
-  const [sound, setSound] = useState(true);
-  const people = useMemo(() => onVideo(seats), [seats]);
+function Stage({ room, desk, seats, strip }: { room: FollowedRoom; desk: Desk | null; seats: readonly Seat[]; /** The keyboard has left it no more than a strip. */ strip: boolean }) {
+  const people = useMemo(() => (desk ? onVideo(inSquares(desk, seats)) : []), [desk, seats]);
   const row = strip && people.length > 2;
-  useTalking(seats);
+  const sound = desk?.sound ?? true;
+  useTalking(isDemoRoomId(room.id) ? seats : NOBODY);
   return (
     <section className={s.stage} aria-label={room.title}>
-      <VideoStageGrid participants={people} orientation={row ? "row" : "landscape"} compact={row} handleChars={WHOLE} namesYield offDim={0.05} />
-      <button type="button" className={s.sound} aria-label={sound ? "Turn the sound off" : "Turn the sound on"} aria-pressed={!sound} onClick={() => setSound(!sound)}>
+      {desk?.graphic ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={desk.graphic} alt="" className={s.graphic} />
+      ) : people.length > 0 ? (
+        <VideoStageGrid participants={people} orientation={row ? "row" : "landscape"} compact={row} handleChars={WHOLE} namesYield offDim={0.05} />
+      ) : null}
+      <button type="button" className={s.sound} data-room-sound="" aria-label={sound ? "Turn the sound off" : "Turn the sound on"} aria-pressed={!sound} onClick={() => turnSound(!sound)}>
         {sound ? <Volume2 size={17} strokeWidth={2.2} /> : <VolumeX size={17} strokeWidth={2.2} />}
       </button>
     </section>
   );
 }
 
-const NOBODY: readonly Seat[] = [];
 const NOTHING: readonly PinnedPost[] = [];
 /** In a sample room, until somebody pins a post in front of the reader. */
 const PINS_SOON_MS = 8_000;
@@ -199,9 +214,11 @@ export function PhoneRoom({
   const inRoom = under === "room";
   const [tab, setTab] = useState<RoomTab>("chat");
   const me = useReader();
+  const sample = isDemoRoomId(room.id);
   // Before the first frame, so that nothing of it is drawn without its people.
-  useLayoutEffect(() => openDesk(sampleDesk(room, mine, maxx)), [room, mine, maxx]);
+  useLayoutEffect(() => openDesk(sample ? sampleDesk(room, mine, maxx) : firstDesk(room, mine)), [sample, room, mine, maxx]);
   const desk = useDesk();
+  const ready = desk?.ready ?? false;
   const all = useMemo(() => (desk ? everybody(desk, me) : NOBODY), [desk, me]);
   const linked = desk?.linked ?? null;
   const { floats, pop, react } = useReactions();
@@ -223,27 +240,28 @@ export function PhoneRoom({
   // top row (RoomTop).
   const host = all.find((p) => p.role === "host");
   const filmed = desk !== null && desk.you.video !== "none";
-  const before = useRef({ speaks, filmed });
+  const before = useRef<{ speaks: boolean; filmed: boolean } | null>(null);
   useEffect(() => {
+    if (!ready) return;
     const was = before.current;
     before.current = { speaks, filmed };
-    if (mine || !host) return;
+    if (!was || mine || !host) return;
     if (speaks && !was.speaks) toast(`@${host.username} brought you on stage`);
     else if (filmed && !was.filmed) toast(`@${host.username} unlocked your video`);
-  }, [speaks, filmed, mine, host]);
+  }, [ready, speaks, filmed, mine, host]);
 
   // What hangs beside the video, and word of it when somebody else hangs something there.
   const pins = desk?.pins ?? NOTHING;
   const hung = useRef<readonly PinnedPost[] | null>(null);
   useEffect(() => {
-    if (!desk) return;
+    if (!ready) return;
     const was = hung.current;
     hung.current = pins;
     const [last] = pins;
     if (was && pins.length > was.length && last.by) toast(`@${last.by.username} pinned a post`);
-  }, [desk, pins]);
+  }, [ready, pins]);
   useEffect(() => {
-    const soon = pinnedSoon(room);
+    const soon = isDemoRoomId(room.id) ? pinnedSoon(room) : null;
     if (!soon) return;
     const timer = window.setTimeout(() => pinPost(soon), PINS_SOON_MS);
     return () => window.clearTimeout(timer);
@@ -252,10 +270,10 @@ export function PhoneRoom({
   // Its post on the timeline, and the comments under that.
   const [now] = useState(() => Date.now());
   const inside = desk ? desk.seats.length + 1 + desk.more : room.others + 1;
-  const post = useMemo(() => samplePost(room, mine, me, inside, now), [room, mine, me, inside, now]);
-  const author = useMemo(() => asAuthor(me), [me]);
+  const post = useMemo(() => (sample ? samplePost(room, mine, me, inside, now) : null), [sample, room, mine, me, inside, now]);
+  const author = useMemo(() => (sample ? asAuthor(me) : undefined), [sample, me]);
   const [commenting, setCommenting] = useState(false);
-  const [written, setWritten] = useState(() => ownReplies(post.id).length);
+  const [written, setWritten] = useState(() => (post ? ownReplies(post.id).length : 0));
   const countComment = useCallback((by: 1 | -1) => setWritten((n) => n + by), []);
   const shutComments = useCallback(() => setCommenting(false), []);
 
@@ -287,6 +305,11 @@ export function PhoneRoom({
   };
   const [paid, setPaid] = useState<ReadonlyMap<string, Paid>>(() => new Map());
   const say = (body: string) => sendLiveChat({ username: YOU, body });
+  const sayInRoom = (body: string) => {
+    const real = engine();
+    if (real) real.say(body);
+    else say(body);
+  };
 
   // The keyboard is up for the room's own box, or for that of a post's page over it. The
   // video gives way for either.
@@ -308,17 +331,22 @@ export function PhoneRoom({
 
   // The token page has the bar of this tab; a room with nothing linked keeps its own.
   const charting = tab === "chart" && linked !== null;
+  // A real room that has not let the reader in: why, in the chat's place, and nothing to do in it.
+  const closed = desk?.shut ?? null;
 
   const bar = (
     <RoomBar
       mic={mic}
-      onMic={() => (speaks ? you({ live: mic === "off" }) : askToSpeak(mic === "ask"))}
+      onMic={() => (speaks ? turnMic(mic === "off") : askToSpeak(mic === "ask"))}
       asking={mine ? all.filter((p) => p.hand).length : 0}
       onGuests={speaks ? () => setDrawer("guests") : undefined}
-      onReact={react}
-      onClip={() => setDrawer("clip")}
+      onReact={(emoji) => {
+        react(emoji);
+        engine()?.react(emoji);
+      }}
+      onClip={desk?.can.clip ? () => setDrawer("clip") : undefined}
       onWrite={write}
-      comments={Math.max(0, (post.counts?.comments ?? 0) + written)}
+      comments={post ? Math.max(0, (post.counts?.comments ?? 0) + written) : null}
       reading={commenting}
       onComments={() => {
         closePages();
@@ -330,8 +358,8 @@ export function PhoneRoom({
   return createPortal(
     <div className="lg:hidden" data-phone-room={room.id}>
       <div className={s.plate} aria-hidden="true" />
-      <RoomReel pins={pins} me={author} viewer={viewer}>
-        <Stage room={room} seats={all} strip={isStrip(giving)} />
+      <RoomReel pins={pins} me={author} reader={me} viewer={viewer}>
+        <Stage room={room} desk={desk} seats={all} strip={isStrip(giving)} />
       </RoomReel>
       {inRoom ? null : (
         <div className={s.edge}>
@@ -367,7 +395,11 @@ export function PhoneRoom({
         <div ref={body} id="room-under" role="tabpanel" aria-labelledby={`room-${tab}`} className={cn(s.body, typing && s.bodyAlone)}>
           <div className={cn(s.half, tab !== "chat" && s.away)}>
             <div className={cn(s.half, staged && s.away)}>
-              <RoomChat room={room} me={me} box={box} writing={writing} going={going} up={typing !== null} paid={paid} say={say} onOut={() => setWriting(false)} />
+              {closed ? (
+                <EmptyList words={closed.words} action={closed.act ? { label: closed.act, onClick: () => engine()?.knock() } : undefined} />
+              ) : (
+                <RoomChat room={room} me={me} box={box} writing={writing} going={going} up={typing !== null} paid={paid} say={sayInRoom} onOut={() => setWriting(false)} />
+              )}
             </div>
             {desk && speaks ? (
               <div className={cn(s.half, !staged && s.away)}>
@@ -388,7 +420,7 @@ export function PhoneRoom({
               <ChatTools
                 room={room}
                 stage={speaks ? { open: staged, news: !staged && backstage > heard, flip } : null}
-                onSuperChat={speaks ? undefined : () => setDrawer("super")}
+                onSuperChat={speaks || closed || !desk?.can.superChat ? undefined : () => setDrawer("super")}
                 onHost={mine ? () => setDrawer("menu") : undefined}
                 ends={mine}
               />
@@ -416,15 +448,16 @@ export function PhoneRoom({
             </div>
           ) : null}
         </div>
-        {charting || writing ? null : bar}
+        {charting || writing || closed ? null : bar}
       </section>
       {replying && !left ? <div className={cn(nav.root, s.over)}>{bar}</div> : null}
       {inRoom && charting ? <RoomChart linked={linked} /> : null}
       <div className={s.sky} aria-hidden="true">
         <ReactionsOverlay reactions={floats} />
       </div>
-      {drawer === "super" && host ? (
-        <SuperChatSheet
+      {drawer === "super" && host && !sample ? <RealSuperChat host={host.username} onClose={shut} /> : null}
+      {drawer === "super" && host && sample ? (
+        <SampleSuperChat
           host={host.username}
           reader={me?.username ?? null}
           onClose={shut}
@@ -436,7 +469,7 @@ export function PhoneRoom({
         />
       ) : null}
       {mine && (drawer === "menu" || drawer === "guests" || drawer === "link") ? <RoomHost first={drawer} onClose={shut} /> : null}
-      {!mine && drawer === "guests" ? <RoomGuests seats={all} more={desk?.more ?? 0} top={UNDER_VIDEO} onClose={shut} /> : null}
+      {!mine && desk && drawer === "guests" ? <RoomGuests seats={all} more={desk.more} can={desk.can} top={UNDER_VIDEO} onClose={shut} /> : null}
       {drawer === "clip" && host ? (
         <ShareClip
           title={room.title}
@@ -454,13 +487,14 @@ export function PhoneRoom({
           onSave={(knows) => {
             setPilot({ knows });
             shut();
-            toast("Saved");
+            // A real room says so once it is.
+            if (sample) toast("Saved");
           }}
           onClose={shut}
         />
       ) : null}
       {drawer === "offer" ? <MaxSubscribeDrawer onClose={shut} /> : null}
-      <PostCard post={post} viewerUserId={viewer} me={author} room={{ open: commenting, onCount: countComment, onBack: shutComments }} />
+      {post ? <PostCard post={post} viewerUserId={viewer} me={author} room={{ open: commenting, onCount: countComment, onBack: shutComments }} /> : null}
       {inRoom ? <ScrollLock /> : null}
     </div>,
     document.body

@@ -35,12 +35,15 @@ function stepOf(reel: HTMLElement): number {
 export function RoomReel({
   pins,
   me,
+  reader,
   viewer,
   children,
 }: {
   pins: readonly PinnedPost[];
-  /** Whoever reads, as the author of what they write under a sample. */
-  me: PostCardData["author"];
+  /** Whoever reads, as the author of what they write under a sample, in a sample room. */
+  me?: PostCardData["author"];
+  /** Null until it is known who that is. */
+  reader: Pick<Sharer, "username" | "avatarUrl"> | null;
   viewer: string | null;
   /** The video. */
   children: ReactNode;
@@ -82,7 +85,7 @@ export function RoomReel({
 
   const [samples, setSamples] = useState<TimelineSamples | null>(null);
   const waits = samples === null && pins.some((p) => !p.sample && p.post.id.startsWith("demo-"));
-  const reader = useMemo<Sharer>(() => ({ username: me.username, name: "you", avatarUrl: me.avatarUrl }), [me]);
+  const own = useMemo<Sharer | undefined>(() => (reader ? { username: reader.username, name: "you", avatarUrl: reader.avatarUrl } : undefined), [reader]);
   // Whoever wrote one has the room's marks here, as they would on its stage.
   const pages = useMemo(() => pins.map((p) => ({ ...p, post: { ...p.post, author: { ...p.post.author, badges: marksIn(p.post.author) } } })), [pins]);
 
@@ -96,7 +99,7 @@ export function RoomReel({
           sample={p.sample ?? samples?.under.get(p.post.id)}
           viewerUserId={viewer}
           me={me}
-          sharedBy={p.by ?? reader}
+          sharedBy={p.by ?? own}
           onDeleted={unpinPost}
         />
       ))}

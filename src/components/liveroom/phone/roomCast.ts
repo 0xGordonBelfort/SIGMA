@@ -9,7 +9,7 @@ import type { PostCardData } from "@/components/post/PostCard";
 import { EXTRA_AUDIENCE, MOCK_FOR_YOU_POSTS, MOCK_LIVE_SPACES, PERSONAS } from "@/lib/mock-content";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
 import { marksOf, wearing } from "./marks";
-import { MAXX_AI, type Desk, type Linked, type PinnedPost, type Seat, type SeatRole, type StageLine } from "./roomDesk";
+import { ALL, MAXX_AI, type Desk, type Linked, type PinnedPost, type Seat, type SeatRole, type StageLine } from "./roomDesk";
 
 interface Cast {
   cohosts: readonly string[];
@@ -124,11 +124,15 @@ function castOf(room: FollowedRoom, mine: boolean): { seats: Seat[]; more: numbe
       },
     ];
   };
-  const host = room.creator.username;
+  const { creator } = room;
+  const host = creator.username;
+  // One who is none of the sample people, in a room made of a handle alone, has a seat too.
+  const hosts = seat(host, "host");
+  if (hosts.length === 0) hosts.push({ id: creator.id, username: host, name: creator.displayName, avatarUrl: creator.avatarUrl, badges: [], role: "host", live: true, hand: false, video: "off", followsYou: false });
   const taken = new Set([host, ...Object.values(CASTS).flatMap((c) => [...c.cohosts, ...c.speakers])]);
   const listening = EXTRA_AUDIENCE.filter((p) => !taken.has(p.username)).slice(0, NAMED);
   const seats = [
-    ...(mine ? [] : seat(host, "host")),
+    ...(mine ? [] : hosts),
     ...cast.cohosts.flatMap((u) => seat(u, "cohost")),
     ...cast.speakers.flatMap((u) => seat(u, "speaker")),
     ...listening.flatMap((p) => seat(p.username, "listener")),
@@ -152,6 +156,11 @@ export function onCard(room: FollowedRoom) {
  *  own needs. */
 export const sampleDesk = (room: FollowedRoom, mine: boolean, maxx: boolean): Desk => ({
   room: room.id,
+  can: ALL,
+  ready: true,
+  shut: null,
+  sound: true,
+  graphic: null,
   ...castOf(room, mine),
   you: { role: mine ? "host" : "listener", live: mine, hand: false, video: mine ? "off" : "none" },
   linked: linkedIn(room),
@@ -160,4 +169,7 @@ export const sampleDesk = (room: FollowedRoom, mine: boolean, maxx: boolean): De
   stage: (STAGES[room.id] ?? []).map((l, i) => ({ ...l, id: `before-${i}` })),
   answering: 0,
   pilot: { on: room.id in STAGES && (!mine || maxx), aloud: false, knows: "" },
+  // Among the lines of its chat already.
+  paid: [],
+  paying: false,
 });

@@ -71,6 +71,14 @@
   animation: grow 0.38s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
+/* What its host put on a real room, in the place of a video. */
+.graphic {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
 /* The carousel's banner, growing up over the balance. */
 @keyframes grow {
   from {
