@@ -20,7 +20,7 @@
 // the banner [carousel] out and place the live spaces smaller bubble [carousel] that is in
 // the header in its place", the same day.
 
-import { useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useMouseDragScroll } from "@/components/feed/home/useMouseDragScroll";
 import { useOwnSwipes } from "@/components/feed/home/useOwnSwipes";
 import { othersWords, type FollowedRoom, type RoomPerson } from "@/lib/streams/followedRooms";
@@ -81,11 +81,17 @@ function Room({
   );
 }
 
+/** How far along the strip the room at `i` stands. */
+const placeOf = (strip: HTMLElement, i: number) => (strip.children[i] as HTMLElement).offsetLeft - (strip.children[0] as HTMLElement).offsetLeft;
+
+/** Which of several is in view. */
+const inViewOf = (strip: HTMLElement) => Math.round(strip.scrollLeft / placeOf(strip, 1)) || 0;
+
 /** A thumb's swipe along several of them is the browser's own scrolling, and the page never
  *  hears it (a sideways swipe goes from tab to tab there). A mouse drags them: snapping
  *  would pull them back on its every move. */
-function useSwipes(rooms: number) {
-  const strip = useMouseDragScroll<HTMLDivElement>({
+function useSwipes(rooms: readonly FollowedRoom[]) {
+  const { ref, handlers } = useMouseDragScroll<HTMLDivElement>({
     onGrab: (el) => {
       el.style.scrollSnapType = "none";
     },
@@ -93,28 +99,40 @@ function useSwipes(rooms: number) {
       el.style.scrollSnapType = "";
     },
   });
-  useOwnSwipes(strip.ref, rooms > 1);
-  return strip;
+  const several = rooms.length > 1;
+  useOwnSwipes(ref, several);
+  // The one in view stays in view when one before it ends. Safari would go on to the next.
+  const inView = useRef<string | null>(null);
+  const look = () => {
+    const strip = ref.current;
+    if (strip && several) inView.current = rooms[inViewOf(strip)]?.id ?? null;
+  };
+  useLayoutEffect(() => {
+    const strip = ref.current;
+    if (!strip || rooms.length < 2) return;
+    const at = rooms.findIndex((room) => room.id === inView.current);
+    if (at >= 0 && at !== inViewOf(strip)) strip.scrollTo({ left: placeOf(strip, at), behavior: "instant" });
+    inView.current = rooms[inViewOf(strip)]?.id ?? null;
+  }, [rooms, ref]);
+  return { ref, handlers: { ...handlers, onScroll: look } };
 }
 
 /** How long a tap on "+2" is on its way to the next one. */
 const ON_ITS_WAY_MS = 400;
 
 export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
-  const { ref, handlers } = useSwipes(rooms.length);
+  const { ref, handlers } = useSwipes(rooms);
   const going = useRef({ to: 0, until: 0 });
   if (rooms.length === 0) return null;
   const more = rooms.length - 1;
   // After the last comes the first. Tapped again on the way, it goes on from where it was going.
   const next = () => {
-    const el = ref.current;
-    if (!el) return;
-    const step = el.scrollWidth / rooms.length;
+    const strip = ref.current;
+    if (!strip) return;
     const now = Date.now();
-    const from = now < going.current.until ? going.current.to : Math.round(el.scrollLeft / step);
-    const to = (from + 1) % rooms.length;
+    const to = ((now < going.current.until ? going.current.to : inViewOf(strip)) + 1) % rooms.length;
     going.current = { to, until: now + ON_ITS_WAY_MS };
-    el.scrollTo({ left: to * step, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    strip.scrollTo({ left: placeOf(strip, to), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
   };
   return (
     <div className={s.bubble}>
@@ -135,7 +153,7 @@ export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly 
 /** Every one of them, side by side, to be swiped as the banner is: the next one's two
  *  pictures are in sight. One alone has the width of the screen. */
 export function LiveBubbles({ rooms, onOpen }: { rooms: readonly FollowedRoom[]; onOpen: (room: FollowedRoom) => void }) {
-  const { ref, handlers } = useSwipes(rooms.length);
+  const { ref, handlers } = useSwipes(rooms);
   return (
     <div ref={ref} role="group" aria-label="Live now" className={s.track} {...handlers}>
       {rooms.map((room) => (
