@@ -215,6 +215,7 @@ model User {
   notificationsSent     Notification[] @relation("NotificationActor")
   alerts                Alert[]
   spotOrders            SpotOrder[]
+  spotOrderPermits      SpotOrderPermit[]
 
   // Admin-controlled point gifts (see PointGift model below).
   pointGiftsSent     PointGift[] @relation("PointGiftSender")
@@ -6165,8 +6166,9 @@ model EvmIndexCursor {
 //
 // An order belongs to the ACCOUNT and names its asset by chain and address,
 // never by ticker. The server watches the price; when the level is reached the
-// owner is told and one slide fills it, signed in the owner's own browser.
-// Nothing here is a key and nothing here can trade for anyone.
+// owner is told and one slide fills it, signed in the owner's own browser. Or,
+// where they have allowed it and its own switch is on (`SpotOrderPermit` below),
+// it fills by itself. Nothing here is a key, in either.
 // ──────────────────────────────────────────────────────────
 enum SpotOrderKind {
   LIMIT_BUY
@@ -6251,6 +6253,9 @@ model SpotOrder {
 
   status    SpotOrderStatus @default(OPEN)
   // Who fills it. "notify": the owner is told and fills it with one slide.
+  // "signer": it fills by itself, on the permission its owner gave
+  // (`SpotOrderPermit`). "handed": it would have, and this time it is the
+  // owner's to slide.
   executor  String          @default("notify")
   // Shared by a take profit and the stop loss it is paired with: when one
   // fills, every other live order with the same link is cancelled.
@@ -6334,6 +6339,7 @@ model SpotOrder {
 
   user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
   events SpotOrderEvent[]
+  try    SpotOrderTry?
 
   // Three rules live in prisma/sql/2026-12-23-spot-orders.sql because Prisma
   // cannot express them:
@@ -6377,4 +6383,92 @@ model SpotOrderEvent {
   notification Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
 
   @@index([orderId, createdAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// Orders that fill by themselves. Two small tables beside the two above, and
+// off unless SPOT_ORDERS_AUTOFILL_ENABLED says so: with that switch off they are
+// read only for a trade that was already out, and for an owner who takes Sigma's
+// key off their wallet.
+//
+// ⚠️ NOT YET APPLIED. prisma/sql/2026-12-29-spot-order-permits.sql creates them,
+// after the file above, and needs the founder's explicit yes as well. NEVER via
+// `prisma db push`.
+// ──────────────────────────────────────────────────────────
+
+// What an owner has allowed Sigma's trading key to do with ONE of their wallets
+// while they are away. The permission itself is a list of rules kept at Privy,
+// beside the wallet's own key, that only the owner can write; this row is what
+// Sigma knows of it. Nothing in it is a key, and changing it allows nothing.
+// There is a row from the moment that the owner agreed to it, and never before.
+model SpotOrderPermit {
+  id      String @id @default(cuid())
+  userId  String
+  // "solana" or "robinhood", and which network of it: the cluster, or the
+  // network's id as text.
+  chain   String
+  network String
+  // The wallet: a bare address, an EVM one in lower case.
+  wallet  String
+
+  // Privy's names for the wallet, for the list and for the key it allows.
+  privyWalletId String?
+  listId        String?
+  signerId      String?
+  // What the list was last SEEN to hold there: what each order was given
+  // (src/lib/orders/permit/types.ts, `Grant`), and which rules it was written
+  // by. NULL: nothing was ever seen on it.
+  grants        Json?
+  rulesVersion  Int       @default(0)
+  verifiedAt    DateTime?
+
+  // What the owner's browser was last asked to sign, and until when that is
+  // good. NULL when it has been answered. `askTakenAt`: the answer is being sent
+  // on right now, so nothing else is asked meanwhile.
+  askId        String?
+  askGrants    Json?
+  askExpiresAt DateTime?
+  askTakenAt   DateTime?
+
+  // When the owner turned it all off. Their orders tell them, as before.
+  offAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, chain, network, wallet])
+}
+
+// Where Sigma's own trade for ONE order stands. The order itself says which
+// trade was sent for it (`SpotOrder.fillClaimId` and `fillReportedRef`); this is
+// what is needed to send that one again and to know when it can no longer land.
+model SpotOrderTry {
+  orderId String    @id
+  // The order's `triggeredAt` when these tries began. They count from nothing
+  // again when it gets ready another time.
+  readyAt DateTime
+  // Trades that were sent for it and did not go through, and when the next one
+  // may be begun.
+  tries   Int       @default(0)
+  nextAt  DateTime?
+
+  // Which of the order's slides this was written of (`SpotOrder.fillAttempts`):
+  // the last of Sigma's own. `settled`: it is known to have traded nothing.
+  slide   Int     @default(0)
+  settled Boolean @default(false)
+
+  // Its trade, until it is known what became of that: its name, and what was
+  // signed. It can land until Solana's block of that height, or Robinhood's
+  // clock, has passed; after that it never can.
+  ref       String?
+  signed    String?
+  lastBlock BigInt?
+  deadline  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order SpotOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }

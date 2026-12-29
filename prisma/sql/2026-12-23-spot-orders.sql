@@ -24,7 +24,7 @@
 -- prisma/sql/2026-12-23-spot-orders-notification-type.sql, to be run AFTER this
 -- one, by itself (a new enum value cannot be used in the transaction that adds
 -- it, and this file is one transaction).
--- Added by hand after the generated part, all on the NEW table only (the
+-- Added by hand after the generated part, all on the NEW tables only (the
 -- schema cannot declare them, and the baseline snapshot does not cover them):
 --   • "SpotOrder_one_live_exit_uq": one live take profit and one live stop
 --     loss per account per asset. PARTIAL (live statuses only, and not the
@@ -38,13 +38,15 @@
 --     does; the size fits the kind; only a limit buy carries exits, a gain and
 --     a loss of less than all; slippage is not negative; an order is FILLED
 --     only with the trade that proves it; an order is FILLING only while a
---     slide holds it; only a limit buy that has filled is put away.
+--     slide holds it; only a limit buy that has filled is put away;
+--   • row-level security on both tables. See WHO ELSE MAY REACH THEM.
 -- And one setting before it all: SET LOCAL lock_timeout = '3s'. See LOCKS.
 --
 -- Additive only (founder rule, 2026-10-16). Contents: 3 enum types, 2 tables,
--- 9 indexes (plus the two primary keys'), 3 foreign keys, 9 CHECKs. Nothing
--- else. Nothing existing is altered, dropped, truncated or deleted. Re-running
--- this file fails on the first CREATE TYPE and rolls back — by design.
+-- 9 indexes (plus the two primary keys'), 3 foreign keys, 9 CHECKs, row-level
+-- security on the 2 tables. Nothing else. Nothing existing is altered, dropped,
+-- truncated or deleted. Re-running this file fails on the first CREATE TYPE and
+-- rolls back — by design.
 --
 -- Apply (only on the founder's yes), this file first:
 --   npx prisma db execute --file prisma/sql/2026-12-23-spot-orders.sql --schema prisma/schema.prisma
@@ -72,12 +74,16 @@
 --        SELECT column_name FROM information_schema.columns
 --         WHERE table_schema = 'public' AND table_name = 'Notification'
 --         ORDER BY ordinal_position;
+--   e. Row-level security is on for both, and not forced (true, false):
+--        SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
+--         WHERE oid IN ('public."SpotOrder"'::regclass, 'public."SpotOrderEvent"'::regclass);
 -- Insert no test row.
 --
--- WHO WRITES AND READS IT. Only src/lib/orders/server/prismaStore.ts, behind
--- the routes under src/app/api/orders (the owner's own orders, by session) and
--- the watcher's cron route. The bell reads "SpotOrderEvent" by notification id
--- to word a SPOT_ORDER row.
+-- WHO WRITES IT. Only src/lib/orders/server/prismaStore.ts, behind the routes
+-- under src/app/api/orders (the owner's own orders, by session) and the watcher's
+-- cron route. Who reads it: the same, and the three files beside it that look for
+-- the proof of a fill (evidenceSolana.ts, evidenceEvm.ts, evidenceStock.ts). The
+-- bell reads "SpotOrderEvent" by notification id to word a SPOT_ORDER row.
 --
 -- WITHOUT THE TABLES the feature stays dark: every orders route answers 503
 -- ("Orders aren't available yet."), the watcher's cron answers that it has
@@ -91,8 +97,15 @@
 -- where SPOT_ORDERS_ENABLED is "1", and watched only where
 -- SPOT_ORDERS_WATCH_ENABLED is "1" as well; both are unset by default.
 --
--- WHO ELSE MAY REACH THEM is not set in this file. Settle it BEFORE this is
--- applied: changing it afterwards is an ALTER of an existing table.
+-- WHO ELSE MAY REACH THEM: nobody. Row-level security is ENABLED on both, not
+-- FORCED, with no policy, as on "AiProviderKey"
+-- (prisma/sql/2026-12-21-ai-provider-keys.sql). The app's own role owns the
+-- tables and is not subject to it: it reads and writes as it does any table.
+-- Every other role that is not a superuser or BYPASSRLS reads no row and is
+-- refused every write, whatever it is granted: the hosted data API's (anon,
+-- authenticated), and preview_app, which the schema's default privileges would
+-- let in. These rows say what is sold and at what price, and only the app is to
+-- write them. So a deployment that connects as preview_app has no orders.
 --
 -- LOCKS. Creating a type, a table and its indexes locks nothing that exists.
 -- Two of the foreign keys take a SHARE ROW EXCLUSIVE lock on a table that does:
@@ -283,6 +296,10 @@ ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_filling_has_claim_check"
 -- Only a limit buy that has filled is a trade that can be put away.
 ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_put_away_check"
     CHECK ("putAwayAt" IS NULL OR ("kind" = 'LIMIT_BUY' AND "status" = 'FILLED'));
+
+-- Nobody but the app's own role (see the head of this file).
+ALTER TABLE "SpotOrder" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "SpotOrderEvent" ENABLE ROW LEVEL SECURITY;
 
 -- ── The three foreign keys, last ──
 -- Generated like the tables above, and moved down here: two of them lock a
