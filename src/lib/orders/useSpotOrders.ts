@@ -68,8 +68,13 @@
 //               offers neither (an order already placed can still be
 //               cancelled). `watching` false: nothing is being watched, and a
 //               new order is refused; one that is READY can still be slid.
-//               `fillsWhileAway` is false: nothing trades while the owner is
-//               away, and no screen may say it does.
+//               `fillsWhileAway` true: an order that says `fillsItself` is
+//               filled by Sigma, whoever is on the page, and gets no slide.
+//               Every other one is its owner's to slide; and where it is false,
+//               so are all of them: nothing trades while the owner is away, and
+//               no screen may say it does.
+//   permission  what lets an order fill by itself: what its owner has said of
+//               that, and the two ways to say it (usePermission.ts).
 //   fill        the one slide (fillFlow.ts), for this asset's orders only. Its
 //               result is the server's word on the order; an engine's "done"
 //               alone never fills one.
@@ -94,6 +99,7 @@ import {
   getOrder,
   listOrders,
   newOrderKey,
+  notDone,
   placeOrder,
   putAwayOrder,
   reportFill,
@@ -101,6 +107,7 @@ import {
   serverNow,
   stillWanted,
   tapTime,
+  type NotDone,
   type OrdersError,
   type OrdersList,
   type PlacedOrderAnswer,
@@ -119,6 +126,7 @@ import {
   type TradeLike,
 } from "./fillFlow";
 import { ONE_PER_ASSET, assetKey, isLive, placeOf, type OrderAsset, type OrderKind, type OrderSystemView, type PlaceOrderInput, type SpotOrderView } from "./types";
+import { changedElsewhere, usePermission, type OrderPermission } from "./usePermission";
 import { chartOrders, isDrawnWatched, laysAlone, type ChartOrder } from "./view";
 
 // ─────────────────────────── the figures ───────────────────────────
@@ -198,18 +206,6 @@ export type CancelResult = { ok: true; order: SpotOrderView } | NotDone;
 
 export type ClearResult = { ok: true; cancelled: number } | NotDone;
 
-export interface NotDone {
-  ok: false;
-  message: string;
-  /** The server's own, or the client's ("NETWORK"). "UNANSWERED" with `unsure`,
-   *  whatever its last try came to. */
-  code: string;
-  /** Two minutes went by and nobody answered: the server may have done it. The
-   *  list shows it as soon as it can be read, and asking for the same again is
-   *  the same request. For the code, not for the owner to read. */
-  unsure?: true;
-}
-
 export interface SpotOrders {
   /** There is something real to offer on this asset: its orders can be read,
    *  and either a new one can be placed and watched or there is one that stands
@@ -225,6 +221,8 @@ export interface SpotOrders {
    *  whatever this says.) */
   canPlace: (kind: OrderKind) => boolean;
   system: OrderSystemView | null;
+  /** Orders that fill by themselves: their owner's permission (usePermission.ts). */
+  permission: OrderPermission;
   /** The first read has not ended yet. */
   loading: boolean;
   /** Why the last read failed, in a sentence; null when it did not, and null
@@ -279,14 +277,9 @@ export function usePageVisible(): boolean {
   return visible;
 }
 
-/** What is said of a write that got no answer. Trying it again is safe, and is
- *  all its owner has to do: a cancel sent twice is one cancel, and the same
- *  order placed again goes out as the SAME placement (`place`), so the server
- *  answers with the one it already made, if it did. */
-export const NOT_ANSWERED = "Sigma didn't answer. Try again in a moment.";
-
-/** For how long that holds of a placement nobody answered, counted from when
- *  its owner was last told so. */
+/** For how long the same order, asked for again after nobody answered, is the same
+ *  placement (client.ts `NOT_ANSWERED`), counted from when its owner was last told
+ *  so. */
 export const PLACE_AGAIN_MS = 10 * 60_000;
 
 /** A placement that no one has answered yet. */
@@ -502,17 +495,6 @@ async function placeOnce(
   return (await done).sent;
 }
 
-/** A request that ended with nothing done, or with nobody saying whether it
- *  was. */
-export const notDone = ({ error, unsure }: { error: OrdersError; unsure: boolean }): NotDone => ({
-  ok: false,
-  // What the last try ran into says nothing of the one before it, which may
-  // have been carried out: a code that means "refused" would say it was not.
-  code: unsure ? "UNANSWERED" : error.code,
-  message: unsure ? NOT_ANSWERED : error.message,
-  ...(unsure ? { unsure: true as const } : {}),
-});
-
 /** Every cancel was answered ok, and one of that kind still stands: another
  *  screen of the owner's placed one meanwhile. */
 const STILL_OPEN = "One of these orders is still open. Try again in a moment.";
@@ -671,6 +653,19 @@ export function useJustFilled(orders: readonly SpotOrderView[], now: number): re
       .filter((o) => o.status === "filled" && !shown.includes(o.id) && (now - at(o) <= FILL_NEWS_FOR_MS || stoodHere.includes(o.id)))
       .sort((a, b) => at(b) - at(a));
   }, [orders, shown, now]);
+}
+
+/** The orders that can still act, by their ids. */
+export const liveIds = (orders: readonly SpotOrderView[]): string[] => orders.filter((o) => isLive(o.status)).map((o) => o.id);
+
+/** What was being seen to may have made an order one that fills by itself, or its
+ *  owner's again: `read` the list once more. */
+export function useSeenTo(busy: boolean, read: () => void): void {
+  const was = useRef(busy);
+  useEffect(() => {
+    if (was.current && !busy) read();
+    was.current = busy;
+  }, [busy, read]);
 }
 
 /** Still on the chart: it can act, or it is a buy that filled and is held. */
@@ -1022,6 +1017,18 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
     return () => window.clearInterval(timer);
   }, [key, visible, hasLive]);
 
+  // ── Orders that fill by themselves ──
+  const permission = usePermission({
+    fills: shown.system?.fillsWhileAway ?? null,
+    visible,
+    follows: key,
+    live: shown.listed ? liveIds(shown.orders) : null,
+  });
+  const readAgain = useCallback(() => {
+    if (scopeRef.current) void requestList(scopeRef.current);
+  }, [requestList]);
+  useSeenTo(permission.busy, readAgain);
+
   // ─────────────────────────── the ways to change an order ───────────────────────────
 
   /** The screen these callbacks were made for, if it is still the one shown. */
@@ -1095,7 +1102,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
           return { ...prev, system: placed.system, orders };
         });
         void requestList(scope);
-      }
+      } else changedElsewhere();
       return { ok: true, order: placed.order };
     },
     [own, here, lay, requestList]
@@ -1110,7 +1117,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
       if (scope) {
         if (sent.ok) patch(scope, sent.value);
         void requestList(scope);
-      }
+      } else changedElsewhere();
       return sent.ok ? { ok: true, order: sent.value } : notDone(sent);
     },
     [own, here, patch, requestList]
@@ -1128,7 +1135,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
           patch(scope, sent.value);
         }
         void requestList(scope);
-      }
+      } else changedElsewhere();
       return sent.ok ? { ok: true, order: sent.value } : notDone(sent);
     },
     [here, lay, patch, requestList]
@@ -1146,6 +1153,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
       const ending = (result: ClearResult): ClearResult => {
         const scope = here();
         if (scope) void requestList(scope);
+        else changedElsewhere();
         return result;
       };
       // What is live NOW, as the server has it: the list on screen may be a
@@ -1229,6 +1237,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
           confirmsRef.current.set(orderId, abandon);
         }
         if (scope.alive) void requestList(scope);
+        else changedElsewhere();
         return out;
       };
 
@@ -1278,6 +1287,7 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
     placeable,
     canPlace,
     system,
+    permission,
     loading: key !== null && !shown.settled,
     error: shown.error,
     orders,

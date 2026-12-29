@@ -17,6 +17,10 @@
 // owner's screen; no request that hangs holds up anything else; a read never
 // undoes what was written while it was on its way; and what a slide still
 // owes the server outlives the page it was made on.
+//
+// And with them what they give on as `permission` (usePermission.ts), over the
+// app's own bridge to its wallet kit (PrivySdkHost.tsx) as it is, with a stand-in
+// for the kit alone.
 
 // A module, not a script: nothing below may leak into the other files' names.
 export {};
@@ -102,27 +106,75 @@ function setVisible(v: boolean) {
 }
 function container() { return new FakeNode(doc); }
 
+// Which network this build is for, as `permit/places.ts` reads it.
+process.env.NEXT_PUBLIC_SIGMA_PROGRAM_ID = "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma";
+process.env.NEXT_PUBLIC_PLATFORM_TREASURY = "NLLtPSqZ5Tc1PJ3uZmATojJuDj74GetdkkYbioSigma";
+process.env.NEXT_PUBLIC_SOLANA_NETWORK = "devnet";
+process.env.NEXT_PUBLIC_ROBINHOOD_NETWORK = "testnet";
+
 // React is loaded AFTER the page above exists (react-dom looks for one as it
 // loads), which an import statement could not promise: they all run first.
 /* eslint-disable @typescript-eslint/no-require-imports */
 const React = require("react") as typeof import("react");
 const { createRoot } = require("react-dom/client") as typeof import("react-dom/client");
-const spot = require("./useSpotOrders") as typeof import("./useSpotOrders");
-const acct = require("./useAccountOrders") as typeof import("./useAccountOrders");
+/** The app's wallet kit, as its provider hands it on (src/lib/privy). */
+type Kit = import("./permit/browser").PermitHands;
+const privy = {
+  is: { ready: false, authenticated: false, orderPermission: null as unknown as Kit },
+  tell: new Set<() => void>(),
+  set(orderPermission: Kit | null, signedIn = orderPermission !== null) {
+    privy.is = { ready: orderPermission !== null, authenticated: signedIn, orderPermission: orderPermission as Kit };
+    for (const tell of [...privy.tell]) tell();
+  },
+};
+const provider = require.resolve("@/lib/privy/PrivyAppProvider");
+require.cache[provider] = {
+  id: provider,
+  filename: provider,
+  loaded: true,
+  exports: {
+    usePrivySnapshot: () =>
+      React.useSyncExternalStore(
+        (tell) => {
+          privy.tell.add(tell);
+          return () => void privy.tell.delete(tell);
+        },
+        () => privy.is
+      ),
+  },
+} as unknown as NodeJS.Module;
+let spot = require("./useSpotOrders") as typeof import("./useSpotOrders");
+let acct = require("./useAccountOrders") as typeof import("./useAccountOrders");
+/** The hooks as a page has them that has just been loaded: of what they keep for as
+ *  long as a page lives, there is nothing yet. */
+function newPage() {
+  for (const file of ["./usePermission", "./useSpotOrders", "./useAccountOrders"]) delete require.cache[require.resolve(file)];
+  spot = require("./useSpotOrders") as typeof import("./useSpotOrders");
+  acct = require("./useAccountOrders") as typeof import("./useAccountOrders");
+}
 const { owesReports } = require("./fillFlow") as typeof import("./fillFlow");
 const { CHANGED_BEFORE, refusal, SLIDE_CHECKING } = require("./copy") as typeof import("./copy");
 const { LIMIT_ORDER_LASTS_MS, ORDER_SLIPPAGE_BPS } = require("./constants") as typeof import("./constants");
 const { ONE_PER_ASSET } = require("./types") as typeof import("./types");
+const { RULES_VERSION } = require("./permit/types") as typeof import("./permit/types");
+const { KIT_LIMIT_MS, TURN_LIMIT_MS, VISIT_MS } = require("./usePermission") as typeof import("./usePermission");
+const { SEE_TO_IT_EVERY_MS, dueNow, heardThat } = require("./permit/due") as typeof import("./permit/due");
+const { listRequest } = require("./permit/request") as typeof import("./permit/request");
+const { networkOf, placesOn } = require("./permit/places") as typeof import("./permit/places");
+const { PERMIT_ASK_MS } = require("./constants") as typeof import("./constants");
 const { LATE_ASK_MS, LONGEST_PAUSE_MS, OrdersError, REQUEST_LIMIT_MS, RESEND_FOR_MS, RESEND_WAITS_MS, sendUntilAnswered, serverNow } = require("./client") as typeof import("./client");
 /* eslint-enable @typescript-eslint/no-require-imports */
 const { act } = React;
 const { ACCOUNT_ORDERS_POLL_MS: ACCOUNT_POLL_MS } = acct;
+const { QUIET_EVERY_MS: QUIET_MS } = spot;
 type Root = import("react-dom/client").Root;
 type SpotOrders = ReturnType<typeof spot.useSpotOrders>;
 type AccountOrders = ReturnType<typeof acct.useAccountOrders>;
 type View = SpotOrders["orders"][number];
 /** The wallet that the drafts here are for. */
 const W = "WaLLet1111111111111111111111111111111111111";
+const HOOD = "0xabcdef0000000000000000000000000000000001";
+type PermitAnswer = import("./permit/types").PermitAnswer;
 
 let pass = 0;
 let fail = 0;
@@ -147,7 +199,7 @@ process.on("exit", () => {
 });
 
 // ───────────── fake clock ─────────────
-const realImmediate = setImmediate;
+const [realImmediate, realTimeout] = [setImmediate, setTimeout];
 const T0 = Date.parse("2026-12-23T12:00:00.000Z");
 let nowMs = T0;
 let timerSeq = 0;
@@ -234,6 +286,7 @@ function mkOrder(over: Partial<View> & { asset?: View["asset"] } = {}): View {
     fill: { startedAt: null, reported: false, ref: null, filledAt: null, tokens: null, usd: null, priceUsd: null },
     closed: { at: null, reason: null },
     executor: "notify",
+    fillsItself: false,
     ...over,
   } as View;
 }
@@ -255,7 +308,13 @@ const server = {
   skewMs: null as number | null,
   /** How long ago (by the server's clock) a look last priced the orders. */
   pricedAgoMs: 0,
+  /** What the account has said of orders that fill by themselves, and what there
+   *  is for its browser to do. */
+  permit: noPermit(),
 };
+function noPermit() {
+  return { state: "new" as PermitAnswer["state"], wallets: [{ chain: "solana", network: "devnet", address: W }, { chain: "robinhood", network: "46630", address: HOOD }] as PermitAnswer["wallets"], sign: [] as PermitAnswer["sign"], remove: [] as PermitAnswer["remove"], onGiven: null as null | (() => void) };
+}
 function resetServer() {
   server.orders = [];
   server.keys = new Map();
@@ -268,6 +327,7 @@ function resetServer() {
   server.placeable = [...KINDS];
   server.skewMs = null;
   server.pricedAgoMs = 0;
+  server.permit = noPermit();
   log.length = 0;
   kept.clear();
 }
@@ -371,6 +431,18 @@ function model(req: Req): Res {
     const pricedAt = new Date(Math.floor((serverTime - server.pricedAgoMs) / 60_000) * 60_000).toISOString();
     for (const o of list) o.watch = { lastPriceAt: pricedAt, lastPriceUsd: "0.11" };
     return { status: 200, json: { orders: list, system: server.system } };
+  }
+  if (req.path === "/api/orders/permission" && req.method === "POST") {
+    const { permit } = server;
+    const what = req.body?.do;
+    if (what === "give") {
+      permit.sign = permit.sign.filter((s) => s.askId !== req.body?.askId);
+      permit.onGiven?.();
+      return { status: 200, json: { given: "done" } };
+    }
+    if (what === "on" || what === "off") permit.state = what;
+    const { state, wallets, sign, remove } = permit;
+    return { status: 200, json: { permission: { state, wallets: state === "none" ? [] : wallets, sign: state === "on" ? sign : [], remove, later: false } } };
   }
   const o = server.orders.find((x) => x.id === seg[2]);
   if (!o) return { status: 404, json: { error: "NOT_FOUND", message: "That order doesn't exist." } };
@@ -5261,7 +5333,621 @@ async function main() {
     check("T3 the account's view waits as long as it was told, too", quiet && log.length === k + 1, paths(k));
     await a.unmount();
   }
-  check("still: no two reads were ever in flight at once, to the end", maxReadsInFlight <= 1, maxReadsInFlight);
+  check("still: no two reads were ever in flight at once", maxReadsInFlight <= 1, maxReadsInFlight);
+
+  // ── P: orders that fill by themselves, and their owner's permission ──
+  const asked = (from = 0) => log.slice(from).filter((r) => r.path === "/api/orders/permission").map((r) => String(r.body?.do));
+  const away = { ...SYSTEM, executor: "signer", fillsWhileAway: true };
+  const toSign = (askId: string, key: PermitAnswer["sign"][number]["key"] = "add"): PermitAnswer["sign"][number] => ({ askId, wallet: { chain: "solana", network: "devnet", address: W }, listId: "list1", signerId: "sigma1", grants: [], expiresAt: nowMs + 120_000, key });
+  /** What the kit was asked to do. */
+  const did: string[] = [];
+  const kitOf = (over: Partial<Kit> = {}): Kit => ({
+    putKeyOn: async (wallet, signerId, listId) => void did.push(`puts ${signerId} on ${wallet.chain} for ${listId}`),
+    takeKeysOff: async (wallet) => void did.push(`takes it off ${wallet.chain}`),
+    signList: async (wallet, listId) => {
+      did.push(`signs ${listId} for ${wallet.chain}`);
+      return "c2lnbmF0dXJlLW9mLWl0cy1vd25lcg==";
+    },
+    ...over,
+  });
+  const locks = (is: unknown) => Object.defineProperty((globalThis as { navigator: object }).navigator, "locks", { value: is, configurable: true });
+  const page = () => {
+    resetServer();
+    did.length = 0;
+    locks(undefined);
+    privy.set(null);
+    newPage();
+  };
+  {
+    // P1: not here
+    page();
+    server.orders.push(aStop({ fillsItself: true }));
+    const h = mountSpot(A);
+    const a = mountAccount();
+    await h.mount();
+    await a.mount();
+    await flush();
+    const first = h.out.seen[0].permission;
+    check("P1 before a list has said: nobody knows", first.of(W) === null && first.of(null) === null && !first.busy, first.of(W));
+    check("P1 where nothing fills by itself there is nothing to show or to ask", h.out.current.permission.of(W) === "none" && h.out.current.permission.of(null) === "none" && a.out.current.permission.of(W) === "none");
+    check("P1 ... and an order that says it fills itself does not: it gets its slide", h.out.current.orders[0].fillsItself === false && a.out.current.orders[0].fillsItself === false);
+    await advance(3 * 60_000);
+    await doing(() => h.out.current.place({ kind: "limit-buy", priceUsd: 0.08, usd: 50, pct: null, wallet: W }));
+    await flush();
+    check("P1 ... nor is the server ever asked", asked().length === 0, asked());
+    await h.unmount();
+    await a.unmount();
+  }
+  {
+    // P2: a visit
+    page();
+    server.system = { ...away };
+    server.orders.push(aStop({ fillsItself: true }));
+    const gate = deferred<void>();
+    server.intercept = async (req) => {
+      if (req.path === "/api/orders/permission") await gate.promise;
+      return undefined;
+    };
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    check("P2 while the server has not said, that is not 'never asked'", h.out.current.permission.of(W) === null && h.out.current.permission.busy, h.out.current.permission.of(W));
+    check("P2 an order that fills itself says so", h.out.current.orders[0].fillsItself === true && h.out.current.system?.fillsWhileAway === true);
+    gate.resolve();
+    await flush();
+    server.intercept = null;
+    const { permission } = h.out.current;
+    check("P2 an account that was never asked, from its own wallets", permission.of(W) === "new" && permission.of(HOOD) === "new" && permission.of(HOOD.toUpperCase().replace("0X", "0x")) === "new", [permission.of(W), permission.of(HOOD)]);
+    check("P2 ... but not from another wallet, a stock's, or one that is spelled like it", permission.of("SomebodyElse1111111111111111111111111111111") === "none" && permission.of(null) === "none" && permission.of(W.toLowerCase()) === "none");
+    check("P2 it was asked once, and says which rules this page has", asked().join() === "ask" && log.find((r) => r.path === "/api/orders/permission")?.body?.rules === RULES_VERSION, asked());
+    await advance(10 * 60_000);
+    await h.set({ asset: B });
+    await flush();
+    const other = mountSpot(A);
+    const a = mountAccount();
+    await other.mount();
+    await a.mount();
+    await flush();
+    check("P2 another token's page, a second screen and the account's view are the same visit", asked().join() === "ask" && other.out.current.permission.of(W) === "new" && a.out.current.permission.of(W) === "new", asked());
+    await other.unmount();
+    await a.unmount();
+    await act(async () => {
+      setVisible(false);
+      await settle();
+    });
+    await advance(VISIT_MS);
+    check("P2 a page nobody looks at asks nothing", asked().join() === "ask", asked());
+    await act(async () => {
+      setVisible(true);
+      await settle();
+    });
+    await flush();
+    check("P2 one that is come back to after an hour is a new visit", asked().join() === "ask,ask", asked());
+    await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.05, usd: null, pct: 100, wallet: W }));
+    await flush();
+    const withKeys = log.filter((r) => r.path === "/api/orders/permission").map((r) => r.body?.keys === true);
+    check("P2 as a page is opened it has the keys on the wallets looked at, and not with every order after that", withKeys.join() === "true,true,false", withKeys);
+    await h.unmount();
+  }
+  {
+    // P3: its owner agrees, with their first slide
+    page();
+    server.system = { ...away };
+    privy.set(kitOf());
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    server.permit.sign = [toSign("ask-1")];
+    server.permit.onGiven = () => {
+      for (const o of server.orders) Object.assign(o, { executor: "signer", fillsItself: true });
+    };
+    const from = log.length;
+    const [said, placed] = await doing(() => Promise.all([h.out.current.permission.allow(), h.out.current.place({ kind: "limit-buy", priceUsd: 0.08, usd: 50, pct: null, wallet: W })]));
+    await flush();
+    await advance(3_000);
+    check("P3 it is heard, and the order is placed beside it", said.ok && said.state === "on" && placed.ok && h.out.current.permission.of(W) === "on", [said, placed]);
+    check("P3 the key goes on with its list, the list is signed, and handed in", did.join() === "puts sigma1 on solana for list1,signs list1 for solana" && asked(from)[0] === "on" && asked(from).includes("give"), [did, asked(from)]);
+    check("P3 the order is seen to fill by itself at once, and not with the next look", h.out.current.orders[0]?.fillsItself === true && !h.out.current.permission.busy, h.out.current.orders);
+    await h.unmount();
+  }
+  {
+    // P4: what sets it off
+    page();
+    server.system = { ...away };
+    server.permit.state = "on";
+    privy.set(kitOf());
+    const h = mountSpot(A);
+    const a = mountAccount();
+    await h.mount();
+    await a.mount();
+    await flush();
+    let from = log.length;
+    const since = () => {
+      const what = asked(from).join();
+      from = log.length;
+      return what;
+    };
+    await advance(2 * ACCOUNT_POLL_MS);
+    check("P4 (a page where nothing changes asks nothing more)", since() === "");
+    const placed = await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.05, usd: null, pct: 100, wallet: W }));
+    await advance(2 * ACCOUNT_POLL_MS);
+    const [here, both] = [since(), h.out.current.orders.length === 1 && a.out.current.orders.length === 1];
+    check("P4 an order was placed", placed.ok && both && here.startsWith("ask"), here);
+    server.orders[0].status = "triggered";
+    server.pricedAgoMs = 1_000;
+    await advance(2 * ACCOUNT_POLL_MS);
+    check("P4 ... it is ready: it needs what it needed", since() === "" && h.out.current.orders[0].status === "triggered");
+    if (placed.ok) await doing(() => h.out.current.cancel(placed.order.id));
+    await advance(2 * ACCOUNT_POLL_MS);
+    check("P4 ... it was taken down", since().startsWith("ask"));
+    server.orders.push(aStop());
+    await advance(2 * QUIET_MS);
+    check("P4 one that another device placed, once this page sees it", since().startsWith("ask") && h.out.current.orders.length === 2);
+    fillIt(server.orders[1], `sig:${SIG}`);
+    await advance(2 * QUIET_MS);
+    check("P4 one that has filled", since().startsWith("ask"));
+    // The page has moved on by the time the server answers.
+    await a.unmount();
+    const gate = deferred<void>();
+    server.intercept = async (req) => {
+      if (isPlacing(req)) await gate.promise;
+      return undefined;
+    };
+    const late = start(() => h.out.current.place({ kind: "limit-buy", priceUsd: 0.08, usd: 50, pct: null, wallet: W }));
+    await flush();
+    await h.set({ asset: B });
+    await flush();
+    const quiet = since();
+    gate.resolve();
+    await flush();
+    await advance(1_000);
+    check("P4 one that was placed as the page moved on", quiet === "" && late.done && since() === "ask", quiet);
+    server.intercept = null;
+    await h.unmount();
+  }
+  // (Some of these had two screens open, each with reads of its own.)
+  maxReadsInFlight = 0;
+  {
+    // P5: the kit comes later than the question
+    page();
+    server.system = { ...away };
+    server.permit.state = "on";
+    server.permit.sign = [toSign("ask-1", "there")];
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    await advance(1_000);
+    const before = [...did];
+    await act(async () => {
+      privy.set(kitOf(), false);
+      await settle();
+    });
+    await flush();
+    check("P5 a kit that nobody is signed in to is none", did.length === 0 && asked().join() === "ask", [did, asked()]);
+    await act(async () => {
+      privy.set(kitOf());
+      await settle();
+    });
+    await flush();
+    check("P5 where it waits for the wallet kit, it goes on as soon as that is there", before.length === 0 && did.join() === "signs list1 for solana" && asked().join() === "ask,ask,give", [did, asked()]);
+    await act(async () => {
+      privy.set(null);
+      await settle();
+      privy.set(kitOf());
+      await settle();
+    });
+    await flush();
+    check("P5 ... and where nothing waits for it, that is no news", asked().join() === "ask,ask,give", asked());
+    // One that never answers.
+    server.permit.sign = [toSign("ask-2", "there")];
+    did.length = 0;
+    await act(async () => {
+      privy.set(kitOf({ signList: () => new Promise(() => did.push("asked")) }));
+      await settle();
+    });
+    await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.05, usd: null, pct: 100, wallet: W }));
+    await advance(KIT_LIMIT_MS - 2_000);
+    const waiting = h.out.current.permission.busy && did.length === 1;
+    await advance(3_000);
+    check("P5 a kit that does not answer is given up on after a minute, and asked again later", waiting && !h.out.current.permission.busy, [waiting, did]);
+    await advance(10_000);
+    check("P5 ... (it is)", did.length === 2, did);
+    await h.unmount();
+  }
+  {
+    // P6: off, and nobody answers
+    page();
+    server.system = { ...away };
+    server.permit.state = "on";
+    privy.set(kitOf());
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    server.permit.remove = [{ chain: "solana", network: "devnet", address: W }];
+    server.intercept = (req) => (req.path === "/api/orders/permission" ? "network" : undefined);
+    const off = start(() => h.out.current.permission.turnOff());
+    await flush();
+    await advance(1_000);
+    const still = [off.done, h.out.current.permission.of(W)];
+    server.intercept = null;
+    await advance(3_000);
+    server.permit.remove = [];
+    check("P6 it is said until somebody has heard it, and not before", still.join() === "false,on" && off.done && off.value?.ok === true && off.value.state === "off" && h.out.current.permission.of(W) === "off", [still, off.value]);
+    check("P6 ... and then the key comes off", did[0] === "takes it off solana", did);
+    await advance(10_000);
+    server.intercept = (req) => (req.path === "/api/orders/permission" ? "network" : undefined);
+    const never = start(() => h.out.current.permission.allow());
+    await flush();
+    await advance(RESEND_FOR_MS + 1_000);
+    check("P6 nobody ever answers: it says so, in the words of every other control", never.done && never.value?.ok === false && never.value.unsure === true && never.value.message === "Sigma didn't answer. Try again in a moment." && h.out.current.permission.of(W) === "off", never.value);
+    server.intercept = (req) => (req.path === "/api/orders/permission" ? SIGNED_OUT : undefined);
+    const out = await doing(() => h.out.current.permission.allow());
+    check("P6 a refusal is said at once, in its own", !out.ok && out.code === "UNAUTHORIZED" && out.unsure === undefined, out);
+    server.intercept = null;
+    await h.unmount();
+  }
+  {
+    // P7: turns
+    page();
+    server.system = { ...away };
+    const line: { grant: () => void; name: string }[] = [];
+    let fails = false;
+    const inLine = (name: string, opts: { signal: AbortSignal }, run: () => Promise<unknown>) =>
+      fails
+        ? Promise.reject(new Error("not in this window"))
+        : new Promise((done, fail) => {
+            line.push({ name, grant: () => done(run()) });
+            opts.signal.addEventListener("abort", () => fail(new Error("waited long enough")));
+          });
+    locks({ request: inLine });
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    const waits = asked().length === 0 && line.length === 1;
+    await act(async () => {
+      line[0].grant();
+      await settle();
+    });
+    await flush();
+    check("P7 with other tabs of this browser it takes turns", waits && line[0].name === "sigma:orders:permission" && asked().join() === "ask", [waits, asked()]);
+    await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.05, usd: null, pct: 100, wallet: W }));
+    await advance(TURN_LIMIT_MS - 1_000);
+    const patient = asked().join() === "ask" && line.length === 2;
+    await advance(2_000);
+    check("P7 a tab that sleeps through its turn holds nobody up for ever", patient && asked().join() === "ask,ask", [line.length, asked()]);
+    // (What fails in its turn has had it.)
+    server.intercept = (req) => (req.path === "/api/orders/permission" ? "network" : undefined);
+    const from = log.length;
+    await doing(() => h.out.current.cancel(server.orders[0].id));
+    await act(async () => {
+      line[2].grant();
+      await settle();
+    });
+    await flush();
+    check("P7 what fails in its turn is not done once more beside it", asked(from).join() === "ask", asked(from));
+    server.intercept = null;
+    await advance(5_000);
+    fails = true;
+    await act(async () => {
+      line[3]?.grant();
+      await settle();
+    });
+    await flush();
+    const after = log.length;
+    await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.05, usd: null, pct: 100, wallet: W }));
+    await flush();
+    check("P7 ... and a browser that has no turns to give goes on without", asked(after).join() === "ask", asked(after));
+    await h.unmount();
+    locks(undefined);
+  }
+  /** What the page said, and for when. */
+  const sayings = (from = 0) => log.slice(from).filter((r) => r.path === "/api/orders/permission" && r.body?.do !== "give" && r.body?.do !== "ask").map((r) => ({ what: String(r.body?.do), at: r.body?.askedAt as number | undefined }));
+  const markOf = (address: string) => `sigma:orders:permission:seen:${address.toLowerCase()}`;
+  const MARK = markOf(W);
+  /** This account's, and another one's that signs in to the same browser. */
+  const [OURS, THEIRS] = [[W, HOOD], ["TheirWa11et111111111111111111111111111111111", "0x00000000000000000000000000000000000000dd"]];
+  {
+    // P8: what its owner said last is what holds
+    page();
+    server.system = { ...away };
+    privy.set(kitOf());
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    const { permission } = h.out.current;
+    // A yes that is lost on its way, and a no while the page waits to say it again.
+    server.intercept = (req) => (req.path === "/api/orders/permission" && req.body?.do === "on" ? "network" : undefined);
+    let from = log.length;
+    const yes = start(() => permission.allow());
+    await flush();
+    await advance(1);
+    const no = await doing(() => permission.turnOff());
+    server.intercept = null;
+    await advance(RESEND_FOR_MS + 1_000);
+    const first = sayings(from);
+    check("P8 a yes that nobody heard is not said again after a no", first.map((s) => s.what).join() === "on,off" && no.ok && no.state === "off" && permission.of(W) === "new" && h.out.current.permission.of(W) === "off", first);
+    check("P8 ... and whoever waits for it is told what holds", yes.done && yes.value?.ok === true && yes.value.state === "off", yes.value);
+    check("P8 ... each says when it was said, by the server's clock, and the later one is the later", typeof first[0].at === "number" && first[1].at! > first[0].at!, first);
+    // The other way round, and both of them lost more than once.
+    let lose = 0;
+    server.intercept = (req) => (req.path === "/api/orders/permission" && lose-- > 0 ? "network" : undefined);
+    from = log.length;
+    lose = 3;
+    const off = start(() => h.out.current.permission.turnOff());
+    await flush();
+    await advance(3_000);
+    const on = start(() => h.out.current.permission.allow());
+    await flush();
+    await advance(10_000);
+    const second = sayings(from);
+    const [nos, yeses] = [second.filter((s) => s.what === "off"), second.filter((s) => s.what === "on")];
+    check("P8 the same the other way round", second.map((s) => s.what).join() === "off,off,off,on" && off.done && on.done && off.value?.ok === true && off.value.state === "on" && on.value?.ok === true && on.value.state === "on" && h.out.current.permission.of(W) === "on", [second, off.value, on.value]);
+    check("P8 ... every try of one says the same time", new Set(nos.map((s) => s.at)).size === 1 && yeses[0].at! > nos[0].at!, second);
+    // Two at once, and the answers change places on their way.
+    const gate = deferred<void>();
+    server.intercept = async (req) => {
+      if (req.path !== "/api/orders/permission" || req.body?.do !== "off") return undefined;
+      const said = model(req);
+      await gate.promise;
+      return said;
+    };
+    const slow = start(() => h.out.current.permission.turnOff());
+    await flush();
+    const quick = await doing(() => h.out.current.permission.allow());
+    const between = h.out.current.permission.of(W);
+    gate.resolve();
+    await flush();
+    await advance(1_000);
+    check("P8 an old answer that comes late changes nothing on the screen", quick.ok && between === "on" && slow.done && slow.value?.ok === true && slow.value.state === "on" && h.out.current.permission.of(W) === "on", [between, slow.value, h.out.current.permission.of(W)]);
+    server.intercept = null;
+    await h.unmount();
+  }
+  {
+    // P9: the mark that a browser keeps, for the days on which no screen with orders is opened
+    page();
+    const at = () => kept.get(MARK);
+    check("P9 a browser that has seen nobody agree has none, and nothing is due in it", at() === undefined && !dueNow(OURS) && at() === undefined);
+    const begun = nowMs;
+    heardThat("on", OURS);
+    const marked = at();
+    check("P9 once somebody has agreed there is one, and it is not due that day", marked === String(begun) && !dueNow(OURS) && at() === marked, at());
+    nowMs += SEE_TO_IT_EVERY_MS - 1;
+    const early = dueNow(OURS);
+    nowMs += 1;
+    check("P9 a day later it is due, once", !early && dueNow(OURS) && !dueNow(OURS) && at() === String(nowMs), [early, at()]);
+    heardThat("none", OURS);
+    const stays = at();
+    heardThat("off", OURS);
+    const offed = at();
+    heardThat("on", OURS);
+    heardThat("new", OURS);
+    check("P9 where orders fill by themselves no longer the mark stays; where its owner says no it goes, as in an account that was never asked", stays !== undefined && offed === undefined && at() === undefined, [stays, offed, at()]);
+    kept.set(MARK, "no time at all");
+    check("P9 (what cannot be read is due)", dueNow(OURS) && at() === String(nowMs));
+    nowMs -= 2 * SEE_TO_IT_EVERY_MS;
+    check("P9 (and so is one that lies a day ahead)", dueNow(OURS) && at() === String(nowMs));
+    nowMs += 2 * SEE_TO_IT_EVERY_MS;
+    for (const state of ["new", "off", "none"] as const) heardThat(state, THEIRS);
+    check("P9 what another account says in this browser takes nothing from this one", !dueNow(THEIRS) && dueNow(OURS), at());
+    const store = Object.getOwnPropertyDescriptor(globalThis, "localStorage")!;
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, get: () => { throw new Error("this browser keeps nothing"); } });
+    let quiet = true;
+    try {
+      heardThat("on", OURS);
+      heardThat("off", OURS);
+      quiet = !dueNow(OURS);
+    } catch {
+      quiet = false;
+    }
+    Object.defineProperty(globalThis, "localStorage", store);
+    check("P9 a browser that keeps nothing is no fault, and nothing is due in it", quiet);
+    // What the screens hear is what is marked.
+    page();
+    server.system = { ...away };
+    server.permit.state = "on";
+    privy.set(kitOf());
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    const seen = at();
+    await doing(() => h.out.current.permission.turnOff());
+    const gone = at();
+    await doing(() => h.out.current.permission.allow());
+    check("P9 the screens keep it as they hear it", seen !== undefined && gone === undefined && at() !== undefined, [seen, gone, at()]);
+    await h.unmount();
+  }
+  {
+    // P10: seen to from the app's shell, with no screen open
+    page();
+    server.system = { ...away };
+    server.permit.state = "on";
+    server.permit.sign = [toSign("ask-1", "there")];
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const its = require("./usePermission") as typeof import("./usePermission");
+    its.renewPermission(kitOf());
+    await flush();
+    check("P10 a list that is due is signed on whatever page its owner opens", did.join() === "signs list1 for solana" && asked().join() === "ask,give" && kept.has(MARK), [did, asked()]);
+    its.renewPermission(kitOf());
+    await flush();
+    check("P10 ... once to a visit", asked().join() === "ask,give", asked());
+    await advance(VISIT_MS);
+    its.renewPermission(kitOf());
+    await flush();
+    check("P10 ... and again on the next", asked().join() === "ask,give,ask", asked());
+    const h = mountSpot(A);
+    await h.mount();
+    await flush();
+    check("P10 a screen that is opened then is the same visit, and shows what was heard", asked().join() === "ask,give,ask" && h.out.current.permission.of(W) === "on", [asked(), h.out.current.permission.of(W)]);
+    await h.unmount();
+    server.permit.state = "off";
+    await advance(VISIT_MS);
+    its.renewPermission(kitOf());
+    await flush();
+    check("P10 where it has been turned off on another device the mark goes, and nothing is due here any more", !kept.has(MARK) && !dueNow(OURS), kept.get(MARK));
+  }
+  {
+    // P11: the real bridge to the wallet kit (src/lib/privy/PrivySdkHost.tsx), with a kit that answers as its papers say
+    page();
+    const HOOD_AS_KIT = "0xAbCDeF0000000000000000000000000000000001";
+    const its = {
+      ready: true,
+      authenticated: false,
+      solana: [{ address: W }] as { address: string }[],
+      evm: [{ address: HOOD_AS_KIT, walletClientType: "privy" }, { address: "0x00000000000000000000000000000000000000ee", walletClientType: "metamask" }] as { address: string; walletClientType: string }[],
+      tell: new Set<() => void>(),
+      calls: [] as [string, unknown][],
+      fails: null as string | null,
+    };
+    const useIts = () => {
+      const [, again] = React.useReducer((n: number) => n + 1, 0);
+      React.useEffect(() => {
+        its.tell.add(again);
+        return () => void its.tell.delete(again);
+      }, []);
+      return its;
+    };
+    const call = (name: string, answer: unknown = {}) => async (input?: unknown) => {
+      its.calls.push([name, input]);
+      if (its.fails === name) throw new Error(`the kit says no to ${name}`);
+      return answer;
+    };
+    const none = () => ({});
+    const inside = ({ children }: { children: React.ReactNode }) => children;
+    const kitIs = (id: string, exports: unknown) => {
+      const path = require.resolve(id);
+      require.cache[path] = { id: path, filename: path, loaded: true, exports } as unknown as NodeJS.Module;
+    };
+    kitIs("@privy-io/react-auth", {
+      PrivyProvider: inside,
+      usePrivy: () => {
+        const { ready, authenticated } = useIts();
+        return { ready, authenticated, user: authenticated ? {} : null };
+      },
+      useWallets: () => ({ wallets: its.evm }),
+      useFundWallet: none,
+      useConnectWallet: none,
+      useImportWallet: none,
+      useSendTransaction: none,
+      useSignTypedData: none,
+      useSigners: () => ({ addSigners: call("addSigners"), removeSigners: call("removeSigners") }),
+      useAuthorizationSignature: () => ({ generateAuthorizationSignature: call("sign", { signature: "c2lnbmVkLWJ5LWl0cy1vd25lcg==" }) }),
+      useUser: () => ({ refreshUser: call("refreshUser") }),
+    });
+    kitIs("@privy-io/react-auth/smart-wallets", { SmartWalletsProvider: inside, useSmartWallets: none });
+    kitIs("@privy-io/react-auth/solana", { useWallets: () => ({ wallets: its.solana }), useSignTransaction: none, useSignAndSendTransaction: none, useFundWallet: none });
+    kitIs("@/lib/supabase/client", { createClient: () => ({ auth: { getSession: async () => ({ data: { session: null } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) } }) });
+    const { info } = console;
+    console.info = () => {};
+    // (Next puts it in by itself where a file is written in JSX.)
+    g.React = React;
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const Host = (require("@/lib/privy/PrivySdkHost") as typeof import("@/lib/privy/PrivySdkHost")).default;
+    const shown: { ready: boolean; authenticated: boolean; orderPermission: Kit }[] = [];
+    const root: Root = createRoot(container() as unknown as Element);
+    await act(async () => {
+      root.render(React.createElement(Host, { appId: "app-of-this-test", onSnapshot: (s) => void shown.push(s) }));
+      await settle();
+    });
+    await flush();
+    const { orderPermission } = shown[shown.length - 1];
+    const calls = () => {
+      const were = its.calls;
+      its.calls = [];
+      return were;
+    };
+    /** What becomes of it: what it came to, or what was said. */
+    const outcome = async (run: () => Promise<unknown>) => run().then((v) => ({ ok: true, v }), (e: unknown) => ({ ok: false, v: e instanceof Error ? e.message : String(e) }));
+    const [sol, hood] = [{ chain: "solana", network: networkOf("solana"), address: W }, { chain: "robinhood", network: networkOf("robinhood"), address: HOOD }] as const;
+
+    let is = await outcome(() => orderPermission.putKeyOn(sol, "sigma1", "list1"));
+    check("P11 a key goes on together with its list, and on nothing else", is.ok && JSON.stringify(calls()) === JSON.stringify([["addSigners", { address: W, signers: [{ signerId: "sigma1", policyIds: ["list1"] }] }]]), is);
+    is = await outcome(() => orderPermission.putKeyOn(hood, "sigma1", "list2"));
+    check("P11 a Robinhood wallet is named as the kit spells it", is.ok && (calls()[0][1] as { address: string }).address === HOOD_AS_KIT, is);
+    const bare = [await outcome(() => orderPermission.putKeyOn(sol, "sigma1", "")), await outcome(() => orderPermission.putKeyOn(sol, "", "list1"))];
+    check("P11 never a key without its list", bare.every((b) => !b.ok) && calls().length === 0, bare);
+    const strange = [
+      await outcome(() => orderPermission.putKeyOn({ ...sol, address: "SomebodyElse1111111111111111111111111111111" }, "sigma1", "list1")),
+      await outcome(() => orderPermission.putKeyOn({ ...hood, address: "0x00000000000000000000000000000000000000ee" }, "sigma1", "list1")),
+      await outcome(() => orderPermission.takeKeysOff({ ...sol, address: W.toLowerCase() })),
+      await outcome(() => orderPermission.signList({ ...sol, address: "SomebodyElse1111111111111111111111111111111" }, "listlist1", [], nowMs + PERMIT_ASK_MS)),
+      await outcome(() => orderPermission.signList({ ...hood, address: "0x00000000000000000000000000000000000000ee" }, "listlist1", [], nowMs + PERMIT_ASK_MS)),
+    ];
+    check("P11 a wallet that is not this account's own is refused, and so is one that Privy do not keep", strange.every((s) => !s.ok) && calls().length === 0, strange);
+    is = await outcome(() => orderPermission.takeKeysOff(hood));
+    check("P11 the keys come off the wallet that was named", is.ok && JSON.stringify(calls()) === JSON.stringify([["removeSigners", { address: HOOD_AS_KIT }]]), is);
+    its.fails = "addSigners";
+    is = await outcome(() => orderPermission.putKeyOn(sol, "sigma1", "list1"));
+    const readAnew = calls().map(([name]) => name).join();
+    its.fails = "removeSigners";
+    const offFails = await outcome(() => orderPermission.takeKeysOff(sol));
+    const andAnew = calls().map(([name]) => name).join();
+    its.fails = null;
+    check("P11 where the kit cannot, what it knows of its user is read anew, and that it could not is said", !is.ok && is.v === "the kit says no to addSigners" && readAnew === "addSigners,refreshUser" && !offFails.ok && andAnew === "removeSigners,refreshUser", [is, readAnew, offFails, andAnew]);
+
+    // One list, signed: the very request, word for word.
+    const expiresAt = nowMs + PERMIT_ASK_MS;
+    const places = placesOn("solana");
+    is = await outcome(() => orderPermission.signList(sol, "listlist1", [], expiresAt));
+    check("P11 what is signed is the one request, for this app, this list and until then", places !== null && is.ok && is.v === "c2lnbmVkLWJ5LWl0cy1vd25lcg==" && JSON.stringify(calls()) === JSON.stringify([["sign", listRequest({ appId: "app-of-this-test", wallet: sol, places: places!, listId: "listlist1", grants: [], expiresAt })]]), is);
+    const refusedLists = [
+      await outcome(() => orderPermission.signList({ ...sol, network: "mainnet-beta" }, "listlist1", [], expiresAt)),
+      await outcome(() => orderPermission.signList(sol, "listlist1", [], nowMs + 2 * 24 * 60 * 60_000)),
+      await outcome(() => orderPermission.signList(sol, "listlist1", [], Number.NaN)),
+      await outcome(() => orderPermission.signList(sol, "../wallets/x", [], expiresAt)),
+    ];
+    check("P11 not for another network, not for days, and not for anything that is no list", refusedLists.every((r) => !r.ok) && calls().length === 0, refusedLists);
+
+    // The shell sees to a permission that is due, on whatever page it is opened.
+    server.system = { ...away };
+    server.permit.state = "on";
+    server.permit.sign = [{ ...toSign("ask-1", "there"), listId: "listlist1" }];
+    const nobodyYet = asked().length;
+    kept.set(MARK, String(nowMs - SEE_TO_IT_EVERY_MS));
+    await act(async () => {
+      its.authenticated = true;
+      for (const tell of [...its.tell]) tell();
+      await settle();
+    });
+    /** The shell fetches that part of the app each time, and a busy machine takes its
+     *  time over that. So what is to come is waited for, and then a little longer: no
+     *  more is to come. */
+    const comes = async (want: string): Promise<boolean> => {
+      const moment = async () => {
+        await new Promise<void>((r) => void realTimeout(r, 5));
+        await flush();
+      };
+      for (let i = 0; i < 1_000 && asked().join() !== want; i += 1) await moment();
+      for (let i = 0; i < 10; i += 1) await moment();
+      return asked().join() === want;
+    };
+    const came = await comes("ask,give");
+    check("P11 a permission that is due is made to last anew as its owner comes by, once they are signed in", nobodyYet === 0 && came && calls().map(([name]) => name).join() === "sign" && kept.get(MARK) === String(nowMs), [nobodyYet, asked(), kept.get(MARK)]);
+    const again = async (want: string) => {
+      await act(async () => {
+        setVisible(false);
+        await settle();
+        setVisible(true);
+        await settle();
+      });
+      return comes(want);
+    };
+    check("P11 ... and not again that day", await again("ask,give"), asked());
+    await advance(SEE_TO_IT_EVERY_MS);
+    const slept = asked().join();
+    check("P11 ... but on the next, as soon as the page is looked at", slept === "ask,give" && (await again("ask,give,ask")), [slept, asked()]);
+    for (const address of OURS) kept.delete(markOf(address));
+    kept.set(markOf(THEIRS[0]), "0");
+    await advance(3 * SEE_TO_IT_EVERY_MS);
+    check("P11 an account whose owner has not agreed asks nothing at all, whoever else has agreed in this browser", await again("ask,give,ask"), asked());
+    await act(async () => {
+      root.unmount();
+      await settle();
+    });
+    kept.set(MARK, String(nowMs - SEE_TO_IT_EVERY_MS));
+    check("P11 nor does a page that is gone", await again("ask,give,ask"), asked());
+    console.info = info;
+  }
+  check("... nor here, to the end", maxReadsInFlight <= 1, maxReadsInFlight);
   check("and every placement and every cancel said when it was asked for, once the page knew the time", undated.length === 0 && dated > 300, [dated, undated.slice(0, 5)]);
 
   finished = true;

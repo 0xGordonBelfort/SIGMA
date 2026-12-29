@@ -28,6 +28,8 @@
 //               touches a buy that has filled, and `putAway` is for that one.
 //   watched(o)  false for an order nothing has priced lately, whatever its
 //               status says; of a buy that is held, asked of its exits.
+//   permission  the owner's, for their orders to fill by themselves: the same
+//               as there (usePermission.ts).
 //
 // It does not ask the server to LOOK (that is per asset, and the page showing
 // the asset's chart does it): it reads the list again, gently, while the tab
@@ -37,8 +39,9 @@
 // IS OWED).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { asOrdersError, cancelOrder, listOrders, putAwayOrder, sendUntilAnswered, serverNow, tapTime, type OrdersError } from "./client";
+import { asOrdersError, cancelOrder, listOrders, notDone, putAwayOrder, sendUntilAnswered, serverNow, tapTime, type OrdersError } from "./client";
 import { isLive, type OrderSystemView, type SpotOrderView } from "./types";
+import { changedElsewhere, usePermission, type OrderPermission } from "./usePermission";
 import {
   NO_PAUSE,
   NO_REFUSALS,
@@ -46,7 +49,7 @@ import {
   QUIET_EVERY_MS,
   QUIET_SLOWEST_MS,
   leftOf,
-  notDone,
+  liveIds,
   notOnOffer,
   refusedAgain,
   sawFill,
@@ -55,6 +58,7 @@ import {
   useJustFilled,
   useOwed,
   usePageVisible,
+  useSeenTo,
   type CancelResult,
   type Pause,
   type Refusals,
@@ -72,6 +76,7 @@ const WATCH_TICK_MS = 15_000;
 export interface AccountOrders {
   available: boolean;
   system: OrderSystemView | null;
+  permission: OrderPermission;
   /** The first read has not ended yet. */
   loading: boolean;
   /** Why the last read failed, in a sentence; null when it did not, and null
@@ -292,6 +297,17 @@ export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number } = 
     return () => window.clearInterval(timer);
   }, [enabled, visible, hasLive]);
 
+  const permission = usePermission({
+    fills: view.system?.fillsWhileAway ?? null,
+    visible,
+    follows: enabled ? "every asset" : null,
+    live: view.listed ? liveIds(view.orders) : null,
+  });
+  const readAgain = useCallback(() => {
+    if (scopeRef.current?.alive) void requestList(scopeRef.current);
+  }, [requestList]);
+  useSeenTo(permission.busy, readAgain);
+
   /** One order changed, by the server's word. That is said as soon as it has
    *  answered; its own copy is laid in, and the list is read again behind it. */
   const change = useCallback(
@@ -301,7 +317,7 @@ export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number } = 
       if (scope?.alive) {
         if (sent.ok) patch(scope, sent.value, putAway);
         void requestList(scope);
-      }
+      } else changedElsewhere();
       return sent.ok ? { ok: true, order: sent.value } : notDone(sent);
     },
     [patch, requestList]
@@ -340,6 +356,7 @@ export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number } = 
     // one of the owner's that stands, to show and take down.
     available: view.listed && ((system?.placing === true && system.watching === true) || live.length > 0 || held.length > 0),
     system,
+    permission,
     loading: enabled && !view.settled,
     error: view.error,
     orders,
