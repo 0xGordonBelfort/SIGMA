@@ -29,7 +29,7 @@ export function HomeWait() {
           <span className={s.search}>
             <Search size={17} strokeWidth={2.25} />
           </span>
-          <span className={s.live} />
+          <span className={s.gap} />
           <span className={s.orb} />
         </div>
         <div className={s.balanceRow}>

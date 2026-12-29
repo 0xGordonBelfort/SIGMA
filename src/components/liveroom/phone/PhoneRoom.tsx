@@ -314,7 +314,7 @@ export function PhoneRoom({
 
   useLayoutEffect(() => placeRoom(giving), [giving]);
   useLayoutEffect(() => clearRoom, []);
-  // The room opens from the top row, and its video takes the page's own top.
+  // Its video takes the page's own top.
   useEffect(() => {
     window.scrollTo({ top: 0 });
   }, []);

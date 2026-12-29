@@ -1,6 +1,6 @@
 "use client";
 
-// Into a live room on a phone: from its bubble in the top row, one the search found, or its
+// Into a live room on a phone: from its bubble on the home page, one the search found, or its
 // card on the timeline. As every other door in the app does, it goes through the app's one
 // controller (LiveRoomController), which puts the room on the front page.
 
@@ -9,7 +9,7 @@ import type { LinkedStream } from "@/components/post/PostCard";
 import type { FollowedRoom } from "@/lib/streams/followedRooms";
 import { useLiveRoom } from "../LiveRoomController";
 
-/** The room of a card on the timeline, as the bubble in the top row has one. */
+/** The room of a card on the timeline, as its bubble has one. */
 export function roomOf({ id, title, backgroundUrl, hosts, listenerCount }: LinkedStream): FollowedRoom | null {
   const [host, beside] = hosts;
   if (!host) return null;

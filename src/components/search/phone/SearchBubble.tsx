@@ -3,7 +3,7 @@
 // The search of the phone's top row. The round button after the mark grows into it.
 //
 // Founder, 2026-12-27: "if the user hit[s] the search button that [live bubble]
-// disappears and the search bubble takes it[s] place". Closed, the live bubble is back.
+// disappears and the search bubble takes it[s] place".
 //
 // What it finds stands under the row as soon as something is typed (SearchResults);
 // before that the page under it stays as it is.

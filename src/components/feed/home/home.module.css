@@ -78,12 +78,9 @@
   outline-offset: 2px;
 }
 
-/* Between the search button and the orb: the live bubble, or nothing. */
-.live {
+/* Between the search button and the orb. */
+.gap {
   flex: 1;
-  min-width: 0;
-  display: flex;
-  margin-right: 12px;
 }
 
 /* The Max AI orb, opposite the mark and over Deposit. The orb paints its own

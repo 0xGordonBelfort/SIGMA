@@ -1,6 +1,6 @@
 "use client";
 
-// The live bubble of the phone's top row: a room somebody you follow is live in.
+// The live bubble of the phone: a room somebody you follow is live in.
 //
 // Founder, 2026-12-27, over a picture of X's own ("THE FINANCE SHOW", two pictures,
 // three bars, "Shibo • +173 others"): "When users are live that you follow they will
@@ -13,12 +13,11 @@
 // circles, here alone (circle-ok): "in that header live space [carousel] let's make the
 // host and co host bubbles circle", the same day.
 //
-// Several at once are swiped through: "if there is multiple spaces live the user can
-// scroll through them left or right to see who is live" (founder, 2026-12-28). In the top
-// row they go by inside the one glass, where a green "+2" goes to the next as well, as the
-// orders over a chart do. On the home page they stand side by side (LiveBubbles): "pull
+// They stand on the home page and nowhere else, side by side in the banner's place: "pull
 // the banner [carousel] out and place the live spaces smaller bubble [carousel] that is in
-// the header in its place", the same day.
+// the header in its place", "if there is multiple spaces live the user can scroll through
+// them left or right to see who is live", "Bubbles live on For You only, [the DEX] loses
+// them" (founder, 2026-12-28).
 
 import { useLayoutEffect, useRef } from "react";
 import { useMouseDragScroll } from "@/components/feed/home/useMouseDragScroll";
@@ -40,23 +39,11 @@ function Face({ of, host = false }: { of: RoomPerson; host?: boolean }) {
   );
 }
 
-function Room({
-  room,
-  inside = false,
-  beside = false,
-  onOpen,
-}: {
-  room: FollowedRoom;
-  /** The reader is in it already. */
-  inside?: boolean;
-  /** "+2" stands after it. */
-  beside?: boolean;
-  onOpen: (room: FollowedRoom) => void;
-}) {
+function Room({ room, inside = false, onOpen }: { room: FollowedRoom; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
   const name = room.who.displayName ?? room.who.username;
   const others = othersWords(room.others);
   return (
-    <button type="button" className={cn(s.open, beside && s.openBeside)} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
+    <button type="button" className={s.open} aria-label={`${inside ? "Back to" : "Join"} ${name}'s live room: ${room.title}`} onClick={() => onOpen(room)}>
       <span className={cn(s.faces, !room.beside && s.alone)} aria-hidden="true">
         {room.beside ? <Face of={room.beside} /> : null}
         <Face of={room.who} host />
@@ -117,35 +104,11 @@ function useSwipes(rooms: readonly FollowedRoom[]) {
   return { ref, handlers: { ...handlers, onScroll: look } };
 }
 
-/** How long a tap on "+2" is on its way to the next one. */
-const ON_ITS_WAY_MS = 400;
-
-export function LiveBubble({ rooms, inside = false, onOpen }: { rooms: readonly FollowedRoom[]; /** The reader is in it already. */ inside?: boolean; onOpen: (room: FollowedRoom) => void }) {
-  const { ref, handlers } = useSwipes(rooms);
-  const going = useRef({ to: 0, until: 0 });
-  if (rooms.length === 0) return null;
-  const more = rooms.length - 1;
-  // After the last comes the first. Tapped again on the way, it goes on from where it was going.
-  const next = () => {
-    const strip = ref.current;
-    if (!strip) return;
-    const now = Date.now();
-    const to = ((now < going.current.until ? going.current.to : inViewOf(strip)) + 1) % rooms.length;
-    going.current = { to, until: now + ON_ITS_WAY_MS };
-    strip.scrollTo({ left: placeOf(strip, to), behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-  };
+/** The one the reader is in, over any page but its own (real/RoomAway). */
+export function LiveBubble({ room, onOpen }: { room: FollowedRoom; onOpen: (room: FollowedRoom) => void }) {
   return (
     <div className={s.bubble}>
-      <div ref={ref} role="group" aria-label="Live now" className={s.strip} {...handlers}>
-        {rooms.map((room) => (
-          <Room key={room.id} room={room} inside={inside} beside={more > 0} onOpen={onOpen} />
-        ))}
-      </div>
-      {more > 0 ? (
-        <button type="button" className={s.more} aria-label="Show the next live room" onClick={next}>
-          +{more}
-        </button>
-      ) : null}
+      <Room room={room} inside onOpen={onOpen} />
     </div>
   );
 }

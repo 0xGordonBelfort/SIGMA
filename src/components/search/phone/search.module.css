@@ -1,6 +1,6 @@
 /* The search of the phone's top row: SearchBubble.tsx. The live bubble's own glass and
    height (liveroom/phone/liveBubble.module.css), from where the round button stood to
-   the orb. */
+   the orb. It reaches past the row of 34 above and below, so the row stays as high. */
 
 .bubble {
   flex: 1;
