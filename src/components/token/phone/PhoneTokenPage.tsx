@@ -97,7 +97,7 @@
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
-//   the clock       (on sample tokens only, see ORDERS_PREVIEW) beside the
+//   the clock       (where nothing here is sent, see ORDERS_PREVIEW) beside the
 //                   back arrow, drawn as the top bar's own icons are. It opens
 //                   two rows to choose from (OrderMenu): a limit order, or
 //                   TP / SL. The expanded chart has a button for each.
@@ -155,6 +155,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { useChartHeight } from "@/components/liveroom/phone/openRoom";
@@ -284,18 +285,18 @@ function devPreview(name: string): string | null {
  *  build never reads it. */
 const PRACTICE_SALE_ENTRY = 0.8;
 
-/** THE PAGE'S TWO ORDER BUTTONS ARE NOT ON REAL TOKENS YET. The clock beside
- *  the back arrow (Limit order) and the "TP/SL" beside that keep what is set
- *  in the browser and draw it on the chart, and NOTHING FILLS IT: the app has
- *  no order to place for a spot asset yet (orderMath.ts has the whole of it).
- *  A control that cannot act is hidden until it can, by the founder's own rule
- *  (2026-10-19, verify-honest-actions), and a stop loss that only looks armed
- *  is the worst case of that. So a production build shows them on SAMPLE
- *  tokens alone (the Demo switch's), where no trade is ever sent
- *  (usePhoneTrade): the founder signed the
- *  screens off on 2026-12-24 and asked to see them on beta. A development
- *  build shows them everywhere. When the order system is real, this is the
- *  one switch. */
+/** THE PAGE'S ORDER BUTTONS ARE NOT BESIDE A REAL TRADE YET. What the clock and
+ *  its two drawers set is kept in the browser and drawn on the chart, and
+ *  NOTHING FILLS IT: the app has no order to place for a spot asset yet
+ *  (orderMath.ts has the whole of it). A control that cannot act is hidden
+ *  until it can, by the founder's own rule (2026-10-19, verify-honest-actions),
+ *  and a stop loss that only looks armed is the worst case of that. So a
+ *  production build shows them where no trade on the page is ever sent
+ *  (`practice`): on a sample token and, with the Demo switch on, on every token
+ *  Sigma has no market for (the founder signed the screens off on 2026-12-24 to
+ *  see them on beta, and on 2026-12-28 reported them missing there). A
+ *  development build shows them everywhere. When the order system is real, this
+ *  is the one switch. */
 const ORDERS_PREVIEW = process.env.NODE_ENV === "development";
 const NO_EXITS: ExitLevels = {};
 
@@ -461,9 +462,16 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   const priceNow = priceAtOpen != null && capAtOpen != null && cap != null ? priceAtOpen * (cap / capAtOpen) : priceAtOpen;
   const liveTrade = usePhoneTrade(stock, priceNow);
   // A practice run walks every step and sends nothing: always on a sample
-  // token, and in development on any token when it was asked for.
+  // token, and in development on any token when it was asked for (`madeUp`).
+  // With the Demo switch on, so is a token Sigma has no market for: one from
+  // outside, or a stock, whose real buys are off then. Their slide could only
+  // answer that they can't be traded (usePhoneTrade). Everything else about
+  // such a token stays real, a thesis posted from its tabs too.
+  // ⚠️ A token launched on Sigma is bought and sold for real, Demo or not.
+  const demoOn = useDemoMode();
   const [practiceRun] = useState(practiceOn);
-  const practice = practiceRun || demoToken;
+  const madeUp = practiceRun || demoToken;
+  const practice = madeUp || (demoOn && (stock !== null || marketChain !== null));
   // What the practice run itself holds in this token: what it has bought on
   // this run and not sold. Sell shows only with something held, as on a real
   // run (usePhoneTrade.practiceTrade has the founder's words).
@@ -562,7 +570,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   // drawn as levels beside the targets (orderMath.ts says what is behind them).
   // On a practice run they are kept for the visit, and filled by nobody
   // (PRACTICE_FILL_MS).
-  const ordersOn = ORDERS_PREVIEW || demoToken;
+  const ordersOn = ORDERS_PREVIEW || practice;
   const chartHeight = useChartHeight(inRoom);
   const orders = useTokenOrders(mint, practice);
   // The unit the Limit order drawer reads a level in, which its small arrows
@@ -997,8 +1005,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   // 2026-12-23: "put in the top left next to the back arrow, and ... reconfigure
   // the look of that icon to match the icons on that eyeline to the left of the
   // maxx AI orb" (an ALARM clock, by their word once the plain one stood there;
-  // it also keeps it apart from the tools' own clock face, Activity). On sample
-  // tokens only, for now (ORDERS_PREVIEW).
+  // it also keeps it apart from the tools' own clock face, Activity). For where
+  // it stands today: ORDERS_PREVIEW.
   const ordersSet = { limit: limitOrders.length > 0, tpsl: takeProfit !== null || stopLoss !== null };
   const candleButton = <CandleButton size={candleSize} onOpen={() => setSheet("candles")} />;
   // The token page's range row: the candle button, the four windows, the chart
@@ -1099,7 +1107,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     copied,
     onCopy: () => void copyAddress(),
     onShareToken: () => void share(),
-    practice,
+    practice: madeUp,
     quick,
     cash: trade.availableUsd,
     marketOrders: ORDERS_PREVIEW,

@@ -8,14 +8,15 @@
 // token's target levels are kept (useTokenTarget.ts), for the same reason:
 // the app has no table for an order and nothing that could act on one. They
 // are the reader's own marks on the chart until that is built, and the page
-// offers the buttons that make them on sample tokens only. When a real
+// offers the buttons that make them only where it sends nothing. When a real
 // order exists it lives on the account, on the server; this hook is then the
 // one place to feed from it, and what is kept here is not migrated: it was
 // never an order anywhere but on this screen.
 
-// A PRACTICE RUN (development only) and A SAMPLE TOKEN (the Demo switch's)
-// keep their orders apart, for the browser tab's session: each visit starts
-// with none, and what is set there is never mistaken for a real token's.
+// A PAGE THAT SENDS NOTHING (a practice run in development; with the Demo
+// switch on, a sample token and a token Sigma has no market for) keeps its
+// orders apart, for the browser tab's session: each visit starts with none, and
+// what is set there is never mistaken for a real order.
 
 import { useCallback, useEffect, useState } from "react";
 import { ORDER_LINES_ON, soundOrder, withOrder, type LevelUnit, type OrderKind, type OrderLines, type TokenOrder } from "./orderMath";
@@ -66,7 +67,7 @@ export function useTokenOrders(id: string, practice = false): {
   cancel: (orderId: string) => void;
   /** Forget the take profit, or the stop. */
   clear: (kind: OrderKind) => void;
-  /** A practice run's limit order, or a sample token's, has filled. A buy is
+  /** The limit order of a page that sends nothing has filled. A buy is
    *  then a trade that is held; a sell is over, and is forgotten. */
   practiceFill: (orderId: string) => void;
 } {

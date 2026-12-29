@@ -15,8 +15,8 @@
 //
 // It is told what filled and knows nothing else, so whatever learns of a fill
 // can show it: a perps order that the venue has filled (PhonePerpPage) and, on a
-// token's page, a practice run or a sample token (nothing fills a real order
-// there yet: orderMath.ts).
+// token's page, one that sends nothing (nothing fills a real order there yet:
+// orderMath.ts).
 
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { SigmaMark } from "@/components/ui/SigmaMark";

@@ -33,7 +33,9 @@
 // one is ever sent. With the Demo switch on its page trades it as a practice
 // run does (practiceTrade), and it ends as a real trade ends (founder,
 // 2026-12-27: "Make sure [there] is no sample market text after it's done. No
-// preview data badges nothing. Market ready").
+// preview data badges nothing. Market ready"). The page does the same, with
+// that switch on, for a token this file could only turn down: an outside one,
+// and a stock.
 //
 // DIAMONDS. The founder's locked rule D9 (2026-12-11; the decisions register):
 // "The meme-token buy rate equals the perps and stock rate, the same per
@@ -165,8 +167,8 @@ export const PRACTICE_ID = "practice";
  *  NOTHING: no gate (the preview has no wallet to connect or fund), and the
  *  slide answers after a moment as a filled trade of the dollars typed, with
  *  the diamonds those dollars come to. The page decides when: on a sample
- *  token always, on any other only in a development build that was asked
- *  (practiceOn).
+ *  token always; with the Demo switch on, on a token Sigma has no market for;
+ *  on any other only in a development build that was asked (practiceOn).
  *
  *  SELL IS OFFERED AS IT IS ON A REAL RUN: only with something held (founder,
  *  2026-12-23: "The buy and sell button only display both when the holder
