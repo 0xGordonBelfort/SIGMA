@@ -7,8 +7,8 @@
 // ══════════════════════════════════════════════════════════════════════════
 // Every step here is the intent rail the cross-chain buys already use:
 // POST /api/intents/quote prices, builds and LOCKS; useSignAndSubmit has the
-// user sign and the server broadcast; GET /api/intents/[id] says what
-// happened. What makes a stock different is only on the server: a Solana
+// user sign and the server broadcast; POST /api/intents/[id] books what the
+// chain shows and says it. What makes a stock different is only on the server: a Solana
 // stock (xStocks / Backpack, by exact registry mint) is a same-chain swap —
 // USDC in, the stock out, one transaction — and an EVM stock token is an
 // ordinary cross-chain buy. Either way the token lands in the user's OWN
@@ -42,8 +42,8 @@
 //
 // ── "IMMEDIATELY AFTER FILL", AND NOT BEFORE ──
 // /submit answers at BROADCAST. buy() then polls the intent until the chain
-// confirms the swap (the status route asks the chain itself for a same-chain
-// swap, so this does not wait on the settlement sidecar), and only THEN
+// confirms the swap (the status route asks the chain itself and closes the
+// order, so neither waits on the settlement sidecar), and only THEN
 // invalidates the balance/positions caches and tells every open portfolio to
 // re-read. If the fill takes longer than the trigger should stay busy, buy()
 // answers "pending" and keeps watching in the background; the late outcome
@@ -177,16 +177,22 @@ function refusal(
 type IntentStatus = {
   phase?: string;
   terminal?: boolean;
+  /** False: how the trade ended is known, and the books are still open. */
+  settled?: boolean;
   detail?: string;
   pollAfterMs?: number | null;
   tx?: { source?: string | null };
 };
 
-/** `signature`: the transaction this client signed for the order, so its fate
+/** What became of the order. A POST: the server looks at the chain, books what
+ *  it shows and answers, so the order is closed by the one waiting for it.
+ *
+ *  `signature`: the transaction this client signed for the order, so its fate
  *  can be read from the chain even when the server never got to record it. */
 async function readStatus(intentId: string, signature?: string): Promise<IntentStatus | null> {
   try {
     const r = await fetch(`/api/intents/${intentId}${signature ? `?signature=${signature}` : ""}`, {
+      method: "POST",
       credentials: "same-origin",
       cache: "no-store",
       signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
@@ -213,6 +219,39 @@ export const STOCK_LEDGER_MOVED = "sigma:stock-ledger-moved";
 function ledgerMoved() {
   invalidateLedgerBalance();
   if (typeof window !== "undefined") window.dispatchEvent(new Event(STOCK_LEDGER_MOVED));
+}
+
+type Release = {
+  cancelled?: boolean;
+  alreadyResolved?: boolean;
+  pending?: boolean;
+  state?: string;
+};
+
+/** Ask for an unsent order's dollars back. */
+async function askRelease(intentId: string): Promise<Release | null> {
+  try {
+    const r = await fetch(`/api/intents/${intentId}/cancel`, { method: "POST", credentials: "same-origin" });
+    return (await r.json()) as Release | null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Keep asking about an order until its books are closed, so nothing it reserved
+ * stays reserved and no sidecar has to come round for it. The person has their
+ * answer by now: this only moves the balance.
+ *
+ * Two orders need it. An unsent one, whose bytes could still land for up to a
+ * minute. And one the chain has answered for before the server could book it.
+ */
+const CLOSE_AFTER_MS = [4_000, 10_000, 20_000, 30_000, 30_000, 60_000];
+async function closeLater(intentId: string, signature?: string) {
+  for (const wait of CLOSE_AFTER_MS) {
+    await sleep(wait);
+    if ((await readStatus(intentId, signature))?.settled) return ledgerMoved();
+  }
 }
 
 /** The books and every open portfolio, told once there is something to show. */
@@ -253,6 +292,7 @@ function watchLate(
   const symbol = stock.symbol;
   void watch(intentId, Date.now() + BACKGROUND_WINDOW_MS, signature).then((late) => {
     if (!late) return; // still unresolved after 5 minutes — say nothing new
+    if (late.settled === false) void closeLater(intentId, signature);
     announceFill();
     if (late.phase === "filled") promptAfterTrade(stockBuyTrade(stock, intentId));
     onLate?.(
@@ -431,10 +471,8 @@ export function useStockBuy() {
           qFee === null ||
           (opts?.expectTotalMicroUsd != null && qNotional + qFee > opts.expectTotalMicroUsd);
         if (bridged || moved) {
-          await fetch(`/api/intents/${intentId}/cancel`, {
-            method: "POST",
-            credentials: "same-origin",
-          }).catch(() => null);
+          const release = await askRelease(intentId);
+          if (!release || release.pending) void closeLater(intentId);
           ledgerMoved();
           countUnsent(stock.address);
           return {
@@ -464,6 +502,7 @@ export function useStockBuy() {
         /** What a settled order is answered with; null while it is open. */
         const ended = (final: IntentStatus | null): StockBuyOutcome | null => {
           const settledTx = txId || final?.tx?.source || signing.signature || "";
+          if (final?.terminal && final.settled === false) void closeLater(intentId, settledTx);
           if (final?.phase === "filled") {
             announceFill();
             // A filled order offers the post-trade prompt
@@ -526,20 +565,8 @@ export function useStockBuy() {
             // Genuinely unsent. Ask for the reservation back; a built Solana
             // order is held until its blockhash dies (the server refuses an
             // early release on purpose), so say what actually happens to it.
-            const cancel = await fetch(`/api/intents/${intentId}/cancel`, {
-              method: "POST",
-              credentials: "same-origin",
-            })
-              .then(
-                (r) =>
-                  r.json() as Promise<{
-                    cancelled?: boolean;
-                    alreadyResolved?: boolean;
-                    pending?: boolean;
-                    state?: string;
-                  } | null>
-              )
-              .catch(() => null);
+            const cancel = await askRelease(intentId);
+            if (!cancel || cancel.pending) void closeLater(intentId);
             ledgerMoved();
             // The server saying the order was SUBMITTED (not released) wins
             // over this client's view: it went out — watch it like any other.

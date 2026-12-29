@@ -74,6 +74,7 @@ import {
   type DepositObservation,
 } from "../src/lib/ledger/deposits";
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
+import { creditSolanaArrivals, readLanded } from "../src/lib/ledger/solanaArrivals";
 import {
   CHAINS,
   DEPOSIT_WATCHED_CHAINS,
@@ -1954,93 +1955,22 @@ async function creditSolanaSignature(
   /** The owner's ASSOCIATED token account — the only account we credit. */
   ataAddress: string
 ): Promise<"processed" | "rpc-unavailable"> {
-  const tx = await connection.getTransaction(s.signature, {
-    commitment: "confirmed",
-    maxSupportedTransactionVersion: 0,
-  });
+  const tx = await readLanded(connection, s.signature);
   // `null` means the RPC could not serve it (a lagging backend), which is NOT
   // the same as "processed, nothing owed". The caller must not checkpoint past
-  // it. `tx.meta.err` IS a real, terminal outcome and is safe to skip.
-  if (tx === null || !tx.meta) return "rpc-unavailable";
-  if (tx.meta.err) return "processed";
+  // it. `failed` IS a real, terminal outcome and is safe to skip.
+  if (tx === null) return "rpc-unavailable";
+  if (tx.failed) return "processed";
 
-  const pre = tx.meta.preTokenBalances ?? [];
-  const post = tx.meta.postTokenBalances ?? [];
-
-  for (const p of post) {
-    if (p.mint !== mint) continue;
-    if (p.owner === undefined) {
-      // The RPC has returned `owner` since 1.9; without it we cannot attribute
-      // the balance and must not guess.
-      console.warn(
-        `[solana] ${s.signature}: token balance with no owner field — skipped`
-      );
-      continue;
-    }
-    if (p.owner !== address) continue;
-
-    // ── AND IT MUST BE THE ATA, NOT MERELY AN ACCOUNT THIS OWNER CONTROLS ──
-    // Owner identity alone credited ANY token account the wallet owns, but the
-    // two systems that answer for that money read only the ATA: custodyReader
-    // derives getAssociatedTokenAddressSync and reads that one account, and the
-    // withdrawal builder spends from exactly that ATA. A deposit swept into a
-    // secondary token account was therefore credited as dollars the platform
-    // can neither see in custody nor move on a withdrawal — a permanent
-    // shortfall in the reconciler, and a balance the user can spend elsewhere.
-    // The signature is discovered by scanning the ATA's history, so a
-    // transaction only has to TOUCH the ATA to get here; the balance that
-    // changed need not be the account that was scanned.
-    //
-    // Failure direction, chosen deliberately: if the account keys cannot be
-    // resolved we CREDIT anyway and shout, because failing to credit a real
-    // deposit is money the user sent and cannot see, which is worse than the
-    // asymmetry this check exists to close.
-    let creditedAccount: string | null = null;
-    try {
-      creditedAccount =
-        tx.transaction.message
-          .getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses })
-          .get(p.accountIndex)
-          ?.toBase58() ?? null;
-    } catch (e) {
-      console.warn(
-        `[solana] ${s.signature}: cannot resolve account keys to check the ` +
-          `ATA; crediting on owner match alone`, e
-      );
-    }
-    if (creditedAccount !== null && creditedAccount !== ataAddress) {
-      console.warn(
-        `[solana] ${s.signature}: +${
-          BigInt(p.uiTokenAmount.amount) -
-          BigInt(pre.find((b) => b.accountIndex === p.accountIndex)?.uiTokenAmount.amount ?? "0")
-        } raw landed in ${creditedAccount}, which is owned by ${address} but is ` +
-          `NOT its ATA (${ataAddress}). Not credited: custody cannot see it and ` +
-          `a withdrawal cannot spend it. Move it to the ATA to have it credited.`
-      );
-      continue;
-    }
-
-    const before = pre.find((b) => b.accountIndex === p.accountIndex);
-    const delta =
-      BigInt(p.uiTokenAmount.amount) -
-      BigInt(before?.uiTokenAmount.amount ?? "0");
-    if (delta <= 0n) continue; // outbound or unchanged
-
-    const res = await creditDepositPending({
-      chain: "solana",
-      userId,
-      txId: s.signature,
-      // accountIndex disambiguates several credits to the same owner in
-      // one transaction. Reusing it as `index` keeps the natural key
-      // unique per real transfer, exactly like DexSwap's eventIndex.
-      index: p.accountIndex,
-      rawAmount: delta,
-      blockNumber: BigInt(s.slot),
-    });
-    if (res.status === "credited") {
-      console.log(`[solana] +${res.microUsd} µUSD -> ${userId} (${s.signature})`);
-    }
-  }
+  // Which account counts, and under which key, is decided in one place for this
+  // pass and for a sale that credits itself the moment it lands.
+  await creditSolanaArrivals(tx.balances, {
+    signature: s.signature,
+    mint,
+    owner: address,
+    ata: ataAddress,
+    userId,
+  });
   return "processed";
 }
 

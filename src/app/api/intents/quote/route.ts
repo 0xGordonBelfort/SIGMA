@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { getCurrentUser } from "@/lib/auth";
@@ -33,6 +33,7 @@ import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
+import { catchUp } from "@/lib/execution/advanceIntent";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -452,7 +453,24 @@ export async function POST(req: Request) {
   // lock — the safe direction (the lock never under-reserves, and nothing is
   // charged), but it means this gate is a floor, not a promise. That is why
   // the 402 at the lock must not tell the user their balance changed.
-  const available = await availableBalance(user.id);
+  //
+  // ── WHAT AN EARLIER ORDER LEFT BEHIND ──
+  // One closed at the signing prompt keeps its dollars reserved until its bytes
+  // are dead, and what a sale brought is spendable about 13 seconds after it
+  // landed. Both are this user's to spend by now, so a balance that falls short
+  // is brought up to date and read once more. One that does not is brought up
+  // to date after the answer.
+  const mainnet = new Connection(solanaRpcUrl(), {
+    commitment: "confirmed",
+    disableRetryOnRateLimit: true, // web3.js waits 7 seconds on a refusal
+  });
+  let available = await availableBalance(user.id);
+  if (available < notionalMicroUsd + feeMicroUsd) {
+    await catchUp(user.id, mainnet, 4_000);
+    available = await availableBalance(user.id);
+  } else {
+    after(() => catchUp(user.id, mainnet));
+  }
   if (available < notionalMicroUsd + feeMicroUsd) {
     const r = blocked(
       "INSUFFICIENT_BALANCE",
@@ -1151,6 +1169,12 @@ export async function POST(req: Request) {
     sellDecimals: intent.sell.decimals,
     feeMicroUsd,
   });
+  if (!lock.ok && lock.reason === "ORDER_CLOSED") {
+    // Closed while it was being prepared, so nothing was reserved for it.
+    return NextResponse.json({ error: "QUOTE_STALE_RETRY",
+        detail:
+          "Prices moved while this was being prepared. Nothing was charged — try again." }, { status: 409 });
+  }
   if (!lock.ok) {
     // Roll the intent forward to a terminal state rather than leaving a
     // SIGNING row the user could still submit against.

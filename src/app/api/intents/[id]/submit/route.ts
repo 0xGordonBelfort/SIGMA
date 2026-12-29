@@ -6,7 +6,9 @@ import bs58 from "bs58";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
+import { orderSide } from "@/lib/execution/orderSide";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { signatureOf } from "@/lib/solana/landSigned";
 import { chainForCaip2 } from "@/lib/wallets/chains";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
@@ -66,6 +68,17 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(Buffer.from(bytes)).digest("hex");
 }
 
+/** The transaction this submission is about, whichever way it names it. */
+function transactionNamed(body: z.infer<typeof BodySchema>): string | undefined {
+  if ("solanaSignature" in body) return body.solanaSignature;
+  if ("evmTxHash" in body) return body.evmTxHash;
+  try {
+    return signatureOf(hexToBytes(body.signedTx));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function POST(
   req: Request,
   ctx: { params: Promise<{ id: string }> }
@@ -94,6 +107,12 @@ export async function POST(
     return NextResponse.json({ error: "NOT_FOUND",
         detail:
           "That order doesn't exist, or isn't yours." }, { status: 404 });
+  }
+  // ── ASKED TWICE IS NOT AN ERROR ──
+  // The first answer can be lost on its way back. The same transaction for the
+  // same order is then the same request, and its answer is the same too.
+  if (intent.sourceTxId && intent.sourceTxId === transactionNamed(parsed)) {
+    return NextResponse.json({ txId: intent.sourceTxId });
   }
   if (intent.state !== "SIGNING") {
     return NextResponse.json({ error: "WRONG_STATE",
@@ -125,7 +144,10 @@ export async function POST(
   // The quote route creates this row before it posts the lock, and its custody
   // preflight can bail out in between; a row that reaches here with no lock
   // would be broadcast, spend real custody, and then settle to nothing, because
-  // resolveIntent returns early when no lock exists (settlement.ts:299).
+  // resolveIntent posts nothing when no lock exists.
+  //
+  // A SALE reserves nothing, and needs nothing reserved: it spends a coin the
+  // user holds in their own wallet, which the ledger never counted.
   //
   // Read the ledger rather than intent.lockTransferId — that column is a
   // denormalised mirror and can be null while the lock is genuinely committed.
@@ -154,7 +176,7 @@ export async function POST(
   // WRONG_STATE too — a pre-existing gap on this route, not something this
   // change introduces, and not something to "fix" here by smuggling prose into
   // the error field.
-  if (!(await lockExists(intent.id))) {
+  if (orderSide(intent) === "buy" && !(await lockExists(intent.id))) {
     return NextResponse.json({ error: "NOT_RESERVED",
         detail:
           "We couldn't confirm your balance was reserved for this order, so it wasn't sent. Nothing was charged — get a new price and try again." },
@@ -377,6 +399,10 @@ export async function POST(
     data: { state: "SOURCE_SUBMITTED", sourceTxId: signature },
   });
   if (claimed.count === 0) {
+    // Its owner can ask about the order while this broadcast is still out
+    // (POST /api/intents/[id]), and that records the very same transaction.
+    const now = await prisma.crossChainIntent.findUnique({ where: { id }, select: { sourceTxId: true } });
+    if (now?.sourceTxId === signature) return NextResponse.json({ txId: signature });
     console.error(
       `[intents] ${id} was broadcast as ${signature} but the row is no longer ` +
         `SIGNING — it was resolved concurrently. The trade IS live on chain ` +

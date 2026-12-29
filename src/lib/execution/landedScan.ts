@@ -55,7 +55,11 @@
 // What closes the visibility gap instead is checkStuckOperations, which now
 // counts every state these deferrals leave a row parked in.
 
-import { Connection, PublicKey } from "@solana/web3.js";
+import {
+  type Connection,
+  PublicKey,
+  type VersionedTransactionResponse,
+} from "@solana/web3.js";
 import { createHash } from "node:crypto";
 
 /** The chain could not be asked. NOT the same as "nothing landed". */
@@ -78,6 +82,46 @@ export type LandedMatch = {
    * custody and the lock must be recovered, never released.
    */
   failed: boolean;
+};
+
+/** sha256 of a landed transaction's message: what the quote route recorded
+ *  before anybody signed. Signatures are not part of it. */
+export function messageHashOf(tx: VersionedTransactionResponse): string {
+  return createHash("sha256")
+    .update(Buffer.from(tx.transaction.message.serialize()))
+    .digest("hex");
+}
+
+/**
+ * The node has the transaction, and this library cannot read its format.
+ *
+ * web3.js 1.x stops at version 0, and at the end of 2026 half of mainnet's
+ * transactions are version 1. One of those is NEVER OURS: Sigma builds version
+ * 0 only, and the version is part of the hashed message. Taken for "the chain
+ * could not be read", a single one in a wallet's history (and anybody can send
+ * one) kept that wallet's dollars reserved for good.
+ */
+export function isOtherFormat(e: unknown): boolean {
+  return (e as { code?: unknown } | null)?.code === -32015;
+}
+
+/** The chain as ONE node saw it: a block height, and the slot it was at. */
+export type ChainHead = { height: bigint; slot: number };
+
+export async function chainHead(connection: Connection): Promise<ChainHead> {
+  const now = await connection.getEpochInfo("confirmed");
+  if (now.blockHeight === undefined) {
+    throw new LandedScanUnavailable("the endpoint does not say its block height");
+  }
+  return { height: BigInt(now.blockHeight), slot: now.absoluteSlot };
+}
+
+/** What an order or a cash-out remembers of the transaction built for it. */
+export type BuiltRow = {
+  builtMessageHash: string | null;
+  createdAt: Date;
+  /** The last block it can be in. Null: it has no such block. */
+  lastValidBlockHeight: bigint | null;
 };
 
 /** Signatures per page. getSignaturesForAddress caps at 1000. */
@@ -114,16 +158,26 @@ const CLOCK_SLACK_MS = 2 * 60_000;
  * Look for a transaction, in these wallets' recent history, whose message is
  * byte-identical to the one we built.
  *
- * Returns null ONLY when the scan provably read back past `notBefore` and
- * found nothing. Throws LandedScanUnavailable when the chain could not be
+ * Returns null ONLY when the scan provably read back past the row's creation
+ * and found nothing. Throws LandedScanUnavailable when the chain could not be
  * read, OR when the page budget ran out before reaching that far — an
  * incomplete scan is not evidence of absence.
+ *
+ * ── THE LAST SLOT IT CAN BE IN ──
+ * A slot holds one block at most. So the block at the deadline is at least as
+ * many slots behind `head` as it is blocks behind it, and two things follow.
+ *  · A node is believed only once it has seen that slot. The height comes from
+ *    one node and this history may come from another, a few blocks behind: what
+ *    it has not seen yet it would report as absent, for a transaction that
+ *    landed in the last block it could.
+ *  · Whatever came later is not ours, so it is not read. Reading it made one
+ *    release cost a call for every transaction the wallet has seen since.
  */
 export async function findLandedByMessageHash(
   connection: Connection,
   owners: string[],
-  builtMessageHash: string,
-  notBefore: Date
+  row: BuiltRow,
+  head: ChainHead
 ): Promise<LandedMatch | null> {
   // ── AN EMPTY OWNER LIST IS NOT A SCAN THAT FOUND NOTHING ──
   // This used to `return null` here, which every caller reads as "provably
@@ -138,13 +192,16 @@ export async function findLandedByMessageHash(
   // intents_signing_stranded / withdrawals_signing_stranded for the two SIGNING
   // sweeps — so a persistent deferral is findable by query. It was NOT, for the
   // two SIGNING callers, when this comment first claimed it.
-  if (!builtMessageHash) {
+  if (!row.builtMessageHash) {
     throw new LandedScanUnavailable("no builtMessageHash to identify ours by");
   }
   if (owners.length === 0) {
     throw new LandedScanUnavailable("no candidate sender addresses to scan");
   }
-  const floorMs = notBefore.getTime() - CLOCK_SLACK_MS;
+  const floorMs = row.createdAt.getTime() - CLOCK_SLACK_MS;
+  const deadline = row.lastValidBlockHeight;
+  const dead = deadline !== null && head.height > deadline;
+  const lastSlot = dead ? head.slot - Number(head.height - deadline) : head.slot;
 
   let scannedAny = false;
   for (const owner of owners) {
@@ -167,6 +224,7 @@ export async function findLandedByMessageHash(
       try {
         signatures = await connection.getSignaturesForAddress(key, {
           limit: PAGE_LIMIT,
+          minContextSlot: lastSlot,
           ...(before ? { before } : {}),
         });
       } catch (e) {
@@ -188,6 +246,7 @@ export async function findLandedByMessageHash(
           reachedFloor = true;
           break;
         }
+        if (dead && entry.slot > lastSlot) continue;
 
         let landed;
         try {
@@ -196,6 +255,7 @@ export async function findLandedByMessageHash(
             maxSupportedTransactionVersion: 0,
           });
         } catch (e) {
+          if (isOtherFormat(e)) continue;
           throw new LandedScanUnavailable(e);
         }
         // Null means not fetchable at this commitment. That is NOT proof this
@@ -210,10 +270,7 @@ export async function findLandedByMessageHash(
           );
         }
 
-        const hash = createHash("sha256")
-          .update(Buffer.from(landed.transaction.message.serialize()))
-          .digest("hex");
-        if (hash !== builtMessageHash) continue;
+        if (messageHashOf(landed) !== row.builtMessageHash) continue;
 
         return { signature: entry.signature, failed: landed.meta?.err != null };
       }
@@ -226,7 +283,7 @@ export async function findLandedByMessageHash(
     // the transfer is absent, so we must not say so.
     if (!reachedFloor) {
       throw new LandedScanUnavailable(
-        `history for ${owner} did not reach back to ${notBefore.toISOString()} ` +
+        `history for ${owner} did not reach back to ${row.createdAt.toISOString()} ` +
           `within ${MAX_PAGES} pages; refusing to report absence`
       );
     }

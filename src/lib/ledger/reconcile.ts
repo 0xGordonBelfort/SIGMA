@@ -57,6 +57,7 @@ import { prisma as sharedPrisma } from "@/lib/prisma";
 import { assetFor } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { spentMicroUsd } from "@/lib/execution/settlement";
+import { isLedgerDollar } from "@/lib/execution/orderSide";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
@@ -282,12 +283,16 @@ export async function checkCustody(
   // rows never go through resolveIntent at all (all six NEEDS_REVIEW writers
   // are bare updateMany calls), so "it has no debiting kind" is true of the
   // masking rows as well and answers nothing.
+  //
+  // Only an order that SPENDS the ledger's dollars has dollars in flight. A sale
+  // sends a coin the ledger never counted, and its raw amount is not money.
   const inFlight = await db.crossChainIntent.findMany({
     where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
-    select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
+    select: { sellCaip2: true, sellToken: true, sellRaw: true, sellDecimals: true },
   });
   const escrowedByCaip2 = new Map<string, bigint>();
   for (const i of inFlight) {
+    if (!isLedgerDollar(i.sellCaip2, i.sellToken)) continue;
     escrowedByCaip2.set(
       i.sellCaip2,
       (escrowedByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
@@ -300,10 +305,11 @@ export async function checkCustody(
   // shortfall be recognised without the reconciler pretending to know.
   const railStuck = await db.crossChainIntent.findMany({
     where: { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
-    select: { sellCaip2: true, sellRaw: true, sellDecimals: true },
+    select: { sellCaip2: true, sellToken: true, sellRaw: true, sellDecimals: true },
   });
   const railStuckByCaip2 = new Map<string, bigint>();
   for (const i of railStuck) {
+    if (!isLedgerDollar(i.sellCaip2, i.sellToken)) continue;
     railStuckByCaip2.set(
       i.sellCaip2,
       (railStuckByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
@@ -550,12 +556,13 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
   // ══════════════════════════════════════════════════════════════════════════
   //  A TERMINAL ROW WHOSE LOCK WAS NEVER RELEASED IS MONEY STUCK FOREVER.
   // ══════════════════════════════════════════════════════════════════════════
-  // resolveIntent and resolveWithdrawal commit the guarded state flip as one
-  // transaction and post the ledger legs as another — postTransfer takes no
-  // `db`, so they CANNOT be enrolled together. A throw in between (a write
-  // conflict exhausted on the deliberately unsharded EXTERNAL_WORLD row, a pool
-  // drop, the 10s interactive-transaction timeout) leaves the row terminal with
-  // the balance still in USER_LOCKED.
+  // resolveWithdrawal commits the guarded state flip as one transaction and
+  // posts the ledger legs as another. A throw in between (a write conflict
+  // exhausted on the deliberately unsharded EXTERNAL_WORLD row, a pool drop, the
+  // 10s interactive-transaction timeout) leaves the row terminal with the
+  // balance still in USER_LOCKED. resolveIntent did the same until 2026-12-29;
+  // it flips inside the ledger transaction now, so for orders this finds rows
+  // from before that, and would find a regression.
   //
   // Nothing recovers it and nothing else notices: the watcher swallows the
   // throw per row, every sweep query selects non-terminal states, trial balance

@@ -86,6 +86,26 @@ export type PostTransferInput = {
    * skipped the flip entirely.
    */
   markReversed?: string[];
+  /**
+   * A write that must commit WITH these entries, or not at all.
+   *
+   * It runs inside the same transaction, once the transfer row exists (its id
+   * is handed over) and before any balance moves. Throw to abort: by rule 1
+   * the whole transfer rolls back, and the caller gets the error as thrown.
+   *
+   * WHY: an order's state flip and the transfer it stands for used to be two
+   * transactions. A request killed between them left an order marked FILLED
+   * whose dollars stayed in USER_LOCKED, and nothing ever selected it again.
+   *
+   * Not run when the key already exists. `duplicate` means nothing of this call
+   * was written, this included, so the caller decides what is still missing.
+   * Don't write a unique column in here: a clash on it would be read as a clash
+   * on the idempotency key (see isUniqueViolation).
+   */
+  alongside?: (
+    tx: Prisma.TransactionClient,
+    transferId: string
+  ) => Promise<void>;
 };
 
 export type PostResult =
@@ -183,6 +203,10 @@ export async function postTransfer(
               amountMicroUsd: l.amountMicroUsd,
             })),
           });
+
+          // Before the balances, so a caller whose order has already been
+          // closed by somebody else rolls back without waiting on an account.
+          if (input.alongside) await input.alongside(tx, transfer.id);
 
           // Rule 6 — NET the legs per account before applying.
           //

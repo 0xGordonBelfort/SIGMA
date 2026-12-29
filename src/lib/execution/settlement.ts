@@ -27,19 +27,30 @@
 //     where the counter-leg goes, so at the ledger layer they are the same
 //     event and only the first can post.
 //
-//  2. The ledger post happens ONLY IF a guarded state flip won. `resolve()`
-//     does `updateMany({ where: { id, state: { in: expect } } })` first; a
-//     rowcount of 0 means another writer already resolved this intent and we
-//     must not post anything.
+//  2. The ledger post happens ONLY IF a guarded state flip wins. The flip is
+//     `updateMany({ where: { id, state: { in: expect } } })`; a rowcount of 0
+//     means another writer already resolved this intent, and nothing is posted.
 //
 // Neither alone is sufficient: (1) without (2) lets two writers race to post
 // the same key and one silently no-ops while believing it succeeded; (2)
 // without (1) leaves the aggregate-account hole open to a code path that
 // forgets to guard.
+//
+// ── AND THE TWO ARE ONE TRANSACTION (2026-12-29) ──
+// They used to be two. The flip committed first, so a process that died before
+// the post left a terminal order whose dollars stayed in USER_LOCKED, and every
+// sweep looks at open orders only. That mattered little while one long-lived
+// watcher did the settling. Orders are settled by request handlers too now, and
+// a request can be cut off anywhere. So the flip runs INSIDE the ledger
+// transaction (postTransfer's `alongside`): both happen, or neither does.
+//
+// Taking the lock is guarded the same way, from the other side: a lock commits
+// only while its order still waits for a signature, so an order that has just
+// been closed can never pick one up afterwards.
 
 import { PrismaClient, type IntentState, type Prisma } from "@prisma/client";
 import { prisma as sharedPrisma } from "@/lib/prisma";
-import { postTransfer } from "@/lib/ledger/postTransfer";
+import { postTransfer, type PostResult } from "@/lib/ledger/postTransfer";
 import {
   externalWorldAccount,
   platformFeeAccount,
@@ -109,7 +120,18 @@ function sellChainOf(intent: { sellCaip2: string }): SigmaChain {
 
 export type LockOutcome =
   | { ok: true; transferId: string }
-  | { ok: false; reason: "INSUFFICIENT_BALANCE" };
+  | { ok: false; reason: "INSUFFICIENT_BALANCE" }
+  /** The order was closed before its dollars could be reserved. Nothing was. */
+  | { ok: false; reason: "ORDER_CLOSED" };
+
+/** Thrown inside a ledger transaction when the order has already left the state
+ *  the write was for, so the transaction rolls back. Never leaks to callers. */
+class OrderMovedOn extends Error {
+  constructor(intentId: string) {
+    super(`settlement: order ${intentId} has already moved on`);
+    this.name = "OrderMovedOn";
+  }
+}
 
 /**
  * Reserve the user's balance before they sign.
@@ -135,38 +157,49 @@ export async function lockForIntent(
     userAccount(intent.userId, "USER_LOCKED"),
   ]);
 
-  const res = await postTransfer({
-    kind: "INTENT_LOCK",
-    naturalKey: `intent:${intent.id}`,
-    idempotencyKey: lockKey(intent.id),
-    metadata: { intentId: intent.id },
-    // Reserve the FEE alongside the notional. Locking only the notional would
-    // let a user commit every dollar they have and leave the fee unpayable at
-    // settle — the fee is part of what the order costs them, so it is part of
-    // what gets held.
-    legs: [
-      { accountId: available, direction: "CREDIT", amountMicroUsd: amount },
-      { accountId: locked, direction: "DEBIT", amountMicroUsd: amount },
-    ],
-  });
+  let res: PostResult;
+  try {
+    res = await postTransfer({
+      kind: "INTENT_LOCK",
+      naturalKey: `intent:${intent.id}`,
+      idempotencyKey: lockKey(intent.id),
+      metadata: { intentId: intent.id },
+      // Reserve the FEE alongside the notional. Locking only the notional would
+      // let a user commit every dollar they have and leave the fee unpayable at
+      // settle — the fee is part of what the order costs them, so it is part of
+      // what gets held.
+      legs: [
+        { accountId: available, direction: "CREDIT", amountMicroUsd: amount },
+        { accountId: locked, direction: "DEBIT", amountMicroUsd: amount },
+      ],
+      // Only an order that still waits for its signature may take dollars. If
+      // it was closed in the meantime, nothing would ever give them back.
+      //
+      // The column is a mirror for convenience. NOTHING may treat it as the
+      // existence test for the lock — see lockExists().
+      alongside: async (tx, transferId) => {
+        const waiting = await tx.crossChainIntent.updateMany({
+          where: { id: intent.id, state: "SIGNING" },
+          data: { lockTransferId: transferId },
+        });
+        if (waiting.count === 0) throw new OrderMovedOn(intent.id);
+      },
+    });
+  } catch (e) {
+    if (e instanceof OrderMovedOn) return { ok: false, reason: "ORDER_CLOSED" };
+    throw e;
+  }
 
   if (res.status === "insufficient_funds") {
     return { ok: false, reason: "INSUFFICIENT_BALANCE" };
   }
-
-  // Denormalised for convenience only. NOTHING may treat this column as the
-  // existence test for the lock — see lockExists(). If this write fails after
-  // the transfer commits, the lock is still real and must still be releasable.
-  await db.crossChainIntent
-    .update({
-      where: { id: intent.id },
-      data: { lockTransferId: res.transferId },
-    })
-    .catch(() => {
-      // Swallowed on purpose: the transfer is committed and authoritative.
-      // A missing mirror is recoverable; throwing here would leave the caller
-      // believing no lock was taken while the money is committed.
-    });
+  if (res.status === "duplicate") {
+    // Locked before, under this same key. Only the mirror can be behind, and a
+    // missing mirror is recoverable, so it must not look like a missing lock.
+    await db.crossChainIntent
+      .update({ where: { id: intent.id }, data: { lockTransferId: res.transferId } })
+      .catch(() => {});
+  }
 
   return { ok: true, transferId: res.transferId };
 }
@@ -179,10 +212,10 @@ export const unlockKey = (intentId: string) => `unlock:${intentId}`;
  * Is there a real, committed lock for this intent?
  *
  * Reads the LEDGER, not `CrossChainIntent.lockTransferId`. The column is a
- * denormalised mirror written in a second statement, so a crash between the
- * transfer commit and the mirror write leaves it null while the money is very
- * much committed. Trusting the column there caused the sweeper to skip the
- * release and mark the intent terminal, stranding the funds permanently.
+ * denormalised mirror. It commits with the lock now, but rows from before
+ * 2026-12-29 wrote it in a second statement, so theirs can be null while the
+ * money is very much committed. Trusting the column there caused the sweeper to
+ * skip the release and mark the intent terminal, stranding the funds.
  */
 export async function lockExists(
   intentId: string,
@@ -224,7 +257,7 @@ type ReleaseKind =
  *
  * ── WHY INTENT_REFUND IS IN THIS SET, THOUGH ITS NAME SUGGESTS OTHERWISE ──
  * A refund is only ever reached from OPEN_STATES — SOURCE_SUBMITTED,
- * SOURCE_CONFIRMED, BRIDGE_PENDING, DEST_PENDING (intent-watcher.ts:172) — and
+ * SOURCE_CONFIRMED, BRIDGE_PENDING, DEST_PENDING (advanceIntent.ts) — and
  * every one of those means the SOURCE TRANSACTION ALREADY LANDED. The
  * stablecoin physically left the user's wallet into the rail's escrow. The
  * watcher's comment at that call site said "Nothing left custody"; it was
@@ -264,12 +297,15 @@ export function leftCustody(kind: ReleaseKind): boolean {
 }
 
 /**
- * Atomically resolve an intent: flip its state, then release the lock.
+ * Resolve an intent: flip its state and release the lock, in one transaction.
  *
  * `expect` is the set of states this transition is legal from. If the row is
  * not in one of them, another writer got there first and NOTHING is posted —
  * that is what stops a sweeper and a submit handler both releasing the same
  * lock, and what stops a settle landing on an already-abandoned intent.
+ *
+ * `extra` is written with the flip: what an order delivered belongs to the same
+ * moment as the state that says it did.
  */
 export async function resolveIntent(
   intent: IntentRow,
@@ -282,32 +318,39 @@ export async function resolveIntent(
   },
   db: Db = sharedPrisma
 ): Promise<ResolveOutcome> {
-  // ── (0) ANYTHING THAT CAN THROW RESOLVES BEFORE THE ROW IS TOUCHED ──
-  // The flip commits on its own and the ledger post is a separate transaction,
-  // so a throw in between leaves a TERMINAL intent whose lock was never
-  // released — the user's notional and fee sit in USER_LOCKED with nothing able
-  // to re-select the row. sellChainOf() throws on a caip2 it cannot resolve and
-  // used to run only at leg-construction time, well after the flip. Resolving
-  // it up front makes that a clean refusal on an untouched row. See the sibling
-  // note in withdrawalSettlement.resolveWithdrawal.
-  sellChainOf(intent);
+  // A chain this module does not know is a refusal on an untouched row.
+  const sellChain = sellChainOf(intent);
 
-  // (1) Win the state flip, or stop.
-  const flipped = await db.crossChainIntent.updateMany({
-    where: { id: intent.id, state: { in: args.expect } },
-    data: {
-      state: args.toState,
-      failureCode: args.failureCode ?? undefined,
-      terminalAt: new Date(),
-      ...(args.extra ?? {}),
-    },
-  });
-  if (flipped.count === 0) return { ok: false, reason: "ALREADY_RESOLVED" };
+  /** The guarded flip. Zero rows: somebody else resolved this order first. */
+  const flip = (
+    on: Pick<Prisma.TransactionClient, "crossChainIntent">,
+    settleTransferId: string | null,
+    unreserved?: { lockTransferId: null }
+  ) =>
+    on.crossChainIntent.updateMany({
+      where: { id: intent.id, state: { in: args.expect }, ...unreserved },
+      data: {
+        state: args.toState,
+        failureCode: args.failureCode ?? undefined,
+        terminalAt: new Date(),
+        ...(args.extra ?? {}),
+        ...(settleTransferId ? { settleTransferId } : {}),
+      },
+    });
 
-  // (2) No lock was ever committed — nothing to release. Reached when the
-  // quote route died between creating the row and posting the lock.
+  // ── NOTHING RESERVED, NOTHING TO RELEASE ──
+  // Reached by a sale (it spends a coin the user holds on chain, not their
+  // balance) and by an order whose quote died before it took its lock.
+  //
+  // A lock can be taken between the look and the flip. It writes itself on the
+  // row in its own transaction, so the flip refuses a row that carries one, and
+  // the order is closed the other way, with its dollars.
   if (!(await lockExists(intent.id, db))) {
-    return { ok: true, transferId: null };
+    const flipped = await flip(db, null, { lockTransferId: null });
+    if (flipped.count > 0) return { ok: true, transferId: null };
+    if (!(await lockExists(intent.id, db))) {
+      return { ok: false, reason: "ALREADY_RESOLVED" };
+    }
   }
 
   // Everything reserved comes out of USER_LOCKED, fee included.
@@ -360,7 +403,7 @@ export async function resolveIntent(
     // Money left AND we performed the service: the fee becomes revenue.
     // Note `reserved - fee === spent`, so external is debited exactly what
     // moved on chain — the refund branch below mirrors that deliberately.
-    const external = await externalWorldAccount(sellChainOf(intent));
+    const external = await externalWorldAccount(sellChain);
     legs =
       fee > 0n
         ? [
@@ -376,7 +419,7 @@ export async function resolveIntent(
   } else if (args.kind === "INTENT_REFUND") {
     // Money left, service NOT performed: the notional is booked out of custody
     // (the watcher's inbound credit is its matching half) and the fee returns.
-    const external = await externalWorldAccount(sellChainOf(intent));
+    const external = await externalWorldAccount(sellChain);
     legs =
       fee > 0n
         ? [
@@ -394,40 +437,59 @@ export async function resolveIntent(
     ];
   }
 
-  const res = await postTransfer({
-    kind: args.kind,
-    naturalKey: `intent:${intent.id}`,
-    // ONE key for all four outcomes. See the header.
-    idempotencyKey: unlockKey(intent.id),
-    metadata: { intentId: intent.id, outcome: args.kind, feeMicroUsd: fee.toString() },
-    legs,
-  });
+  let res: PostResult;
+  try {
+    res = await postTransfer({
+      kind: args.kind,
+      naturalKey: `intent:${intent.id}`,
+      // ONE key for all four outcomes. See the header.
+      idempotencyKey: unlockKey(intent.id),
+      metadata: { intentId: intent.id, outcome: args.kind, feeMicroUsd: fee.toString() },
+      legs,
+      alongside: async (tx, transferId) => {
+        if ((await flip(tx, transferId)).count === 0) {
+          throw new OrderMovedOn(intent.id);
+        }
+      },
+    });
+  } catch (e) {
+    if (e instanceof OrderMovedOn) return { ok: false, reason: "ALREADY_RESOLVED" };
+    throw e;
+  }
 
   if (res.status === "insufficient_funds") {
-    // We WON the state flip and a lock exists, so USER_LOCKED should hold this
-    // amount. Reaching here means the aggregate has been drained by something
-    // else — a real accounting fault, not a user-facing condition.
+    // A lock exists, so USER_LOCKED should hold this amount. Reaching here means
+    // the aggregate has been drained by something else — a real accounting
+    // fault, not a user-facing condition. Nothing was written, the row's state
+    // included, so the order stays where a sweep still finds it.
     throw new Error(
-      `settlement: intent ${intent.id} won its ${args.kind} flip but ` +
+      `settlement: intent ${intent.id} cannot be released (${args.kind}): ` +
         `USER_LOCKED would go negative. The lock ledger and the intent states ` +
         `are out of sync; needs an operator.`
     );
   }
 
-  await db.crossChainIntent
-    .update({
-      where: { id: intent.id },
-      data: { settleTransferId: res.transferId },
-    })
-    .catch(() => {});
+  if (res.status === "duplicate") {
+    // The release is in the books already and only the row is behind: an
+    // operator posted it by hand. The books are right, so the row follows them.
+    if ((await flip(db, res.transferId)).count === 0) {
+      return { ok: false, reason: "ALREADY_RESOLVED" };
+    }
+  }
 
   return { ok: true, transferId: res.transferId };
 }
 
 /* ─────────────────────── convenience wrappers ──────────────────────────── */
 
-export const settleIntent = (i: IntentRow, expect: IntentState[], db?: Db) =>
-  resolveIntent(i, { kind: "INTENT_SETTLE", expect, toState: "FILLED" }, db);
+export const settleIntent = (
+  i: IntentRow,
+  expect: IntentState[],
+  /** What arrived and in which transaction: written with the state. */
+  extra?: Prisma.CrossChainIntentUpdateManyMutationInput,
+  db?: Db
+) =>
+  resolveIntent(i, { kind: "INTENT_SETTLE", expect, toState: "FILLED", extra }, db);
 
 export const strandIntent = (
   i: IntentRow,
@@ -521,9 +583,9 @@ export async function stillLandable(i: IntentRow): Promise<boolean> {
  *
  * The withdrawal side was hardened against precisely this; the intent side was
  * left on the height test. Proving the second half needs a signature-history
- * scan, which lives in the sweeper (sweepAbandoned already runs
- * findLandedByMessageHash and recovers to SOURCE_SUBMITTED instead of
- * releasing). So a request-path caller may release ONLY an intent with no
+ * scan, which lives in sweepIntent (advanceIntent.ts): it compares the height,
+ * scans the chain, and recovers to SOURCE_SUBMITTED instead of releasing. A
+ * caller that has not been through it may release ONLY an intent with no
  * deadline stamped — meaning no Solana transaction was ever built, so no
  * signed bytes exist anywhere.
  *
@@ -545,9 +607,9 @@ function requestPathMayRelease(i: IntentRow): boolean {
  * ══════════════════════════════════════════════════════════════════════════
  *  THE BLOCK-HEIGHT GATE LIVES HERE, NOT IN THE CALLERS
  * ══════════════════════════════════════════════════════════════════════════
- * scripts/intent-watcher.ts:548 checked `head <= lastValidBlockHeight` before
- * releasing, and the CrossChainIntent.lastValidBlockHeight docblock explains
- * exactly why. But the gate lived only in the sweeper, so every other release
+ * The sweeper checked `head <= lastValidBlockHeight` before releasing, and the
+ * CrossChainIntent.lastValidBlockHeight docblock explains exactly why. But the
+ * gate lived only in the sweeper, so every other release
  * path bypassed it — and one of them is reachable by the user on demand:
  *
  *   1. POST /api/intents/quote  -> balance LOCKED, signed-ready tx returned

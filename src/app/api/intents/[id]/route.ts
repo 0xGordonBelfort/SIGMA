@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { IntentState } from "@prisma/client";
+import type { CrossChainIntent, IntentState } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { CHAINS, chainForCaip2 } from "@/lib/wallets/chains";
@@ -7,8 +7,17 @@ import { Connection } from "@solana/web3.js";
 import bs58 from "bs58";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 import { askChain } from "@/lib/solana/landSigned";
+import { bringUpToDate } from "@/lib/execution/advanceIntent";
+import { orderSide, type OrderSide } from "@/lib/execution/orderSide";
+import { rawToMicroUsd } from "@/lib/ledger/assets";
 
-// GET /api/intents/[id] — what happened to my order?
+// GET  /api/intents/[id] — what happened to my order?
+// POST /api/intents/[id] — the same, after looking at the chain and booking
+//                          what it shows.
+//
+// GET never writes. A page may ask it whenever it likes. POST is for the client
+// that has just placed the order and is waiting for the end of it: the trade is
+// settled by the request that asks, not by whenever the sidecar comes round.
 //
 // ══════════════════════════════════════════════════════════════════════════
 //  WHY A UI CANNOT USE THE RAW STATE
@@ -56,7 +65,7 @@ const PHASE: Record<IntentState, Phase> = {
   NEEDS_REVIEW: "under_review",
 };
 
-/** Nothing further will change on its own. The poller can stop. */
+/** The trade is over, one way or the other. */
 const TERMINAL: ReadonlySet<Phase> = new Set<Phase>([
   "filled",
   "stuck",
@@ -68,7 +77,23 @@ const TERMINAL: ReadonlySet<Phase> = new Set<Phase>([
 
 /** One sentence for the user, per phase. Written here rather than in the UI so
  *  every surface says the same thing about the same state. */
-function say(phase: Phase, chainLabel: string): string {
+function say(phase: Phase, chainLabel: string, side: OrderSide): string {
+  if (side === "sell") {
+    switch (phase) {
+      case "awaiting_signature":
+        return "Waiting for you to confirm.";
+      case "bridging":
+        return "Sold. Your dollars are on their way.";
+      case "filled":
+        return "Sold. The dollars are in your balance.";
+      case "refunded":
+        return "The sale didn't go through and your coins came back to you.";
+      case "cancelled":
+        return "Cancelled. Nothing was sold.";
+      case "failed":
+        return "This sale didn't go through. Nothing was sold.";
+    }
+  }
   switch (phase) {
     case "awaiting_signature":
       return "Waiting for you to confirm. Your balance is reserved until you do, or until the quote expires.";
@@ -81,7 +106,7 @@ function say(phase: Phase, chainLabel: string): string {
     case "stuck":
       return `It bridged, but the final swap didn't run, so you're holding something else on ${chainLabel}. You can sell it back to your balance.`;
     case "refunded":
-      return "The order was returned and your balance is back to where it was.";
+      return "The order was returned, and the money is back in your wallet.";
     case "cancelled":
       return "Cancelled. Your balance was released and nothing was charged.";
     case "failed":
@@ -100,48 +125,67 @@ function asSignature(v: string | null): string | null {
   }
 }
 
-export async function GET(
-  req: Request,
-  { params }: { params: Promise<{ id: string }> }
-) {
+type Ctx = { params: Promise<{ id: string }> };
+
+/** The caller's own order, or the refusal to send back. */
+async function own(ctx: Ctx): Promise<CrossChainIntent | NextResponse> {
   const user = await getCurrentUser();
   if (!user) {
     return NextResponse.json({ error: "UNAUTHENTICATED", detail: "You need to be signed in." }, { status: 401 });
   }
-  const { id } = await params;
-
-  const intent = await prisma.crossChainIntent.findUnique({
-    where: { id },
-    select: {
-      id: true, userId: true, state: true, createdAt: true, terminalAt: true,
-      quoteExpiresAt: true, failureCode: true,
-      sellCaip2: true,
-      buyCaip2: true, buyToken: true, buyDecimals: true, buyFilledRaw: true,
-      notionalMicroUsd: true, feeMicroUsd: true,
-      sourceTxId: true, destTxId: true, lastValidBlockHeight: true,
-      strandedCaip2: true, strandedToken: true, strandedRaw: true,
-    },
-  });
-
+  const { id } = await ctx.params;
+  const intent = await prisma.crossChainIntent.findUnique({ where: { id } });
   // Ownership before anything else. A guessed id must not reveal that an intent
   // exists, let alone its amount — same reasoning as the cancel route.
   if (!intent || intent.userId !== user.id) {
     return NextResponse.json({ error: "NOT_FOUND", detail: "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
+  return intent;
+}
 
+/** The transaction the owner signed, when they name it. */
+const signedIn = (req: Request) => asSignature(new URL(req.url).searchParams.get("signature"));
+
+export async function GET(req: Request, ctx: Ctx) {
+  const intent = await own(ctx);
+  return intent instanceof NextResponse ? intent : answer(intent, signedIn(req));
+}
+
+export async function POST(req: Request, ctx: Ctx) {
+  const intent = await own(ctx);
+  if (intent instanceof NextResponse) return intent;
+  const signature = signedIn(req);
+  try {
+    const connection = new Connection(mainnetRpcUrl(), {
+      commitment: "confirmed",
+      disableRetryOnRateLimit: true, // the client asks again in a second or two
+    });
+    await bringUpToDate(intent, connection, { signature });
+  } catch (e) {
+    // Not the reader's problem: what the row and the chain say is answered
+    // below either way, and the next call or the sidecar starts again.
+    console.error(`[intents] ${intent.id} could not be brought up to date:`, e);
+  }
+  const now = await prisma.crossChainIntent.findUnique({ where: { id: intent.id } });
+  return answer(now ?? intent, signature);
+}
+
+async function answer(intent: CrossChainIntent, signed: string | null) {
   let phase = PHASE[intent.state];
   const buyChain = chainForCaip2(intent.buyCaip2);
   const chainLabel = buyChain ? CHAINS[buyChain].label : "the destination chain";
+  const side = orderSide(intent);
 
   // ── A SAME-CHAIN SWAP IS DONE WHEN ITS TRANSACTION IS ──
   // A Solana stock buy (USDC -> xStock on Solana) is ONE atomic transaction:
   // once it is confirmed without error the user holds the stock, whatever the
-  // ledger sidecar has or has not caught up to (it settles the books on its
-  // own tick, from Relay's status, and owns every state change). So while the
-  // row still reads "sent"/"bridging", ask the chain directly — READ-ONLY,
-  // nothing here writes — and tell the person what is true: done, or did not
-  // go through. "On its way to Solana" would be false for a swap that never
-  // left it.
+  // books have or have not caught up to. So while the row still reads
+  // "sent"/"bridging", ask the chain directly — READ-ONLY, nothing here writes —
+  // and tell the person what is true: done, or did not go through. "On its way
+  // to Solana" would be false for a swap that never left it.
+  //
+  // A SALE is done for them when the dollars are in the balance, and only the
+  // row knows that. Until then it is sold, and they are on their way.
   //
   // DID NOT GO THROUGH INCLUDES NEVER LANDED. The network can drop a
   // transaction. Once the chain is past the last block it could be in, it
@@ -150,14 +194,14 @@ export async function GET(
   // While the row is still waiting for a transaction, the one its owner signed
   // is asked about: they know its id from the signed bytes, and name it here
   // when the answer to /submit was lost on the way. Reading by it settles
-  // nothing and moves nothing; the row's own states stay the watcher's.
+  // nothing and moves nothing.
   const sameChainSolana =
     intent.sellCaip2 === intent.buyCaip2 && buyChain === "solana";
   const sourceTx =
     phase === "sent" || phase === "bridging"
       ? intent.sourceTxId
       : phase === "awaiting_signature"
-        ? asSignature(new URL(req.url).searchParams.get("signature"))
+        ? signed
         : null;
   let onChain: "confirmed" | "failed" | "never_landed" | null = null;
   if (sameChainSolana && sourceTx) {
@@ -169,17 +213,43 @@ export async function GET(
     } catch {
       // Could not ask. Not an answer — the phase stays what the row says.
     }
-    if (onChain === "confirmed") phase = "filled";
+    if (onChain === "confirmed") phase = side === "sell" ? "bridging" : "filled";
     if (onChain === "failed" || onChain === "never_landed") phase = "failed";
   }
   const terminal = TERMINAL.has(phase);
+  // The chain can answer before the books have caught up with it.
+  const settled = TERMINAL.has(PHASE[intent.state]);
+
+  // ── WHAT A SALE BROUGHT, AND WHETHER IT CAN BE SPENT YET ──
+  // The dollars are credited when the sale lands and spendable about 13 seconds
+  // later, once the network can no longer take it back.
+  let proceeds: { microUsd: string; feeMicroUsd: string; spendable: boolean } | null = null;
+  if (side === "sell" && intent.state === "FILLED" && intent.buyFilledRaw !== null) {
+    const spendable = await prisma.ledgerTransfer.findFirst({
+      where: {
+        status: "POSTED",
+        naturalKey: { startsWith: `fin:dep:${intent.buyCaip2}:${intent.destTxId}:` },
+      },
+      select: { id: true },
+    });
+    const microUsd = rawToMicroUsd(intent.buyFilledRaw, intent.buyDecimals);
+    const fee = intent.feeMicroUsd < microUsd ? intent.feeMicroUsd : microUsd;
+    proceeds = {
+      microUsd: (microUsd - fee).toString(),
+      feeMicroUsd: fee.toString(),
+      spendable: spendable !== null,
+    };
+  }
 
   // ── A POLLING HINT, SO THE UI DOES NOT HAVE TO GUESS ──
-  // The bridge settles in seconds but the watcher ticks on its own schedule, so
-  // a fixed interval is either wasteful or slow. Terminal rows never need
-  // another request at all, and saying so is what stops a UI polling forever.
+  // The bridge settles in seconds but a fixed interval is either wasteful or
+  // slow. A finished order never needs another request, and saying so is what
+  // stops a UI polling forever. Finished means the books too: while they are
+  // open the order holds dollars, and a sale's are not spendable yet.
   const pollAfterMs = terminal
-    ? null
+    ? !settled || (proceeds && !proceeds.spendable)
+      ? 4_000
+      : null
     : phase === "awaiting_signature"
       ? 2_000
       : phase === "sent"
@@ -190,7 +260,10 @@ export async function GET(
     id: intent.id,
     phase,
     terminal,
-    detail: say(phase, chainLabel),
+    /** False: the end is known and not booked yet. POST again until it is. */
+    settled,
+    detail: say(proceeds && !proceeds.spendable ? "bridging" : phase, chainLabel, side),
+    side,
     /** The raw state, for logs and support — a UI should switch on `phase`. */
     state: intent.state,
     /** Same-chain swaps only: what the chain itself said about the source
@@ -212,6 +285,9 @@ export async function GET(
        *  zero, which would read as "you received nothing". */
       filledRaw: intent.buyFilledRaw?.toString() ?? null,
     },
+
+    /** A sale only, once it is closed: the dollars it left after Sigma's fee. */
+    proceeds,
 
     /** Present only on a PARTIAL: what the user is holding instead, and where. */
     stranded:
