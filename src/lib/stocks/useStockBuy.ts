@@ -82,8 +82,10 @@ import {
  *  desktop ticket listens for. */
 export const STOCK_LEDGER_MOVED = LEDGER_MOVED;
 
-/** What dollars buy here: a registry stock, or a coin (`coin`). */
-export type DollarAsset = StockToken & { coin?: BoughtCoin };
+/** What dollars buy here: a registry stock, or a coin (`coin`). `conversion`: not
+ *  a purchase, but the step before somebody's trade that is settled in the
+ *  network's own coin (execution/silentSwap.ts), for the wallet it names. */
+export type DollarAsset = StockToken & { coin?: BoughtCoin; conversion?: string };
 
 export type StockPreview =
   | {
@@ -205,7 +207,7 @@ function watchLate(
     if (!late) return; // still unresolved after 5 minutes — say nothing new
     if (late.settled === false) void closeLater(intentId, signature);
     announceFill();
-    if (late.phase === "filled") promptAfterTrade(stockBuyTrade(stock, intentId));
+    if (late.phase === "filled" && !stock.conversion) promptAfterTrade(stockBuyTrade(stock, intentId));
     onLate?.(
       late.phase === "filled"
         ? { ok: true }
@@ -348,6 +350,7 @@ export function useStockBuy() {
             body: JSON.stringify({
               ...bodyFor(stock, amountUsd, slippagePct, key, false),
               ...(opts?.amountIsTotal ? { amountIsTotal: true } : {}),
+              ...(stock.conversion ? { conversion: stock.conversion } : {}),
             }),
           });
           const j = (await res.json().catch(() => null)) as Quoted | null;
@@ -425,8 +428,9 @@ export function useStockBuy() {
             announceFill();
             // A filled order offers the post-trade prompt
             // (src/lib/thesis/postTradePrompt.ts); a stuck, refunded or failed
-            // one, or one still unconfirmed, offers nothing here.
-            promptAfterTrade(stockBuyTrade(stock, intentId));
+            // one, or one still unconfirmed, offers nothing here, and neither
+            // does a conversion: its owner has made no trade yet.
+            if (!stock.conversion) promptAfterTrade(stockBuyTrade(stock, intentId));
             return { ok: true, state: "filled", txId: settledTx };
           }
           if (!final?.terminal) return null;

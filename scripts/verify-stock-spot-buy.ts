@@ -62,6 +62,20 @@ const check = (ok: boolean, msg: string, detail?: string) => {
 };
 const read = (rel: string) => fs.readFileSync(path.join(__dirname, "..", rel), "utf8");
 
+/** The app's files, checks apart, without their comments. Read once. */
+const app: Array<[rel: string, code: string]> = [];
+const filesWhere = (passes: (code: string) => boolean): string[] => {
+  const walk = (dir: string) => {
+    for (const f of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
+      const rel = `${dir}/${f.name}`;
+      if (f.isDirectory()) walk(rel);
+      else if (/\.tsx?$/.test(f.name) && !f.name.endsWith(".check.ts")) app.push([rel, stripComments(read(rel), rel)]);
+    }
+  };
+  if (app.length === 0) walk("src");
+  return app.filter(([, code]) => passes(code)).map(([rel]) => rel);
+};
+
 const USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 const intent = (buyChain: TradeIntent["buy"]["chain"], token: string): TradeIntent => ({
   userId: "gate",
@@ -106,15 +120,7 @@ console.log("\n§2 Dispatch: only a registry stock, or a coin the server looked 
 
   // The flag is the whole difference between Sigma's own pool and somebody
   // else's, so it may only ever come from the lookup, and never from a client.
-  const setters: string[] = [];
-  const walk = (dir: string) => {
-    for (const f of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
-      const rel = `${dir}/${f.name}`;
-      if (f.isDirectory()) walk(rel);
-      else if (/\.tsx?$/.test(f.name) && !f.name.endsWith(".check.ts") && /\boutsideCoin\b\s*[:}=,]/.test(stripComments(read(rel), rel))) setters.push(rel);
-    }
-  };
-  walk("src");
+  const setters = filesWhere((code) => /\boutsideCoin\b\s*[:}=,]/.test(code));
   check(setters.join() === "src/app/api/intents/quote/route.ts,src/lib/execution/sale.ts", "only the two that price an order ever set TradeIntent.outsideCoin", setters.join(", "));
   const route = stripComments(read("src/app/api/intents/quote/route.ts"), "src/app/api/intents/quote/route.ts");
   const assigned = route.match(/\boutsideCoin\s*=(?!=)[^;]*;/g) ?? [];
@@ -208,6 +214,18 @@ console.log("\n§5 A swap on Solana is priced as a non-platform swap, never from
     !filed(`me:${conversionKey("a-tap")}`, 14_000n) && !filed("me:a-tap", 0n) && !filed("me:my-convert:a-tap", 0n) &&
     read("src/lib/portfolio/orderFills.ts").replace(/\s+/g, " ").includes("if (!chain || isLedgerDollar(caip2, address) || isConversion(o)) return null;"),
     "no list calls it a trade, and nothing that paid a fee can pass for one");
+  // It serves a trade that one wallet makes. Dollars turned into another wallet's
+  // SOL would be spent again at every try, and never reach the trade.
+  const refusedBefore = (src: string, refusal: string, asked: string) => src.indexOf(refusal) > 0 && src.indexOf(refusal) < src.indexOf(asked);
+  check(refusedBefore(route, 'if (body.conversion && own(body.conversion) !== own(recipient.address)) { return NextResponse.json({ error: "OTHER_WALLET",', "await routeIntent(intent") &&
+    refusedBefore(sale, 'if (conversion && conversion !== wallet.address) { return refuse(409, "OTHER_WALLET",', "await readHolding("),
+    "it is made for the wallet that trades, or not at all");
+  const askers = filesWhere((code) => /\bconversion\b\s*[:}]/.test(code));
+  check(askers.join() === ["src/app/api/intents/quote/route.ts", "src/app/api/intents/sell/route.ts", "src/lib/execution/sale.ts",
+    "src/lib/execution/solanaSteps.ts", "src/lib/execution/useDollarSale.ts", "src/lib/stocks/useStockBuy.ts"].join() &&
+    (read("src/lib/execution/solanaSteps.ts").match(/\bconversion:/g) ?? []).length === 1 &&
+    read("src/lib/execution/solanaSteps.ts").includes('const sol = { address: WSOL_MINT, symbol: "SOL", conversion: owner };'),
+    "in the app one file asks for it, and always for that wallet's SOL", askers.join(", "));
 }
 
 console.log("\n§5a A rail's price is held against somebody else's before anything is built on it");
@@ -215,15 +233,7 @@ console.log("\n§5a A rail's price is held against somebody else's before anythi
   // Founder 2026-12-29: "multiple ways to verify price before they transact".
   // What the check makes of a price is tested where it runs (check:money); this
   // is that nothing gets past it.
-  const builders: string[] = [];
-  const walk = (dir: string) => {
-    for (const f of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
-      const rel = `${dir}/${f.name}`;
-      if (f.isDirectory()) walk(rel);
-      else if (/\.tsx?$/.test(f.name) && !f.name.endsWith(".check.ts") && /providerFor\([^)]*\)\.build\(/.test(stripComments(read(rel), rel).replace(/\s+/g, ""))) builders.push(rel);
-    }
-  };
-  walk("src");
+  const builders = filesWhere((code) => /providerFor\([^)]*\)\.build\(/.test(code.replace(/\s+/g, "")));
   const QUOTE = "src/app/api/intents/quote/route.ts";
   const SALE = "src/lib/execution/sale.ts";
   check(builders.join() === `${QUOTE},${SALE}`, "a route is built in two places, for a purchase and for a sale", builders.join(", "));

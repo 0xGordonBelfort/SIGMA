@@ -648,8 +648,8 @@ async function main() {
 
   /* ───────────── the step before a launch, and after one ───────────── */
   out("\ndollars into SOL for a trade that is paid in it, and back");
-  const toSol = (more: object = {}) => buy({ ...forSol, amountMicroUsd: "25600000", slippagePct: 1, conversion: true, ...more });
-  const toDollars = (more: object = {}) => sell({ token: WSOL.toBase58(), shareBps: undefined, amountRaw: "400000000", slippagePct: 1, conversion: true, ...more });
+  const toSol = (more: object = {}) => buy({ ...forSol, amountMicroUsd: "25600000", slippagePct: 1, conversion: OWNER.toBase58(), ...more });
+  const toDollars = (more: object = {}) => sell({ token: WSOL.toBase58(), shareBps: undefined, amountRaw: "400000000", slippagePct: 1, conversion: OWNER.toBase58(), ...more });
   for (const [who, w] of [["somebody", START], ["somebody without any SOL", broke()]] as const) {
     for (const [what, micro] of [["$25.60", 25_600_000n], ["60 cents: what was still missing", 600_000n]] as const) {
       await start(100, w);
@@ -717,6 +717,9 @@ async function main() {
   await no(() => toSol({ targetToken: COIN.toBase58() }), "another coin than SOL is not converted into", 400, "INVALID_BODY", NOTHING);
   await no(() => toSol({ targetChain: "base", targetToken: "0x532f27101965dd16442E59d40670FaF5eBB142E4" }), "nor another than ETH elsewhere", 400, "INVALID_BODY", NOTHING);
   await no(() => toDollars({ token: COIN.toBase58() }), "nor back from another", 400, "INVALID_BODY", NOTHING, undefined, coins);
+  const ELSEWHERE = /^Your balance is kept in another wallet/;
+  await no(() => toSol({ conversion: STRANGER.toBase58() }), "into a wallet the dollars are not kept with", 409, "OTHER_WALLET", ELSEWHERE);
+  await no(() => toDollars({ conversion: STRANGER.toBase58() }), "or out of the wrong one", 409, "OTHER_WALLET", ELSEWHERE);
   await no(() => toSol({ amountMicroUsd: "100000001" }), "more dollars than there are", 402, "INSUFFICIENT_BALANCE", /^This order needs \$100\.00/);
   await no(() => toSol(), "at a price that is not the market's", 422, "PRICE_TOO_FAR", ABOVE, () => { market.sol = market.oracle = 57; });
   await no(() => toDollars({ amountRaw: undefined, shareBps: 10_000 }), "SOL that is not there", 409, "NOTHING_TO_SELL", /to sell\.$/, undefined, having([OWNER, walletAccount(9_000_000n)]));

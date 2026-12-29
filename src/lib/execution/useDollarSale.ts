@@ -15,7 +15,8 @@
 // longer take them back. The balance is followed until then.
 //
 // What can be sold here is the server's to say. A coin launched on Sigma is
-// sold where it is traded, on its own curve or in its own pool.
+// sold where it is traded, on its own curve or in its own pool. The SOL that
+// brings is turned back into dollars here too (`conversion`, silentSwap.ts).
 
 import { useCallback, useMemo } from "react";
 import { announceFill, BACKGROUND_WINDOW_MS, closeLater, isClosed, watch } from "@/lib/execution/orderWatch";
@@ -47,6 +48,10 @@ const OVER = new Map<string, number>();
 /** Endings that are certain to have sold nothing (/api/intents/[id]). */
 const SOLD_NOTHING = new Set(["failed", "cancelled", "refunded"]);
 
+/** `conversion`: not a sale of its owner's, but the SOL one of theirs brought to
+ *  this wallet. */
+type Coin = { address: string; symbol: string; conversion?: string };
+
 const not = (code: string, detail: string): SaleOutcome => ({ ok: false, code, detail, mayHaveSent: false });
 
 type Quoted = Partial<BuildResponse> & { error?: unknown; detail?: unknown; replayed?: boolean };
@@ -55,8 +60,8 @@ export function useDollarSale() {
   const { signAndSubmit } = useSignAndSubmit();
 
   const place = useCallback(
-    async (coin: { address: string; symbol: string }, size: SaleSize, slippagePct: number, key: string): Promise<SaleOutcome> => {
-      const { address, symbol } = coin;
+    async (coin: Coin, size: SaleSize, slippagePct: number, key: string): Promise<SaleOutcome> => {
+      const { address, symbol, conversion } = coin;
       let status = 0;
       let quoted: Quoted | null = null;
       try {
@@ -69,6 +74,7 @@ export function useDollarSale() {
             ...("raw" in size ? { amountRaw: size.raw.toString() } : { shareBps: size.shareBps }),
             slippagePct,
             idempotencyKey: key,
+            ...(conversion ? { conversion } : {}),
           }),
         });
         status = res.status;
@@ -112,7 +118,7 @@ export function useDollarSale() {
   );
 
   const sell = useCallback(
-    async (coin: { address: string; symbol: string }, size: SaleSize, slippagePct: number): Promise<SaleOutcome> => {
+    async (coin: Coin, size: SaleSize, slippagePct: number): Promise<SaleOutcome> => {
       const { address, symbol } = coin;
       if (IN_FLIGHT.has(address)) return not("IN_FLIGHT", `You're already selling ${symbol}. Nothing else was sold.`);
       IN_FLIGHT.add(address);
@@ -134,3 +140,5 @@ export function useDollarSale() {
 
   return useMemo(() => ({ sell }), [sell]);
 }
+
+export type DollarSaleEngine = ReturnType<typeof useDollarSale>;

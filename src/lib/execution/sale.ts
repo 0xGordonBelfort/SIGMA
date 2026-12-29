@@ -66,8 +66,9 @@ export type SaleAsked = {
   /** One tap, one sale. */
   key: string;
   /** Not a sale: the SOL another trade brought, turned back into dollars
-   *  (conversion.ts). SOL and nothing else. */
-  conversion?: boolean;
+   *  (conversion.ts). SOL and nothing else. Names the wallet it was brought to:
+   *  nothing is taken out of another. */
+  conversion?: string;
 };
 
 export type SaleAnswer = { status: number; body: Record<string, unknown> };
@@ -109,6 +110,9 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
       "NO_SOLANA_WALLET",
       "Your Solana wallet still needs to finish linking to your account. Open your wallet once, then try again. Nothing was sold."
     );
+  }
+  if (conversion && conversion !== wallet.address) {
+    return refuse(409, "OTHER_WALLET", "Your balance is kept in another wallet than the one that trades here. Nothing was sold.");
   }
 
   const connection = new Connection(solanaRpcUrl(), {

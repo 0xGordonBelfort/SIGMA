@@ -31,8 +31,9 @@ const BodySchema = z
     slippagePct: z.number().min(0).max(MAX_SLIPPAGE_PCT),
     /** So a double tap is one sale. */
     idempotencyKey: z.string().min(8).max(128),
-    /** What a launch's sale brought, back into dollars (lib/execution/conversion.ts). */
-    conversion: z.boolean().optional(),
+    /** What a launch's sale brought, back into dollars (lib/execution/conversion.ts):
+     *  the wallet it was brought to. */
+    conversion: z.string().min(32).max(64).optional(),
   })
   .refine((b) => (b.amountRaw == null) !== (b.shareBps == null), {
     message: "Supply exactly one of amountRaw or shareBps",

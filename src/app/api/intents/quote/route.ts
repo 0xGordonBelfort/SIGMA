@@ -32,7 +32,7 @@ import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import { closeIfShared, lockForIntent, lockExists } from "@/lib/execution/settlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
-import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
+import { caip2For, canonicalAddress, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
@@ -129,8 +129,9 @@ const BodySchema = z.object({
   amountIsTotal: z.boolean().optional(),
   slippagePct: z.number().min(0).max(50),
   /** Not a purchase: dollars into the coin the network itself is paid in, for a
-   *  trade that is settled in it (conversion.ts). That coin and no other. */
-  conversion: z.boolean().optional(),
+   *  trade that is settled in it (conversion.ts). That coin and no other. Names
+   *  the wallet that trade is paid from: nothing is converted into another. */
+  conversion: z.string().min(32).max(64).optional(),
   /** Client-supplied dedup key so a double-tap of the bolt is one order. */
   idempotencyKey: z.string().min(8).max(128),
   /** ── PRICE IT, DO NOT TAKE IT ──
@@ -568,7 +569,12 @@ export async function POST(req: Request) {
       { status: 409 }
     );
   }
-
+  const own = (address: string) => canonicalAddress(body.targetChain, address);
+  if (body.conversion && own(body.conversion) !== own(recipient.address)) {
+    return NextResponse.json({ error: "OTHER_WALLET",
+        detail:
+          "Your balance is kept in another wallet than the one that trades here. Nothing was charged." }, { status: 409 });
+  }
 
   const slippageBps = Math.min(
     MAX_SLIPPAGE_BPS,
