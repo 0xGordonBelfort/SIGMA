@@ -3,8 +3,10 @@
 //
 // ── WHY A GATE ──
 // Every invariant below fails SILENTLY if a later edit drifts:
-//   • a non-registry Solana mint reaching the rail routes a Sigma-launched
-//     token around its own pool and split (CLAUDE.md: never routed around);
+//   • a Sigma-launched token reaching the rail is routed around its own pool
+//     and split (CLAUDE.md: never routed around). Two kinds of Solana mint may
+//     go there: a registry stock, and a coin the server has just looked up and
+//     found neither a launch nor a pool of ours for;
 //   • Relay answering same-chain for EVM would open swaps nobody priced;
 //   • a hand-typed program id that is a valid key but the wrong program reads
 //     every wallet as empty — exactly how every Relay build from Solana was
@@ -29,6 +31,7 @@ import {
   stockTokenFor,
 } from "../src/lib/stocks/spotEquities";
 import { dispatchFor } from "../src/lib/execution/router";
+import { JupiterProvider } from "../src/lib/execution/jupiter";
 import { RelayProvider } from "../src/lib/execution/relay";
 import { DeBridgeProvider } from "../src/lib/execution/debridge";
 import { resolveFeeTier, FEE_TIERS } from "../src/lib/launchpad/fees";
@@ -82,24 +85,58 @@ console.log("\n§1 The allowlist is exactly the registries' equities");
   check(spotEquityForMint(`solana:${first}`)?.mint === first, "a chain-scoped `solana:<mint>` resolves to the bare mint");
 }
 
-console.log("\n§2 Dispatch: only a registry stock leaves the Sigma DEX path");
+console.log("\n§2 Dispatch: only a registry stock, or a coin the server looked up, leaves the Sigma DEX path");
 {
   const stockMint = allSpotEquities()[0].mint;
-  check(dispatchFor(intent("solana", stockMint)).kind === "solana-spot-equity", "a registry stock dispatches solana-spot-equity");
+  const SOL = "So11111111111111111111111111111111111111112";
+  const bought = intent("solana", stockMint);
+  check(dispatchFor(bought).kind === "solana-spot-equity", "a registry stock dispatches solana-spot-equity");
+  check(dispatchFor({ ...bought, sell: { ...bought.buy, amountRaw: 1n }, buy: bought.sell }).kind === "solana-spot-equity",
+    "and so does the sale of one");
   check(dispatchFor(intent("solana", USDC)).kind === "solana-native", "USDC (registry stable, not equity) stays solana-native");
-  check(dispatchFor(intent("solana", "So11111111111111111111111111111111111111112")).kind === "solana-native",
+  check(dispatchFor(intent("solana", SOL)).kind === "solana-native",
     "an arbitrary / Sigma-launched Solana mint stays solana-native");
+  check(dispatchFor({ ...intent("solana", SOL), outsideCoin: true }).kind === "solana-outside-coin",
+    "the same mint, looked up by the server, dispatches solana-outside-coin");
   check(dispatchFor(intent("base", EVM_STOCK_TOKENS[0].address.toLowerCase())).kind === "cross-chain",
     "an EVM stock token is an ordinary cross-chain buy");
+
+  // The flag is the whole difference between Sigma's own pool and somebody
+  // else's, so it may only ever come from the lookup, and never from a client.
+  const setters: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
+      const rel = `${dir}/${f.name}`;
+      if (f.isDirectory()) walk(rel);
+      else if (/\.tsx?$/.test(f.name) && !f.name.endsWith(".check.ts") && /\boutsideCoin\b\s*[:}=,]/.test(stripComments(read(rel), rel))) setters.push(rel);
+    }
+  };
+  walk("src");
+  check(setters.join() === "src/app/api/intents/quote/route.ts", "only the quote route ever sets TradeIntent.outsideCoin", setters.join(", "));
+  const route = stripComments(read("src/app/api/intents/quote/route.ts"), "src/app/api/intents/quote/route.ts");
+  const assigned = route.match(/\boutsideCoin\s*=(?!=)[^;]*;/g) ?? [];
+  const folded = route.replace(/\s+/g, " ");
+  check(
+    assigned.join(" ") === "outsideCoin = false; outsideCoin = true;" &&
+      folded.includes("market = await marketOf(body.targetToken, mainnet);") &&
+      folded.includes('if (market !== "outside") { const no = notOutside(market, "buy"); return NextResponse.json({ error: no.code, detail: no.detail }, { status: no.status }); } outsideCoin = true;'),
+    "and only once marketOf(), asked about the very mint the order names, has said \"outside\"", assigned.join(" | "));
+  const replayed = folded.indexOf("where: { idempotencyKey: scopedKey }");
+  check(replayed > 0 && replayed < folded.indexOf("marketOf(body.targetToken"),
+    "a second tap is answered before anything is asked about the coin: its dollars may be reserved already");
+  check(!/outsideCoin/.test(route.slice(route.indexOf("z.object({"), route.indexOf("async function"))), "the request itself cannot carry it");
 }
 
-console.log("\n§3 Same-chain support is Solana-only, and Relay-only");
+console.log("\n§3 Same-chain support is Solana-only");
 {
+  const jupiter = new JupiterProvider();
   const relay = new RelayProvider();
   const dln = new DeBridgeProvider();
+  check(jupiter.supports("solana", "solana"), "Jupiter serves solana -> solana");
   check(relay.supports("solana", "solana"), "Relay serves solana -> solana (a swap)");
   for (const c of ["base", "bsc", "robinhood", "ethereum", "hyperevm"] as const) {
     check(!relay.supports(c, c), `Relay refuses ${c} -> ${c}`);
+    check(!jupiter.supports(c, c) && !jupiter.supports("solana", c) && !jupiter.supports(c, "solana"), `Jupiter has nothing to do with ${c}`);
   }
   check(!dln.supports("solana", "solana"), "deBridge DLN never serves same-chain");
 }
@@ -113,18 +150,28 @@ console.log("\n§4 No hand-typed token program ids in the rail");
     "relay.ts takes ATA / Token-2022 ids from @solana/spl-token");
   check(!src.includes("ATokenGPvbdGVxr1b6hRvQoHN5ndBkrzBSsqvR9pXpF4") && !src.includes("TokenzQdBNbLqP5VvEQ3cB8BnhGKVJLvqx7dZyzTyfK"),
     "neither mistyped id from da4ef431 is back");
+  for (const rel of ["src/lib/execution/jupiter.ts", "src/lib/execution/solana/mints.ts", "src/lib/execution/solana/spendBound.ts"]) {
+    check(!/["']A?Token[1-9A-HJ-NP-Za-km-z]{30,}["']/.test(read(rel)), `${path.basename(rel)} types no token program id either`);
+  }
 }
 
-console.log("\n§5 A same-chain stock is priced as a non-platform swap, never from the bridge bands");
+console.log("\n§5 A swap on Solana is priced as a non-platform swap, never from the bridge bands");
 {
   const tier = resolveFeeTier({ isPlatformLaunch: false, chain: "solana" });
   check(tier.id === "nonplatform_solana", "resolveFeeTier(non-platform, solana) = nonplatform_solana", tier.id);
-  const route = read("src/app/api/intents/quote/route.ts");
-  check(/resolveFeeTier\(\{\s*isPlatformLaunch:\s*false,\s*chain:\s*"solana"\s*\}\)/.test(route),
-    "the quote route prices a spot equity through resolveFeeTier(non-platform, solana)");
-  check(/spotEquity\s*\?\s*\(notionalMicroUsd \* BigInt\(stockTier\.totalBps\)\)/.test(route.replace(/\s+/g, " ")) ||
-    /stockTier\s*\?\s*\(notionalMicroUsd \* BigInt\(stockTier\.totalBps\)\)/.test(route.replace(/\s+/g, " ")),
-    "the stock fee is the tier's bps of the notional");
+  const route = read("src/app/api/intents/quote/route.ts").replace(/\s+/g, " ");
+  check(route.includes("const sameChain = spotEquity !== null || outsideCoin;"), "a stock and an outside coin are both swaps on one chain");
+  check(route.includes('const swapTier = sameChain ? resolveFeeTier({ isPlatformLaunch: false, chain: "solana" }) : null;'),
+    "the quote route prices both through resolveFeeTier(non-platform, solana)");
+  check(route.includes("swapTier ? (order * BigInt(swapTier.totalBps)) / BigInt(BPS_DENOMINATOR) : computeCrossChainFeeMicroUsd(order, { referred });"),
+    "their fee is the tier's bps of the order, and only a bridge pays the bands");
+  check(route.includes("const notionalMicroUsd = body.amountIsTotal ? orderWithin(askedMicroUsd, feeOn) : askedMicroUsd; const feeMicroUsd = feeOn(notionalMicroUsd);"),
+    "an amount that is the total leaves room for that same fee, by the same rule");
+  const before = route.indexOf("costsMore(decision.best.requiredInRaw)");
+  const built = route.indexOf("costsMore(built.actualInRaw)");
+  check(route.includes("body.amountIsTotal && rawToMicroUsd(inRaw, sellAsset.decimals) + feeMicroUsd > askedMicroUsd ? blocked(") &&
+    before > 0 && before < route.indexOf(".build(intent") && built > route.indexOf(".build(intent") && built < route.indexOf("crossChainIntent.create("),
+    "and what the rail itself takes is held against that total, before it is built and after");
   check(FEE_TIERS.cross_chain.stage === "cross_chain", "the bridge schedule is still its own stage");
 }
 

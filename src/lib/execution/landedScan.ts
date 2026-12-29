@@ -58,9 +58,11 @@
 import {
   type Connection,
   PublicKey,
+  VersionedTransaction,
   type VersionedTransactionResponse,
 } from "@solana/web3.js";
 import { createHash } from "node:crypto";
+import type { BuiltRoute } from "@/lib/execution/types";
 
 /** The chain could not be asked. NOT the same as "nothing landed". */
 export class LandedScanUnavailable extends Error {
@@ -84,12 +86,33 @@ export type LandedMatch = {
   failed: boolean;
 };
 
-/** sha256 of a landed transaction's message: what the quote route recorded
- *  before anybody signed. Signatures are not part of it. */
+const hashOf = (message: { serialize(): Uint8Array }): string =>
+  createHash("sha256").update(Buffer.from(message.serialize())).digest("hex");
+
+/** sha256 of a landed transaction's message: what was recorded before anybody
+ *  signed (builtHashOf). Signatures are not part of it. */
 export function messageHashOf(tx: VersionedTransactionResponse): string {
-  return createHash("sha256")
-    .update(Buffer.from(tx.transaction.message.serialize()))
-    .digest("hex");
+  return hashOf(tx.transaction.message);
+}
+
+/**
+ * What an order is bound to: the hash of the bytes a rail has just built, before
+ * anybody signs them. Null for a chain whose bytes are not hashed.
+ *
+ * VALIDATED BEFORE IT IS DECODED. Buffer.from(x, "hex") never throws: it takes
+ * the leading pairs that are valid and stops, so a rail in another encoding used
+ * to come out as a short buffer and a deserialize error far from the cause.
+ */
+export function builtHashOf(built: BuiltRoute): string | null {
+  if (built.kind !== "solana-tx") return null;
+  const hex = built.payload.startsWith("0x") ? built.payload.slice(2) : built.payload;
+  if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
+    throw new Error(
+      `${built.provider} returned a solana-tx payload that is not 0x-hex (length ${hex.length}); ` +
+        `see BuiltRoute.payload in src/lib/execution/types.ts`
+    );
+  }
+  return hashOf(VersionedTransaction.deserialize(new Uint8Array(Buffer.from(hex, "hex"))).message);
 }
 
 /**
