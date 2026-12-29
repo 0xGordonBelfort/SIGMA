@@ -8,16 +8,21 @@
  * head). The design is docs/spot-orders-design-2026-12-23.md.
  *
  * ── WHAT IT PROVES ──
- *   1. NOBODY SIGNS FOR A USER. No file of the orders code names a keypair, a
- *      secret key, a signing call or a wallet provider's secret, and neither
- *      does anything it can reach by its imports, however far; the only
- *      settings it reads are the two switches and what a wallet keeps back for
- *      the network fee; its service is wired to a
- *      pinned list of modules and none of its files imports an engine that
- *      signs or trades; there is exactly one executor,
- *      "notify", it does not fill while the owner is away, and it is the one
- *      the routes are wired to. An executor that fills unattended is the
- *      founder's decision (design §8): adding one must fail here first.
+ *   1. ITS OWNER SIGNS, OR A KEY HELD TO ITS OWNER'S OWN LIST. Orders that fill
+ *      by themselves (design §8.B, the founder 2026-12-28) are OFF unless a
+ *      switch of their own is exactly "1", their two tables are there and a key
+ *      is set up; and then only for an owner who has agreed. The files that name
+ *      a key, a signing call or a wallet provider's power are listed here one by
+ *      one, on the server's side and on the browser's, and so is whatever they
+ *      can reach by their imports, however far. ONE file reads the key; it makes
+ *      no call to the provider but the seven that are pinned, and has one
+ *      transaction at a time signed and handed back: never a message, a hash or
+ *      anything sent for a wallet. The browser puts that key on a wallet only
+ *      with the list that holds it, and signs for one list at a time, whose
+ *      rules it makes itself. Every order is placed as its owner's to fill. Each
+ *      setting is read in its one place; the services are wired to a pinned list
+ *      of modules; none of the files imports an engine that signs or trades.
+ *      Anything more is a decision, and must fail here first.
  *   2. THE SCREEN AND THE SERVER AGREE. The server's side rule gives the same
  *      answer, with the same sentence, as the phone chart's levelProblem over
  *      a grid; the kinds, the waits-above table and the largest order are the
@@ -66,10 +71,12 @@
  *   7. WHAT CAN BE PLACED ON WHAT. The table in capability.ts is the pinned
  *      one, and assetRefusal really returns it: no sell order on a stock,
  *      nothing on an outside token, nothing on a paired or unopened market.
- *   8. THE SWITCHES AND THE CRON. Both switches are off unless exactly "1";
- *      watching needs both; the watcher's job is in vercel.json every minute.
+ *   8. THE SWITCHES AND THE CRON. Each of the three is off unless exactly "1";
+ *      watching needs the first two and filling all three; the watcher's job is
+ *      in vercel.json every minute.
  *   9. WHAT THE SYSTEM SAYS OF ITSELF. Every list carries whether fills
- *      happen while the owner is away (false) and whether the watcher is
+ *      happen while the owner is away (only where all of 1 says so AND the
+ *      watcher is running) and whether the watcher is
  *      really running; the bell says "filled" of a filled order only and
  *      invites a slide only while one can be made; no string says that Sigma
  *      trades for the owner, in the words tried here; no refusal sentence
@@ -109,7 +116,7 @@ import {
 } from "../src/lib/orders/constants";
 import { REFUSAL_CODES, endedLine, readyLine, refusal } from "../src/lib/orders/copy";
 import { evaluateOrder, inShares, splitInto, type WatchedOrder } from "../src/lib/orders/evaluate";
-import { notifyExecutor } from "../src/lib/orders/executor";
+import { orderExecutor } from "../src/lib/orders/executor";
 import { exitLevel } from "../src/lib/orders/exits";
 import { BEGIN_ASK_FOR_MS, CONFIRM_MARGIN_MS, SIGN_WITHIN_MS, SLIDE_GOOD_FOR_MS } from "../src/lib/orders/fillFlow";
 import { MOVES, canMove, movePatch, moveRings, type MoveName } from "../src/lib/orders/machine";
@@ -141,9 +148,11 @@ const ROOT = join(__dirname, "..");
 const LIB = join(ROOT, "src/lib/orders");
 const API = join(ROOT, "src/app/api/orders");
 
-/** The longest one self-check may take. They take seconds; one that waits for
- *  something that never comes is a failure, and is told as one. */
-const CHECK_LIMIT_MS = 150_000;
+/** The longest one self-check may take. Most take seconds and the longest about a
+ *  minute on a fast Mac; the machines that run this for a pull request are a few
+ *  times slower. One that waits for something that never comes is a failure, and
+ *  is told as one. */
+const CHECK_LIMIT_MS = 360_000;
 
 /** Run each file with tsx, `atOnce` at a time. Never rejects: a file that
  *  could not be run, or ran too long, has a non-zero status. (Each in a process
@@ -151,13 +160,14 @@ const CHECK_LIMIT_MS = 150_000;
  *  tsx would leave that child holding the pipe, and this gate waiting on it.) */
 async function runSelfChecks(
   files: readonly string[],
-  atOnce: number
+  atOnce: number,
+  asked: Record<string, readonly string[]> = {}
 ): Promise<Map<string, { status: number; output: string }>> {
   const out = new Map<string, { status: number; output: string }>();
   const waiting = [...files];
   const one = (file: string) =>
     new Promise<void>((resolve) => {
-      const child = spawn(join(ROOT, "node_modules/.bin/tsx"), [file], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: true });
+      const child = spawn(join(ROOT, "node_modules/.bin/tsx"), [file, ...(asked[file] ?? [])], { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], detached: true });
       let output = "";
       const stop = () => {
         try {
@@ -224,15 +234,21 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 const rel = (p: string) => relative(ROOT, p);
 const raw = (p: string) => readFileSync(p, "utf8");
-const code = (p: string) => stripComments(raw(p));
+/** (Read once: several rules go through every file of the app.) */
+const stripped = new Map<string, string>();
+const code = (p: string): string => {
+  let its = stripped.get(p);
+  if (its === undefined) stripped.set(p, (its = stripComments(raw(p))));
+  return its;
+};
 
 /**
  * Every file of ours that `start` can reach by its imports, each with the one
  * that first reached it, and every package. An import of types alone loads
- * nothing and is not followed. `unread`: the places that load something by a
- * name this cannot follow.
+ * nothing and is not followed. `stop`: reached, and not gone on from. `unread`:
+ * the places that load something by a name this cannot follow.
  */
-function reachOf(start: readonly string[]): { from: Map<string, string | null>; packages: Set<string>; unread: string[] } {
+function reachOf(start: readonly string[], stop: readonly string[] = []): { from: Map<string, string | null>; packages: Set<string>; unread: string[] } {
   const from = new Map<string, string | null>(start.map((p) => [p, null]));
   const packages = new Set<string>();
   const unread: string[] = [];
@@ -240,7 +256,7 @@ function reachOf(start: readonly string[]): { from: Map<string, string | null>; 
   const isFile = (p: string) => existsSync(p) && statSync(p).isFile();
   const LOADS = /\b(?:import|export)\s+(type\s+(?!from\b|,))?[^;'"]*?\bfrom\s+["']([^"']+)["']|\bimport\s+["']([^"']+)["']|\b(?:import|require)\s*\(\s*(?:["'`]([^"'`$]+)["'`]\s*\)|(?!["'`]))/g;
   for (let p = queue.shift(); p !== undefined; p = queue.shift()) {
-    if (!/\.tsx?$/.test(p)) continue;
+    if (!/\.tsx?$/.test(p) || stop.includes(p)) continue;
     for (const m of code(p).matchAll(LOADS)) {
       if (m[1]) continue;
       const name = m[2] ?? m[3] ?? m[4];
@@ -274,10 +290,12 @@ const ownerRoutes = routeFiles.filter((p) => !p.includes("/cron/"));
 
 async function main(): Promise<void> {
 // ─────────────────────────────────────────────────────────────────────────
-section("§1  Nobody signs for a user");
+section("§1  Its owner signs, or a key held to its owner's own list");
 // ─────────────────────────────────────────────────────────────────────────
 {
   check(runtimeFiles.length >= 12, "the orders code is where it is expected", `found ${runtimeFiles.length} files`);
+  const count = (src: string, re: RegExp) => (src.match(new RegExp(re.source, "g")) ?? []).length;
+  const same = (is: readonly string[], want: readonly string[]) => [...is].sort().join() === [...want].sort().join();
 
   // Names that only appear where something signs or holds a key. Matched in
   // code, never in comments: the headers say in words what must never be here.
@@ -287,86 +305,252 @@ section("§1  Nobody signs for a user");
     [/\bprivateKey\b|\bprivateKeyToAccount\b|\bmnemonicToAccount\b/, "a private key"],
     [/\bsignTransaction\b|\bsignAllTransactions\b|\bsignAndSendTransaction\b|\bsignMessage\b|\bsignTypedData\b/, "a signing call"],
     [/\bsendTransaction\s*\(|\bsendRawTransaction\s*\(|\bwriteContract\s*\(|\bwalletClient\b|\bcreateWalletClient\b/, "a call that sends a transaction"],
-    [/\bauthorization_private_keys\b|\buseSigners\b|\baddSigners\b|\bdelegateWallet\b|\bprivyServer\b/, "a wallet provider's signing power"],
-    [/_SECRET_KEY\b|_PRIVATE_KEY\b|\bPRIVY_APP_SECRET\b/, "a secret's name"],
+    [/\bauthorization_private_keys\b|\buseSigners\b|\baddSigners\b|\buseAuthorizationSignature\b|\bdelegateWallet\b|\bprivyServer\b/, "a wallet provider's signing power"],
+    [/_SECRET_KEY\b|_PRIVATE_KEY\b|_SIGNER_KEY\b|\bPRIVY_APP_SECRET\b/, "a secret's name"],
   ];
+  // The files that may, each with what. An order fills by itself through these
+  // and through nothing else.
+  const RULES = "src/lib/orders/permit/rules.ts";
+  const WORDS = "src/lib/orders/permit/types.ts";
+  const SIGNER = "src/lib/orders/server/signer.ts";
+  const WIRING = "src/lib/orders/server/runtime.ts";
+  const TRADERS = ["src/lib/orders/server/tradeEvm.ts", "src/lib/orders/server/tradeSolana.ts"];
+  const MAY: Record<string, readonly string[]> = {
+    "a signing call": [RULES, WORDS, SIGNER],
+    "a call that sends a transaction": TRADERS,
+    "a wallet provider's signing power": [SIGNER],
+    // (The second has it in one sentence for the watcher's log.)
+    "a secret's name": [SIGNER, WIRING],
+  };
   for (const [re, what] of SIGNING) {
     const hits = runtimeFiles.filter((p) => re.test(code(p))).map(rel);
-    check(hits.length === 0, `no file of the orders code names ${what}`, hits.join(", "));
+    const may = MAY[what] ?? [];
+    check(same(hits, may), may.length === 0 ? `no file of the orders code names ${what}` : `${what} is named in ${may.length} of its files, and in no other`, hits.join(", "));
   }
+  check(
+    [RULES, WORDS].every((p) => !/(?<!")\b(?:eth_)?signTransaction\b|\b(?:eth_)?signTransaction\b(?!")/.test(code(join(ROOT, p)))),
+    "in the rules a signing call is a word in a rule, and nothing that is called"
+  );
 
-  // Nor does anything it can reach. A signer kept in some other folder, and
-  // called from a helper that the orders code already uses (the bell's, say),
-  // would pass every scan of these two folders.
-  {
-    const reach = reachOf(runtimeFiles);
-    const far = [...reach.from.keys()].filter((p) => !runtimeFiles.includes(p));
-    check(far.length >= 25, "the orders code's imports are followed out of its own folders", `${far.length} files`);
-    check(reach.unread.length === 0, "and every one of them can be followed", reach.unread.slice(0, 4).join(" | "));
+  // The one file that holds the key.
+  const signer = code(join(ROOT, SIGNER));
+  check(
+    same(
+      [...signer.matchAll(/\bclient\s*\.\s*(\w+)\(\)\s*\.\s*(\w+)\(/g)].map((m) => `${m[1]}.${m[2]}`),
+      ["keyQuorums.get", "policies.create", "policies.get", "policies.update", "wallets.getWalletByAddress", "wallets.rpc", "wallets.rpc"]
+      // (... by that one name: eleven times it stands there, which are these seven, and
+      // where it comes in.)
+    ) && count(signer, /\bclient\s*[.[]/) === 7 && count(signer, /\bclient\b/) === 11,
+    "it makes seven calls to the provider, and no other"
+  );
+  check(
+    same([...signer.matchAll(/\bmethod\s*:\s*([^,\n]+)/g)].map((m) => m[1]), ['"signTransaction"', '"eth_signTransaction"']),
+    "what it has signed is one transaction, handed back: no message, no hash, and nothing sent for a wallet"
+  );
+  // Whatever this file says anywhere is a sentence of its own, written out: never one
+  // that something is put into.
+  const saysOnly = count(signer, /\bconsole\b/) === 3 && count(signer, /\bconsole\.error\("[^"\\]*"\)/) === 3;
+  check(
+    count(signer, /process\.env\.SPOT_ORDERS_SIGNER_KEY\b/) === 1 && count(signer, /\bprocess\b/) === 1 && count(signer, /authorization_private_keys/) === 1 && saysOnly && !/\b(?:writeFile|appendFile|createWriteStream|node:fs|node:child_process|globalThis|fetch)\b/.test(signer),
+    "it reads the key once, hands it to the provider's own kit, and never writes it anywhere"
+  );
+  const named = walk(join(ROOT, "src")).filter((p) => !p.endsWith(".check.ts") && /SPOT_ORDERS_SIGNER_KEY/.test(code(p))).map(rel);
+  const inWiring = code(join(ROOT, WIRING));
+  check(
+    same(named, [SIGNER, WIRING]) && count(inWiring, /SPOT_ORDERS_SIGNER_KEY/) === 1 && /return "SPOT_ORDERS_SIGNER_KEY is not set, [^"\\]*";/.test(inWiring) && !/\bprocess\b/.test(inWiring),
+    "no other file of the app reads it; the wiring has its name in one sentence for the log",
+    named.join(", ")
+  );
+  check(
+    [SIGNER, "src/lib/privy/server.ts"].every((p) => /^import "server-only";$/m.test(code(join(ROOT, p)))),
+    "neither it nor the provider's kit can be loaded into a page"
+  );
+  check(
+    /if \(said\.ok && said\.value === false\) \{\s*console\.error\("[^"]*"\);\s*its\.door = null;\s*\}/.test(signer) && count(signer, /\bits\.door\b/) === 1,
+    "the door is shut where the provider says that the key is not the one its id names"
+  );
+  check(
+    /update\(listId, \{\s*rules: rules as never,\s*authorization_context: \{ signatures: \[signature\] \},\s*request_expiry: expiry,\s*\}\)/.test(signer) && /owner_id: ownerId,\s*rules: \[NOTHING\] as never,/.test(signer),
+    "a list is made its owner's, allowing nothing, and is written over only with their own signature"
+  );
+  const kitOnServer = walk(join(ROOT, "src")).filter((p) => !p.endsWith(".check.ts") && /\bprivyForOrders\b/.test(code(p))).map(rel);
+  check(same(kitOnServer, ["src/lib/privy/server.ts", SIGNER]), "the provider's kit for that is asked for by this file alone", kitOnServer.join(", "));
+  const doors = runtimeFiles.filter((p) => /["'][./]*\/signer["']/.test(code(p))).map(rel);
+  check(same(doors, ["src/lib/orders/server/runtime.ts"]), "and only the wiring opens its door", doors.join(", "));
+
+  // Nor does anything else they can reach: the server's side and the browser's,
+  // each by itself. A signer kept in some other folder, and called from a helper
+  // that the orders code already uses (the bell's, say), would pass every scan of
+  // these two folders.
+  const HOOKS = ["useSpotOrders.ts", "useAccountOrders.ts", "usePermission.ts"].map((f) => join(LIB, f));
+  const PROVIDER = join(ROOT, "src/lib/privy/PrivyAppProvider.tsx");
+  const KEY_PACKAGES = /^(@privy-io\/|@turnkey\/|@dynamic-labs|@fireblocks|@web3auth|@aws-sdk\/client-(kms|secrets)|@google-cloud\/(kms|secret)|viem\/accounts|ethers|tweetnacl|@noble\/|@scure\/|ed25519|bip39)/;
+  for (const [side, start, stop, fewest, power, packages] of [
+    [
+      "the server's side",
+      runtimeFiles.filter((p) => !HOOKS.includes(p)),
+      [],
+      25,
+      // (The second sends what is signed already, and asks the chain what became
+      // of it: the app's own trades end the same way.)
+      ["src/lib/privy/server.ts: a wallet provider's signing power", "src/lib/privy/server.ts: a secret's name", "src/lib/solana/landSigned.ts: a call that sends a transaction"],
+      ["@privy-io/node", "tweetnacl"],
+    ],
+    // (Behind the provider is the app's own wallet, which every page has. What the
+    // orders code takes of it is pinned below.)
+    ["the browser's side", HOOKS, [PROVIDER], 1, [], []],
+  ] as [string, string[], string[], number, string[], string[]][]) {
+    const reach = reachOf(start, stop);
+    const far = [...reach.from.keys()].filter((p) => !runtimeFiles.includes(p) && !stop.includes(p));
+    check(far.length >= fewest, `${side} is followed out of its own folders by its imports`, `${far.length} files`);
+    check(reach.unread.length === 0, "... and every one of them can be followed", reach.unread.slice(0, 4).join(" | "));
     const wayTo = (p: string) => {
       const way = [rel(p)];
       for (let at = reach.from.get(p) ?? null; at !== null; at = reach.from.get(at) ?? null) way.push(rel(at));
       return way.join(" <- ");
     };
-    const found = far.flatMap((p) => SIGNING.filter(([re]) => re.test(code(p))).map(([, what]) => `${what}: ${wayTo(p)}`));
-    check(found.length === 0, `nothing it can reach (${far.length} files more) signs, sends or holds a key`, found.slice(0, 3).join(" | "));
-    const KEY_PACKAGES = /^(@privy-io\/|@turnkey\/|@dynamic-labs|@fireblocks|@web3auth|@aws-sdk\/client-(kms|secrets)|@google-cloud\/(kms|secret)|viem\/accounts|ethers|tweetnacl|@noble\/|@scure\/|ed25519|bip39)/;
+    const found = far.flatMap((p) => SIGNING.filter(([re]) => re.test(code(p))).map(([, what]) => ({ is: `${rel(p)}: ${what}`, way: `${what}: ${wayTo(p)}` })));
+    check(
+      same(found.map((f) => f.is), power),
+      `... ${power.length === 0 ? "nothing" : `nothing but ${new Set(power.map((p) => p.split(":")[0])).size} named files`} of the ${far.length} it can reach signs, sends or holds a key`,
+      found.filter((f) => !power.includes(f.is)).map((f) => f.way).slice(0, 3).join(" | ")
+    );
     const held = [...reach.packages].filter((x) => KEY_PACKAGES.test(x));
-    check(held.length === 0, "and no package that keeps keys or makes signatures is loaded", held.join(", "));
+    check(same(held, packages), `... and ${packages.length === 0 ? "no package" : `no package but ${packages.join(" and ")}`} that keeps keys or makes signatures is loaded`, held.join(", "));
   }
 
-  // The only settings read are the two switches, and what a wallet keeps back
-  // for the network fee.
-  const envReads = new Map<string, string[]>();
+  // The browser's part of the permission: one way into the app's wallet, and
+  // three things done with it.
+  {
+    const wallets = runtimeFiles.filter((p) => /["']@\/lib\/privy\//.test(code(p))).map(rel);
+    check(same(wallets, [SIGNER, "src/lib/orders/usePermission.ts"]), "two files of the orders code know the app's wallets at all", wallets.join(", "));
+    const permission = code(join(LIB, "usePermission.ts"));
+    check(
+      /import \{ usePrivySnapshot \} from "@\/lib\/privy\/PrivyAppProvider";/.test(permission) && /const \{ ready, authenticated, orderPermission \} = usePrivySnapshot\(\);/.test(permission) && count(permission, /usePrivySnapshot/) === 2,
+      "the browser's one takes the owner's permission from it, and nothing else"
+    );
+    const host = code(join(ROOT, "src/lib/privy/PrivySdkHost.tsx"));
+    check(
+      count(host, /\.addSigners\(/) === 1 && /\.addSigners\(\{ address: own\(wallet\), signers: \[\{ signerId, policyIds: \[listId\] \}\] \}\)/.test(host) && /if \(!signerId \|\| !listId\) throw/.test(host),
+      "a key goes on a wallet in one place, and never without the list that holds it"
+    );
+    check(
+      count(host, /\.signRequest\(/) === 1 && /\.signRequest\(listRequest\(\{ appId, wallet, places, listId, grants, expiresAt \}\)\)/.test(host),
+      "one request is signed for the owner there, and it is the one that request.ts builds, rules and all"
+    );
+    const others = walk(join(ROOT, "src"))
+      .filter((p) => /\b(?:useSigners|useSessionSigners|addSessionSigners|useAuthorizationSignature|generateAuthorizationSignature|useDelegatedActions|delegateWallet)\b/.test(code(p)) && !p.endsWith(".check.ts"))
+      .map(rel);
+    check(same(others, ["src/lib/privy/PrivySdkHost.tsx", SIGNER]), "and no other file of the app can let somebody sign with a wallet", others.join(", "));
+    const bridge = walk(join(ROOT, "src")).filter((p) => !p.endsWith(".check.ts") && /\borderPermission\b/.test(code(p))).map(rel);
+    check(
+      same(bridge, ["src/lib/orders/usePermission.ts", "src/lib/privy/PrivyAppProvider.tsx", "src/lib/privy/PrivySdkHost.tsx"]) && count(host, /\borderPermission\b/) === 4,
+      "that way in is used by the permission alone",
+      bridge.join(", ")
+    );
+    // Whoever has never agreed to anything in this browser is asked nothing, and loads
+    // nothing: the shell's own part is that one question.
+    check(
+      /if \(document\.visibilityState !== "visible" \|\| !dueNow\(linkedWallets\.map\(\(w\) => w\.address\)\)\) return;\s*void import\("@\/lib\/orders\/usePermission"\)\.then\(\(its\) => its\.renewPermission\(orderPermission\)\)\.catch\(/.test(host) &&
+        same(
+          [...host.matchAll(/["'\x60]@\/lib\/orders\/([^"'\x60]+)["'\x60]/g)].map((m) => m[1]),
+          ["permit/browser", "permit/due", "permit/types", "permit/request", "permit/places", "usePermission"]
+        ) &&
+        !/\bimport\b/.test(code(join(LIB, "permit/due.ts")).replace(/^import type [^;]*;/gm, "")),
+      "the app's shell sees to a permission that this account has given, once a day, and to nothing where it has given none"
+    );
+  }
+
+  // Each setting is read in its one place.
+  const SWITCHES = "src/lib/orders/server/switches.ts";
+  const SOLANA_NODE = "src/lib/orders/server/solanaNode.ts";
+  const SETTINGS: Record<string, string> = {
+    SPOT_ORDERS_ENABLED: SWITCHES,
+    SPOT_ORDERS_WATCH_ENABLED: SWITCHES,
+    SPOT_ORDERS_AUTOFILL_ENABLED: SWITCHES,
+    SPOT_ORDERS_SIGNER_ID: SWITCHES,
+    SPOT_ORDERS_FEE_SOL: SWITCHES,
+    SPOT_ORDERS_FEE_ETH: SWITCHES,
+    SPOT_ORDERS_SIGNER_KEY: SIGNER,
+    SOLANA_RPC_URL: SOLANA_NODE,
+    // (Which deployment this is, as Vercel say it themselves.)
+    VERCEL_ENV: SWITCHES,
+  };
+  const envReads = new Map<string, Set<string>>();
   for (const p of runtimeFiles) {
     for (const m of code(p).matchAll(/process\.env\.([A-Z0-9_]+)|process\.env\[\s*["'`]([A-Z0-9_]+)["'`]\s*\]/g)) {
       const name = m[1] ?? m[2];
-      envReads.set(name, [...(envReads.get(name) ?? []), rel(p)]);
+      envReads.set(name, (envReads.get(name) ?? new Set()).add(rel(p)));
     }
   }
-  const allowed = new Set(["SPOT_ORDERS_ENABLED", "SPOT_ORDERS_WATCH_ENABLED", "SPOT_ORDERS_FEE_SOL", "SPOT_ORDERS_FEE_ETH"]);
-  const strangers = [...envReads.keys()].filter((n) => !allowed.has(n));
-  check(strangers.length === 0, "the only settings the orders code reads are its two switches and what is kept back for the network fee", strangers.map((n) => `${n} in ${envReads.get(n)?.join(", ")}`).join("; "));
+  const said = [...envReads].map(([name, files]) => `${name} in ${[...files].join(" and ")}`);
+  check(
+    same(said, Object.entries(SETTINGS).map(([name, file]) => `${name} in ${file}`)),
+    `the ${Object.keys(SETTINGS).length} settings the orders code reads: its three switches, the key and its id, what is kept back for the network fee, the server's own Solana node, and which deployment this is`,
+    said.filter((x) => !Object.entries(SETTINGS).some(([name, file]) => x === `${name} in ${file}`)).join("; ")
+  );
+  const aroundIt = runtimeFiles.filter((p) => rel(p) !== SOLANA_NODE && /\bgetConnection\b|\bSOLANA_RPC_URL\b/.test(code(p))).map(rel);
+  check(aroundIt.length === 0, "the server asks Solana through one file, which never takes a node of another network", aroundIt.join("; "));
   check(
     !runtimeFiles.some((p) => /process\.env\s*(\[\s*[^"'`\]]|\)|;|,)/.test(code(p)) && !/process\.env\s*\[\s*["'`]/.test(code(p))),
     "no file reads the environment by a computed name"
   );
 
-  // One executor, and it does not fill while the owner is away.
+  // Who fills an order.
   const typesSrc = code(join(LIB, "types.ts"));
-  check(/export type ExecutorId\s*=\s*"notify"\s*;/.test(typesSrc), 'ExecutorId is exactly "notify"');
+  check(/export type ExecutorId\s*=\s*"notify" \| "signer" \| "handed"\s*;/.test(typesSrc), "an order is its owner's to fill, or fills by itself, or was handed back to them");
   const away = runtimeFiles.filter((p) => /fillsWhileAway\s*:\s*true/.test(code(p))).map(rel);
-  check(away.length === 0, "no executor says it fills while the owner is away", away.join(", "));
-  const ex = notifyExecutor({ announce: () => {} });
-  check(ex.id === "notify" && ex.fillsWhileAway === false, "the notify executor: tells the owner, does not fill for them");
+  check(away.length === 0, "no file says of itself that orders fill while the owner is away", away.join(", "));
+  const ex = orderExecutor({ announce: () => {} });
+  const signed = { ...sampleOrder(), executor: "signer" as const };
+  check(ex.id === "notify" && !ex.fillsWhileAway && ex.onTrigger(signed, 0).notify, "where nobody has said that they do, none does: a ready order rings, whoever was to fill it");
+  let on = true;
+  const both = orderExecutor({ announce: () => {}, away: () => on });
+  const quiet = both.fillsWhileAway && !both.onTrigger(signed, 0).notify && both.onTrigger(sampleOrder(), 0).notify;
+  on = false;
+  check(both.id === "notify" && quiet && !both.fillsWhileAway && both.onTrigger(signed, 0).notify, "where they do, only the bell of an order that fills itself keeps still; and it is asked every time");
+  const service = code(join(LIB, "service.ts"));
+  check(count(service, /executor: executor\.id,/) === 1 && /executor: filled\.executor === "notify" \? "notify" : "signer",/.test(code(join(LIB, "exits.ts"))), "an order is placed as its owner's to fill, and what a buy carried fills as that buy did");
+  const hands = runtimeFiles.filter((p) => /\bhandTo\s*\(/.test(code(p))).map(rel);
+  check(
+    same(hands, ["src/lib/orders/memoryStore.ts", "src/lib/orders/permit/ports.ts", "src/lib/orders/permit/service.ts", "src/lib/orders/ports.ts", "src/lib/orders/server/permitOwner.ts", "src/lib/orders/server/prismaStore.ts"]),
+    "only the permission makes it one that fills by itself, once its list has been seen",
+    hands.join(", ")
+  );
+
+  // The wiring.
   const runtime = join(LIB, "server/runtime.ts");
-  check(existsSync(runtime), "server/runtime.ts wires the service");
+  check(existsSync(runtime), "server/runtime.ts wires the services");
   if (existsSync(runtime)) {
     const r = code(runtime);
-    check(/executor\s*:\s*notifyExecutor\s*\(/.test(r), "the routes' service is wired to the notify executor");
-    check((r.match(/executor\s*:/g) ?? []).length === 1, "and to no other");
-    // Everything the service is given, by name. A signer kept in some other
+    check(/const fillsHere = \(\): boolean => autofillSwitch\(\)\.on && fillsReady\(\) && privyDoor\(\) !== null;/.test(r), "orders fill by themselves only with the switch on, their tables there and a key that can sign");
+    check(
+      count(r, /\bfillsHere\b/) === 6 && /createPermitService\(\{\s*on: fillsHere,\s*door: privyDoor,/.test(r) && /hand: \{\s*on: fillsHere,\s*permits: permits\.book,/.test(r) && /executor: orderExecutor\(\{ announce: broadcastNotification, away: fillsHere \}\)/.test(r),
+      "that one answer is what asks for permissions, what makes trades and what a list says of itself"
+    );
+    check(
+      /export async function fillsKnown\(\): Promise<void> \{\s*if \(fillsHere\(\)\) await keyChecked\(\);\s*\}/.test(r) && /const \{ on, asked, signerId \} = autofillSwitch\(\);\s*if \(!asked \|\| fillsHere\(\)\) return null;/.test(r),
+      "nothing is asked of the provider where the switch is not on, and nothing is said of it in the log where nobody set it"
+    );
+    check(count(r, /executor\s*:/) === 1, "there is one executor");
+    // Everything the services are given, by name. A signer kept in some other
     // folder and handed in here would pass every scan of this one.
-    const imports = [...r.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]).sort();
+    const imports = [...r.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
     const wired = [
-      "../executor", "../service", "./assets", "./evidence", "./prices", "./prismaStore", "./purse", "./switches", "@/lib/notifications", "node:crypto",
-    ].sort();
-    check(imports.join() === wired.join(), "and it is wired to these modules and no others", imports.filter((x) => !wired.includes(x)).join(", "));
-    check(/executor\s*:\s*notifyExecutor\(\{\s*announce\s*:\s*broadcastNotification\s*\}\)/.test(r), "the one thing the executor can do is nudge the bell");
+      "../executor", "../hand/ports", "../permit/places", "../permit/service", "../service", "./assets", "./coins", "./evidence", "./permitOwner", "./permitStore",
+      "./prices", "./prismaStore", "./purse", "./ready", "./signer", "./switches", "./tradeEvm", "./tradeSolana", "@/lib/notifications", "node:crypto",
+    ];
+    check(same(imports, wired), "and they are wired to these modules and no others", imports.filter((x) => !wired.includes(x)).join(", "));
   }
   // No orders file reaches a module that signs or trades. The browser's fill
   // flow is handed the page's own engine; it imports none.
   {
-    const TRADES = /@\/lib\/privy|solana\/(useSigma|useSigmaDex|useTokenTrade)|evm\/useEvmTrade|stocks\/useStockBuy|execution\/(useSignAndSubmit|sameChainSwap)|treasury|scripts\//;
+    const TRADES = /solana\/(useSigma|useSigmaDex|useTokenTrade)|evm\/useEvmTrade|stocks\/useStockBuy|execution\/(useSignAndSubmit|sameChainSwap)|treasury|scripts\//;
     const reach = runtimeFiles.filter((p) => [...code(p).matchAll(/from\s+["']([^"']+)["']/g)].some((m) => TRADES.test(m[1]))).map(rel);
     check(reach.length === 0, "no orders file imports an engine that signs or trades", reach.join(", "));
   }
-  const implementers = runtimeFiles.filter((p) => /fillsWhileAway\s*:/.test(code(p)) && !/types\.ts$|ports\.ts$|view\.ts$/.test(p)).map(rel);
-  check(
-    implementers.length === 1 && implementers[0] === "src/lib/orders/executor.ts",
-    "executor.ts is the only file that makes an executor",
-    implementers.join(", ")
-  );
+  const implementers = runtimeFiles.filter((p) => /\bonTrigger\s*\(/.test(code(p)) && /\bafterTrigger\s*\(/.test(code(p)) && !/ports\.ts$|service\.ts$/.test(p)).map(rel);
+  check(same(implementers, ["src/lib/orders/executor.ts"]), "executor.ts is the only file that makes an executor", implementers.join(", "));
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -472,6 +656,7 @@ section("§3  An order moves only along its table");
   const PINNED: Record<MoveName, { from: OrderStatus[]; to: OrderStatus }> = {
     trigger: { from: ["open"], to: "triggered" },
     rearm: { from: ["triggered"], to: "open" },
+    "hand-back": { from: ["triggered"], to: "triggered" },
     claim: { from: ["triggered"], to: "filling" },
     recover: { from: ["open", "triggered"], to: "filling" },
     release: { from: ["filling"], to: "triggered" },
@@ -513,6 +698,7 @@ section("§3  An order moves only along its table");
   const at: Record<MoveName, OrderRecord> = {
     trigger: base,
     rearm: { ...base, status: "triggered" },
+    "hand-back": { ...base, status: "triggered" },
     claim: { ...base, status: "triggered", attention: "unconfirmed-attempt", fillReportedRef: "sig:old", fillReportedAt: 1 },
     recover: { ...base, status: "triggered", fillStartedAt: 5, attention: "unconfirmed-attempt" },
     release: { ...base, status: "filling", fillClaimId: "c", fillStartedAt: 5, fillReportedAt: 6, fillReportedRef: "sig:said" },
@@ -524,6 +710,7 @@ section("§3  An order moves only along its table");
   const patches: Record<MoveName, Partial<OrderRecord>> = {
     trigger: movePatch(at.trigger, { type: "trigger", priceUsd: 1, notify: true }, 9),
     rearm: movePatch(at.rearm, { type: "rearm" }, 9),
+    "hand-back": movePatch(at["hand-back"], { type: "hand-back", executor: "handed", notify: true, why: "w" }, 9),
     claim: movePatch(at.claim, { type: "claim", claimId: "n", attention: "unconfirmed-attempt" }, 9),
     recover: movePatch(at.recover, { type: "recover", claimId: "s", ref: "sig:late" }, 9),
     release: movePatch(at.release, { type: "release", attention: null, endedAt: 7 }, 9),
@@ -573,7 +760,7 @@ section("§3  An order moves only along its table");
   const ofMove = /async move\(([\s\S]*?)\n    \},/.exec(dbStore)?.[1] ?? "";
   const inside = /return await prisma\.\$transaction\(async \(tx\)[^{]*\{([\s\S]*?)\n        \}, TRANSACTION\);/.exec(ofMove)?.[1] ?? "";
   check(
-    /const gone = kept\.type === "fill" && \(await alreadySold\(tx, \{ \.\.\.order, \.\.\.patch \}\)\);\s*const exits = kept\.type === "fill" && !gone \? exitRows\(\{ \.\.\.order, \.\.\.patch \}, now\) : \[\];/.test(inside) &&
+    /const gone = kept\.type === "fill" && \(await alreadySold\(tx, \{ \.\.\.order, \.\.\.patch \}\)\);\s*[\s\S]*?if \(kept\.type === "fill"\) \{[\s\S]{0,200}?const exits = gone \? \[\] : exitRows\(\{ \.\.\.order, \.\.\.patch, executor: freed\.executor \}, now\);/.test(inside) &&
       /for \(const row of exits\) startedExits\.push\(await keep\(tx, row, /.test(inside) &&
       !/\bprisma\./.test(inside),
     "a buy's own exits begin inside the transaction that writes its fill"
@@ -723,10 +910,16 @@ section("§4  The watcher's rules, and every self-check");
   // here, it does not quietly stop being run.
   const NAMED = [
     "capability", "evaluate", "exits", "fill", "fillFlow", "funds", "hooks", "machine", "notice", "rules", "service", "spot", "view",
-    "server/edges", "server/evidenceMatch", "server/pricesDecide", "server/prismaStore", "server/routes",
+    "hand/hand", "permit/browser", "permit/rules", "permit/service",
+    "server/edges", "server/evidenceMatch", "server/permitStore", "server/pricesDecide", "server/prismaStore", "server/routes",
+    "server/signer", "server/tradeEvm", "server/tradeSolana",
   ];
   const missing = NAMED.filter((n) => !existsSync(join(LIB, `${n}.check.ts`)));
   check(missing.length === 0, `the ${NAMED.length} self-checks are where they belong`, missing.join(", "));
+  // The proofs on local chains are run by hand: each starts a chain of its own.
+  const proofs = ["solana", "robinhood"].map((chain) => `scripts/prove-orders-${chain}.ts`);
+  const telling = proofs.filter((p) => existsSync(join(ROOT, p)) && /await tellAll\(stage, local\);/.test(readFileSync(join(ROOT, p), "utf8")));
+  check(telling.length === proofs.length, "and both proofs on local chains tell the same stories", proofs.filter((p) => !telling.includes(p)).join(", "));
   // Each is its own process and none depends on another, so they run side by
   // side (three at a time: this also runs on small machines).
   const files = libFiles.filter((p) => p.endsWith(".check.ts")).sort();
@@ -734,8 +927,11 @@ section("§4  The watcher's rules, and every self-check");
   // nothing said. Whoever runs it by itself is told.
   const silent = files.filter((p) => /\bawait /.test(code(p)) && !/process\.on\("exit", \(\) => \{\s*if \(finished\) return;/.test(code(p))).map(rel);
   check(silent.length === 0, "a self-check that stops in the middle says so", silent.join(", "));
-  const results = await runSelfChecks(files, 3);
-  for (const file of files) {
+  // (And what the founder runs once against Privy's own servers, here against the
+  // imitation of them: a script nobody has run would not be worth handing over.)
+  const PRIVY = join(ROOT, "scripts/spot-orders-privy-check.ts");
+  const results = await runSelfChecks([...files, PRIVY], 3, { [PRIVY]: ["--here", "--go"] });
+  for (const file of [...files, PRIVY]) {
     const { status, output } = results.get(file) ?? { status: 1, output: "it was not run" };
     const lines = output.trim().split("\n");
     // A check counts itself: "name: N passed, M failed". One that ends any
@@ -757,20 +953,30 @@ section("§5  Who may write what");
   const srcFiles = walk(join(ROOT, "src"));
   const STORE = "src/lib/orders/server/prismaStore.ts";
 
-  // Only the store writes the orders tables. Anywhere in src.
-  const WRITE = /\bspotOrder(Event)?\s*\.\s*(create|createMany|update|updateMany|upsert)\b/;
-  const writers = srcFiles.filter((p) => !p.endsWith(".check.ts") && WRITE.test(code(p))).map(rel);
+  // Only the store writes the orders tables, and only the permission's store its two.
+  // Anywhere in src.
+  const PERMITS = "src/lib/orders/server/permitStore.ts";
+  const app = srcFiles.filter((p) => !p.endsWith(".check.ts"));
+  const DOES = (tables: string, what: string) => new RegExp(`\\bspotOrder(?:${tables})\\s*(?:\\?\\.|\\.)\\s*(?:${what})\\b`);
+  const WRITES = "create|createMany|createManyAndReturn|update|updateMany|updateManyAndReturn|upsert";
+  const writers = app.filter((p) => DOES("|Event", WRITES).test(code(p))).map(rel);
   check(writers.length === 1 && writers[0] === STORE, "only the store writes the orders tables", writers.join(", "));
-  const DELETE = /\bspotOrder(Event)?\s*\.\s*(delete|deleteMany)\b|DELETE\s+FROM\s+"SpotOrder/i;
-  const deleters = srcFiles.filter((p) => !p.endsWith(".check.ts") && DELETE.test(code(p))).map(rel);
-  check(deleters.length === 0, "nothing deletes an order or a line of its history", deleters.join(", "));
-  const rawSql = srcFiles
-    .filter((p) => !p.endsWith(".check.ts") && /"SpotOrder(Event)?"/.test(code(p)) && /\$(executeRaw|queryRaw)/.test(code(p)))
-    .map(rel);
+  const permitWriters = app.filter((p) => DOES("Permit|Try", WRITES).test(code(p))).map(rel);
+  check(permitWriters.length === 1 && permitWriters[0] === PERMITS, "and only the permission's store writes what an owner allowed and what Sigma tried", permitWriters.join(", "));
+  const gone = new RegExp(`${DOES("|Event|Permit|Try", "delete|deleteMany").source}|(?:DELETE\\s+FROM|TRUNCATE(?:\\s+TABLE)?)\\s+"SpotOrder`, "i");
+  const deleters = app.filter((p) => gone.test(code(p))).map(rel);
+  check(deleters.length === 0, "nothing deletes an order, a line of its history, a permission or a try", deleters.join(", "));
+  // (An account has its orders and its permissions beside it: a write there reaches them.)
+  const throughOwner = app.filter((p) => /\bspotOrder(?:s|Permits)["']?\s*:/.test(code(p))).map(rel);
+  check(throughOwner.length === 0, "and nobody reaches them by way of the account that they belong to", throughOwner.join(", "));
+  const rawSql = app.filter((p) => /"?SpotOrder(?:Event|Permit|Try)?\b"?/.test(code(p).replace(/\bspotOrder\w*/g, "")) && /\$(?:executeRaw|queryRaw)/.test(code(p))).map(rel);
   check(rawSql.every((p) => p === STORE), "no raw SQL touches the orders tables outside the store", rawSql.join(", "));
+  // Nor by a name put together, which none of these would see.
+  const byName = app.filter((p) => /["'`]spotOrder(?:Event|Permit|Try)?["'`]/.test(code(p)) || (/@\/lib\/prisma["']/.test(code(p)) && /\b(?:prisma|db|tx)\s*\[/.test(code(p)))).map(rel);
+  check(byName.length === 0, "and no file asks for a table by a name it puts together", byName.join(", "));
 
   // Routes: nothing but the service.
-  check(ownerRoutes.length === 5, "the five owner routes exist", ownerRoutes.map(rel).join(", "));
+  check(ownerRoutes.length === 6, "the six owner routes exist", ownerRoutes.map(rel).join(", "));
   check(cronRoute.length === 1, "one watcher route", cronRoute.map(rel).join(", "));
   const dbRoutes = apiFiles.filter((p) => /\bprisma\b\s*\.|@\/lib\/prisma["']|\bspotOrder\b/.test(code(p))).map(rel);
   check(dbRoutes.length === 0, "no orders route touches the database itself", dbRoutes.join(", "));
@@ -802,7 +1008,7 @@ section("§5  Who may write what");
   check(otherAccount.length === 0, "and no route reads one from anywhere else", otherAccount.join(", "));
   for (const p of ownerRoutes) {
     const c = code(p);
-    const calls = [...c.matchAll(/service\.(\w+)\(\s*([\w.]+)?/g)].filter((m) => m[1] !== "placeable");
+    const calls = [...c.matchAll(/(?:service|permits)\.(\w+)\(\s*([\w.]+)?/g)].filter((m) => m[1] !== "placeable");
     check(calls.length > 0 && calls.every((m) => m[2] === "account"), `${rel(p)}: every call to the service is for that account`, calls.map((m) => `${m[1]}(${m[2] ?? ""})`).join(", "));
   }
   check(/if \(!gate\.ok\) return neverKept\(rateLimited\(gate\.retryAfterMs\)\);/.test(lib), "a rate limit that is reached ends the request");
@@ -877,14 +1083,29 @@ section("§5  Who may write what");
     "which is told finely where the server counted the tokens out, by what left the wallet where the token keeps a cut, and never so finely that an order's own sale is not its own"
   );
   check(
-    /const found = await search\(order, priceUsd\);\s*if \(found\.state === "unavailable" && \(found\.why === SEARCHED_TOO_OFTEN \|\| found\.why === ANOTHERS_SLIDE\)\) return;\s*await store\.stampSearched\(order\.id, now\)/.test(bodyOf("lookAgain")),
+    /const found = own === "nothing" \? NO_TRADE : \(own \?\? \(await search\(order, priceUsd\)\)\);\s*if \(found\.state === "unavailable" && \(found\.why === SEARCHED_TOO_OFTEN \|\| found\.why === ANOTHERS_SLIDE\)\) return;\s*const forGood = order\.attention !== "earlier-attempt" && isNone\(found\) && \(found === own \? !mayTurnUp\(order, now\) : now >= lastLookAt\(order\)\);\s*await store\.stampSearched\(order\.id, now, forGood \? order\.fillAttempts : undefined\)/.test(bodyOf("lookAgain")),
     "and a look at an order that was let go, which another's slide stood in the way of, is due again at once"
   );
-  const proofs = [...svc.matchAll(/await (search|evidence\.check)\s*\(/g)].map((m) => m[1]).sort().join();
+  // What is noted of a slide that nobody could explain ends with a new one that looked
+  // into it, or with the last of these looks where that found nothing. With no other.
+  check(
+    /const isNone = \(r: EvidenceResult\): boolean => r\.state === "not-found" \|\| \(r\.state === "rejected" && r\.traded !== true\);/.test(svc) &&
+      /const lastLookAt = \(o: OrderRecord\): number => \(o\.fillStartedAt \?\? slideOver\(o\)\) \+ PRIOR_SLIDE_SEARCH_MS - LAST_LOOK_BEFORE_MS;/.test(svc) &&
+      (svc.match(/stampSearched\(/g) ?? []).length === 1 &&
+      /if \(nothing === o\.fillAttempts\) o\.attention = null;/.test(code(join(LIB, "memoryStore.ts"))) &&
+      /where: \{ \.\.\.where, fillAttempts: nothing \}, data: patchToRow\(\{ \.\.\.looked, attention: null \}\)/.test(code(join(LIB, "server/prismaStore.ts"))),
+    "what is noted of a slide that nobody could explain stands until a new one has looked into it, or the last look of all has found no trade of it"
+  );
+  const proofs = [...svc.matchAll(/await (search|whatCameOf|evidence\.check)\s*\(/g)].map((m) => m[1]).sort().join();
   const finishes = [...svc.matchAll(/await finish\s*\(\s*([\w.]+)\s*,\s*(\w+)/g)].map((m) => m[2]).sort().join();
   const takesBack = [...svc.matchAll(/(?:await|return) takeBack\s*\(\s*\w+\s*,\s*(\w+)\s*,\s*(\w+)/g)].map((m) => m[2]).sort().join();
   check(
-    proofs === "evidence.check,evidence.check,search,search,search,search,search,search,search,search,search" && finishes === "found,found,landed,last,late,proof,proof,r,r" && takesBack === "earlier,found,found,found,late,null" && (svc.match(/\btakeBack\s*\(/g) ?? []).length === 7,
+    proofs === "evidence.check,evidence.check,evidence.check,evidence.check,search,search,search,search,whatCameOf,whatCameOf,whatCameOf,whatCameOf,whatCameOf,whatCameOf,whatCameOf" &&
+      (svc.match(/\bsearch\(/g) ?? []).length === 6 &&
+      finishes === "found,found,landed,last,late,met,proof,proof,r,r,r" && takesBack === "earlier,found,found,found,late,null" && (svc.match(/\btakeBack\s*\(/g) ?? []).length === 7 &&
+      // (The hand is given that same check, and the same one way to fill.)
+      (svc.match(/\bfinish\s*\(/g) ?? []).length === 13 &&
+      /check: \(order, ref\) => evidence\.check\(asNamed\(order\), ref\),\s*fill: \(order, proof, priceUsd\) => finish\(order, proof, priceUsd, deps\.now\(\), tally, until\),/.test(svc),
     "and nothing but the search and the check of a named trade is ever taken as proof",
     `${proofs}; fills by ${finishes}; taken back with ${takesBack}`
   );
@@ -893,7 +1114,7 @@ section("§5  Who may write what");
     "what a slide's own browser has named is the only trade a search takes for it, whatever its size, and nothing else that is met says anything"
   );
   check(
-    /const sought: EvidenceOrder =\s*order\.fillReportedRef === null\s*\? \{ \.\.\.evidenceOrder\(order\), notAfter: Math\.max\(lastMoment\(order\), sentNothing \? deps\.now\(\) : 0\) \}\s*: \{ \.\.\.asNamed\(order\), named: order\.fillReportedRef \};/.test(searchBody) &&
+    /const sought: EvidenceOrder =\s*order\.fillReportedRef === null\s*\? \{ \.\.\.evidenceOrder\(order\), reaches, notAfter: madeBy \?\? Math\.max\(lastMoment\(order\), sentNothing \? deps\.now\(\) : 0\) \}\s*: \{ \.\.\.asNamed\(order\), named: order\.fillReportedRef \};/.test(searchBody) &&
       (code(join(LIB, "server/evidenceSolana.ts")).match(/isSought\(order, /g) ?? []).length === 1 &&
       (code(join(LIB, "server/evidenceEvm.ts")).match(/isSought\(order, /g) ?? []).length === 1 &&
       (code(join(LIB, "server/evidenceStock.ts")).match(/isSought\(order, /g) ?? []).length === 1,
@@ -910,8 +1131,8 @@ section("§5  Who may write what");
     "a trade that is proved is not dropped because its order was ended, or slid on again, while it was being looked for; only one that nobody named yields to a slide that has named its own"
   );
   check(
-    /\{ type: "release", attention: attention \?\? order\.attention, endedAt, notify: true \}/.test(bodyOf("release")),
-    "a slide the server lets go of by itself tells its owner, and keeps a warning that is not settled"
+    /\{ type: "release", attention: doubtAfter\(order, attention\), endedAt, notify: !isOwnClaim\(order\) \}/.test(bodyOf("release")),
+    "a slide the server lets go of by itself tells its owner, and keeps a warning that is not settled; of a trade of Sigma's own nobody had been told"
   );
   // Every order is judged before any slide's proof is looked for.
   const sweepBody = /async sweep\(opts = \{\}\) \{([\s\S]*?)\n    \},/.exec(svc)?.[1] ?? "";
@@ -931,13 +1152,30 @@ section("§5  Who may write what");
   // A chain's address is many nodes: one of them may be behind.
   check(
     /const inItsTime = waited <= FILL_EVIDENCE_WINDOW_MS\[order\.assetKind\];/.test(settleBody) &&
-      /if \(shown\.state === "not-found" && inItsTime\) return;\s*const r = shown\.state === "not-found" \? await search\(order, priceUsd\) : shown;\s*if \(r\.state === "confirmed"\) \{/.test(settleBody) &&
-      /if \(shown\.state === "rejected"\) return release\(order, shown\.traded \? "unconfirmed-attempt" : null, shown\.why, now, tally, until\);\s*return release\(order, "unconfirmed-attempt", "the reported trade was never found", now, tally, until\);\s*\}/.test(settleBody) &&
+      /if \(shown\.state === "not-found" && inItsTime\) return;\s*const r = shown\.state === "not-found" \? await whatCameOf\(order, priceUsd\) : shown;\s*if \(r\.state === "confirmed"\) \{/.test(settleBody) &&
+      /return release\(order, unsure \? "unconfirmed-attempt" : null, shown\.why, now, tally, until\);\s*\}\s*return release\(order, "unconfirmed-attempt", "the reported trade was never found", now, tally, until\);\s*\}/.test(settleBody) &&
       (settleBody.match(/"the reported trade was never found"/g) ?? []).length === 1,
     "and a named trade that nobody has seen in its time is searched for before its slide is let go"
   );
+  // The wallet's own screen can have sent two for one slide on Robinhood.
   check(
-    /const shown = await evidence\.check\(asNamed\(order\), order\.fillReportedRef\);\s*const inItsTime = [^;]*;\s*if \(shown\.state === "not-found" && !inItsTime && deps\.now\(\) >= \(until \?\? Number\.POSITIVE_INFINITY\)\) \{\s*if \(tally\) tally\.deferred \+= 1;\s*return;\s*\}\s*await store\.stampChecked\(\[order\.id\], now, null\)\.catch\(\(\) => \{\}\);/.test(settleBody),
+    /const other = shown\.state === "rejected" && !shown\.traded && order\.chain === "robinhood" && order\.assetKind === "launch";/.test(settleBody) &&
+      /if \(shown\.state === "rejected"\) \{\s*const by = \(order\.fillReportedAt \?\? now\) \+ FILL_OTHER_WITHIN_MS;\s*const met = other \? await search\(\{ \.\.\.order, fillReportedRef: null \}, priceUsd, \{ madeBy: by, reaches: shown\.block \}\) : shown;\s*if \(met\.state === "confirmed" && \(await finish\(order, met, priceUsd, now, tally, until\)\) !== "used"\) return;\s*if \(met\.state === "unavailable" && met\.notReached && waited < FILL_SHOWN_WITHIN_MS\) return;\s*const unsure = met\.state === "unavailable" \|\| \(met\.state === "rejected" && met\.traded === true\);\s*return release\(order, unsure \? /.test(settleBody) &&
+      (svc.match(/\bmadeBy: /g) ?? []).length === 1,
+    "and one that failed is no word on another that the same slide has sent, where a wallet can: that one is looked for first"
+  );
+  const onRobinhood = code(join(LIB, "server/evidenceEvm.ts"));
+  check(
+    /const inItsBlock = \(r: EvidenceResult, block: bigint\): EvidenceResult => \(r\.state === "rejected" \? \{ \.\.\.r, block \} : r\);/.test(onRobinhood) &&
+      (onRobinhood.match(/return inItsBlock\([^;]*, receipt\.blockNumber\);/g) ?? []).length === 2 &&
+      /behind = block\.behind;\s*notReached = head < \(order\.reaches \?\? 0n\);/.test(onRobinhood) &&
+      /\bbehind,\s*notReached,\s*\}\);/.test(onRobinhood) &&
+      (onRobinhood.match(/\b(?:behind|notReached) = /g) ?? []).length === 3 &&
+      (svc.match(/\breaches: /g) ?? []).length === 1,
+    "by a search that has got to the block the named one failed in, or says that it has not"
+  );
+  check(
+    /const shown = await evidence\.check\(asNamed\(order\), order\.fillReportedRef\);\s*const inItsTime = [^;]*;\s*const other = [^;]*;\s*if \(\(\(shown\.state === "not-found" && !inItsTime\) \|\| other\) && deps\.now\(\) >= \(until \?\? Number\.POSITIVE_INFINITY\)\) \{\s*if \(tally\) tally\.deferred \+= 1;\s*return;\s*\}\s*await store\.stampChecked\(\[order\.id\], now, null\)\.catch\(\(\) => \{\}\);/.test(settleBody),
     "and one that a look had no time left to search for is not marked as looked at: it goes first in the next"
   );
   check(
@@ -953,28 +1191,37 @@ section("§5  Who may write what");
   const placeBody = /async place\(userId, body, opts = \{\}\) \{([\s\S]*?)\n    \},/.exec(svc)?.[1] ?? "";
   const first = (text: string, a: string, b: string) => text.indexOf(a) > 0 && text.indexOf(a) < text.indexOf(b);
   check(
-    /^async function lastLook[\s\S]*?if \(!unsettled\(order, now\)\) return null;\s*const found = await search\(/.test(lastLookBody) &&
+    /^async function lastLook[\s\S]*?if \(!unsettled\(order, now\)\) return null;\s*const found = await whatCameOf\(/.test(lastLookBody) &&
       first(cancelBody, "await lastLook(", "await store.move(id, takeDown") &&
-      (cancelBody.match(/store\.move\(/g) ?? []).length === 2 &&
+      (cancelBody.match(/store\.move\(/g) ?? []).length === 3 &&
       first(placeBody, "await lastLook(", "store.place(") &&
       (placeBody.match(/store\.place\(/g) ?? []).length === 1 &&
       first(bodyOf("endAfterLook"), "await lastLook(", 'type: "expire"') &&
       /case "expire": \{\s*if \(unsettled\(order, now\)\) break;/.test(svc),
     "an order whose last slide nobody has settled ends only after one more look for that slide's trade"
   );
+  // Its owner's word comes before a trade of Sigma's own that has not been sent:
+  // it is written down before it is, on the very claim that is let go here.
+  check(
+    /if \(made && made\.userId === userId && made\.status === "filling" && isOwnClaim\(made\) && made\.fillReportedRef === null\) \{\s*await release\(made, null, "[^"]+", now\);\s*out = await store\.move\(id, takeDown, now, \{ userId \}\);\s*\}/.test(cancelBody) &&
+      /if \(!\(await store\.keepReport\(order\.id, claimId, ref, now, true\)\)\) return null;/.test(svc) &&
+      (svc.match(/keepReport\(/g) ?? []).length === 2,
+    "an order that Sigma is about to trade for is taken down at once, as long as nothing has been sent"
+  );
   // One that stands over nothing is ended first, by the sale or with its buy,
   // and looked for right after: nobody else ever would.
   check(
     /if \(out\.ok\) \{[\s\S]*?await lookAfter\(out\.cancelledPartners, now, tally, until\);\s*return "filled";\s*\}/.test(bodyOf("finish")) &&
       first(putAwayBody, "await lookAfter(out.cancelledExits, now);", "return yes(") &&
-      /for \(const o of ended\.filter\(\(e\) => slideUnknown\(e, now\)\)\.slice\(0, SETTLES_PER_ACCOUNT\)\) \{\s*if \(deps\.now\(\) >= until\) return;\s*const found = await search\(o, await priceNow\(o\), \{ ending: true, lastCall: true \}\);\s*if \(found\.state === "confirmed"\) await finish\(o, found, null, now, tally, until\)\.catch\(\(\) => \{\}\);/.test(bodyOf("lookAfter")) &&
+      /for \(const o of ended\.filter\(\(e\) => slideUnknown\(e, now\)\)\.slice\(0, SETTLES_PER_ACCOUNT\)\) \{\s*if \(deps\.now\(\) >= until\) return;\s*const found = await whatCameOf\(o, await priceNow\(o\), \{ ending: true, lastCall: true \}\);\s*if \(found\.state === "confirmed"\) await finish\(o, found, null, now, tally, until\)\.catch\(\(\) => \{\}\);/.test(bodyOf("lookAfter")) &&
       (bodyOf("settleAll").match(/deps\.now\(\), tally, until\)/g) ?? []).length === 3 &&
       /await lookAfter\(out\.cancelledPartners, now, tally, until\);\s*\}\s*$/.test(bodyOf("release")) &&
       /if \(out\?\.ok\) await lookAfter\(out\.cancelledPartners, now, undefined, until\);/.test(bodyOf("takeBack")) &&
       /"nothing was sent", now\)\.catch\(\(\) => \{\}\);\s*await lookAfter\(out\.cancelledPartners, now\);/.test(svc) &&
       /const out = await store\.putAway\(buy\.id, buy\.userId, now\);\s*if \(!out\.ok\) continue;\s*ended = true;\s*await lookAfter\(out\.cancelledExits, now\);/.test(bodyOf("endSoldBuys")) &&
+      /const out = exit\.parentId === null \? null : await store\.putAway\(exit\.parentId, exit\.userId, now\);\s*if \(out\?\.ok\) await lookAfter\(out\.cancelledExits, now, tally, until\);/.test(svc) &&
       (svc.match(/type: "release"/g) ?? []).length === 3 &&
-      (svc.match(/await lookAfter\(/g) ?? []).length === 6,
+      (svc.match(/await lookAfter\(/g) ?? []).length === 7,
     "and one that a sale of everything ends, or the end of its buy, or of another slide, is looked for right after, inside the watcher's own time"
   );
   const waitsForIt = /if \(found === "soon"\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);/;
@@ -1003,12 +1250,12 @@ section("§5  Who may write what");
     "a look cut short begins with whoever has waited longest, and a new order has only just begun to wait"
   );
   // Nothing is traded on top of a trade that may still be landing.
-  const beginBody = /async beginFill\(userId, id, body\) \{([\s\S]*?)\n    \},/.exec(svc)?.[1] ?? "";
+  const beginBody = bodyOf("begin");
   check(
-    /const cannotTell = earlier\.maybe \|\| o\.attention !== null \|\| earlier\.why === SEARCHED_TOO_OFTEN;\s*const waits = !long \|\| ORDER_SIDE\[o\.kind\] === "buy" \|\| earlier\.why === ANOTHERS_SLIDE \|\| earlier\.why === SEARCHED_TOO_OFTEN;\s*if \(cannotTell && waits\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);/.test(beginBody) &&
+    /const known = earlier\.why === ANOTHERS_SLIDE \|\| earlier\.why === SEARCHED_TOO_OFTEN;\s*const cannotTell = earlier\.maybe \|\| o\.attention !== null \|\| earlier\.why === SEARCHED_TOO_OFTEN;\s*const waits = known \|\| \(\(!long \|\| ORDER_SIDE\[o\.kind\] === "buy"\) && !\(own && \(await ofWhatIsLeft\(\)\)\)\);\s*if \(cannotTell && waits\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);/.test(beginBody) &&
       beginBody.indexOf("await search(") > 0 &&
       beginBody.indexOf("await search(") < beginBody.indexOf('type: "claim"'),
-    "a new slide waits while the last one's trade is there and cannot be judged, or could not be looked for"
+    "a new slide waits while the last one's trade is there and cannot be judged, or could not be looked for: all but one of Sigma's own that can sell only what the last one left"
   );
   check(
     first(beginBody, "await search(", "if (order.expiresAt !== null && now >= order.expiresAt)") &&
@@ -1016,9 +1263,18 @@ section("§5  Who may write what");
     "a slide after an order's end date ends it only where its last slide's trade could be looked for"
   );
   check(
-    /type: "claim", claimId, attention: warning, startedAt: began, wallet: wallet \|\| order\.wallet, tokens \}, at, \{\s*userId,\s*fillAttempts: order\.fillAttempts,\s*attention: order\.attention,\s*\}/.test(beginBody) &&
+    /type: "claim", claimId, attention: earlier, startedAt: began, wallet: wallet \|\| order\.wallet, tokens \}, at, \{\s*userId,\s*fillAttempts: order\.fillAttempts,\s*attention: order\.attention,\s*\}/.test(beginBody) &&
       (svc.match(/type: "claim"/g) ?? []).length === 1,
     "and is made only on the order as it was read, never on top of another slide or a warning left since"
+  );
+  check(
+    /const doubtAfter = \(o: OrderRecord, its: OrderAttention \| null\): OrderAttention \| null =>\s*o\.attention === "earlier-attempt" \? o\.attention : \(its \?\? o\.attention\);/.test(svc) &&
+      (svc.match(/type: "release"/g) ?? []).length === 3 &&
+      (svc.match(/doubtAfter\((?:order|o), /g) ?? []).length === 4 &&
+      /if \(soldTooLittle\(order, r\)\) return release\(order, "unconfirmed-attempt", /.test(svc) &&
+      /const left = seen \? doubtAfter\(o, "unconfirmed-attempt"\) : earlier\.state === "unavailable" \|\| o\.attention === "earlier-attempt" \? o\.attention : null;/.test(beginBody) &&
+      /const earlier: OrderAttention \| null = warning === null \? null : "earlier-attempt";/.test(beginBody),
+    "and what nobody could say of a slide stands through every one after it: no look for a later one settles it"
   );
   check(
     first(beginBody, 'if (wallet && !(await evidence.knowsWallet(order, wallet))) return no(refusal("WALLET_NOT_LINKED"));', "await search(") &&
@@ -1032,14 +1288,23 @@ section("§5  Who may write what");
   );
   // Each plan sells its own tokens and no others (founder, 2026-12-24).
   check(
-    /const from = wallet \|\| order\.wallet;/.test(beginBody) &&
-      /const planned = \(o: OrderRecord\) => o\.parentId !== null \|\| carriedExits\(o\)\.length > 0;/.test(beginBody) &&
-      /const ofTheRest = \(o: OrderRecord\) => ORDER_SIDE\[o\.kind\] === "sell" && o\.parentId === null;/.test(beginBody) &&
+    (beginBody.match(/const from = wallet \|\| order\.wallet;/g) ?? []).length === 1 &&
+      /const beside = isBeside\(order, from\);/.test(beginBody) &&
+      /const planned = \(o: OrderRecord\): boolean => o\.parentId !== null \|\| carriedExits\(o\)\.length > 0;/.test(svc) &&
+      /const ofTheRest = \(o: OrderRecord\): boolean => ORDER_SIDE\[o\.kind\] === "sell" && o\.parentId === null;/.test(svc) &&
+      /o\.id !== order\.id && o\.chain === order\.chain && o\.address === order\.address && \(wallet === null \|\| o\.wallet === null \|\| o\.wallet === wallet\);/.test(svc) &&
       /if \(ofTheRest\(order\)\) \{/.test(beginBody) &&
-      /const stand = await standing\(\);\s*const aside = setAside\(stand, from\);\s*const held = purse\?\.tokens \?\? null;\s*if \(held === null && \(aside > 0 \|\| stand\.some\(\(o\) => o\.status === "filling" && planned\(o\)\)\)\) return no\(refusal\("BALANCE_UNAVAILABLE"\)\);\s*if \(purse !== null && held !== null\) \{\s*if \(await tradedSince\(purse, order\)\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*const own = ownTokens\(held, aside\);/.test(beginBody) &&
+      /const stand = await standing\(\);\s*const aside = setAside\(stand, from\);\s*const held = purse\?\.tokens \?\? null;\s*if \(held === null && \(aside > 0 \|\| stand\.some\(\(o\) => o\.status === "filling" && planned\(o\)\)\)\) return no\(refusal\("BALANCE_UNAVAILABLE"\)\);\s*if \(purse !== null && held !== null\) \{\s*if \(purse\.at < lookedFor \|\| \(await tradedSince\(purse, order\)\)\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*tokens = shareOf\(order, ownTokens\(held, aside\), fresh\.priceUsd\);/.test(beginBody) &&
       /if \(tokens === null\) return no\(refusal\("NOTHING_TO_SELL", /.test(beginBody) &&
       first(beginBody, "const aside = setAside(stand, from);", 'type: "claim"'),
     "a sell that is no buy's own sells of what is left beside the buys that have exits of their own, counted as its slide begins, and nothing where that cannot be read"
+  );
+  check(
+    /if \(left !== null && its === null\) lookedFor = Math\.max\(lookedFor, o\.fillSearchedAt \?\? 0\);/.test(beginBody) &&
+      /if \(own && o\.attention !== null\) lookedFor = Math\.max\(lookedFor, o\.fillSearchedAt \?\? 0\);\s*continue;/.test(beginBody) &&
+      (beginBody.match(/\blookedFor\b/g) ?? []).length === 6 &&
+      /fillSearchedAt: now,/.test(/case "release":([\s\S]*?)case "fill":/.exec(code(join(LIB, "machine.ts")))?.[1] ?? ""),
+    "nor is it counted in a wallet as that was before a slide which nobody can explain had been looked into"
   );
   check(
     /if \(carriedExits\(order\)\.length > 0 && flying\.some\(\(o\) => beside\(o\) && ofTheRest\(o\) && o\.fillTokens === null\)\) \{\s*return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*\}/.test(beginBody) &&
@@ -1049,7 +1314,7 @@ section("§5  Who may write what");
   const outBody = bodyOf("stillOut");
   check(
     /if \(others\.some\(planned\)\) \{\s*const purse = await purses\.read\(userId, pricedAsset\(order\), from, "sell"\);\s*let out = false;\s*for \(const o of others\.filter\(\(o\) => o\.status === "filling" \|\| \(planned\(o\) && unsettled\(o, now\)\)\)\) \{\s*out \|\|= planned\(o\) \? await stillOut\(o, others, now\) : ofTheRest\(o\) && waitedFor\(o, now\);\s*\}\s*await nudgesDone\(\);\s*if \(out\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*const stand = await standing\(\);/.test(beginBody) &&
-      /if \(flying && order\.fillReportedAt !== null\) await settle\(order, priceUsd, now\)\.catch\(\(\) => \{\}\);\s*else \{\s*const found = await search\(order, priceUsd, \{ lastCall: !waits \}\);/.test(outBody) &&
+      /if \(flying && order\.fillReportedAt !== null\) await settle\(order, priceUsd, now\)\.catch\(\(\) => \{\}\);\s*else \{\s*const found = await whatCameOf\(order, priceUsd, \{ lastCall: !waits \}\);/.test(outBody) &&
       /if \(found\.state !== "unavailable"\) \{\s*return flying && ORDER_SIDE\[order\.kind\] === "buy" && mayTurnUp\(order, now\) && found\.state === "rejected" && found\.traded === true;\s*\}\s*return mayTurnUp\(order, now\) \|\| \(waits && \(found\.maybe === true \|\| found\.why === SEARCHED_TOO_OFTEN \|\| besideASlide\(order, others\)\)\);/.test(outBody) &&
       /if \(!flying\) await takeBack\(order, null, found, now\)\.catch\(\(\) => null\);\s*else if \(\(await finish\(order, found, priceUsd, now\)\.catch\(\(\) => null\)\) === "used"\) return false;\s*\}\s*return waits && \(await store\.get\(order\.id\)\)\?\.status === "filling";/.test(outBody),
     "and only once it is known what has traded there: a slide on such a buy, or on an exit of one, that is under way or was let go with nobody knowing what became of it is looked at first, and waited for while nobody can say"
@@ -1058,10 +1323,16 @@ section("§5  Who may write what");
   // chain's own clock. What trades after it is not in it, and is no fault of it;
   // what traded at that moment or since is met by asking the slide to come again.
   const purseCode = code(join(LIB, "server/purse.ts"));
+  const LAST_FILLS_ARE = /const lastFills = \([^)]*\): Promise<OrderRecord\[\]> =>\s*store\.listForUser\(o\.userId, \{ scope: deps\.scope, asset: \{ chain: o\.chain, address: o\.address \}, statuses: \["filled"\], latest: "ended", limit: LAST_FILLS \}\);/;
   check(
-    /const last = await store\.listForUser\(o\.userId, \{\s*scope: deps\.scope,\s*asset: \{ chain: o\.chain, address: o\.address \},\s*statuses: \["filled"\],\s*latest: "ended",\s*limit: LAST_FILLS,\s*\}\);\s*return last\.some\(\(x\) => x\.filledAt !== null && x\.filledAt >= purse\.at\);/.test(bodyOf("tradedSince")) &&
+    /return \(await lastFills\(o\)\)\.some\(\(x\) => x\.filledAt !== null && x\.filledAt >= purse\.at\);/.test(bodyOf("tradedSince")) &&
+      LAST_FILLS_ARE.test(svc) &&
       (svc.match(/await tradedSince\(purse, /g) ?? []).length === 2 &&
-      (svc.match(/purses\.read\(/g) ?? []).length === 3 &&
+      // (The fourth is `begin`'s last, below: what an exit's wallet holds, beside what its
+      // buy brought in, where one of them was slid on and nobody knows what came of it. And
+      // the fifth is `sizeNow`'s, for the size that a price is asked of.)
+      (svc.match(/purses\.read\(/g) ?? []).length === 5 &&
+      (bodyOf("sizeNow").match(/purses\.read\(/g) ?? []).length === 1 &&
       /const look = async \(\) => \{\s*const askedAt = Date\.now\(\);\s*const has = await \(solana \? onSolana : onRobinhood\)\(asset\.address, wallet, selling\);\s*return has\.seconds !== null && chainReadingTime\(askedAt, has\.seconds\)\.ok \? \{ \.\.\.has, at: has\.seconds \* 1000 \} : null;\s*\};/.test(purseCode) &&
       /getMultipleAccountsInfo\(\[owner, SYSVAR_CLOCK_PUBKEY, \.\.\.its\], "confirmed"\)/.test(purseCode) &&
       /await Promise\.all\(\[\s*node\.getBalance\([^;]*?functionName: "getCurrentBlockTimestamp" \}\),\s*selling \? readTokenBalance\(/.test(purseCode) &&
@@ -1102,7 +1373,7 @@ section("§5  Who may write what");
   check(
     /const heardOfLately = \(o: OrderRecord, now: number\): boolean =>\s*now - Math\.max\(o\.fillStartedAt \?\? now, o\.fillReportedAt \?\? 0\) <= PRIOR_SLIDE_WAIT_MS;/.test(svc) &&
       /const waitedFor = \(o: OrderRecord, now: number\): boolean => o\.status === "filling" && heardOfLately\(o, now\);/.test(svc) &&
-      /if \(pair\.some\(\(o\) => waitedFor\(o, now\)\)\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*for \(const o of \[order, \.\.\.pair\]\) \{\s*if \(o\.status === "filling"\) \{\s*await settle\(/.test(beginBody) &&
+      /if \(pair\.some\(\(o\) => waitedFor\(o, now\)\)\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*for \(const one of \[order, \.\.\.pair\]\) \{\s*let o = one;\s*if \(o\.status === "filling"\) \{\s*await settle\(/.test(beginBody) &&
       /if \(order\.linkId !== null && flying\.some\(\(o\) => o\.linkId === order\.linkId\)\) return no\(refusal\("BUSY"/.test(beginBody),
     "a take profit and its stop are not slid on at once: each waits for the other's last trade to be known, half an hour at most and then after one more look for it"
   );
@@ -1130,7 +1401,7 @@ section("§5  Who may write what");
       /body: clockOffsetMs === null \? input : \{ \.\.\.input, sentAt: serverNow\(\) \},/.test(clientCode),
     "a placement is said to be refused only once no earlier try of it can be at work"
   );
-  const onceBody = spotCode.slice(spotCode.indexOf("async function placeOnce("), spotCode.indexOf("export const notDone"));
+  const onceBody = spotCode.slice(spotCode.indexOf("async function placeOnce("), spotCode.indexOf("const STILL_OPEN"));
   check(
     /^async function placeOnce\([^{]*\{\s*const from = Date\.now\(\);\s*const anew = !stillWanted\(same\);\s*const askedAt = tapTime\(sort, same, ends\);\s*let before: Placed \| null = null;\s*for \(let other = underway\.get\(same\); other; other = underway\.get\(same\)\) \{/.test(onceBody) &&
       /finally \{\s*underway\.delete\(same\);\s*\}\s*\}\)\(\);\s*underway\.set\(same, \{ done, wake: \(\) => wake\(\) \}\);\s*return \(await done\)\.sent;\s*\}\s*$/.test(onceBody) &&
@@ -1329,7 +1600,7 @@ section("§5  Who may write what");
   );
   check(
     /const isNamedBy = \(o: OrderRecord, met: MetTrade\): boolean =>\s*o\.fillReportedRef !== null && \(o\.fillReportedRef === met\.ref \|\| met\.names\?\.includes\(o\.fillReportedRef\) === true\);/.test(svc) &&
-      /if \(isNamedBy\(o, met\)\) return "theirs";/.test(whoseBody) &&
+      /if \(isNamedBy\(o, met\) \|\| own\.get\(o\.id\) === met\.ref\) return "theirs";/.test(whoseBody) &&
       /const others = await othersOf\(order\)\.catch\(\(\) => \[\]\);\s*if \(others\.some\(\(o\) => isNamedBy\(o, met\)\)\) return "theirs";/.test(svc),
     "a trade another slide's browser has named is that slide's, whichever of the trade's names it used"
   );
@@ -1344,20 +1615,129 @@ section("§5  Who may write what");
   // order's slide ends) by that order's own owner. Never by an id from a body.
   check(
     !/listForUser\s*\(\s*(?!userId\b|order\.userId\b|o\.userId\b)/.test(svc) &&
-      (svc.match(/listForUser\s*\(\s*o\.userId\b/g) ?? []).length === 2 &&
+      (svc.match(/listForUser\s*\(\s*o\.userId\b/g) ?? []).length === 3 &&
+      /const liveOn = \(o: OrderRecord\): Promise<OrderRecord\[\]> =>\s*store\.listForUser\(o\.userId, /.test(svc) &&
       /store\.listForUser\(o\.userId, /.test(shortBody) &&
       (svc.match(/\bshortOf\(/g) ?? []).length === 2 &&
-      /store\.listForUser\(o\.userId, /.test(bodyOf("tradedSince")) &&
+      LAST_FILLS_ARE.test(svc) &&
       (svc.match(/\btradedSince\(/g) ?? []).length === 3,
     "every list is by the caller's own account, or an order's own owner"
   );
+
+  // An order that fills by itself is traded for by the hand, and the hand is the
+  // watcher's: no request of anybody's reaches it.
+  {
+    const hand = code(join(LIB, "hand/hand.ts"));
+    const part = (name: string) => new RegExp(`async function ${name}\\(([\\s\\S]*?)\\n  \\}\\n`).exec(hand)?.[1] ?? "";
+    const trade = part("trade");
+    const calledFrom = srcFiles.filter((p) => !p.endsWith(".check.ts") && /(?<!function )\brunHand\s*\(/.test(code(p))).map(rel);
+    check(
+      calledFrom.join() === "src/lib/orders/service.ts" && (svc.match(/\brunHand\s*\(/g) ?? []).length === 1 && /await runHand\(deps\.hand, handCalls\(tally, until\), jobs, until\)/.test(sweepBody),
+      "Sigma's own trades are begun by the watcher's look and by nothing else",
+      calledFrom.join(", ")
+    );
+    check(
+      (hand.match(/\bcalls\.begin\(/g) ?? []).length === 1 &&
+        /async begin\(order, claimId, own\) \{\s*const r = await begin\(order\.userId, order\.id, \{ token: claimId, wallet: order\.wallet \?\? "", own \}\);/.test(svc) &&
+        (svc.match(/await begin\(/g) ?? []).length === 2,
+      "each is taken up the way a slide is, by the one function that takes an order up"
+    );
+    // A person who slides again on top of a slide that nobody could explain means a
+    // second trade. Sigma does not mean one for them.
+    check(
+      /const ofWhatIsLeft = async \(\): Promise<boolean \| null> => \{\s*if \(own\?\.alone\) return true;\s*if \(order\.parentId === null \|\| order\.sizeTokens === null\) return ofEverything\(order\);\s*const held = \(await purses\.read\(userId, pricedAsset\(order\), from, "sell"\)\)\?\.tokens \?\? null;\s*return held === null \? null : Math\.abs\(held - order\.sizeTokens\) <= order\.sizeTokens \* SAME_TOKENS;\s*\};/.test(beginBody) &&
+        /if \(own && unexplained\) \{\s*const left = await ofWhatIsLeft\(\);\s*if \(left === null\) return no\(refusal\("BALANCE_UNAVAILABLE"\)\);\s*if \(!left\) return no\(refusal\(own\.alone === null \? "BUSY" : "YOURS_TO_FILL"\)\);\s*\}\s*const claimId = /.test(beginBody) &&
+        (beginBody.match(/\bunexplained\b/g) ?? []).length === 5 &&
+        /if \(since === null \|\| its === "nothing" \|\| \(its === null && \(since > PRIOR_SLIDE_SEARCH_MS \|\| \(own && o\.attention === null\)\)\)\) \{\s*unexplained \|\|= o\.attention !== null;\s*if \(own && o\.attention !== null\) lookedFor = [^;]*;\s*continue;\s*\}/.test(beginBody) &&
+        /unexplained \|\|= left !== null;\s*if \(left !== null && its === null\) lookedFor = [^;]*;\s*if \(o\.id !== id\) continue;/.test(beginBody) &&
+        /const is = await store\.get\(o\.id\);\s*if \(is\?\.status !== "triggered" && is\?\.status !== "open"\) \{\s*unexplained = true;\s*continue;\s*\}\s*o = is;\s*\}\s*const since = /.test(beginBody) &&
+        /case "YOURS_TO_FILL":[\s\S]{0,200}?return tell\(order, "handed", /.test(hand),
+      "and none is begun on top of a slide of its owner's that nobody could explain, but for one that sells all there is, and a buy's own that is all still there"
+    );
+    check(
+      /alone: order\.sizeTokens !== null && held\.most <= order\.sizeTokens \* \(1 \+ SAME_TOKENS\)/.test(hand) &&
+        /if \(held === null\) return \{ most: null, alone: null \};\s*if \(held === "never"\) return \{ most: null, alone: false \};/.test(hand) &&
+        (hand.match(/\balone:/g) ?? []).length === 4 &&
+        (svc.match(/\.alone\b/g) ?? []).length === 2 &&
+        /if \(its < 0\) return all\.length < MOST_MOVES \? null : "never";/.test(code(join(LIB, "server/tradeSolana.ts"))) &&
+        /if \(spans\.length \* 2 > MOST_REQUESTS\) return "never";/.test(code(join(LIB, "server/tradeEvm.ts"))),
+      "or whose wallet has held none but the buy's own since, by its chain's word: while that does not come it is asked again, and where it never can it is not taken to be so"
+    );
+    // A look that has seen the price leave says nothing of a price that is there.
+    check(
+      /if \(order\.status === "filling" && priceUsd !== null && !levelReached\(order\.kind, priceUsd, order\.levelUsd\)\) left\.add\(order\.id\);/.test(part("see")) &&
+        first(part("see"), "left.add(order.id);", "await follow(order, t, priceUsd)") &&
+        /^[^{]*\{\s*if \(left\.has\(order\.id\)\) return null;/.test(part("tell")) &&
+        (hand.match(/\bcalls\.tell\(/g) ?? []).length === 1,
+      "nobody is told that an order is ready whose price has left while its trade was under way"
+    );
+    check(
+      /if \(\(await goOn\(\{ order, t \}, "[^"]*"\)\) === null\) return null;\s*if \(t\.nextAt !== null && now < t\.nextAt\) return null;/.test(trade) &&
+        /const is = afterTries\(next\.t\.tries\);\s*if \(is === "hand-back"\) return tell\(next\.order, "handed", why\);\s*if \(is === "tell"\) await tell\(next\.order, "signer", why\);\s*return next;/.test(part("goOn")),
+      "and they are when it is back, if its tries had come to that: the count is asked before each new one, too"
+    );
+    check(
+      /return shown\(\[\.\.\.rows\.values\(\)\]\.sort\(/.test(bodyOf("readOut")) &&
+        /return yes\(shown\(\[o\], o\.linkId !== null && isLive\(o\.status\) \? await liveOn\(o\) : \[o\]\)\[0\]\);/.test(svc) &&
+        /const inTheDark = \(o: OrderRecord\) => o\.attention !== null \|\| \(o\.status === "filling" && now - \(o\.fillStartedAt \?\? now\) > FILL_CLAIM_TTL_MS\);\s*const doubted = new Set\(among\.flatMap\(\(o\) => \(isLive\(o\.status\) && o\.linkId !== null && inTheDark\(o\) \? \[o\.linkId\] : \[\]\)\)\);/.test(svc) &&
+        /return o\.linkId !== null && doubted\.has\(o\.linkId\) && !ofEverything\(o\) \? \{ \.\.\.its, fillsItself: false \} : its;/.test(svc),
+      "nor is an order said to fill by itself for as long as that is so of it, or of the other one of its pair, but for one that is for everything"
+    );
+    check(
+      /const after = await letGo\(is, triesOf\(is, t\), why\);/.test(part("broke")) &&
+        !/calls\.letGo\(/.test(part("broke")) &&
+        /await deps\.tries\.put\(next, now\)\.catch\(\(\) => deps\.tries\.put\(next, now\)\);/.test(part("letGo")),
+      "a try of its own that broke is written down as one, so that nothing its owner sells by hand is taken for it"
+    );
+    // What its owner sells by hand looks like a trade of its own to a search. So what
+    // became of one of those is asked by its name, whoever asks.
+    const lastBody = bodyOf("ownLast");
+    const amongBody = bodyOf("ownAmong");
+    check(
+      /const own = await ownLast\(order\);\s*return own === "nothing" \? NO_TRADE : \(own \?\? search\(order, priceUsd, how\)\);/.test(bodyOf("whatCameOf")) &&
+        /for \(const one of \[order, \.\.\.pair\]\) \{\s*let o = one;/.test(beginBody) &&
+        first(beginBody, "const its = await ownLast(o);", "const earlier = its ?? (await search(o, ") &&
+        /let is = await evidence\.check\(evidenceOrder\(o\), ref\);\s*if \(\(is\.state === "not-found" \|\| is\.state === "unavailable"\) && [^{]*\) \{\s*is = await search\(\{ \.\.\.o, fillReportedRef: ref, fillEndedAt: null \}, null\);\s*\}/.test(lastBody) &&
+        /if \(t\?\.slide === o\.fillAttempts && \(t\.settled \|\| t\.sent !== null\)\) its\.set\(o\.id, t\.sent\?\.ref \?\? null\);/.test(amongBody) &&
+        (svc.match(/\bownAmong\(/g) ?? []).length === 3 &&
+        /sent: looked \? null : t\.sent,\s*settled: looked && !unsure,/.test(hand),
+      "what became of a trade of its own is asked by that trade's name, which the hand keeps until it is known, and never searched for among what its owner has traded"
+    );
+    const wired = code(join(LIB, "server/runtime.ts"));
+    check(
+      /tries: \{ \.\.\.tries, of: async \(ids\) => \(fillsReady\(\) \? tries\.of\(ids\) : new Map\(\)\) \},/.test(wired) && (wired.match(/createPrismaTryStore\(\)/g) ?? []).length === 1,
+      "and where the hand's table is not there, nobody asks for it"
+    );
+    check(
+      first(trade, "await deps.permits.of(order, now)", "trader.offer(") &&
+        /if \(!trader \|\| !permit\) return tell\(order, "notify", /.test(trade) &&
+        first(trade, "trader.offer(", "calls.begin(") &&
+        first(trade, "calls.begin(", "trader.make(") &&
+        (hand.match(/\.make\(/g) ?? []).length === 1,
+      "on its owner's permission, and at a price that was asked for before anything is written"
+    );
+    check(
+      /case "unpriced":\s*blind\.push\(order\.id\);\s*if \(isDue\(order, order\.lastPriceUsd\)\) ready\.push\(\{ order, priceUsd: null \}\);\s*break;/.test(svc) &&
+        /if \(isDue\(order, d\.priceUsd\)\) ready\.push\(\{ order, priceUsd: d\.priceUsd \}\);/.test(svc) &&
+        /const isDue = \(o: OrderRecord, priceUsd: number \| null\): boolean =>\s*o\.status === "triggered" && \(o\.executor === "signer" \|\| !wasTold\(o\)\) && priceUsd !== null && levelReached\(o\.kind, priceUsd, o\.levelUsd\);/.test(svc) &&
+        /if \(priceUsd === null && order\.status === "triggered" && order\.executor === "signer" && deps\.on\(\)\) \{\s*await waits\(order, "[^"]+"\);\s*return;\s*\}/.test(hand),
+      "and one that is at its price, which then nobody can read any more, is not forgotten: nothing is begun on it, and its owner hears of it like of any other"
+    );
+    check(
+      first(trade, "await deps.tries.put(at, ", "await calls.name(mine, claimId, made.ref)") &&
+        /if \(named === null\) \{\s*await letGo\(mine, at, "[^"]+"\);\s*return null;\s*\}\s*await trader\.send\(made\);/.test(trade) &&
+        (hand.match(/\.send\(/g) ?? []).length === 2 &&
+        /if \(may === true && signed && trader\) await trader\.send\(signed\);/.test(part("follow")),
+      "and it is written down, and named on its order, before it is sent; what is sent again is the same bytes"
+    );
+  }
 
   // The chain is asked for no newer form of transaction than the app writes,
   // so that one listed by somebody else is no reason to be unsure. The day the
   // app writes a newer one, the proof has to read it first.
   const writes = new Set(srcFiles.flatMap((p) => code(p).match(/\bcompileTo\w*Message\b|\bMessageV[1-9]\b/g) ?? []));
   check(
-    [...writes].join() === "compileToV0Message" && /const NEWEST_VERSION = 0;/.test(code(join(LIB, "server/evidenceSolana.ts"))),
+    [...writes].sort().join() === "compileToLegacyMessage,compileToV0Message" && /const NEWEST_VERSION = 0;/.test(code(join(LIB, "server/evidenceSolana.ts"))),
     "the app writes no newer form of transaction than the proof reads",
     [...writes].join(", ")
   );
@@ -1403,6 +1783,15 @@ section("§6  The SQL");
   );
   check(/CONSTRAINT "SpotOrder_placed_price_check" CHECK \("placedPriceUsd" > 0\)/.test(flat), "an order is kept only with the price it was placed at");
   check((sql.match(/ADD CONSTRAINT "\w+"\s+CHECK/g) ?? []).length === 9, "nine CHECKs, as its head says");
+  // Only the app's own role, which owns them, reads or writes an order: no other
+  // login of the database does, whatever it is granted, but one that passes such a
+  // lock by its kind (Supabase's own service key).
+  const closed = (table: string) => `ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY`;
+  const isClosed = (s: string) => / ENABLE ROW LEVEL SECURITY$/.test(s);
+  check(
+    statements.filter(isClosed).join() === ["SpotOrder", "SpotOrderEvent"].map(closed).join() && (sql.match(/ROW LEVEL SECURITY/g) ?? []).length === 2 && !/\bPOLICY\b|\bGRANT\b/.test(sql),
+    "both tables are closed to every login that no lock lets by (the app's own passes, and Supabase's service key)"
+  );
   check(
     /CONSTRAINT "SpotOrder_shares_check" CHECK \( \("assetKind" = 'STOCK'\) = \("sharesPerToken" IS NOT NULL\) AND \("sharesPerToken" IS NULL OR "sharesPerToken" > 0\) \);/.test(flat),
     "a stock's order says how many shares a token stood for, and no other order does"
@@ -1447,11 +1836,11 @@ section("§6  The SQL");
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith("//") && !l.startsWith("@@"))
       .map((l) => l.split(/\s+/))
-      .filter(([, type]) => !!type && !/^(User|SpotOrder|SpotOrderEvent|Notification)(\?|\[\])?$/.test(type))
+      .filter(([, type]) => !!type && !/^(User|SpotOrder|SpotOrderEvent|SpotOrderPermit|SpotOrderTry|Notification)(\?|\[\])?$/.test(type))
       .map(([name]) => name)
       .sort();
-  const sqlColumns = (table: string) => {
-    const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(sql)?.[1] ?? "";
+  const sqlColumns = (table: string, from = sql) => {
+    const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(from)?.[1] ?? "";
     return [...body.matchAll(/^\s*"(\w+)"\s/gm)].map((m) => m[1]).sort();
   };
   for (const table of ["SpotOrder", "SpotOrderEvent"]) {
@@ -1475,15 +1864,15 @@ section("§6  The SQL");
   /** The column a field of the schema stands for, as the SQL writes it. */
   const columnFor = (f: { name: string; type: string; mark: string; rest: string }): string | null => {
     const size = /@db\.Decimal\((\d+), (\d+)\)/.exec(f.rest);
-    const plain: Record<string, string> = { String: "TEXT", Int: "INTEGER", Boolean: "BOOLEAN", DateTime: "TIMESTAMP(3)" };
+    const plain: Record<string, string> = { String: "TEXT", Int: "INTEGER", BigInt: "BIGINT", Boolean: "BOOLEAN", DateTime: "TIMESTAMP(3)", Json: "JSONB" };
     const type = f.type === "Decimal" ? (size ? `DECIMAL(${size[1]},${size[2]})` : "DECIMAL without a size") : NEW_ENUMS.includes(f.type) ? `"${f.type}"` : plain[f.type];
     if (!type || f.mark === "[]") return null;
     const starts = /@default\((.*?)\)(?:\s|$)/.exec(f.rest)?.[1];
     const literal = starts === undefined || starts === "cuid()" ? null : starts === "now()" ? "CURRENT_TIMESTAMP" : /^".*"$/.test(starts) ? `'${starts.slice(1, -1)}'` : /^(\d+|true|false)$/.test(starts) ? starts : `'${starts}'`;
     return `"${f.name}" ${type}${f.mark === "?" ? "" : " NOT NULL"}${literal === null ? "" : ` DEFAULT ${literal}`}`;
   };
-  const columnsIn = (table: string) => {
-    const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(sql)?.[1] ?? "";
+  const columnsIn = (table: string, from = sql) => {
+    const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(from)?.[1] ?? "";
     return body.split("\n").map((l) => l.trim().replace(/,$/, "")).filter((l) => l.startsWith('"'));
   };
   for (const table of ["SpotOrder", "SpotOrderEvent"]) {
@@ -1513,10 +1902,11 @@ section("§6  The SQL");
     const lines = model(table).split("\n").map((l) => l.trim());
     const plain = lines.map((l) => /^@@index\(\[([^\]]+)\]\)/.exec(l)?.[1]).filter((x): x is string => !!x).map((cols) => `INDEX ${cols.replace(/\s/g, "")}`);
     const unique = fieldsOf(model(table)).filter((f) => /@unique\b/.test(f.rest)).map((f) => `UNIQUE ${f.name}`);
-    return [...plain, ...unique].sort().join(" | ");
+    const together = lines.map((l) => /^@@unique\(\[([^\]]+)\]\)/.exec(l)?.[1]).filter((x): x is string => !!x).map((cols) => `UNIQUE ${cols.replace(/\s/g, "")}`);
+    return [...plain, ...unique, ...together].sort().join(" | ");
   };
-  const made = (table: string) =>
-    [...flat.matchAll(new RegExp(`CREATE (UNIQUE )?INDEX "\\w+(?:_idx|_key)" ON "${table}"\\(([^)]*)\\);`, "g"))]
+  const made = (table: string, from = flat) =>
+    [...from.matchAll(new RegExp(`CREATE (UNIQUE )?INDEX "\\w+(?:_idx|_key)" ON "${table}"\\(([^)]*)\\);`, "g"))]
       .map((m) => `${m[1] ? "UNIQUE" : "INDEX"} ${m[2].replace(/["\s]/g, "")}`)
       .sort()
       .join(" | ");
@@ -1535,12 +1925,12 @@ section("§6  The SQL");
   check(!/\borderId\b|\bspotOrderId\b/.test(model("Notification")), "the Notification table gains no column");
   // The baseline is what the next change of the schema is measured against. It
   // holds these tables, types, indexes and keys word for word as this file
-  // makes them, but for what Prisma has no words for: the CHECKs and the two
-  // partial unique rules.
+  // makes them, but for what Prisma has no words for: the CHECKs, the two
+  // partial unique rules, and who may reach them.
   const ofOrders = (text: string) => text.replace(/^\s*--.*$/gm, "").split(";").map((s) => s.replace(/\s+/g, " ").trim()).filter((s) => /"SpotOrder/.test(s)).sort();
   const basePath = join(ROOT, "prisma/sql/baseline/schema-baseline-2026-12-23-spot-orders.sql");
   const inBase = existsSync(basePath) ? ofOrders(raw(basePath)) : [];
-  const inFile = ofOrders(sqlRaw).filter((s) => !/ CHECK /.test(s) && !/_uq"/.test(s));
+  const inFile = ofOrders(sqlRaw).filter((s) => !/ CHECK /.test(s) && !/_uq"/.test(s) && !isClosed(s));
   const apart = [...inBase.filter((s) => !inFile.includes(s)).map((s) => `baseline ${s.slice(0, 200)}`), ...inFile.filter((s) => !inBase.includes(s)).map((s) => `sql ${s.slice(0, 200)}`)];
   check(inBase.length === 15 && apart.length === 0, "the schema's baseline holds the orders tables as the SQL makes them", apart.join("\n        "));
   check(/\n  SPOT_ORDER\n\}/.test(schema), "the schema's bell types end with SPOT_ORDER");
@@ -1553,6 +1943,56 @@ section("§6  The SQL");
     last.map((s) => s.slice(0, 70)).join(" | ")
   );
   check(applied === !/NOT YET APPLIED[\s\S]{0,200}2026-12-23-spot-orders\.sql/.test(schema), "the schema's banner and the SQL file agree on whether it has been applied");
+
+  // ── The two small tables of orders that fill by themselves, a file of their own ──
+  const morePath = join(ROOT, "prisma/sql/2026-12-29-spot-order-permits.sql");
+  const moreRaw = existsSync(morePath) ? raw(morePath) : "";
+  const more = moreRaw.replace(/^\s*--.*$/gm, "");
+  const moreFlat = more.replace(/\s+/g, " ");
+  const its = more.split(";").map((s) => s.trim()).filter(Boolean);
+  const TWO = ["SpotOrderPermit", "SpotOrderTry"];
+  check(
+    its.length === 14 &&
+      its[0] === "BEGIN" &&
+      its[1] === "SET LOCAL lock_timeout = '3s'" &&
+      its[13] === "COMMIT" &&
+      its.slice(2, 13).every((s) => /^(CREATE TABLE|CREATE UNIQUE INDEX|ALTER TABLE) "SpotOrder(Permit|Try)/.test(s) && (!/^ALTER/.test(s) || isClosed(s) || /^ALTER TABLE "SpotOrder(Permit|Try)" ADD CONSTRAINT /.test(s))),
+    "the second file: two new tables, what is on them, and nothing that touches anything there was",
+    its.map((s) => s.slice(0, 60).replace(/\s+/g, " ")).join(" | ")
+  );
+  check(its.filter(isClosed).join() === TWO.map(closed).join() && (more.match(/ROW LEVEL SECURITY/g) ?? []).length === 2 && !/\bPOLICY\b|\bGRANT\b/.test(more), "... and closed as the first two are");
+  for (const table of TWO) {
+    const asSchema = fieldsOf(model(table)).filter((f) => !/@relation/.test(f.rest)).map(columnFor);
+    const asSql = columnsIn(table, more);
+    const off = [...asSchema.filter((c) => c === null || !asSql.includes(c)).map((c) => `schema ${c}`), ...asSql.filter((c) => !asSchema.includes(c)).map((c) => `sql ${c}`)];
+    check(asSql.length > 0 && off.length === 0 && scalarFields(model(table)).join() === sqlColumns(table, more).join(), `${table}: the same columns in both, of the same type and default (${asSql.length})`, off.slice(0, 6).join(" | "));
+  }
+  check(keyed("SpotOrderPermit") === "UNIQUE userId,chain,network,wallet" && made("SpotOrderPermit", moreFlat) === keyed("SpotOrderPermit"), "one permission to a wallet and network", made("SpotOrderPermit", moreFlat));
+  check(
+    its.slice(11, 13).join(" ; ").replace(/\s+/g, " ") ===
+      'ALTER TABLE "SpotOrderPermit" ADD CONSTRAINT "SpotOrderPermit_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE ; ' +
+        'ALTER TABLE "SpotOrderTry" ADD CONSTRAINT "SpotOrderTry_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "SpotOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE',
+    "both go with their account and their order, and the two keys, which lock tables that exist, come last"
+  );
+  check(
+    (more.match(/ADD CONSTRAINT "\w+"\s+CHECK/g) ?? []).length === 4 &&
+      /CONSTRAINT "SpotOrderPermit_seen_is_whole_check" CHECK \( "verifiedAt" IS NULL OR \("privyWalletId" IS NOT NULL AND "listId" IS NOT NULL AND "signerId" IS NOT NULL AND "grants" IS NOT NULL\) \);/.test(moreFlat) &&
+      /CONSTRAINT "SpotOrderPermit_ask_is_whole_check" CHECK \( \(\("askId" IS NULL\) = \("askGrants" IS NULL\)\) AND \(\("askId" IS NULL\) = \("askExpiresAt" IS NULL\)\) AND \("askTakenAt" IS NULL OR "askId" IS NOT NULL\) \);/.test(moreFlat) &&
+      /CONSTRAINT "SpotOrderTry_counts_check" CHECK \("tries" >= 0 AND "slide" >= 0\);/.test(moreFlat) &&
+      /CONSTRAINT "SpotOrderTry_sent_is_whole_check" CHECK \( \(\("ref" IS NULL\) = \("signed" IS NULL\)\) AND \("ref" IS NULL OR \(\("lastBlock" IS NULL\) <> \("deadline" IS NULL\) AND NOT "settled"\)\) \);/.test(moreFlat),
+    "a permission that was seen is whole, and so is what was asked; a trade that was signed is kept with what ends it"
+  );
+  const newBase = join(ROOT, "prisma/sql/baseline/schema-baseline-2026-12-29-spot-order-permits.sql");
+  const ofTwo = (text: string) => ofOrders(text).filter((s) => /^(CREATE TABLE|CREATE UNIQUE INDEX|CREATE INDEX|ALTER TABLE) "SpotOrder(Permit|Try)/.test(s) && !/ CHECK /.test(s) && !isClosed(s)).join("\n");
+  const newest = existsSync(newBase) ? raw(newBase) : "";
+  check(
+    ofTwo(newest).length > 0 && ofTwo(newest) === ofTwo(moreRaw) && ofOrders(newest).filter((s) => !/"SpotOrder(Permit|Try)/.test(s)).join("\n") === inBase.join("\n"),
+    "the newest baseline holds the orders tables as the first file makes them, and these two as the second does"
+  );
+  check(
+    !/NOT YET APPLIED/.test(moreRaw) === !/NOT YET APPLIED[\s\S]{0,200}2026-12-29-spot-order-permits\.sql/.test(schema),
+    "the schema's banner and the second file agree on whether it has been applied"
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1608,30 +2048,43 @@ section("§8  The switches and the cron");
   check(existsSync(switchesPath), "server/switches.ts exists");
   if (existsSync(switchesPath)) {
     const c = code(switchesPath);
-    check(/SPOT_ORDERS_ENABLED/.test(c) && /SPOT_ORDERS_WATCH_ENABLED/.test(c), "it reads the two switches");
-    check((c.match(/===\s*"1"/g) ?? []).length >= 2 && !/!==\s*"0"|!==\s*"false"/.test(c), 'each is on only when exactly "1"');
+    check(/SPOT_ORDERS_ENABLED/.test(c) && /SPOT_ORDERS_WATCH_ENABLED/.test(c) && /SPOT_ORDERS_AUTOFILL_ENABLED/.test(c), "it reads the three switches");
+    check((c.match(/===\s*"1"/g) ?? []).length === 3 && !/!==\s*"0"|!==\s*"false"/.test(c), 'each is on only when exactly "1"');
     // Run it: the module is pure (it reads the environment when called).
     const probe = `
-      const { orderSwitches } = require(${JSON.stringify(switchesPath)});
+      const { orderSwitches, autofillSwitch } = require(${JSON.stringify(switchesPath)});
       const out = [];
-      for (const a of [undefined, "", "0", "true", "1"]) for (const b of [undefined, "", "0", "true", "1"]) {
-        if (a === undefined) delete process.env.SPOT_ORDERS_ENABLED; else process.env.SPOT_ORDERS_ENABLED = a;
-        if (b === undefined) delete process.env.SPOT_ORDERS_WATCH_ENABLED; else process.env.SPOT_ORDERS_WATCH_ENABLED = b;
-        const s = orderSwitches();
-        out.push([a === "1", b === "1", s.placing, s.watching]);
+      const put = (name, v) => { if (v === undefined) delete process.env[name]; else process.env[name] = v; };
+      const tried = [undefined, "", "0", "true", "1"];
+      for (const a of tried) for (const b of tried) for (const c of tried) {
+        put("SPOT_ORDERS_ENABLED", a);
+        put("SPOT_ORDERS_WATCH_ENABLED", b);
+        put("SPOT_ORDERS_AUTOFILL_ENABLED", c);
+        // A deployment that is not the live one (Vercel say which it is) has its own
+        // word for the first two and none for the third. Elsewhere nothing says it.
+        for (const [where, live] of [[undefined, true], ["production", true], ["preview", false], ["development", false], ["", false]]) {
+          put("VERCEL_ENV", where);
+          const s = orderSwitches();
+          out.push([a === "1", b === "1", c === "1", s.placing, s.watching, autofillSwitch().on, live]);
+        }
       }
       console.log(JSON.stringify(out));
     `;
     const r = spawnSync(join(ROOT, "node_modules/.bin/tsx"), ["-e", probe], { cwd: ROOT, encoding: "utf8", timeout: 60_000 });
-    let rows: [boolean, boolean, boolean, boolean][] = [];
+    let rows: [boolean, boolean, boolean, boolean, boolean, boolean, boolean][] = [];
     try {
       rows = JSON.parse((r.stdout ?? "").trim().split("\n").pop() ?? "[]");
     } catch {
       rows = [];
     }
-    check(rows.length === 25, "the switches can be read with nothing else loaded", (r.stderr ?? "").slice(0, 200));
-    check(rows.length === 25 && rows.every(([a, , placing]) => placing === a), 'placing is on only when SPOT_ORDERS_ENABLED is exactly "1"');
-    check(rows.length === 25 && rows.every(([a, b, , watching]) => watching === (a && b)), "watching needs both switches");
+    const all = rows.length === 625;
+    check(all, "the switches can be read with nothing else loaded", (r.stderr ?? "").slice(0, 200));
+    check(all && rows.every(([a, , , placing]) => placing === a), 'placing is on only when SPOT_ORDERS_ENABLED is exactly "1"');
+    check(all && rows.every(([a, b, , , watching]) => watching === (a && b)), "watching needs both of the first two");
+    check(
+      all && rows.every(([a, b, c, , , filling, live]) => filling === (a && b && c && live)) && rows.some(([, , , , , filling]) => filling),
+      "and filling by itself needs all three, on the live deployment: a preview shares its database and its lists, and two would trade for one wallet"
+    );
   }
 
   const vercel = JSON.parse(raw(join(ROOT, "vercel.json"))) as { crons?: { path: string; schedule: string }[] };
@@ -1648,6 +2101,10 @@ section("§8  The switches and the cron");
     /table_name = \$\{SPOT_ORDER_TABLE\}/.test(ready) && /AND EXISTS \(\s*SELECT 1 FROM pg_enum/.test(ready) && /const BELL_TYPE = "SPOT_ORDER"/.test(ready),
     "the system is ready only when the tables AND the bell's type are there"
   );
+  check(
+    /export const fillsReady = \(\): boolean => seen && fillsSeen;/.test(ready) && /table_name = \$\{PERMIT_TABLES\[0\]\}\)\s*AND EXISTS \([^)]*table_name = \$\{PERMIT_TABLES\[1\]\}\)\s*\) AS "fills"/.test(ready),
+    "and orders fill by themselves only where the permission's own two tables are there as well"
+  );
   const place = code(join(API, "route.ts"));
   check(/service\.place\(account, body, \{ watched: system\.watching \}\)/.test(place), "a new order is kept only while the watcher is really running");
 }
@@ -1656,8 +2113,11 @@ section("§8  The switches and the cron");
 section("§9  What the system says of itself");
 // ─────────────────────────────────────────────────────────────────────────
 {
-  const sys = systemView({ placing: true, watching: true }, notifyExecutor({ announce: () => {} }));
-  check(sys.fillsWhileAway === false && sys.executor === "notify", "every list says that nothing fills while the owner is away");
+  const sys = systemView({ placing: true, watching: true }, orderExecutor({ announce: () => {} }));
+  check(sys.fillsWhileAway === false && sys.executor === "notify", "every list says that nothing fills while the owner is away, where nothing does");
+  const filling = systemView({ placing: true, watching: true }, orderExecutor({ announce: () => {}, away: () => true }));
+  check(filling.fillsWhileAway === true && filling.executor === "signer", "... and that something does, where it does");
+  check(/fillsWhileAway: system\.fillsWhileAway && watching/.test(code(join(LIB, "server/alive.ts"))), "... but never while the watcher that would do it is not running");
 
   const line = readyLine({ kind: "stop-loss", label: "DOGE", levelText: "$0.12" });
   check(/reached \$0\.12/.test(line) && /Slide to fill it/.test(line), "the bell says the level was reached and invites a slide");
@@ -1749,10 +2209,11 @@ section("§9  What the system says of itself");
   check(sentences > 60 && doubts.length === 0, `and none of its ${sentences} sentences says that something may have happened, or sends the owner to find out`, doubts.slice(0, 4).join(" | "));
   check(
     /const underWay = \(order: SpotOrderView\) => \(ORDER_SIDE\[order\.kind\] === "buy" \? "Buying…" : "Selling…"\);/.test(code(join(LIB, "fillFlow.ts"))) &&
-      !/attention/.test(code(join(LIB, "view.ts"))) &&
+      (code(join(LIB, "view.ts")).match(/attention/g) ?? []).length === 1 &&
+      /fillsItself: fillsWhileAway && o\.executor === "signer" && \(o\.attention === null \|\| ofEverything\(o\)\) && /.test(code(join(LIB, "view.ts"))) &&
       !/attention/.test(code(join(LIB, "server/notificationOrders.ts"))) &&
       !/attention|unsure\?/.test(code(join(LIB, "notice.ts"))),
-    "what the server has not settled about an earlier slide stays on its own record: no list, no order and no bell row carries it"
+    "what the server has not settled about an earlier slide stays on its own record: no list, no order and no bell row carries it, but that such an order is not said to fill by itself"
   );
 
   // The refusals a person reads carry none of the plumbing's words.
