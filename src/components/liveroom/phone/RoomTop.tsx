@@ -1,6 +1,6 @@
 "use client";
 
-// The front page's top row while a live room is on, in the live bubble's place.
+// The front page's top row while a live room is on.
 //
 // Founder, 2026-12-27, over X's live video: "when the user has clicked into a live room
 // they will not see the live [bubble] in the header either. They will see the red live

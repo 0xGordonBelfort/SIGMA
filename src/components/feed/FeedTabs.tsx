@@ -62,7 +62,8 @@ import {
 import { PostCard, type PostCardData } from "@/components/post/PostCard";
 import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { tokenHref } from "@/components/cuecards/CreatorTokenCueCard";
-import { roomNow, usePhoneRoom } from "@/components/liveroom/phone/openRoom";
+import { roomNow, usePhoneRoom, type OpenRoom } from "@/components/liveroom/phone/openRoom";
+import { addRoomEntry, backInRoom, onRoomEntry } from "@/components/liveroom/phone/roomBack";
 import { roomPage } from "@/components/liveroom/phone/roomLazy";
 import { useHandOffLiveRoom } from "@/components/liveroom/useHandOffLiveRoom";
 import {
@@ -74,7 +75,7 @@ import {
 import { CreatorTokenTimelineList } from "./CreatorTokenTimelineList";
 import { CreatorsWorkspace } from "@/components/feed/creators/CreatorsWorkspace";
 import { HomeBalanceHeader } from "@/components/feed/home/HomeBalanceHeader";
-import { FollowedRow } from "@/components/liveroom/phone/FollowedLive";
+import { FollowedAhead, FollowedRow } from "@/components/liveroom/phone/FollowedLive";
 import { HomeBoard } from "@/components/feed/home/HomeBoard";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
@@ -176,6 +177,14 @@ import { cn } from "@/lib/utils";
 // Feed tile and ~850 lines of machinery with it, and the founder wants it
 // back with its Global/Following dropdown.
 type Tab = "creators" | HomeTab | "thesis";
+
+/** This page's address with `tab` open, on a phone. */
+function addressOf(tab: Tab): URL {
+  const url = new URL(window.location.href);
+  if (homeTabOf(tab)) url.searchParams.set("tab", tab);
+  else url.searchParams.delete("tab");
+  return url;
+}
 
 /** The two modes the single Feed tile covers. `FEED_TABS.includes(tab)` is
  *  how one tile stays lit across both. */
@@ -594,16 +603,14 @@ export function FeedTabs({
   const left = useRef(new Map<Tab, number>());
   /** How the tab that is about to be drawn was come to. */
   const come = useRef<"turned" | "back" | null>(null);
-  const turn = useCallback((next: Tab, how: "push" | "replace") => {
+  /** `how`: what becomes of the address; null where a live room sees to it. */
+  const turn = useCallback((next: Tab, how: "push" | "replace" | null) => {
     if (next === shown.current) return;
     left.current.set(shown.current, window.scrollY - startsAt());
     come.current = "turned";
     setTab(next);
-    if (window.location.pathname !== "/feed") return;
-    const url = new URL(window.location.href);
-    if (homeTabOf(next)) url.searchParams.set("tab", next);
-    else url.searchParams.delete("tab");
-    window.history[how === "push" ? "pushState" : "replaceState"](null, "", url);
+    if (how === null || window.location.pathname !== "/feed") return;
+    window.history[how === "push" ? "pushState" : "replaceState"](null, "", addressOf(next));
   }, [startsAt]);
   // The header stays where it is while it is in sight. Past it, each goes on where it was left.
   useLayoutEffect(() => {
@@ -615,14 +622,26 @@ export function FeedTabs({
     if (how === "back") window.scrollTo(0, was);
     else if (window.scrollY > top) window.scrollTo(0, Math.max(top, was));
   }, [tab, startsAt]);
+  /** The tab a live room was left for, while the history goes back off its entry. */
+  const leftFor = useRef<Tab | null>(null);
   useLayoutEffect(() => {
     const asked = (): Tab => homeTabOf(new URLSearchParams(window.location.search).get("tab")) ?? "creators";
     const here = () => window.location.pathname === "/feed" && phoneLayoutNow();
     // A page that is come back to is drawn as it was first asked for, which may have been
     // another of the four.
     if (here()) setTab(asked());
-    const onBack = () => {
-      if (!here() || asked() === shown.current) return;
+    const onBack = (e: Event) => {
+      const to = leftFor.current;
+      leftFor.current = null;
+      if (!here()) return;
+      // In a live room Back is the DEX, never the timeline.
+      if (roomNow() && shown.current === "creators") return backInRoom(e);
+      window.history.scrollRestoration = "auto";
+      if (to) {
+        if (asked() !== to) window.history.replaceState(null, "", addressOf(to));
+        return;
+      }
+      if (asked() === shown.current) return;
       left.current.set(shown.current, window.scrollY - startsAt());
       come.current = "back";
       setTab(asked());
@@ -866,6 +885,8 @@ export function FeedTabs({
       // position in the tab they were actually scrolling — so the gesture
       // only counts as a swipe when it travelled further across than down.
       if (Math.abs(dx) <= Math.abs(dy)) return;
+      // Under a live room's video the DEX stays: the swipe would take the video away.
+      if (phone === true && tab === "creators" && roomNow()) return;
       const idx = slotOf(tab);
       const nextIdx =
         dx < 0
@@ -891,16 +912,12 @@ export function FeedTabs({
   // changes nothing: so the bar says so, and the page returns to the landing
   // surface, at its top. The bar's house does the same for the timeline.
   //
-  // A room that is opened from the timeline plays under the DEX's header, and
-  // gives the timeline back when it is left.
-  const cameFrom = useRef<HomeTab | null>(null);
+  // A room plays under the DEX's header, from whichever page it was opened.
   useEffect(() => {
     const onDexHome = (e: Event) => {
-      const room = roomNow() !== null;
-      cameFrom.current = room ? (homeTabOf(shown.current) ?? cameFrom.current) : null;
       if (phoneLayoutNow()) {
         e.preventDefault();
-        turn("creators", room ? "replace" : "push");
+        turn("creators", roomNow() ? null : "push");
       } else setTab("creators");
       window.scrollTo({ top: 0 });
     };
@@ -918,18 +935,26 @@ export function FeedTabs({
       window.removeEventListener(HOME_PAGE_EVENT, onHomePage);
     };
   }, [turn]);
-  const roomOpen = openRoom !== null;
-  const wasOpen = useRef(false);
-  useEffect(() => {
-    const over = wasOpen.current && !roomOpen;
-    wasOpen.current = roomOpen;
-    if (!over) return;
-    const back = cameFrom.current;
-    cameFrom.current = null;
-    if (!back || shown.current !== "creators") return;
-    turn(back, "replace");
-    come.current = "back";
-  }, [roomOpen, turn]);
+  const inRoom = roomHere !== null;
+  useLayoutEffect(() => {
+    if (inRoom) addRoomEntry(addressOf("creators"));
+  }, [inRoom]);
+  // "Exiting a room lands on For You" (founder, 2026-12-28). One that its host ends while the
+  // reader has the DEX under its video leaves them there: they may be in the middle of a trade.
+  const lastRoom = useRef<OpenRoom | null>(null);
+  useLayoutEffect(() => {
+    const over = openRoom ? null : lastRoom.current;
+    lastRoom.current = openRoom;
+    if (!over || shown.current !== "creators") return;
+    const own = onRoomEntry();
+    if (over.under === "room") {
+      turn("foryou", own ? null : "replace");
+      come.current = "back";
+    }
+    if (!own) return;
+    leftFor.current = over.under === "room" ? "foryou" : "creators";
+    window.history.back();
+  }, [openRoom, turn]);
 
   return (
     // Round 33 (item 1): FIXED PANES on desktop — this root joins the
@@ -1007,7 +1032,7 @@ export function FeedTabs({
       {/* PHONE: the balance header leads the homepage, whichever of the four is open. */}
       {phoneTree && tab !== "thesis" && (
         <div className="lg:hidden">
-          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} live={!home} />
+          <HomeBalanceHeader maxUnlocked={maxAiUnlocked} room={roomHere} />
         </div>
       )}
       {roomHere ? <LiveRoom key={roomHere.room.id} open={roomHere} maxx={maxAiUnlocked === true} viewer={viewerUserId ?? null} /> : null}
@@ -1033,7 +1058,14 @@ export function FeedTabs({
           // DEX. The timeline's three have the live bubbles there (founder,
           // 2026-12-28), which leaves them the more room for their list.
           <div className={cn("lg:hidden", roomHere && "invisible")}>
-            {home ? <FollowedRow /> : <TrendingBanners columns={railColumns} />}
+            {home ? (
+              <FollowedRow />
+            ) : (
+              <>
+                <TrendingBanners columns={railColumns} />
+                <FollowedAhead />
+              </>
+            )}
           </div>
         )}
       </div>

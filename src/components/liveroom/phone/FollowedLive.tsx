@@ -1,13 +1,14 @@
 "use client";
 
-// The live bubble with the rooms of the people the reader follows in it: in the phone's
-// top row, and on the home page in the banner's place. Nothing where none of them is live.
+// The live rooms of the people the reader follows, on the home page in the banner's place and
+// nowhere else: "Bubbles live on For You only, [the DEX] loses them" (founder, 2026-12-28).
+// Nothing where none of them is live.
 
 import { useEffect, useRef, useState } from "react";
 import { useRead } from "@/components/token/phone/useRead";
 import { FOLLOWED_ROOMS, inPlace, type FollowedRoom } from "@/lib/streams/followedRooms";
 import { cn } from "@/lib/utils";
-import { LiveBubble, LiveBubbles } from "./LiveBubble";
+import { LiveBubbles } from "./LiveBubble";
 import s from "./liveBubble.module.css";
 import { roomPage } from "./roomLazy";
 import { useEnterRoom } from "./useEnterRoom";
@@ -39,9 +40,10 @@ function useFollowed() {
   return { rooms, enter };
 }
 
-export function FollowedLive() {
-  const { rooms, enter } = useFollowed();
-  return <LiveBubble rooms={rooms} onOpen={enter} />;
+/** On the DEX, which shows none of them: the home page has its row at once when it is turned to. */
+export function FollowedAhead() {
+  useFollowed();
+  return null;
 }
 
 /** The home page's row of them. It opens as the first of them goes live and closes after the

@@ -1,7 +1,5 @@
-/* The live bubble of the phone's top row, and the home page's row of them: LiveBubble.tsx. X's own is 48 high with
-   two 26 pictures; this one stands in a row of 34 and reaches past it above and
-   below, so the row and everything under it stay where they are when somebody goes
-   live. The glass is the bottom bar's (nav/bottomNav.module.css). */
+/* The live bubble, and the home page's row of them: LiveBubble.tsx. X's own is 48 high with
+   two 26 pictures. The glass is the bottom bar's (nav/bottomNav.module.css). */
 
 .bubble {
   flex: 1;
@@ -10,7 +8,6 @@
   align-items: center;
   box-sizing: border-box;
   height: 46px;
-  margin: -6px 0;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 23px;
   background: linear-gradient(180deg, rgba(70, 70, 78, 0.4), rgba(26, 26, 30, 0.62));
@@ -31,48 +28,13 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* "+2" stands after it. */
-.openBeside {
-  padding-right: 4px;
-}
-
-/* In the top row the rooms go by inside the one glass, each as wide as this, and out of
-   sight under its round end. One at a time: a hard swipe passes none over. */
-.strip {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  height: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  border-radius: 22px 0 0 22px;
-  scroll-snap-type: x mandatory;
-  overscroll-behavior-x: contain;
-  scrollbar-width: none;
-}
-
-.strip::-webkit-scrollbar {
-  display: none;
-}
-
-.strip .open {
-  flex: 0 0 100%;
-  scroll-snap-align: start;
-  scroll-snap-stop: always;
-}
-
 .open:active {
   opacity: 0.75;
 }
 
-.open:focus-visible,
-.more:focus-visible {
+.open:focus-visible {
   outline: 2px solid #fff;
   outline-offset: 2px;
-}
-
-.strip .open:focus-visible {
-  outline-offset: -2px;
 }
 
 /* ── The two pictures ──
@@ -208,23 +170,9 @@
   animation-delay: 0.3s;
 }
 
-/* ── The next one ── */
-
-.more {
-  flex: none;
-  align-self: stretch;
-  padding: 0 13px 0 5px;
-  color: #4ade80;
-  font-size: 14px;
-  font-weight: 700;
-  text-shadow: 0 0 8px rgba(74, 222, 128, 0.55);
-  -webkit-tap-highlight-color: transparent;
-}
-
 /* ── On the home page ──
-   Where the front page has its banner: every room side by side, in the header's own
-   glass and height. 294 of the screen's 358, so that the next one's two pictures are
-   in sight. */
+   Where the DEX has its banner: every room side by side, 294 of the screen's 358 wide, so
+   that the next one's two pictures are in sight. */
 
 .row {
   display: grid;
@@ -261,7 +209,6 @@
 
 .beside {
   flex: 0 0 calc(100% - 64px);
-  margin: 0;
   scroll-snap-align: start;
 }
 

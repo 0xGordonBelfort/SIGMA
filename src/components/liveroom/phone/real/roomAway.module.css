@@ -23,9 +23,8 @@
   border-radius: 24px;
 }
 
-/* The bubble in it has its own glass, for the top row's black. Here it is this one's. */
+/* The bubble in it has its own glass, for the page's black. Here it is this one's. */
 .bubble.bubble > div {
-  margin: 0;
   border: 0;
   background: none;
   box-shadow: none;

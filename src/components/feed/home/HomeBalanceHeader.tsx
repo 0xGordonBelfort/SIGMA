@@ -132,21 +132,19 @@
 // reviewed. It is compiled out of every other build, where only the server's
 // answer decides.
 //
-// ── SEARCH, AND WHO IS LIVE ──
+// ── SEARCH ──
 // Founder, 2026-12-27: "We need to add in a circle search icon to the right of the
-// Sigma symbol and to the right of that search icon will be the live spaces bubble",
-// "[exactly] between the MAXX AI orb and the Sigma symbol". The search button is the
-// round black one the profile has on top (profile/phone .round); the bubble is
-// liveroom/phone/LiveBubble, and its place is empty while nobody the reader follows
-// is live. Neither makes the row taller. A tap on search and "that [bubble] disappears
-// and the search bubble takes it[s] place" (search/phone/SearchBubble).
+// Sigma symbol". It is the round black button the profile has on top (profile/phone
+// .round) and makes the row no taller. A tap on it and the search bubble has the row
+// (search/phone/SearchBubble).
 //
-// Behind the bar's house the bubbles stand under the balance, in the banner's place
-// (founder, 2026-12-28; liveroom/phone/FollowedLive, FollowedRow), and not here (`live`).
+// Whoever is live stood beside it for a day: "Bubbles live on For You only, [the DEX]
+// loses them" (founder, 2026-12-28). They are behind the bar's house, under the balance
+// (liveroom/phone/FollowedLive).
 //
 // While a live room is on (`room`), its video stands where the balance does and this
 // row stays at the top of the screen (liveroom/phone/PhoneRoom), with the room's red
-// "Live" pill in the bubble's place, and the reader's own camera in the orb's while they
+// "Live" pill in the middle, and the reader's own camera in the orb's place while they
 // are on the video (liveroom/phone/RoomTop).
 //
 // ── DEPOSIT ──
@@ -158,7 +156,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Search } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { warmableLazy } from "@/components/dock/warmableLazy";
-import { FollowedLive } from "@/components/liveroom/phone/FollowedLive";
 import { searchRoom, type OpenRoom } from "@/components/liveroom/phone/openRoom";
 import { CameraOrOrb, RoomTop } from "@/components/liveroom/phone/RoomTop";
 import { MaxOrb } from "@/components/max/MaxOrb";
@@ -225,15 +222,12 @@ function splitUsd(total: number): { whole: string; cents: string } {
 export function HomeBalanceHeader({
   maxUnlocked = false,
   room = null,
-  live = true,
 }: {
   /** The server's answer to "may this account open Max AI from the orb"
    *  (getMaxAiAccess). Absent means no. */
   maxUnlocked?: boolean;
   /** The live room that is on under it. */
   room?: OpenRoom | null;
-  /** The rooms of the people the reader follows are shown in it. */
-  live?: boolean;
 }) {
   const wallet = useSigmaWallet();
   const session = useSigmaSessionWallet();
@@ -330,11 +324,7 @@ export function HomeBalanceHeader({
                 <Search size={17} strokeWidth={2.25} aria-hidden="true" />
               </button>
             )}
-            {room ? (
-              <RoomTop open={room} />
-            ) : (
-              <div className={s.live}>{live ? <FollowedLive /> : null}</div>
-            )}
+            {room ? <RoomTop open={room} /> : <span className={s.gap} />}
           </>
         )}
         {room ? <CameraOrOrb orb={orb} /> : orb}
