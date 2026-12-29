@@ -61,20 +61,26 @@ button.segShut {
   color: #fff;
 }
 
-/* The money sign left of Open / Closed (HoldersParts has the founder's words):
-   that toggle's height, corners and border, the mark as grey as its half that
-   is not picked, and a very low blue light under it. */
+/* The chart page's own money sign (MarketSign has the founder's words), as tall as
+   the back arrow it stands beside: a square with round corners, the mark grey,
+   and a very low blue light under it. */
 .marketSign {
   position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-right: 8px;
-  margin-left: auto;
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  border-radius: 11.5px;
+}
+
+/* Beside a ticker, no taller than the row its marks stand in. */
+.marketSignSmall {
+  width: 30px;
+  height: 30px;
+  margin: -4px 0 -4px 2px;
+  border-radius: 9.5px;
 }
 
 /* And its look, which is every money sign's until a market is seeded
@@ -87,10 +93,9 @@ button.segShut {
   color: #6b6c76;
 }
 
-/* A thumb's width of it, up to the toggle and no further. */
-.marketSign::after {
+.marketSignSmall::after {
   position: absolute;
-  inset: -8px;
+  inset: -7px;
   content: "";
 }
 

@@ -59,6 +59,7 @@ import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
 import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
+import { OpenMarket } from "@/components/token/phone/MarketSign";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
 import { OrderFilled } from "@/components/token/phone/OrderFilled";
 import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "@/components/token/phone/OrderMenu";
@@ -380,11 +381,11 @@ function Page({
     </div>
   );
   const padLogo = <PerpLogo coin={coin} logo={market.logo} blank={t.padLogoBlank} />;
-  const titleRow = (clock: ReactNode = null) => (
+  const titleRow = (sign: ReactNode = null) => (
     <div className={s.titleRow}>
       <span className={s.title}>{title}</span>
       <MaxLeverageChip max={market.maxLeverage} />
-      {clock}
+      {sign}
     </div>
   );
   const priceAndMove = (
@@ -508,6 +509,7 @@ function Page({
     practice,
     quick,
     cash: trade.availableUsd,
+    clock: <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />,
     marketOrders: process.env.NODE_ENV === "development",
     onHolder: nothing,
     onTheses: () => showTab("thesis", true),
@@ -836,7 +838,7 @@ function Page({
                 <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                   <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
+                <OpenMarket onOpen={tokenTabs.openMarket} />
               </div>
               <div className={s.barRight}>
                 <div className={s.tools}>
@@ -863,7 +865,7 @@ function Page({
           <div className={s.identity}>
             {logo}
             <div className={s.names}>
-              {titleRow(inRoom ? <OrderClock small set={ordersSet} onOpen={() => setOrderSheet("choose")} /> : null)}
+              {titleRow(inRoom ? <OpenMarket small onOpen={tokenTabs.openMarket} /> : null)}
               <div className={s.subRow}>
                 <span className={s.sub}>{name}</span>
               </div>

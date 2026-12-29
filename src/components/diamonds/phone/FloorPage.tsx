@@ -9,9 +9,9 @@
 // scroll down and find the one you want and click on that and proceed".
 //
 // It is the token's page (PhoneTokenPage; PhonePerpPage is the other one like it), element
-// for element and on its own styles: the back arrow and the clock, the tools and the orb,
-// the picture and the name, the chart with its windows, candles, drawings and indicators,
-// the tabs, the two order drawers, the thesis market. The floor stands where a token has
+// for element and on its own styles: the back arrow and the money sign, the tools and the
+// orb, the picture and the name, the chart with its windows, candles, drawings and
+// indicators, the tabs, the two order drawers, the thesis market. The floor stands where a token has
 // its price, and what it has traded is in a drawer off the bars beside it (VolumeDrawer).
 //   Buy          the dollar screen: its slider goes up the floor, the cheapest first.
 //   the bolt     one from the floor, for an amount that covers it.
@@ -37,6 +37,7 @@ import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
 import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
+import { OpenMarket } from "@/components/token/phone/MarketSign";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "@/components/token/phone/OrderDrawers";
 import { OrderFilled } from "@/components/token/phone/OrderFilled";
 import { drawnOrders, gainLevel, isLimit, orderLevels, orderNotes, ordersOnChart, type TokenOrder } from "@/components/token/phone/orderMath";
@@ -575,6 +576,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     practice: true,
     quick,
     cash: trade.availableUsd,
+    clock: <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />,
     marketOrders: process.env.NODE_ENV === "development",
     onHolder: nothing,
     onTheses: () => showTab("thesis", true),
@@ -815,7 +817,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
+              <OpenMarket onOpen={tokenTabs.openMarket} />
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>

@@ -139,7 +139,7 @@ const Holds = ({ n }: { n: number }) => (
 );
 
 export function FloorHolders({ floor, priceNow, priceAtOpen, tools }: { floor: Floor; priceNow: number; priceAtOpen: number; tools: TabBodies }) {
-  const { following, onFollowing, book, onBook, opened, now, on, onMarket, theses } = tools;
+  const { following, onFollowing, book, onBook, opened, now, on, clock, theses } = tools;
   const { key } = floor;
   const follows = useSampleFollows();
   const words = useHolderWords(theses, key, opened);
@@ -157,7 +157,7 @@ export function FloorHolders({ floor, priceNow, priceAtOpen, tools }: { floor: F
   ).filter((row) => !following || (row.handle !== null && follows(row.handle)));
   return (
     <>
-      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} onMarket={onMarket} />
+      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} clock={clock} />
       {book === "closed" ? (
         closed.length > 0 ? (
           <ClosedList rows={closed} priceAtRead={priceAtOpen} chip={(row) => <Holds n={row.tokens ?? 1} />} />

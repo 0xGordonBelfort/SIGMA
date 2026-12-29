@@ -1,7 +1,7 @@
 "use client";
 
-// The limit order drawer of a perps market, from the alarm clock in its page's top
-// row: the token page's (token/phone/OrderDrawers, LimitOrderDrawer) for something
+// The limit order drawer of a perps market, from the alarm clock on its page: the
+// token page's (token/phone/OrderDrawers, LimitOrderDrawer) for something
 // that is traded long and short, and made of that drawer's own parts.
 //
 // Founder, 2026-12-26, over the drawing of it (a long, a short, how much, waiting):

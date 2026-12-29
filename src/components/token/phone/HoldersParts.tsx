@@ -5,17 +5,10 @@
 // Open / Closed picks between who holds it now and who has sold out of it.
 // The rows of current holders stay the page's own (PhoneTokenPage HoldersTab).
 //
-// The money sign left of Open / Closed opens a thesis market on the token from
-// its own chart (founder, 2026-12-24: "the thesis market button that pulls up
-// the drawer while looking at the chart page ... to the left of the open and
-// closed toggle"). Its look is from the same day: "a thesis symbol greyed out
-// ... Square rounded corner boarder with the money symbol inside. With a very
-// low blue glow under the greyed out icon." It has since become every money
-// sign's look until a market is seeded (MarketSign). A market's own page has
-// the same row without it.
+// Between them, left of Open / Closed, stands the alarm clock of the chart's
+// orders (OrderMenu has the founder's words for its place).
 
 import type { ReactNode } from "react";
-import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import { Avatar } from "@/components/ui/Avatar";
 import type { ClosedHolder } from "@/lib/holders/types";
 import { cn } from "@/lib/utils";
@@ -32,14 +25,14 @@ export function HoldersControls({
   onFollowing,
   book,
   onBook,
-  onMarket,
+  clock,
 }: {
   following: boolean;
   onFollowing: (on: boolean) => void;
   book: HolderBook;
   onBook: (book: HolderBook) => void;
-  /** Open a thesis market on the token. Left out, there is no money sign. */
-  onMarket?: () => void;
+  /** The chart's OrderClock, where it takes orders. */
+  clock?: ReactNode;
 }) {
   return (
     <div className={p.controls}>
@@ -49,11 +42,7 @@ export function HoldersControls({
         </span>
         Following
       </button>
-      {onMarket ? (
-        <button type="button" className={x.marketSign} aria-haspopup="dialog" aria-label="Post a thesis market" onClick={onMarket}>
-          <HollowDollarIcon size={19} />
-        </button>
-      ) : null}
+      {clock}
       <span className={p.seg} role="group" aria-label="Trades">
         <button type="button" aria-pressed={book === "open"} className={cn(p.segItem, book === "open" && p.segOn)} onClick={() => onBook("open")}>
           Open

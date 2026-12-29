@@ -27,7 +27,7 @@
 // will be a @ handle like @max or @brettguy and then the number held should be
 // realistic"), with no badge, by the founder's word too.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { tv2ShortAddr } from "@/components/launchpad/tradeViewV2/tokenContext";
 import type { ClosedHolder, MembersAnswer, OpenHolder } from "@/lib/holders/types";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
@@ -120,7 +120,7 @@ export function HoldersTab({
   theses,
   on,
   onOpen,
-  onMarket,
+  clock,
 }: {
   token: TabToken;
   priceUsd: number | null;
@@ -141,8 +141,8 @@ export function HoldersTab({
   on: ThesisActions;
   /** A row was tapped: the drawer about that holder. */
   onOpen: (who: HolderSubject) => void;
-  /** The money sign beside Open / Closed: a thesis market on this token. */
-  onMarket: () => void;
+  /** The chart's alarm clock, beside Open / Closed. */
+  clock: ReactNode;
 }) {
   const ledger = hasLedger(token);
   const url = following ? membersUrl(token, "following") : !ledger ? membersUrl(token, "everyone") : book === "open" ? holdersUrl(token) : closedUrl(token);
@@ -287,7 +287,7 @@ export function HoldersTab({
 
   return (
     <>
-      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} onMarket={onMarket} />
+      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} clock={clock} />
       {list}
     </>
   );
