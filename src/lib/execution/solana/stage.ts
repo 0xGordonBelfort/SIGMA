@@ -407,9 +407,12 @@ function execute({ signedTransaction, requestId }: { signedTransaction: string; 
 /** What others say things cost, in dollars. Null: they do not answer. Everybody
  *  else the app asks for a price is silent all the time. */
 const fair = () => ({
-  /** One coin, one token of the stock: the pools a page is drawn from. */
+  /** One coin, one token of the stock, one SOL: the pools a page is drawn from. */
   coin: 0.0025 as number | null,
   token: 147 as number | null,
+  sol: 60 as number | null,
+  /** SOL again, as the app's own price of it is read. */
+  oracle: 60 as number | null,
   /** One share: an order book, and the company's own price. */
   book: 146.6 as number | null,
   company: 146.58 as number | null,
@@ -422,7 +425,7 @@ const pair = (chain: string, base: PublicKey, usd: number) => ({
   url: "https://dexscreener.com/x",
   pairAddress: poolOf.get(base.toBase58())!.toBase58(),
   baseToken: { address: base.toBase58(), symbol: "IT", name: "It" },
-  quoteToken: { address: WSOL_MINT, symbol: "SOL", name: "SOL" },
+  quoteToken: base.equals(WSOL) ? { address: USDC_MINT, symbol: "USDC", name: "USDC" } : { address: WSOL_MINT, symbol: "SOL", name: "SOL" },
   priceUsd: String(usd),
   marketCap: usd * 1e9,
   liquidity: { usd: 500_000 },
@@ -431,9 +434,12 @@ function priceSaid(url: URL): Said {
   const silent: Said = { status: 404, body: {} }; // a 5xx is asked again, after a wait
   if (url.host === "api.dexscreener.com") {
     const [chainId, ids] = url.pathname.split("/").slice(-2);
-    const known: Array<[PublicKey, number | null]> = [[COIN, market.coin], [STOCK, market.token]];
+    const known: Array<[PublicKey, number | null]> = [[COIN, market.coin], [STOCK, market.token], [WSOL, market.sol]];
     const found = known.filter(([c, usd]) => usd !== null && ids.split(",").includes(c.toBase58()));
     return { status: 200, body: found.map(([c, usd]) => pair(chainId, c, usd!)) };
+  }
+  if (url.host === "api.coingecko.com" && url.pathname.endsWith("/simple/price") && market.oracle !== null) {
+    return { status: 200, body: { solana: { usd: market.oracle } } };
   }
   if (url.host === "api.hyperliquid.xyz" && market.book !== null) {
     const level = (px: number) => [{ px: String(px), sz: "900", n: 1 }];

@@ -18,6 +18,7 @@
 
 import { Connection } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
+import { conversionKey, isNativeCoin } from "@/lib/execution/conversion";
 import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { orderSide } from "@/lib/execution/orderSide";
@@ -64,6 +65,9 @@ export type SaleAsked = {
   slippageBps: number;
   /** One tap, one sale. */
   key: string;
+  /** Not a sale: the SOL another trade brought, turned back into dollars
+   *  (conversion.ts). SOL and nothing else. */
+  conversion?: boolean;
 };
 
 export type SaleAnswer = { status: number; body: Record<string, unknown> };
@@ -85,11 +89,15 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     return refuse(400, "CHAIN_NOT_MONEY_ENABLED", "Selling on Solana is turned off right now. Nothing was sold.");
   }
 
-  const key = `${asked.userId}:sell:${asked.key}`;
+  const { wallet, token, conversion } = asked;
+  if (conversion && !isNativeCoin("solana", token)) {
+    return refuse(400, "INVALID_BODY", "That order was malformed and wasn't placed. Nothing was sold.");
+  }
+
+  const key = `${asked.userId}:sell:${conversion ? conversionKey(asked.key) : asked.key}`;
   const again = await alreadyQuoted(key);
   if (again) return again;
 
-  const { wallet, token } = asked;
   if (!wallet) {
     return refuse(409, "NO_SOLANA_WALLET", "There isn't a Solana wallet linked to your account yet.");
   }
@@ -175,9 +183,10 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   // Sigma's fee for a coin it did not launch, the same both ways, out of what the
   // sale brings.
   const tier = resolveFeeTier({ isPlatformLaunch: false, chain: "solana" });
+  const feeBps = conversion ? 0 : tier.totalBps;
   const proceeds = rawToMicroUsd(decision.best.estimatedOutRaw, dollar.decimals);
-  const fee = (proceeds * BigInt(tier.totalBps)) / BigInt(BPS_DENOMINATOR);
-  if (raw < holding.sellable && proceeds < LEAST_PROCEEDS) {
+  const fee = (proceeds * BigInt(feeBps)) / BigInt(BPS_DENOMINATOR);
+  if (!conversion && raw < holding.sellable && proceeds < LEAST_PROCEEDS) {
     return refuse(400, "BELOW_MINIMUM", `The smallest sale is $${TRADE_MIN_USD}, unless it is all you have. Nothing was sold.`);
   }
   if (proceeds - fee < ONE_CENT) {
@@ -277,7 +286,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
         sellDecimals: holding.decimals,
         notionalMicroUsd: proceeds.toString(),
         sigmaFeeMicroUsd: fee.toString(),
-        sigmaFeeLabel: feeLabel(tier.totalBps),
+        sigmaFeeLabel: feeLabel(feeBps),
         /** What it is expected to put in the balance, and the least it can. */
         proceedsMicroUsd: (proceeds - fee).toString(),
         minProceedsMicroUsd: (least > fee ? least - fee : 0n).toString(),

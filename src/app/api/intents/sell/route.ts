@@ -31,6 +31,8 @@ const BodySchema = z
     slippagePct: z.number().min(0).max(MAX_SLIPPAGE_PCT),
     /** So a double tap is one sale. */
     idempotencyKey: z.string().min(8).max(128),
+    /** What a launch's sale brought, back into dollars (lib/execution/conversion.ts). */
+    conversion: z.boolean().optional(),
   })
   .refine((b) => (b.amountRaw == null) !== (b.shareBps == null), {
     message: "Supply exactly one of amountRaw or shareBps",
@@ -51,7 +53,7 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
-  const { token, amountRaw, shareBps, slippagePct, idempotencyKey } = body.data;
+  const { token, amountRaw, shareBps, slippagePct, idempotencyKey, conversion } = body.data;
 
   const answer = await quoteSale({
     userId: user.id,
@@ -60,6 +62,7 @@ export async function POST(req: Request) {
     amount: amountRaw != null ? { raw: BigInt(amountRaw) } : { shareBps: shareBps! },
     slippageBps: Math.min(MAX_SLIPPAGE_BPS, Math.round(slippagePct * 100)),
     key: idempotencyKey,
+    conversion,
   });
 
   // Whatever an earlier order of theirs left open is closed after the answer.

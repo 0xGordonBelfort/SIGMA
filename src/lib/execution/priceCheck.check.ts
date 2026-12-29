@@ -30,6 +30,8 @@ type Pool = { base: string; quote: string; usd: number; liquidity: number | null
 let pools: Pool[] | "down" | "silent" = [];
 /** What one share costs by the order book, and by the company's own price. */
 let share: { book: number; company: number } | null = null;
+/** What the app's own price of SOL and of ETH is read from. */
+let oracle: { solana: number; ethereum: number } | null = null;
 let asked: string[] = [];
 
 const json = (body: unknown, status = 200) =>
@@ -64,6 +66,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const level = (px: number) => [{ px: String(px), sz: "900", n: 1 }];
     return json({ time: Date.now(), levels: [level(share.book * 0.9999), level(share.book * 1.0001)] });
   }
+  if (url.host === "api.coingecko.com" && oracle) {
+    const id = url.searchParams.get("ids") as keyof typeof oracle;
+    return json({ [id]: { usd: oracle[id] } });
+  }
   if (url.host === "api.jup.ag" && share) {
     const ids = url.searchParams.get("ids")?.split(",") ?? [];
     return json(Object.fromEntries(ids.map((id) => [id, { stockData: { price: share!.company } }])));
@@ -74,7 +80,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 const load = createRequire(__filename);
 const marker = load.resolve("server-only");
 load.cache[marker] = { id: marker, filename: marker, loaded: true, exports: {} } as unknown as NodeJS.Module;
-const KEPT = ["@/lib/stocks/stockCheck", "@/lib/stocks/stockPrices", "@/lib/stocks/stockShares", "@/lib/marketTokens/figures", "./priceCheck"];
+const KEPT = ["@/lib/launchpad/solUsdOracle", "@/lib/stocks/stockCheck", "@/lib/stocks/stockPrices", "@/lib/stocks/stockShares", "@/lib/marketTokens/figures", "./priceCheck"];
 /** As a server that has just started has it: nothing kept. */
 function fresh(): typeof import("./priceCheck") {
   for (const m of KEPT) delete load.cache[load.resolve(m)];
@@ -136,6 +142,37 @@ async function main() {
   check("at the market", goes(await brett(25, 10_300)));
   check("less than half of it", says(await brett(25, 5_000), "PRICE_TOO_FAR", ABOVE));
 
+  console.log("\nwhat a network is paid in is priced by everybody");
+  const UNSURE = "We can't confirm this price right now, so nothing was";
+  const dollars: Pool = { base: SOL, quote: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", usd: 60, liquidity: 9e6 };
+  const sol = async (side: "buy" | "sell", usd: number, coins: number, feed: typeof pools = [dollars], own: number | null = 60) => {
+    pools = feed;
+    oracle = own === null ? null : { solana: own, ethereum: 1_540 };
+    return fresh().priceCheck({ chain: "solana", token: SOL, side })(fill(usd, coins, 9));
+  };
+  const even = await sol("buy", 60, 0.999);
+  check("SOL at the market, and held to it", even.ok && even.roomBps !== null && Math.abs(even.roomBps - 290) <= 1, even);
+  const edge = await sol("buy", 60, 0.971);
+  check("2.9% above: next to nothing is left to slip", edge.ok && edge.roomBps === 50, edge);
+  check("4% above", says(await sol("buy", 60, 0.96), "PRICE_TOO_FAR", ABOVE));
+  check("sold 2% below", goes(await sol("sell", 58.8, 1)));
+  check("sold 4% below", says(await sol("sell", 57.6, 1), "PRICE_TOO_FAR", BELOW));
+  check("bought and sold for better than that", goes(await sol("buy", 60, 1.2)) && goes(await sol("sell", 70, 1)));
+  check("what the way there costs weighs more on a small one", goes(await sol("buy", 1, 0.0152)) && says(await sol("buy", 1, 0.0148), "PRICE_TOO_FAR", ABOVE));
+  check("the two do not agree: one of them is enough", goes(await sol("buy", 60, 1, [dollars], 40)) && goes(await sol("buy", 60, 1, [{ ...dollars, usd: 40 }])));
+  check("either one alone", goes(await sol("buy", 60, 1, "down")) && goes(await sol("buy", 60, 1, [dollars], null)) && says(await sol("buy", 60, 0.96, "down"), "PRICE_TOO_FAR", ABOVE));
+  const unknown = [await sol("buy", 60, 1, "down", null), await sol("sell", 60, 1, [], null)];
+  check("nobody to confirm it: no trade", says(unknown[0], "PRICE_NOT_CONFIRMED", `${UNSURE} bought.`) && says(unknown[1], "PRICE_NOT_CONFIRMED", `${UNSURE} sold.`), unknown);
+  const eth = async (chain: "robinhood" | "base" | "bsc", token: string, coins: number) => {
+    pools = [];
+    oracle = { solana: 60, ethereum: 1_540 };
+    return fresh().priceCheck({ chain, token, side: "buy" })(fill(154, coins, 18));
+  };
+  const zero = "0x0000000000000000000000000000000000000000";
+  check("ETH on Robinhood, by either of its names", goes(await eth("robinhood", zero, 0.0999)) && says(await eth("robinhood", "0xEeeeeEeeeEeEeeEeEeEeeEEEeeeeEeeeeeeeEEeE", 0.095), "PRICE_TOO_FAR", ABOVE));
+  check("on Base too", says(await eth("base", zero, 0.095), "PRICE_TOO_FAR", ABOVE));
+  check("BNB is not ETH", goes(await eth("bsc", zero, 0.2)) && goes(await eth("bsc", zero, 0.001)));
+
   console.log("\na stock against the sources of its own");
   pools = [{ base: NVDAX, quote: SOL, usd: 142.93, liquidity: 90_000 }];
   const stock = async (side: "buy" | "sell", perShare: number, market: typeof share = { book: 142.575, company: 142.489 }) => {
@@ -163,6 +200,10 @@ async function main() {
   m.priceCheck({ chain: "solana", token: COIN, side: "buy" });
   await new Promise((r) => setTimeout(r, 20));
   check("a coin's price is asked for before there is a fill", asked.includes("api.dexscreener.com"), asked);
+  m = fresh();
+  m.priceCheck({ chain: "solana", token: SOL, side: "buy" });
+  await new Promise((r) => setTimeout(r, 20));
+  check("SOL's from both who say it", asked.includes("api.dexscreener.com") && asked.includes("api.coingecko.com"), asked);
   m = fresh();
   const later = m.priceCheck({ chain: "solana", token: NVDAX, side: "buy" });
   await new Promise((r) => setTimeout(r, 200));

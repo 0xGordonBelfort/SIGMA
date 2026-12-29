@@ -136,6 +136,15 @@ async function main() {
   db.reset();
   await bought(60_000_000n, 420_000n, { chain: "solana", token: WSOL_MINT, decimals: 9, raw: 1_000_000_000n });
   same("SOL bought for dollars is a coin that was bought", await told(on("solana", WSOL_MINT)), [["buy", 60.42, 1]]);
+  db.reset();
+  const sol = (raw: bigint): Leg => ({ chain: "solana", token: WSOL_MINT, decimals: 9, raw });
+  await bought(60_000_000n, 0n, sol(1_000_000_000n), { more: { idempotencyKey: "ann:convert:a-tap" } });
+  await sold(sol(500_000_000n), 30_000_000n, 0n, { more: { idempotencyKey: "ann:sell:convert:a-tap" } });
+  same("SOL that was only the step to another trade, or back from one, is not", [await told(on("solana", WSOL_MINT)), (await fillsOf("ann")).coins.size], [[], 0]);
+  await bought(60_000_000n, 420_000n, sol(1_000_000_000n), { more: { idempotencyKey: "ann:convert:another" } });
+  await bought(2_000_000n, 14_000n, coin(1_000_000n), { more: { idempotencyKey: "ann:convert:one more" } });
+  await bought(60_000_000n, 0n, sol(1_000_000_000n), { more: { idempotencyKey: "ann:to-convert:x" } });
+  same("a purchase that calls itself one is a purchase: it paid the fee", [await told(on("solana", WSOL_MINT)), await told(bonk)], [[["buy", 60.42, 1], ["buy", 60, 1]], [["buy", 2.014, 1]]]);
 
   console.log("\nseveral people, and what is left of it all");
   db.reset();

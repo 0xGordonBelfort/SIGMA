@@ -17,12 +17,19 @@
 //             stops nothing, because for most new coins there is no second one.
 //             The ceiling on what the rail itself admits to (router.ts) stands
 //             in front of both.
+//   SOL, ETH  what a network is paid in, and what the app itself turns dollars
+//             into on the way to a coin (conversion.ts). Everybody prices these,
+//             so a few percent off is already wrong, and nobody to confirm it
+//             means that something is wrong with us.
 //
 // Reading starts when this is called, so it runs beside the routing and costs a
 // trade next to no time of its own.
 
+import { isNativeCoin } from "@/lib/execution/conversion";
 import type { OrderSide } from "@/lib/execution/orderSide";
 import { priceRefused, type Refused } from "@/lib/execution/refusal";
+import type { FeeChain } from "@/lib/launchpad/fees";
+import { fetchNativeUsd } from "@/lib/launchpad/solUsdOracle";
 import { marketPrice } from "@/lib/marketTokens/figures";
 import { checkStockPrice, readStockSources, routePerShareUsd } from "@/lib/stocks/stockCheck";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
@@ -31,6 +38,22 @@ import type { SigmaChain } from "@/lib/wallets/chains";
 
 /** What a coin's trade has to keep of its worth, by the feed. */
 const LEAST_KEPT = 0.5;
+
+/** The networks whose own coin the app has a price of, by the name it is kept
+ *  under: ETH is ETH on every one of them. */
+const NATIVE: Partial<Record<SigmaChain, FeeChain>> = {
+  solana: "solana",
+  robinhood: "robinhood",
+  base: "robinhood",
+  ethereum: "robinhood",
+};
+/** What a trade of one may lose to the nearest price anybody gives: this share of
+ *  it, or this much of a small one, where the way there costs the same whatever
+ *  the size. */
+const NATIVE_LOSS = 0.03;
+const NATIVE_LOSS_USD = 0.1;
+/** What an order needs to fill at all while the price stands still, in bps. */
+const LEAST_ROOM = 50;
 
 export type Fill = {
   /** The dollars on the other side, before Sigma's fee. */
@@ -75,6 +98,22 @@ export function priceCheck(of: {
       return verdict.ok
         ? { ok: true, roomBps: verdict.against.roomBps }
         : { ok: false, no: priceRefused(verdict.reason === "TOO_FAR", side) };
+    };
+  }
+
+  const native = isNativeCoin(of.chain, of.token) ? NATIVE[of.chain] : undefined;
+  if (native) {
+    const said = Promise.all([fetchNativeUsd(native).catch(() => null), marketPrice(of.chain, of.token)]);
+    return async ({ usdMicro, raw, decimals }) => {
+      const prices = (await said).filter((usd) => usd !== null);
+      if (prices.length === 0) return { ok: false, no: priceRefused(false, side) };
+      const dollars = Number(usdMicro) / 1e6;
+      const coins = Number(raw) / 10 ** decimals;
+      const lost = Math.min(...prices.map((usd) => (side === "sell" ? usd * coins - dollars : dollars - usd * coins)));
+      const left = Math.max(dollars * NATIVE_LOSS, NATIVE_LOSS_USD) - lost;
+      if (left >= 0) return { ok: true, roomBps: Math.max(LEAST_ROOM, Math.floor((left / dollars) * 10_000)) };
+      console.warn(`[price-check] ${side} ${of.chain}'s own coin: $${dollars} against ${coins}, by ${prices.join(" and ")}`);
+      return { ok: false, no: priceRefused(true, side) };
     };
   }
 

@@ -30,6 +30,9 @@ import {
   spotEquityForMint,
   stockTokenFor,
 } from "../src/lib/stocks/spotEquities";
+import { conversionKey, isConversion, isNativeCoin } from "../src/lib/execution/conversion";
+import { WSOL_MINT } from "../src/lib/execution/solana/venues";
+import { EVM_NATIVE_TOKENS } from "../src/lib/wallets/chains";
 import { dispatchFor } from "../src/lib/execution/router";
 import { JupiterProvider } from "../src/lib/execution/jupiter";
 import { RelayProvider } from "../src/lib/execution/relay";
@@ -182,8 +185,29 @@ console.log("\n§5 A swap on Solana is priced as a non-platform swap, never from
   check(FEE_TIERS.cross_chain.stage === "cross_chain", "the bridge schedule is still its own stage");
   const sale = read("src/lib/execution/sale.ts").replace(/\s+/g, " ");
   check(sale.includes('const tier = resolveFeeTier({ isPlatformLaunch: false, chain: "solana" });') &&
-    sale.includes("const fee = (proceeds * BigInt(tier.totalBps)) / BigInt(BPS_DENOMINATOR);"),
+    sale.includes("const feeBps = conversion ? 0 : tier.totalBps;") &&
+    sale.includes("const fee = (proceeds * BigInt(feeBps)) / BigInt(BPS_DENOMINATOR);"),
     "a sale pays that same tier, out of what it brings");
+
+  // Founder 2026-12-29: a coin launched here takes "usd front end value and swapped
+  // silently in the back end if needed". The swap before it and after it is free of
+  // Sigma's fee, which is in the trade itself. Nothing else is.
+  check(route.includes("body.conversion ? 0n : swapTier ?") && (route.match(/\? 0n\b/g) ?? []).length === 1,
+    "the one order without a fee is the step before somebody's own trade");
+  check(route.includes(".refine((b) => !b.conversion || isNativeCoin(b.targetChain, b.targetToken), {") &&
+    sale.includes('const { wallet, token, conversion } = asked; if (conversion && !isNativeCoin("solana", token)) { return refuse(400,') &&
+    sale.indexOf("if (conversion && !isNativeCoin(") < sale.indexOf("await alreadyQuoted(key)"),
+    "and it goes into the coin the network is paid in, or out of it, and no other");
+  const [zero, eee] = EVM_NATIVE_TOKENS;
+  check(isNativeCoin("solana", WSOL_MINT) && isNativeCoin("robinhood", zero) && isNativeCoin("base", eee.toUpperCase().replace("0X", "0x")) &&
+    !isNativeCoin("solana", zero) && !isNativeCoin("robinhood", WSOL_MINT) &&
+    allSpotEquities().every((s) => !isNativeCoin("solana", s.mint)) && EVM_STOCK_TOKENS.every((t) => !isNativeCoin(t.chain, t.address)),
+    "SOL on Solana, ETH where it is ETH, and never a stock or somebody's coin");
+  const filed = (key: string, fee: bigint) => isConversion({ idempotencyKey: key, feeMicroUsd: fee });
+  check(filed(`me:${conversionKey("a-tap")}`, 0n) && filed(`me:sell:${conversionKey("a-tap")}`, 0n) &&
+    !filed(`me:${conversionKey("a-tap")}`, 14_000n) && !filed("me:a-tap", 0n) && !filed("me:my-convert:a-tap", 0n) &&
+    read("src/lib/portfolio/orderFills.ts").replace(/\s+/g, " ").includes("if (!chain || isLedgerDollar(caip2, address) || isConversion(o)) return null;"),
+    "no list calls it a trade, and nothing that paid a fee can pass for one");
 }
 
 console.log("\n§5a A rail's price is held against somebody else's before anything is built on it");

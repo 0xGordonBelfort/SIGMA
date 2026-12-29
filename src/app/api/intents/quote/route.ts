@@ -15,6 +15,7 @@ import {
   UnsafeRouteError,
 } from "@/lib/execution/types";
 import { orderWithin } from "@/lib/execution/allIn";
+import { conversionKey, isNativeCoin } from "@/lib/execution/conversion";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { priceCheck } from "@/lib/execution/priceCheck";
 import { noRoute, notBuilt, notOutside, type Ordered } from "@/lib/execution/refusal";
@@ -48,7 +49,8 @@ import { catchUp } from "@/lib/execution/advanceIntent";
 // never comes through here: it is bought on its own curve or pool by
 // useTokenTrade().buy(), exactly as before. This route is for everything else a
 // dollar balance buys: any token on the EVM chains, a tokenized stock, and a
-// Solana coin Sigma makes no market in.
+// Solana coin Sigma makes no market in. And for the SOL or the ETH that such a
+// launch is then bought with (`conversion`, lib/execution/conversion.ts).
 //
 // Two conversions happen here rather than on the client, deliberately:
 //
@@ -126,6 +128,9 @@ const BodySchema = z.object({
    *  fee comes on top. */
   amountIsTotal: z.boolean().optional(),
   slippagePct: z.number().min(0).max(50),
+  /** Not a purchase: dollars into the coin the network itself is paid in, for a
+   *  trade that is settled in it (conversion.ts). That coin and no other. */
+  conversion: z.boolean().optional(),
   /** Client-supplied dedup key so a double-tap of the bolt is one order. */
   idempotencyKey: z.string().min(8).max(128),
   /** ── PRICE IT, DO NOT TAKE IT ──
@@ -144,6 +149,9 @@ const BodySchema = z.object({
 })
   .refine((b) => (b.amountSol == null) !== (b.amountMicroUsd == null), {
     message: "Supply exactly one of amountSol or amountMicroUsd",
+  })
+  .refine((b) => !b.conversion || isNativeCoin(b.targetChain, b.targetToken), {
+    message: "Only the network's own coin is converted into",
   });
 
 export async function POST(req: Request) {
@@ -222,7 +230,7 @@ export async function POST(req: Request) {
   // Looked at before anything else is asked: a second tap whose first already
   // reserved the dollars must not be told "nothing was charged" because a
   // question about the coin went unanswered.
-  const scopedKey = `${user.id}:${body.idempotencyKey}`;
+  const scopedKey = `${user.id}:${body.conversion ? conversionKey(body.idempotencyKey) : body.idempotencyKey}`;
   const existing = await prisma.crossChainIntent.findUnique({
     where: { idempotencyKey: scopedKey },
   });
@@ -404,7 +412,8 @@ export async function POST(req: Request) {
   // than the normal path — but it is not a case the ceiling closes.
   //
   // A PRODUCT choice, not a law of the rail; override with
-  // INTENT_MIN_NOTIONAL_MICRO_USD.
+  // INTENT_MIN_NOTIONAL_MICRO_USD. It is the trade's: what is still missing for
+  // one may well be less (`conversion`).
   const MIN_NOTIONAL_MICRO_USD = BigInt(
     process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? TRADE_MIN_USD * 1_000_000
   );
@@ -413,7 +422,7 @@ export async function POST(req: Request) {
         detail:
           "That amount rounds to nothing. Enter a larger amount." }, { status: 400 });
   }
-  if (askedMicroUsd < MIN_NOTIONAL_MICRO_USD) {
+  if (!body.conversion && askedMicroUsd < MIN_NOTIONAL_MICRO_USD) {
     const r = blocked(
       "BELOW_MINIMUM",
       `${orderNoun} have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
@@ -464,15 +473,19 @@ export async function POST(req: Request) {
     ? resolveFeeTier({ isPlatformLaunch: false, chain: "solana" })
     : null;
   const feeOn = (order: bigint): bigint =>
-    swapTier
-      ? (order * BigInt(swapTier.totalBps)) / BigInt(BPS_DENOMINATOR)
-      : computeCrossChainFeeMicroUsd(order, { referred });
+    body.conversion
+      ? 0n
+      : swapTier
+        ? (order * BigInt(swapTier.totalBps)) / BigInt(BPS_DENOMINATOR)
+        : computeCrossChainFeeMicroUsd(order, { referred });
   const notionalMicroUsd = body.amountIsTotal ? orderWithin(askedMicroUsd, feeOn) : askedMicroUsd;
   const feeMicroUsd = feeOn(notionalMicroUsd);
   /** The effective rate for THIS order, as every surface prints it. */
-  const sigmaFeeLabel = swapTier
-    ? feeLabel(swapTier.totalBps)
-    : crossChainFeeLabel(notionalMicroUsd, referred);
+  const sigmaFeeLabel = body.conversion
+    ? feeLabel(0)
+    : swapTier
+      ? feeLabel(swapTier.totalBps)
+      : crossChainFeeLabel(notionalMicroUsd, referred);
 
   // ── Can they afford it? ──
   // The fee is part of what this order costs them, so it is part of what they

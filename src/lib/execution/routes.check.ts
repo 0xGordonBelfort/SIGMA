@@ -377,6 +377,10 @@ async function main() {
     market.coin = null;
     say((await buy()).status === 200, "a coin the feed has never heard of is bought");
   }
+  const forSol = { targetToken: WSOL.toBase58() };
+  await no(() => buy(forSol), "SOL at 5% more than either price of it", 422, "PRICE_TOO_FAR", ABOVE, () => { market.sol = market.oracle = 57; });
+  await no(() => buy(forSol), "SOL nobody else has a price for", 503, "PRICE_NOT_CONFIRMED", UNSURE, () => { market.sol = market.oracle = null; });
+  await no(() => sell({ token: WSOL.toBase58() }), "SOL sold at 5% less", 422, "PRICE_TOO_FAR", BELOW, () => { market.sol = market.oracle = 63.2; });
   /** How much of what is quoted the order still accepts, when Jupiter has no
    *  estimate of its own and the order would allow all of 20%. */
   const accepts = async (ask: () => Promise<Said>, w: World, impact: string) => {
@@ -641,6 +645,81 @@ async function main() {
     const [a, b] = [await tap(), await tap()];
     say(b.status === 200 && b.body.replayed && b.body.payload === a.body.payload && orders().length === 1, "a second tap is the first one's", b);
   }
+
+  /* ───────────── the step before a launch, and after one ───────────── */
+  out("\ndollars into SOL for a trade that is paid in it, and back");
+  const toSol = (more: object = {}) => buy({ ...forSol, amountMicroUsd: "25600000", slippagePct: 1, conversion: true, ...more });
+  const toDollars = (more: object = {}) => sell({ token: WSOL.toBase58(), shareBps: undefined, amountRaw: "400000000", slippagePct: 1, conversion: true, ...more });
+  for (const [who, w] of [["somebody", START], ["somebody without any SOL", broke()]] as const) {
+    for (const [what, micro] of [["$25.60", 25_600_000n], ["60 cents: what was still missing", 600_000n]] as const) {
+      await start(100, w);
+      const sol = sols();
+      const asks = await toSol({ amountMicroUsd: String(micro) });
+      const q = asks.body.quote ?? {};
+      await through(asks);
+      const [row] = orders();
+      const b = books();
+      say(
+        q.notionalMicroUsd === String(micro) && q.sigmaFeeMicroUsd === "0" && q.sigmaFeeLabel === "0.00%" && row.state === "FILLED" && b.available === usd(100) - micro && b.locked === 0n && b.fees === 0n && b.faults.length === 0,
+        `${who}: ${what}, and nothing for Sigma`,
+        { asks, b, row }
+      );
+      const fee = row.buyFilledRaw - (sols() - sol); // the network's
+      say(
+        (w === START ? fee > 5_000n && fee < 100_000n : fee === 0n) && row.buyFilledRaw >= row.buyMinRaw && row.buyFilledRaw > (micro * 990n) / 60n && row.buyFilledRaw < (micro * 1_000n) / 60n,
+        "all of it is SOL in the wallet now",
+        { sols: sols(), sol, row }
+      );
+    }
+  }
+  for (const [what, raw, gross] of [["0.4 SOL", 400_000_000n, 23_971_200n], ["60 cents' worth", 10_000_000n, 599_280n]] as const) {
+    await start(0);
+    const asks = await toDollars({ amountRaw: String(raw) });
+    await through(asks);
+    chain.landed!.forEach((l) => (l.final = true));
+    const over = await call("status", { id: asks.body.intentId });
+    const b = books();
+    say(
+      asks.body.quote.sigmaFeeMicroUsd === "0" && asks.body.quote.proceedsMicroUsd === String(gross) && over.body.proceeds.spendable && b.available === gross && b.fees === 0n && b.faults.length === 0,
+      `${what} back: all it brings is in the balance`,
+      { asks, over, b }
+    );
+  }
+  await start();
+  {
+    await through(await toSol());
+    const sig = await through(await toDollars());
+    chain.landed!.forEach((l) => (l.final = true));
+    for (const o of orders()) await call("status", { id: o.id });
+    const has = await shown(WSOL, sig);
+    say(
+      text(has.book.trades) === "[]" && has.book.closed.length === 0 && text(has.moves) === "[]" && has.entry.avgEntryUsd === null && has.holders.open.length + has.holders.closed.length === 0,
+      "nobody made a trade: no list has a word of either",
+      has
+    );
+  }
+  await start();
+  {
+    // Whoever calls a purchase that pays for it all the same.
+    const r = await buy({ ...forSol, idempotencyKey: "convert:a-purchase" });
+    const sig = await through(r);
+    const has = await shown(WSOL, sig);
+    say(r.body.quote.sigmaFeeMicroUsd === "173783" && books().fees === 173_783n && has.book.trades.length === 1, "a purchase of SOL is one, whatever it calls itself", { r, trades: has.book.trades });
+  }
+  await start();
+  {
+    const key = { idempotencyKey: "one-and-the-same" };
+    const step = await toSol(key);
+    const trade = await buy({ ...forSol, ...key });
+    say(step.status === 200 && trade.status === 200 && !trade.body.replayed && orders().length === 2, "nor is one handed out for the other", { step, trade });
+  }
+  const NOTHING = /malformed.*Nothing was (charged|sold)\.$/;
+  await no(() => toSol({ targetToken: COIN.toBase58() }), "another coin than SOL is not converted into", 400, "INVALID_BODY", NOTHING);
+  await no(() => toSol({ targetChain: "base", targetToken: "0x532f27101965dd16442E59d40670FaF5eBB142E4" }), "nor another than ETH elsewhere", 400, "INVALID_BODY", NOTHING);
+  await no(() => toDollars({ token: COIN.toBase58() }), "nor back from another", 400, "INVALID_BODY", NOTHING, undefined, coins);
+  await no(() => toSol({ amountMicroUsd: "100000001" }), "more dollars than there are", 402, "INSUFFICIENT_BALANCE", /^This order needs \$100\.00/);
+  await no(() => toSol(), "at a price that is not the market's", 422, "PRICE_TOO_FAR", ABOVE, () => { market.sol = market.oracle = 57; });
+  await no(() => toDollars({ amountRaw: undefined, shareBps: 10_000 }), "SOL that is not there", 409, "NOTHING_TO_SELL", /to sell\.$/, undefined, having([OWNER, walletAccount(9_000_000n)]));
 
   /* ───────────── what is on record of it ───────────── */
   const like = (got: unknown, want: unknown): boolean =>

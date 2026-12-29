@@ -14,6 +14,7 @@ import "server-only";
 // A stock is counted in shares, as it is priced (stocks/stockShares.ts).
 
 import type { Prisma } from "@prisma/client";
+import { isConversion } from "@/lib/execution/conversion";
 import { isLedgerDollar, orderSide } from "@/lib/execution/orderSide";
 import { rawToMicroUsd } from "@/lib/ledger/assets";
 import { prisma } from "@/lib/prisma";
@@ -56,6 +57,7 @@ const COLUMNS = {
   feeMicroUsd: true,
   sourceTxId: true,
   destTxId: true,
+  idempotencyKey: true,
   createdAt: true,
 } as const;
 type Order = Prisma.CrossChainIntentGetPayload<{ select: typeof COLUMNS }>;
@@ -74,13 +76,13 @@ const networkOf = (chain: string): SigmaChain | null => SIGMA_CHAINS.find((c) =>
 export const coinKey = (c: Coin): string => `${c.chain}:${c.chain === "solana" ? c.address : c.address.toLowerCase()}`;
 
 /** An order as a trade in whole tokens. Null for one that only took dollars from
- *  one network to another. */
+ *  one network to another, and for the step before or after somebody's trade. */
 async function tradeOf(o: Order): Promise<(Omit<CoinFills, "fills"> & { fill: OrderFill }) | null> {
   const sold = orderSide(o) === "sell";
   const caip2 = sold ? o.sellCaip2 : o.buyCaip2;
   const address = sold ? o.sellToken : o.buyToken;
   const chain = chainForCaip2(caip2);
-  if (!chain || isLedgerDollar(caip2, address)) return null;
+  if (!chain || isLedgerDollar(caip2, address) || isConversion(o)) return null;
 
   const came = o.buyFilledRaw ?? 0n;
   const brought = rawToMicroUsd(came, o.buyDecimals);
