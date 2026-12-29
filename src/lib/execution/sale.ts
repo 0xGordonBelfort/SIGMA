@@ -18,7 +18,7 @@
 
 import { Connection } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
-import { solanaRpcUrl } from "@/lib/execution/debridge";
+import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { orderSide } from "@/lib/execution/orderSide";
 import { priceCheck } from "@/lib/execution/priceCheck";
@@ -37,6 +37,7 @@ import {
 import { BPS_DENOMINATOR, feeLabel, resolveFeeTier } from "@/lib/launchpad/fees";
 import { assetFor, rawToMicroUsd } from "@/lib/ledger/assets";
 import { spotEquityForMint } from "@/lib/stocks/spotEquities";
+import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { caip2For, MONEY_CHAINS } from "@/lib/wallets/chains";
 
 /** As for a purchase (api/intents/quote): long enough to read and approve, and
@@ -48,6 +49,10 @@ const QUOTE_TTL_MS = 90_000;
 const MOST_RAW = 9_223_372_036_854_775_807n;
 
 const ONE_CENT = 10_000n;
+
+/** What the smallest sale brings at the very least: no route that costs more is
+ *  taken (router.ts), so less than this was asked too small. */
+const LEAST_PROCEEDS = (BigInt(TRADE_MIN_USD * 1_000_000) * BigInt(10_000 - MAX_COST_BPS)) / 10_000n;
 
 export type SaleAsked = {
   userId: string;
@@ -172,6 +177,9 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   const tier = resolveFeeTier({ isPlatformLaunch: false, chain: "solana" });
   const proceeds = rawToMicroUsd(decision.best.estimatedOutRaw, dollar.decimals);
   const fee = (proceeds * BigInt(tier.totalBps)) / BigInt(BPS_DENOMINATOR);
+  if (raw < holding.sellable && proceeds < LEAST_PROCEEDS) {
+    return refuse(400, "BELOW_MINIMUM", `The smallest sale is $${TRADE_MIN_USD}, unless it is all you have. Nothing was sold.`);
+  }
   if (proceeds - fee < ONE_CENT) {
     return refuse(400, "AMOUNT_TOO_SMALL", "That much of it is worth less than a cent. Nothing was sold.");
   }

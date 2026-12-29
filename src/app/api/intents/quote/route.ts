@@ -35,6 +35,7 @@ import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@
 import { Connection, PublicKey } from "@solana/web3.js";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
+import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { catchUp } from "@/lib/execution/advanceIntent";
@@ -405,7 +406,7 @@ export async function POST(req: Request) {
   // A PRODUCT choice, not a law of the rail; override with
   // INTENT_MIN_NOTIONAL_MICRO_USD.
   const MIN_NOTIONAL_MICRO_USD = BigInt(
-    process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? 2_000_000
+    process.env.INTENT_MIN_NOTIONAL_MICRO_USD ?? TRADE_MIN_USD * 1_000_000
   );
   if (askedMicroUsd <= 0n) {
     return NextResponse.json({ error: "AMOUNT_TOO_SMALL",

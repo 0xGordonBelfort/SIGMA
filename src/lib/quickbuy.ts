@@ -7,6 +7,7 @@
 // Defaults OFF, so surfaces that never touch the dropdown are unaffected.
 
 import { useEffect, useState } from "react";
+import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { DEFAULT_SLIPPAGE_PCT, MAX_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /** Which direction the lightning bolt trades. */
@@ -86,9 +87,9 @@ export function readQuickBuy(): QuickBuyState {
     const p = JSON.parse(raw) as Partial<QuickBuyState>;
     return {
       on: p.on === true,
-      amountUsd: Math.min(
-        QUICK_BUY_MAX_USD,
-        posNum(p.amountUsd, DEFAULTS.amountUsd)
+      amountUsd: Math.max(
+        TRADE_MIN_USD,
+        Math.min(QUICK_BUY_MAX_USD, posNum(p.amountUsd, DEFAULTS.amountUsd))
       ),
       // BACKWARD COMPATIBLE BY OMISSION. Every browser already carrying a
       // "sigma:quickbuy" blob predates this field, so an absent (or

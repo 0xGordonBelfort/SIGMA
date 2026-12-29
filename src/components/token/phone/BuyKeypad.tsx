@@ -55,6 +55,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { STOCK_ARM_MS, microMoney } from "@/lib/stocks/stockBuyCopy";
+import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { PadAmount, useTyping } from "./PadAmount";
@@ -132,6 +133,9 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
   const usd = amountOf(text);
   // Less than a market is seeded with: no seed yet.
   const short = seed !== undefined && usd < seed.min;
+  // Less than a trade may be, unless it sells all there is.
+  const all = side === "sell" && (share === 100 || (trade.heldUsd !== null && trade.heldUsd - usd < 0.01));
+  const small = !seed && !market && tooLittle(usd, all);
   const balance = side === "buy" ? trade.availableUsd : trade.heldUsd;
   // A seed, a limit order's size and a share of a market are none of them a
   // trade made now on this token: the trade's own gates do not apply.
@@ -228,7 +232,9 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
     : limit
     ? usd <= 0
       ? "Enter an amount"
-      : "Slide to confirm limit order"
+      : small
+        ? `${dollars(TRADE_MIN_USD)} minimum`
+        : "Slide to confirm limit order"
     : gate
     ? gate.label
     : busy
@@ -237,11 +243,13 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
         : "Selling…"
       : usd <= 0
         ? "Enter an amount"
-        : armedTotal !== null
-          ? `Slide to confirm ${microMoney(armedTotal)}`
-          : side === "buy"
-            ? "Slide to buy"
-            : "Slide to sell";
+        : small
+          ? `${dollars(TRADE_MIN_USD)} minimum`
+          : armedTotal !== null
+            ? `Slide to confirm ${microMoney(armedTotal)}`
+            : side === "buy"
+              ? "Slide to buy"
+              : "Slide to sell";
   const figure = amountLabel(text);
   const chips = seed?.amounts ?? market?.amounts ?? null;
   const available = useMemo(() => (balance == null ? "—" : usdFull(balance)), [balance]);
@@ -386,7 +394,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
             label={label}
             side={choice?.label === "No" ? "sell" : side}
             blue={choice?.label === "Yes"}
-            ready={seed ? !short : market ? usd >= market.min : !gate && usd > 0}
+            ready={seed ? !short : market ? usd >= market.min : !gate && usd > 0 && !small}
             busy={busy}
             onConfirm={() => void confirm()}
             onBlockedTap={gate?.notice ? () => toast(gate.notice as string) : undefined}

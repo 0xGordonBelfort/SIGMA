@@ -447,6 +447,16 @@ async function main() {
     const r = await sell(more);
     say(r.status === 200 && r.body.quote.soldRaw === String(sold) && orders()[0].sellRaw === sold, what, r);
   }
+  await start(100, coins);
+  {
+    const r = await sell({ shareBps: 800 });
+    say(r.status === 200 && r.body.quote.notionalMicroUsd < "2000000", "$2 of it, though the way there takes a little", r);
+  }
+  await start(100, having([accountOf(COIN), held(COIN, 400_000_000n)]));
+  {
+    const r = await sell();
+    say(r.status === 200 && r.body.quote.soldRaw === "400000000", "all of it, though that is a dollar's worth", r);
+  }
   await start();
   {
     const r = await sell({ token: WSOL.toBase58() });
@@ -522,6 +532,7 @@ async function main() {
   await no(sell, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", /^This coin couldn't be looked up just now\. Nothing was sold/, () => { launches.known = "down"; }, coins);
   await no(sellStock, "nobody can say what is there", 503, "ROUTING_UNAVAILABLE", /^NVDAX? couldn't be looked up just now\. Nothing was sold/i, () => { chain.down = "getAccountInfo"; }, shares);
   await no(sell, "there is no way for it", 422, "THIN_LIQUIDITY", /^This coin .*Nothing was sold\.$/, says(400, "No routes found"), coins);
+  await no(() => sell({ shareBps: 500 }), "less than $2 of it, while there is more", 400, "BELOW_MINIMUM", /^The smallest sale is \$2, unless it is all you have\. Nothing was sold\.$/, undefined, coins);
   await no(sell, "worth less than a cent", 400, "AMOUNT_TOO_SMALL", /less than a cent/, undefined, having([accountOf(COIN), held(COIN, 4_000_000n)]));
   await no(() => sell({ shareBps: 1 }), "a share that rounds to nothing", 400, "AMOUNT_TOO_SMALL", /rounds to nothing/, undefined, having([accountOf(COIN), held(COIN, 9_000n)]));
   await no(sell, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved .*Nothing was sold\. Try again\.$/, () => { chain.delivers = (n) => n / 2n; }, coins);

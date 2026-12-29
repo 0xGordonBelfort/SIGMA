@@ -20,12 +20,13 @@ import { warmableLazy } from "@/components/dock/warmableLazy";
 import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
-import { MAX_ORDER_USD, SHARES, amountLabel, amountOf, shareOf, textOf } from "@/components/token/phone/phoneTradeMath";
+import { MAX_ORDER_USD, SHARES, amountLabel, amountOf, dollars, shareOf, textOf } from "@/components/token/phone/phoneTradeMath";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { ReadAgain } from "@/components/token/phone/TabParts";
 import type { TradeDone } from "@/components/token/phone/usePhoneTrade";
 import { EmptyList } from "@/components/ui/EmptyList";
+import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import type { SwapEngine } from "./engine";
@@ -163,7 +164,11 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     }
   };
 
+  // The press on the bar that opens the pad ends over one of its keys, and Chrome
+  // would press that one too: a tap counts there only where it began there.
+  const began = useRef(false);
   const openPad = useCallback(() => {
+    began.current = false;
     // What is typed already is picked out: the next key takes its place.
     if (typing.text !== "" && !typing.picked) typing.tap();
     setPad(true);
@@ -225,10 +230,11 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     // No more of a coin is sold than buys what the other one's curve has left.
     const room = fromCoin && fromSides && toCoin && toSides && nativeUsd ? roomOf(toSides) : null;
     const over = room !== null && swapOf(fromSides, null, amount) - engine.kept > room;
+    const small = tooLittle(usd, fromCoin !== null && (share === 100 || (held !== null && held - usd < 0.01)));
     const { gate } = engine;
     const pair: SwapPair | null = fromCoin ? { from: fromCoin, to: toCoin } : toCoin ? { from: null, to: toCoin } : null;
     const ask = pair && nativeUsd && held !== null ? { ...pair, amount, usd, nativeUsd, kept: engine.kept } : null;
-    const ready = !busy && !gate && ask !== null && typed && !short && !over && got !== 0n;
+    const ready = !busy && !gate && ask !== null && typed && !short && !over && !small && got !== 0n;
     const label = busy
       ? "Swapping\u2026"
       : gate
@@ -241,9 +247,11 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
               ? `Not enough ${sideTicker(from ?? CASH)}`
               : over
                 ? `Only ${usdFull(plain(room, decimals) * (nativeUsd ?? 0))} of ${toCoin?.ticker} left`
-                : got === 0n
-                  ? "Enter a larger amount"
-                  : "Slide to swap";
+                : small
+                  ? `${dollars(TRADE_MIN_USD)} minimum`
+                  : got === 0n
+                    ? "Enter a larger amount"
+                    : "Slide to swap";
 
     const card = (which: "from" | "to", side: Side | null, coin: PoolCoin | null) => {
       const now = coin ? coinSide(coin) : side;
@@ -344,7 +352,18 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
         <div className={p.foot}>{slide}</div>
         {pad
           ? createPortal(
-              <div className={t.pad} role="dialog" aria-modal="true" aria-label="Swap">
+              <div
+                className={t.pad}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Swap"
+                onPointerDownCapture={() => {
+                  began.current = true;
+                }}
+                onClickCapture={(e) => {
+                  if (!began.current && e.detail > 0) e.stopPropagation();
+                }}
+              >
                 <button
                   type="button"
                   className={t.padGrab}
