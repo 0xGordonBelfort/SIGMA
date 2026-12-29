@@ -128,7 +128,7 @@ export function robinhoodClient(): PublicClient {
 }
 
 /** The same node, with every read taken at one named block. */
-function atBlock(node: PublicClient, blockNumber: bigint): PublicClient {
+export function atBlock(node: PublicClient, blockNumber: bigint): PublicClient {
   const readContract = ((args: Parameters<PublicClient["readContract"]>[0]) =>
     node.readContract({ ...args, blockTag: undefined, blockNumber })) as PublicClient["readContract"];
   return { ...node, readContract };
@@ -140,14 +140,14 @@ const notRead = (detail: string): Extract<VenueSpot, { ok: false }> => ({ ok: fa
 
 /** The market, and the pool it names when it names one. Throws what the
  *  node throws; the caller turns that into "unreachable". */
-async function readFacts(node: PublicClient, curve: Address, token: Address): Promise<EvmLaunchFacts> {
+export async function readFacts(node: PublicClient, curve: Address, token: Address) {
   const market = await readMarket(node, curve, token);
   const poolAddress = market ? evmPoolOf(market) : null;
-  if (!market || !poolAddress) return { token, market, pool: null };
+  if (!market || !poolAddress) return { token, market, pool: null } satisfies EvmLaunchFacts;
   const pool = await readPoolState(node, poolAddress as Address);
   // The trade core's own answer to "does this pool have a price": null when
   // it is unseeded or holds nothing.
-  return { token, market, pool: { ...pool, spotX18: poolSpotPriceX18(pool) } };
+  return { token, market, pool: { ...pool, spotX18: poolSpotPriceX18(pool) } } satisfies EvmLaunchFacts;
 }
 
 const WRAPPED_ETH = "0x4200000000000000000000000000000000000006";

@@ -48,6 +48,24 @@ export function privyServer(): PrivyClient | null {
   return cached;
 }
 
+let cachedForOrders: PrivyClient | null = null;
+
+/** The same app, for orders that fill by themselves (src/lib/orders/server/
+ *  signer.ts, which is the only caller). It gives up after a few seconds and
+ *  never repeats a call by itself: the kit waits for as long as an answer tells
+ *  it to, and a list of rules that is sent again late would be written over a
+ *  newer one. */
+export function privyForOrders(): PrivyClient | null {
+  if (!PRIVY_APP_ID || !PRIVY_APP_SECRET) return null;
+  cachedForOrders ??= new PrivyClient({
+    appId: PRIVY_APP_ID,
+    appSecret: PRIVY_APP_SECRET,
+    maxRetries: 0,
+    timeout: 6_000,
+  });
+  return cachedForOrders;
+}
+
 /** One embedded wallet, normalised out of Privy's snake_case payload. */
 export type PrivyEmbeddedWallet = {
   address: string;

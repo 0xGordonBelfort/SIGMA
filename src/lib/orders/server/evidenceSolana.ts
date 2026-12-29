@@ -61,7 +61,7 @@ import { PublicKey, SYSVAR_CLOCK_PUBKEY, type ConfirmedSignatureInfo } from "@so
 import { prisma } from "@/lib/prisma";
 import { DEX_PROGRAM_ID, deriveDexPool } from "@/lib/solana/dexPrograms";
 import { SIGMA_PROGRAM_ID } from "@/lib/solana/programs";
-import { SOLANA_NETWORK, getConnection } from "@/lib/solanaConfig";
+import { SOLANA_NETWORK } from "@/lib/solanaConfig";
 import { FILL_EVIDENCE_SKEW_MS } from "../constants";
 import { parseFillRef } from "../fill";
 import type { EvidenceOrder, EvidenceResult } from "../ports";
@@ -81,6 +81,7 @@ import {
 } from "./evidenceMatch";
 import { RATE_FOR_A_PROOF_MS, clockSeconds, usdWithin } from "./pricesDecide";
 import { solRate } from "./pricesSolana";
+import { solanaNode } from "./solanaNode";
 import { accountAddresses } from "./wallets";
 
 const unavailable = (why: string): EvidenceResult => ({ state: "unavailable", why });
@@ -217,7 +218,7 @@ async function readAndJudge(
   const solUsd = usdWithin(solRate, RATE_FOR_A_PROOF_MS);
   let tx;
   try {
-    tx = await getConnection().getParsedTransaction(signature, {
+    tx = await (await solanaNode()).getParsedTransaction(signature, {
       commitment: "confirmed",
       maxSupportedTransactionVersion: NEWEST_VERSION,
     });
@@ -241,7 +242,7 @@ async function readAndJudge(
 async function chainNow(): Promise<{ leastSlot?: number; behind: boolean }> {
   const askedAt = Date.now();
   try {
-    const { context, value } = await getConnection().getAccountInfoAndContext(SYSVAR_CLOCK_PUBKEY, "confirmed");
+    const { context, value } = await (await solanaNode()).getAccountInfoAndContext(SYSVAR_CLOCK_PUBKEY, "confirmed");
     return { leastSlot: Math.max(0, context.slot - SLOTS_APART), behind: isBehind(askedAt, clockSeconds(value)) };
   } catch {
     return { behind: true };
@@ -306,7 +307,7 @@ async function signaturesSince(
     const before = all.length > 0 ? all[all.length - 1].signature : undefined;
     let got;
     try {
-      got = await getConnection().getSignaturesForAddress(account, { limit: SIGNATURES_PER_PAGE, before, minContextSlot }, "confirmed");
+      got = await (await solanaNode()).getSignaturesForAddress(account, { limit: SIGNATURES_PER_PAGE, before, minContextSlot }, "confirmed");
     } catch {
       // What was listed before it is still worth going through.
       return { all, whole: false, failed: true };

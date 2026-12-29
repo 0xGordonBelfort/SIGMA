@@ -24,13 +24,13 @@ import { readTokenBalance } from "@/lib/evm/evmTradeCore";
 import { BPS_DENOMINATOR, FEE_TIERS, computeCrossChainFeeMicroUsd } from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { LAUNCH_TOKEN_DECIMALS } from "@/lib/solana/programs";
-import { getConnection } from "@/lib/solanaConfig";
 import { SELL_FEE_PART } from "../constants";
 import type { PurseReader } from "../ports";
 import { ROBINHOOD_LAUNCH_DECIMALS } from "../spot";
 import { chainReadingTime, clockSeconds, settleWithin } from "./pricesDecide";
 import { MULTICALL3, ethRate, robinhoodClient } from "./pricesEvm";
 import { solRate } from "./pricesSolana";
+import { solanaNode } from "./solanaNode";
 import { feeKeptBack } from "./switches";
 
 type Address = `0x${string}`;
@@ -61,7 +61,7 @@ async function onSolana(mint: string, wallet: string, selling: boolean): Promise
   const owner = new PublicKey(wallet);
   const programs = selling ? [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID] : [];
   const its = programs.map((program) => getAssociatedTokenAddressSync(new PublicKey(mint), owner, true, program));
-  const [own, clock, ...accounts] = await getConnection().getMultipleAccountsInfo([owner, SYSVAR_CLOCK_PUBKEY, ...its], "confirmed");
+  const [own, clock, ...accounts] = await (await solanaNode()).getMultipleAccountsInfo([owner, SYSVAR_CLOCK_PUBKEY, ...its], "confirmed");
   const raw = accounts.reduce((sum, a) => sum + (a && a.data.length >= AMOUNT_AT + 8 ? a.data.readBigUInt64LE(AMOUNT_AT) : 0n), 0n);
   return {
     coins: (own?.lamports ?? 0) / LAMPORTS_PER_SOL,

@@ -53,7 +53,7 @@ import {
   deriveSigmaQuoteConfig,
   isSigmaConfigured,
 } from "@/lib/solana/programs";
-import { SOLANA_NETWORK, getConnection } from "@/lib/solanaConfig";
+import { SOLANA_NETWORK } from "@/lib/solanaConfig";
 import type { PricedAsset } from "../ports";
 import { assetKey, type PriceRead } from "../types";
 import {
@@ -71,11 +71,12 @@ import {
   type SolanaLaunchFacts,
   type VenueSpot,
 } from "./pricesDecide";
+import { solanaNode } from "./solanaNode";
 
 const ACCOUNTS_PER_MINT = 5;
 /** A node answers for at most 100 accounts in one call. Nineteen mints at
  *  five accounts each, and the clock, are 96. */
-const MINTS_PER_CALL = 19;
+export const MINTS_PER_CALL = 19;
 /** How many calls are out at once. A node asked for everything together
  *  refuses some of it, and a refusal here is a gap on a stop loss. */
 const CALLS_AT_ONCE = 4;
@@ -86,7 +87,7 @@ const CALL_WAIT_MS = 8_000;
  *  seconds; a read still going after this is of no use to that look. */
 const READ_BUDGET_MS = 12_000;
 
-type Account = AccountInfo<Buffer> | null;
+export type Account = AccountInfo<Buffer> | null;
 
 /** One mint to read: the key its answer goes under, and its five addresses. */
 interface Wanted {
@@ -101,7 +102,7 @@ interface Judged {
   observedAt: number;
 }
 
-function solanaHere(): SolanaHere {
+export function solanaHere(): SolanaHere {
   return {
     cluster: SOLANA_NETWORK,
     launchpadReady: isSigmaConfigured(),
@@ -120,7 +121,7 @@ const accountsOf = new Map<string, PublicKey[]>();
 
 /** The five addresses of a mint, in read order, or null when the string is
  *  not a mint address at all. */
-function accountsFor(mint: string): PublicKey[] | null {
+export function accountsFor(mint: string): PublicKey[] | null {
   const kept = accountsOf.get(mint);
   if (kept) return kept;
   let key: PublicKey;
@@ -151,6 +152,25 @@ function mintDecimals(account: Account): number | null {
   return account.data[44];
 }
 
+/**
+ * What those five say, whole: for the decision (decideSolanaLaunch), and for
+ * whoever makes a trade of it. Throws where one of them cannot be read as what
+ * it is.
+ */
+export function launchFacts(mint: string, five: readonly Account[], here: SolanaHere) {
+  const [market, quoteConfig, pool, mintAccount, poolQuote] = five;
+  return {
+    mint,
+    market: market ? { owner: market.owner.toBase58(), snapshot: decodeMarketAccount(market.data) } : null,
+    quoteConfigHasData: !!quoteConfig && quoteConfig.data.length > 0,
+    mintDecimals: mintDecimals(mintAccount),
+    // decodeDexPoolState answers null unless the account is the pool
+    // program's own. With no pool program set up here its address is a
+    // stand-in, and nothing read at an address derived from it is a pool.
+    pool: here.dexReady ? decodeDexPoolState(pool, mintAccount, poolQuote) : null,
+  } satisfies SolanaLaunchFacts;
+}
+
 /** The gap for a read that did not happen. */
 const notRead = (detail: string): Extract<VenueSpot, { ok: false }> => ({ ok: false, gap: "unreachable", detail });
 
@@ -164,7 +184,7 @@ async function readTogether(group: Wanted[], here: SolanaHere, deadline: number)
   const all = (venue: VenueSpot): Judged[] => group.map((w) => ({ key: w.key, venue, observedAt: sentAt }));
 
   const got = await settleWithin(
-    () => getConnection().getMultipleAccountsInfo(addresses, "confirmed"),
+    async () => (await solanaNode()).getMultipleAccountsInfo(addresses, "confirmed"),
     Math.min(CALL_WAIT_MS, deadline - sentAt)
   );
   if (!got.ok) {
@@ -183,18 +203,8 @@ async function readTogether(group: Wanted[], here: SolanaHere, deadline: number)
 
   return group.map((w, i) => {
     const at = 1 + i * ACCOUNTS_PER_MINT;
-    const [market, quoteConfig, pool, mint, poolQuote] = accounts.slice(at, at + ACCOUNTS_PER_MINT);
     try {
-      const facts: SolanaLaunchFacts = {
-        mint: w.mint,
-        market: market ? { owner: market.owner.toBase58(), snapshot: decodeMarketAccount(market.data) } : null,
-        quoteConfigHasData: !!quoteConfig && quoteConfig.data.length > 0,
-        mintDecimals: mintDecimals(mint),
-        // decodeDexPoolState answers null unless the account is the pool
-        // program's own. With no pool program set up here its address is a
-        // stand-in, and nothing read at an address derived from it is a pool.
-        pool: here.dexReady ? decodeDexPoolState(pool, mint, poolQuote) : null,
-      };
+      const facts = launchFacts(w.mint, accounts.slice(at, at + ACCOUNTS_PER_MINT), here);
       return { key: w.key, venue: decideSolanaLaunch(facts, here, clocks), observedAt };
     } catch (e) {
       return { key: w.key, venue: notRead(`the accounts did not read as a market (${errorKind(e)})`), observedAt };
