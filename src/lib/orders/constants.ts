@@ -204,6 +204,11 @@ export const FILL_EVIDENCE_SKEW_MS = 120_000;
  *  trade the owner made by hand a minute before sliding must not be taken for
  *  the slide's. */
 export const FILL_DISCOVER_SKEW_MS = 15_000;
+/** A slide that has sent twice names the later one. Robinhood's chain takes what it
+ *  is sent within 12 seconds or not at all, so the one before is there by then, or
+ *  this soon after. What its owner trades by hand later than that is none of the
+ *  slide's. */
+export const FILL_OTHER_WITHIN_MS = 15_000;
 
 /** How often the server searches for the trade of a slide nobody has named
  *  one for. Each search reads the owner's recent trades from the chain. */
@@ -284,9 +289,11 @@ export const FOUND_TRADE_MAX_RATIO = 1.5;
  *  alone let a sale of a thousandth pass for a tenth.) */
 export const FOUND_TRADE_SHARE_PART = 0.25;
 export const FOUND_TRADE_SHARE_POINTS = 15;
-/** ... and a sell of so many TOKENS (what one buy brought in) by the same two
- *  shares of them as a dollar-sized sell, or when it sold everything that was
- *  held and that was less. This part of a holding is all of it. */
+/** ... and a sell of so many TOKENS (what one buy brought in) when it sold as many,
+ *  give or take this part of them ... */
+export const FOUND_COUNT_WITHIN = 0.1;
+/** ... or when it sold everything that was held and that was less. This part of a
+ *  holding is all of it. */
 export const FOUND_TRADE_ALL_OF_IT = 0.995;
 /** Two orders fit a trade equally well when how far off they are, as a part
  *  of their size, comes to the same number of these steps. Wide enough that an
@@ -299,6 +306,9 @@ export const SAME_FIT_STEP = 0.1;
  *  that was less: at one.) Two stops of about one size, slid on in the same fall,
  *  are told apart by it: a sale of 0.28 is not the one that was to sell 0.27. */
 export const SAME_COUNT_STEP = 0.02;
+/** Two counts of a token that are no further apart than this, as a part of them, are
+ *  one and the same: only how a number is kept can lie between them. */
+export const SAME_TOKENS = 1e-6;
 /** What a launch's token may keep of a transfer at the most, as a part of it:
  *  the contracts' own cap, which evidenceMatch.check.ts holds against this, and
  *  a hair for rounding. Of such a token less reaches the venue than was sold. */
@@ -326,6 +336,10 @@ export const ORDER_LIMITS = {
    *  the browser sends it again when the first send fails. */
   report: { max: 60, windowMs: 60_000 },
   list: { max: 240, windowMs: 60_000 },
+  /** What a page asks, and hands in, for orders that fill by themselves. A list
+   *  that is signed takes two for each wallet, and a page that is not answered
+   *  leaves it after a few minutes (permit/browser.ts). */
+  permission: { max: 45, windowMs: 60_000 },
 } as const;
 
 /** The longest a request may run (`maxDuration` of the routes). What it writes
@@ -348,3 +362,78 @@ export const SWEEP_LEASE_NAME = "spot-orders-sweep";
 export const SWEEP_LEASE_TTL_MS = 75_000;
 /** The row that says when the watcher last FINISHED a look. */
 export const SWEEP_LOOKED_NAME = "spot-orders-looked";
+
+// ── Filling by itself (off unless its own switch says so) ──
+
+/** A limit order and a take profit trade at their own price, or worse by this
+ *  at the most, on the WHOLE trade: Sigma's fee and what the trade itself moves
+ *  the price by are inside it. One that cannot be had at that waits. */
+export const OWN_PRICE_WITHIN_BPS = 300;
+/** ... and the fewest tokens that a buy's list at Privy lets it take are those that
+ *  its dollars buy at this: a little looser, so that no trade is lost to a rounding.
+ *  (What it may SPEND for them is in the chain's coin, with room in it:
+ *  `PERMIT_COIN_ROOM`.) */
+export const PERMIT_PRICE_WITHIN_BPS = 500;
+/** A stop sells at the price there is: it takes what the market gives at that
+ *  moment less this, and more on each next try, so that it gets out. */
+export const STOP_STEPS_BPS = [500, 1000, 1500, 2000] as const;
+/** After this many trades of one readiness that were sent and did not go
+ *  through, the owner is told ... */
+export const TELL_AFTER_TRIES = 5;
+/** ... and after this many it is theirs to slide: a trade that the chain has
+ *  turned down so often is not one more try away. */
+export const HAND_BACK_AFTER_TRIES = 20;
+/** How long until the next try after one that did not go through: at once at
+ *  first, and never longer apart than this. */
+export const NEXT_TRY_MOST_MS = 60_000;
+/** ... and after one that could not be made because something did not answer: this
+ *  long, and longer the longer that goes on, up to the second. */
+export const LATER_MS = 25_000;
+export const LATER_MOST_MS = 5 * 60_000;
+/** An order whose price is there and that cannot be had at it (it is too large
+ *  for what is on offer) goes on waiting for that; its owner is told that the
+ *  price was reached, once, after this long. */
+export const TELL_AFTER_MS = 5 * 60_000;
+
+/** How long a permission lasts that has no end date of its own: a take
+ *  profit's and a stop's. It is renewed as its owner comes by, with nothing
+ *  asked of them ... */
+export const PERMIT_LASTS_MS = 90 * 24 * 60 * 60_000;
+/** ... once it is this much shorter than it could be. */
+export const PERMIT_RENEW_AFTER_MS = 15 * 24 * 60 * 60_000;
+/** A buy's permission is in the chain's coin and its order in dollars: room for
+ *  the coin to fall while its owner is away, so that the same dollars are more of
+ *  it. That room is also what the list itself leaves open on the price: Sigma's own
+ *  trades keep to the order's, and the list alone would let half as much again be
+ *  paid for the same tokens. */
+export const PERMIT_COIN_ROOM = 1.5;
+/** ... and it is written again when less than this much of the room is left, or
+ *  when the coin has risen so far that there is this much more of it. */
+export const PERMIT_COIN_ROOM_LEFT = 1.15;
+export const PERMIT_COIN_ROOM_OVER = 1.2;
+/** The longest a list may be, as it is sent. Privy take 128 KB of program
+ *  descriptions on one, beside whatever else it says; here all of it together stays
+ *  under that. */
+export const PERMIT_MOST_BYTES = 125_000;
+/** Nothing is begun on a permission that ends within this. */
+export const PERMIT_ENDS_MARGIN_MS = 3 * 60_000;
+/** How long a list that its owner's browser is asked to sign can be sent on. An
+ *  answer of Privy's that was lost holds up the next one for as long. */
+export const PERMIT_ASK_MS = 2 * 60_000;
+
+/** The most Sigma's own trade may take to be made, on Robinhood: its deadline.
+ *  (On Solana a transaction keeps for about a minute by itself.) */
+export const HAND_DEADLINE_S = 60;
+/** How many wallets' orders are traded at the same time, and how long one look goes
+ *  on with them. */
+export const HANDS_AT_ONCE = 24;
+export const HAND_BUDGET_MS = 25_000;
+/** ... and the least time one needs, before the end of that: to price it, try it
+ *  out, have it signed, write its name down and send it. None is begun with less. */
+export const HAND_ONE_NEEDS_MS = 12_000;
+/** How long a trade that was sent is watched for, where nothing else waits. What is
+ *  not seen by then is found by the look after. */
+export const HAND_WATCH_MS = 6_000;
+/** Of two orders that are of different kinds (`COMES`, hand/decide.ts), the one that
+ *  comes first does so ahead of this many that its account has before the other. */
+export const HAND_KIND_COMES_BY = 4;
