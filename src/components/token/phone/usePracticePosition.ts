@@ -1,6 +1,7 @@
 "use client";
 
-// DEVELOPMENT ONLY: what a practice run holds in a token.
+// What a practice run holds in a token: a page that walks the buy flow and
+// sends nothing (PhoneTokenPage, `practice`).
 //
 // A practice run (PhoneTokenPage.practiceOn) walks the buy flow and sends
 // nothing. For an hour on 2026-12-23 it also offered Sell on every token, so
@@ -16,7 +17,7 @@
 // cost; a sell leaves the rest entered where it was), so a practice sale's
 // profit is worked from the practice buys and from nothing made up.
 //
-// Nothing here is read by a production build, and nothing here is sent.
+// Nothing here is sent, and a page that trades for real never reads it.
 
 import { useCallback, useEffect, useState } from "react";
 import type { TradeSide } from "./phoneTradeMath";
