@@ -22,6 +22,7 @@ import {
   TOKEN_2022_PROGRAM_ID,
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
+import bs58 from "bs58";
 
 export type Account = { owner: PublicKey; lamports: bigint; data: Buffer };
 export type World = Map<string, Account>;
@@ -231,17 +232,164 @@ export type Chain = {
   /** The next so many runs reach a node that is a moment behind, and this is
    *  what it still takes the world to be. */
   behind?: { runs: number; world: World } | null;
+  /** What it has taken so far, oldest first. */
+  landed?: Landed[];
 };
 
-/** What a node says to the few questions a swap needs answered. */
+export type Landed = {
+  signature: string;
+  tx: VersionedTransaction;
+  before: World;
+  after: World;
+  err: unknown;
+  height: number;
+  /** Past being taken back. */
+  final: boolean;
+};
+
+/** The lookup tables a transaction names, as they lie in this world. */
+const tablesOf = (w: World, tx: VersionedTransaction): AddressLookupTableAccount[] =>
+  tx.message.addressTableLookups.map((l) => {
+    const data = w.get(l.accountKey.toBase58())!.data.subarray(56);
+    const addresses = Array.from({ length: data.length / 32 }, (_, i) => new PublicKey(data.subarray(i * 32, i * 32 + 32)));
+    return { key: l.accountKey, state: { addresses } } as unknown as AddressLookupTableAccount;
+  });
+
+const keysOf = (w: World, tx: VersionedTransaction): string[] => {
+  const all = tx.message.getAccountKeys({ addressLookupTableAccounts: tablesOf(w, tx) });
+  return Array.from({ length: all.length }, (_, i) => all.get(i)!.toBase58());
+};
+
+/** The network takes a signed transaction into its next block. */
+export function land(state: Chain, tx: VersionedTransaction): Landed {
+  const done = run(state.world, tx, tablesOf(state.world, tx), state.delivers);
+  const { err } = state.fails ?? done;
+  const landed: Landed = {
+    signature: bs58.encode(tx.signatures[0]),
+    tx,
+    before: state.world,
+    after: err ? state.world : done.after,
+    err,
+    height: ++state.height,
+    final: false,
+  };
+  (state.landed ??= []).push(landed);
+  state.world = landed.after;
+  return landed;
+}
+
+const EMPTY_SLOTS = 40; // a slot without a block counts too
+const MAINNET = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+
+/** A landed transaction, the way a node tells it. */
+function told({ signature, tx, before, after, err, height }: Landed) {
+  const keys = keysOf(before, tx);
+  const loaded = tx.message.getAccountKeys({ addressLookupTableAccounts: tablesOf(before, tx) }).accountKeysFromLookups;
+  const text = (list: PublicKey[] = []) => list.map((k) => k.toBase58());
+  const lamports = (w: World) => keys.map((k) => Number(w.get(k)?.lamports ?? 0n));
+  const tokens = (w: World) =>
+    keys.flatMap((k, accountIndex) => {
+      const a = w.get(k);
+      if (!a || a.data.length !== 165) return [];
+      const mint = new PublicKey(a.data.subarray(0, 32)).toBase58();
+      return [{ accountIndex, mint, owner: new PublicKey(a.data.subarray(32, 64)).toBase58(), uiTokenAmount: amountSaid(w, mint, amountOf(a)) }];
+    });
+  const m = tx.message;
+  return {
+    slot: height + EMPTY_SLOTS,
+    blockTime: Math.floor(Date.now() / 1000),
+    version: 0,
+    meta: {
+      err,
+      fee: 5_000,
+      innerInstructions: [],
+      logMessages: [],
+      preBalances: lamports(before),
+      postBalances: lamports(after),
+      preTokenBalances: tokens(before),
+      postTokenBalances: tokens(after),
+      loadedAddresses: { writable: text(loaded?.writable), readonly: text(loaded?.readonly) },
+      computeUnitsConsumed: 1,
+    },
+    transaction: {
+      signatures: [signature],
+      message: {
+        header: m.header,
+        accountKeys: text(m.staticAccountKeys),
+        recentBlockhash: m.recentBlockhash,
+        instructions: m.compiledInstructions.map((ix) => ({
+          programIdIndex: ix.programIdIndex,
+          accounts: [...ix.accountKeyIndexes],
+          data: bs58.encode(ix.data),
+        })),
+        addressTableLookups: m.addressTableLookups.map((l) => ({
+          accountKey: l.accountKey.toBase58(),
+          writableIndexes: [...l.writableIndexes],
+          readonlyIndexes: [...l.readonlyIndexes],
+        })),
+      },
+    },
+  };
+}
+
+const amountSaid = (w: World, mint: string, raw: bigint) => {
+  const decimals = w.get(mint)?.data[44] ?? 0;
+  const ui = Number(raw) / 10 ** decimals;
+  return { amount: String(raw), decimals, uiAmount: ui, uiAmountString: String(ui) };
+};
+
+/** What a node says to the few questions an order needs answered. */
 export function askNode(state: Chain, method: string, params: unknown[]): unknown {
-  const slot = state.height + 40; // slots without a block count too
+  const slot = state.height + EMPTY_SLOTS;
   const value = <T>(v: T) => ({ context: { slot, apiVersion: "4.0.0" }, value: v });
+  const landed = state.landed ?? [];
   switch (method) {
+    case "getGenesisHash":
+      return MAINNET;
+    case "getBlockHeight":
+      return state.height;
+    case "getEpochInfo":
+      return { epoch: 900, slotIndex: 1, slotsInEpoch: 432_000, absoluteSlot: slot, blockHeight: state.height, transactionCount: 1 };
+    case "sendTransaction": {
+      const tx = VersionedTransaction.deserialize(Buffer.from(params[0] as string, "base64"));
+      const { err } = state.fails ?? run(state.world, tx, tablesOf(state.world, tx), state.delivers);
+      if (err) throw new Error(`Transaction simulation failed: ${JSON.stringify(err)}`);
+      return land(state, tx).signature;
+    }
+    case "getSignatureStatuses":
+      return value(
+        (params[0] as string[]).map((s) => {
+          const l = landed.find((x) => x.signature === s);
+          return l
+            ? { slot: l.height + EMPTY_SLOTS, confirmations: l.final ? null : 1, err: l.err, status: l.err ? { Err: l.err } : { Ok: null }, confirmationStatus: l.final ? "finalized" : "confirmed" }
+            : null;
+        })
+      );
+    case "getSignaturesForAddress": {
+      const newest = [...landed].reverse().filter((l) => keysOf(l.before, l.tx).includes(params[0] as string));
+      const until = newest.findIndex((l) => l.signature === (params[1] as { until?: string } | undefined)?.until);
+      return newest.slice(0, until < 0 ? undefined : until).map((l) => ({
+        signature: l.signature,
+        slot: l.height + EMPTY_SLOTS,
+        err: l.err,
+        memo: null,
+        blockTime: Math.floor(Date.now() / 1000),
+        confirmationStatus: l.final ? "finalized" : "confirmed",
+      }));
+    }
+    case "getTransaction": {
+      const l = landed.find((x) => x.signature === params[0]);
+      return l ? told(l) : null;
+    }
     case "getMinimumBalanceForRentExemption":
       return Number(rentOf(params[0] as number));
     case "getBalance":
       return value(Number(state.world.get(params[0] as string)?.lamports ?? 0n));
+    case "getTokenAccountBalance": {
+      const a = state.world.get(params[0] as string);
+      if (!a) throw new Error("Invalid param: could not find account");
+      return value(amountSaid(state.world, new PublicKey(a.data.subarray(0, 32)).toBase58(), amountOf(a)));
+    }
     case "getAccountInfo":
       return value(asJson(state.world.get(params[0] as string)));
     case "getMultipleAccounts":
@@ -256,12 +404,7 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
         world = state.behind.world;
       }
       const tx = VersionedTransaction.deserialize(Buffer.from(params[0] as string, "base64"));
-      const tables = tx.message.addressTableLookups.map((l) => {
-        const data = world.get(l.accountKey.toBase58())!.data.subarray(56);
-        const addresses = Array.from({ length: data.length / 32 }, (_, i) => new PublicKey(data.subarray(i * 32, i * 32 + 32)));
-        return { key: l.accountKey, state: { addresses } } as unknown as AddressLookupTableAccount;
-      });
-      const done = run(world, tx, tables, state.delivers);
+      const done = run(world, tx, tablesOf(world, tx), state.delivers);
       const { err, logs } = state.fails ?? done;
       return value({
         err,

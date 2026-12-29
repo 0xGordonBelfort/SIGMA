@@ -302,7 +302,7 @@ export class JupiterProvider implements RouteProvider {
     // One side is always the user's dollars, so its value is its amount. The
     // other is worth what Jupiter says the trade loses against its venues' own
     // price. That is Jupiter's word and nobody else's: whoever builds an order
-    // from it has to hold it against a price from somewhere else.
+    // from it holds it against a price from somewhere else (priceCheck.ts).
     const kept = BigInt(Math.max(0, Math.round((1 - impact) * 1_000_000)));
     let inUsdMicro: bigint;
     let outUsdMicro: bigint;

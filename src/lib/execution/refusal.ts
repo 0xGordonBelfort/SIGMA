@@ -158,6 +158,19 @@ export function notBuilt(e: UnsafeRouteError, order: Ordered): Refused {
   };
 }
 
+/** The price it came back with does not hold up (priceCheck.ts). What happened, and
+ *  nothing about how we know. */
+export function priceRefused(tooFar: boolean, side: OrderSide): Refused {
+  const end = `so nothing was ${wordsFor(side).done}.`;
+  return tooFar
+    ? {
+        status: 422,
+        code: "PRICE_TOO_FAR",
+        detail: `The price for this amount is too far ${side === "sell" ? "below" : "above"} the market, ${end}`,
+      }
+    : { status: 503, code: "PRICE_NOT_CONFIRMED", detail: `We can't confirm this price right now, ${end}` };
+}
+
 /** A same-chain order for something that is not traded on the rail. */
 export function notOutside(market: Exclude<CoinMarket, "outside">, side: OrderSide): Refused {
   return market === "sigma"

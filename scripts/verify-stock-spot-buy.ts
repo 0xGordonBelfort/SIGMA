@@ -112,7 +112,7 @@ console.log("\n§2 Dispatch: only a registry stock, or a coin the server looked 
     }
   };
   walk("src");
-  check(setters.join() === "src/app/api/intents/quote/route.ts", "only the quote route ever sets TradeIntent.outsideCoin", setters.join(", "));
+  check(setters.join() === "src/app/api/intents/quote/route.ts,src/lib/execution/sale.ts", "only the two that price an order ever set TradeIntent.outsideCoin", setters.join(", "));
   const route = stripComments(read("src/app/api/intents/quote/route.ts"), "src/app/api/intents/quote/route.ts");
   const assigned = route.match(/\boutsideCoin\s*=(?!=)[^;]*;/g) ?? [];
   const folded = route.replace(/\s+/g, " ");
@@ -125,6 +125,13 @@ console.log("\n§2 Dispatch: only a registry stock, or a coin the server looked 
   check(replayed > 0 && replayed < folded.indexOf("marketOf(body.targetToken"),
     "a second tap is answered before anything is asked about the coin: its dollars may be reserved already");
   check(!/outsideCoin/.test(route.slice(route.indexOf("z.object({"), route.indexOf("async function"))), "the request itself cannot carry it");
+
+  const sale = stripComments(read("src/lib/execution/sale.ts"), "src/lib/execution/sale.ts");
+  check(
+    (sale.match(/\boutsideCoin\s*=(?!=)[^;]*;/g) ?? []).join(" ") === "outsideCoin = false; outsideCoin = true;" &&
+      sale.replace(/\s+/g, " ").includes('const market = await marketOf(token, connection); if (market !== "outside") return refused(notOutside(market, "sell")); outsideCoin = true;') &&
+      !/outsideCoin/.test(read("src/app/api/intents/sell/route.ts")),
+    "a sale the same: looked up by its very mint, and nothing the client sends decides it");
 }
 
 console.log("\n§3 Same-chain support is Solana-only");
@@ -173,6 +180,37 @@ console.log("\n§5 A swap on Solana is priced as a non-platform swap, never from
     before > 0 && before < route.indexOf(".build(intent") && built > route.indexOf(".build(intent") && built < route.indexOf("crossChainIntent.create("),
     "and what the rail itself takes is held against that total, before it is built and after");
   check(FEE_TIERS.cross_chain.stage === "cross_chain", "the bridge schedule is still its own stage");
+  const sale = read("src/lib/execution/sale.ts").replace(/\s+/g, " ");
+  check(sale.includes('const tier = resolveFeeTier({ isPlatformLaunch: false, chain: "solana" });') &&
+    sale.includes("const fee = (proceeds * BigInt(tier.totalBps)) / BigInt(BPS_DENOMINATOR);"),
+    "a sale pays that same tier, out of what it brings");
+}
+
+console.log("\n§5a A rail's price is held against somebody else's before anything is built on it");
+{
+  // Founder 2026-12-29: "multiple ways to verify price before they transact".
+  // What the check makes of a price is tested where it runs (check:money); this
+  // is that nothing gets past it.
+  const builders: string[] = [];
+  const walk = (dir: string) => {
+    for (const f of fs.readdirSync(path.join(__dirname, "..", dir), { withFileTypes: true })) {
+      const rel = `${dir}/${f.name}`;
+      if (f.isDirectory()) walk(rel);
+      else if (/\.tsx?$/.test(f.name) && !f.name.endsWith(".check.ts") && /providerFor\([^)]*\)\.build\(/.test(stripComments(read(rel), rel).replace(/\s+/g, ""))) builders.push(rel);
+    }
+  };
+  walk("src");
+  const QUOTE = "src/app/api/intents/quote/route.ts";
+  const SALE = "src/lib/execution/sale.ts";
+  check(builders.join() === `${QUOTE},${SALE}`, "a route is built in two places, for a purchase and for a sale", builders.join(", "));
+  for (const [what, rel, begins, refuses] of [
+    ["a purchase", QUOTE, 'const checkPrice = priceCheck({ chain: body.targetChain, token: intent.buy.token, side: "buy" });', "if (!price.ok) { const r = blocked(price.no.code, price.no.detail, price.no.status); if (r) return r; } else if (price.roomBps !== null) { intent.slippageBps = Math.min(intent.slippageBps, price.roomBps); }"],
+    ["a sale", SALE, 'const checkPrice = priceCheck({ chain: "solana", token, side: "sell" });', "if (!price.ok) return refused(price.no); if (price.roomBps !== null) intent.slippageBps = Math.min(intent.slippageBps, price.roomBps);"],
+  ] as const) {
+    const src = stripComments(read(rel), rel).replace(/\s+/g, " ");
+    const at = [begins, "await routeIntent(intent", "const price = await checkPrice({", refuses, ".build(intent"].map((s) => src.indexOf(s));
+    check(at.every((n, i) => n > 0 && (i === 0 || n > at[i - 1])), `${what}: asked beside the routing, answered before the build, and held to what is left`, at.join(" "));
+  }
 }
 
 console.log("\n§6 The EVM stock registry is exact and well-formed");

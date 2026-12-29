@@ -1,0 +1,553 @@
+// A purchase and a sale for dollars, from the tap to the closed books.
+//
+// The real routes (quote, sell, submit, status, cancel, held) on a pretend
+// Jupiter, market and Solana (solana/stage.ts) and a pretend database
+// (ledger/imitation.ts). The wallet signs, the network takes the transaction or
+// does not, and what is in the balance afterwards has to be what the chain shows.
+// Every story has a server that has just started.
+//
+// Run: npx tsx src/lib/execution/routes.check.ts
+
+import { createRequire } from "node:module";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { ImitationDb } from "@/lib/ledger/imitation";
+import { amountOf, KEEP, RENT, walletAccount, type Account, type World } from "@/lib/execution/solana/imitation";
+import {
+  accountOf,
+  chain,
+  COIN,
+  fresh,
+  having,
+  held,
+  jupiter,
+  LAUNCHPAD,
+  launches,
+  market,
+  meta,
+  open,
+  OWNER,
+  PRICE,
+  raise,
+  send,
+  SIGNER,
+  START,
+  STOCK,
+  STRANGER,
+  tokenLaunch,
+  USDC,
+  WSOL,
+} from "@/lib/execution/solana/stage";
+
+let passed = 0;
+const failed: string[] = [];
+const text = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? String(x) : x));
+const out = console.log.bind(console);
+const say = (ok: boolean, what: string, got?: unknown) => {
+  if (ok) passed++;
+  else failed.push(what);
+  out(`${ok ? "  ok  " : "  FAIL"} ${what}${ok ? "" : `: ${text(got)}`}`);
+};
+
+/* ───────────── the server ───────────── */
+
+const ME = "somebody";
+let signedIn: { id: string } | null = { id: ME };
+/** What a route still does once its answer is out. */
+const later: Promise<unknown>[] = [];
+
+const load = createRequire(__filename);
+const stoodIn = new Set<string>();
+const stand = (id: string, exports: unknown) => {
+  const at = load.resolve(id);
+  stoodIn.add(at);
+  load.cache[at] = { id: at, filename: at, loaded: true, exports } as unknown as NodeJS.Module;
+};
+stand("server-only", {});
+stand("next/server", {
+  NextResponse: load("next/dist/server/web/spec-extension/response").NextResponse,
+  after: (work: () => Promise<unknown>) => void later.push(work()),
+});
+stand("@/lib/auth", { getCurrentUser: async () => signedIn });
+stand("@/lib/ledger/reconcile", { solvencyBlock: async () => null }); // reads all books in plain SQL
+
+const db = new ImitationDb();
+const client = Object.assign(db.client(), {
+  tokenLaunch,
+  user: { findUnique: async () => ({ referredByCode: null, embeddedWalletAddress: null, walletAddress: legacy }) },
+}) as unknown as { wallet: { create: (q: { data: object }) => Promise<unknown> } };
+(globalThis as { prisma?: unknown }).prisma = client;
+/** The wallet of an account from before wallets had a table of their own. */
+let legacy: string | null = null;
+
+const APP = /\/src\/(app|lib|features)\//;
+const STAGE = /(\.check|\/stage|\/imitation)\.ts$/;
+/** The app as a server that has just started has it. */
+function server() {
+  for (const at of Object.keys(load.cache)) {
+    if (APP.test(at) && !STAGE.test(at) && !stoodIn.has(at)) delete load.cache[at];
+  }
+  return {
+    quote: load("@/app/api/intents/quote/route").POST,
+    sell: load("@/app/api/intents/sell/route").POST,
+    submit: load("@/app/api/intents/[id]/submit/route").POST,
+    look: load("@/app/api/intents/[id]/route").GET,
+    status: load("@/app/api/intents/[id]/route").POST,
+    cancel: load("@/app/api/intents/[id]/cancel/route").POST,
+    held: load("@/app/api/positions/held/route").GET,
+  };
+}
+type App = ReturnType<typeof server>;
+let app: App;
+
+type Said = { status: number; body: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+async function call(route: keyof App, o: { body?: object; id?: string; search?: string } = {}): Promise<Said> {
+  const req = new Request(`https://x.test/${o.search ?? ""}`, o.body ? { method: "POST", body: JSON.stringify(o.body) } : {});
+  const res: Response = await app[route](req, { params: Promise.resolve({ id: o.id }) });
+  const said = { status: res.status, body: await res.json() };
+  await Promise.all(later.splice(0));
+  return said;
+}
+
+const usd = (n: number) => BigInt(Math.round(n * 1e6));
+/** A new story: somebody with these dollars, in this world. */
+async function start(balance = 100, w: World = START) {
+  db.reset();
+  fresh(w);
+  chain.height = 5_000;
+  signedIn = { id: ME };
+  legacy = null;
+  app = server();
+  const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
+  const { postTransfer } = load("@/lib/ledger/postTransfer") as typeof import("@/lib/ledger/postTransfer");
+  const books = load("@/lib/ledger/accounts") as typeof import("@/lib/ledger/accounts");
+  await client.wallet.create({
+    data: { userId: ME, caip2: caip2For("solana"), address: OWNER.toBase58(), provider: "PRIVY_EMBEDDED", isPrimary: true },
+  });
+  if (balance === 0) return;
+  await postTransfer({
+    kind: "SEED" as never,
+    idempotencyKey: "seed",
+    legs: [
+      { accountId: await books.userAccount(ME, "USER_AVAILABLE"), direction: "DEBIT", amountMicroUsd: usd(balance) },
+      { accountId: await books.externalWorldAccount("solana"), direction: "CREDIT", amountMicroUsd: usd(balance) },
+    ],
+  });
+}
+const books = () => ({
+  available: db.balance({ kind: "USER_AVAILABLE" }),
+  pending: db.balance({ kind: "USER_PENDING" }),
+  locked: db.balance({ kind: "USER_LOCKED" }),
+  fees: db.balance({ kind: "PLATFORM_FEE" }),
+  faults: db.faults(),
+});
+const orders = () => db.rows("crossChainIntent") as Array<Record<string, any>>; // eslint-disable-line @typescript-eslint/no-explicit-any
+const untouched = (balance = 100) => text(books()) === text({ available: usd(balance), pending: 0n, locked: 0n, fees: 0n, faults: [] });
+
+let taps = 0;
+const buy = (more: object = {}) =>
+  call("quote", {
+    body: {
+      targetChain: "solana",
+      targetToken: COIN.toBase58(),
+      amountMicroUsd: "25000000",
+      amountIsTotal: true,
+      slippagePct: 20,
+      idempotencyKey: `purchase-${++taps}`,
+      ...more,
+    },
+  });
+const sell = (more: object = {}) =>
+  call("sell", { body: { token: COIN.toBase58(), shareBps: 10_000, slippagePct: 20, idempotencyKey: `sale-key-${++taps}`, ...more } });
+
+/** What the wallet makes of the bytes it is handed. */
+function signed(payload: string): VersionedTransaction {
+  const tx = VersionedTransaction.deserialize(Buffer.from(payload.slice(2), "hex"));
+  tx.sign([SIGNER]);
+  return tx;
+}
+const submit = (id: string, tx: VersionedTransaction) =>
+  call("submit", { id, body: { signedTx: `0x${Buffer.from(tx.serialize()).toString("hex")}` } });
+const holds = (mint: PublicKey, w: World = chain.world) => amountOf(w.get(accountOf(mint).toBase58()));
+
+/** 10,000 of the coin ($25) and a tenth of a stock's token ($14.70). */
+const coins = having([accountOf(COIN), held(COIN, 10_000_000_000n)]);
+const shares = having([accountOf(STOCK), held(STOCK, 10_000_000n)]);
+const frozen = (a: Account): Account => {
+  a.data[108] = 2;
+  return a;
+};
+
+async function main() {
+  await raise();
+  for (const k of ["log", "warn", "error"] as const) console[k] = () => {}; // the routes say why in the log
+
+  /* ───────────── a purchase ───────────── */
+  out("\na purchase, from the tap to the closed books");
+  for (const [what, token, extra, total, order, fee] of [
+    ["a coin for $25, all in", COIN, {}, 25_000_000n, 24_826_217n, 173_783n],
+    ["$25 of a stock, the fee on top", STOCK, { amountIsTotal: undefined }, 25_175_000n, 25_000_000n, 175_000n],
+  ] as const) {
+    await start();
+    const asks = await buy({ targetToken: token.toBase58(), ...extra });
+    const q = asks.body.quote ?? {};
+    say(
+      asks.status === 200 && q.provider === "SIGMA_SOLANA" && q.notionalMicroUsd === String(order) && q.sigmaFeeMicroUsd === String(fee),
+      `${what}: ${order} and a fee of ${fee}`,
+      asks
+    );
+    say(books().locked === total && books().available === usd(100) - total, "that much is reserved, and no more", books());
+    const [row] = orders();
+    say(row.buyToken === token.toBase58() && row.sellRaw === order && row.state === "SIGNING", "the order names what is bought", row);
+
+    const tx = signed(asks.body.payload);
+    const sent = await submit(asks.body.intentId, tx);
+    const bought = holds(token);
+    say(sent.status === 200 && sent.body.txId === chain.landed![0].signature && bought > 0n, "it is sent, and the coin is in the wallet", sent);
+    say(holds(USDC) === usd(100) - order, "the wallet paid the order and nothing else", holds(USDC));
+    const closed = await call("status", { id: asks.body.intentId });
+    const [now] = orders();
+    say(closed.body.phase === "filled" && closed.body.settled && now.state === "FILLED" && now.buyFilledRaw === bought, "it is closed with what arrived", { closed, now });
+    const b = books();
+    say(b.available === usd(100) - total && b.locked === 0n && b.fees === fee && b.faults.length === 0, "the balance is short by exactly that, and the fee is booked", b);
+    const again = await call("status", { id: asks.body.intentId });
+    say(again.body.pollAfterMs === null && text(books()) === text(b), "asked again, nothing moves");
+  }
+
+  out("\nthe ways of asking for one");
+  await start();
+  {
+    const r = await buy({ dryRun: true });
+    say(r.status === 200 && text(r.body).includes("173783") && r.body.blockers.length === 0 && untouched() && orders().length === 0, "a preview names the same fee and touches nothing", r);
+  }
+  await start(25);
+  {
+    const r = await buy();
+    say(r.status === 200 && books().available === 0n && books().locked === usd(25), "all the dollars there are can be spent", r);
+  }
+  await start();
+  {
+    const least = await buy({ amountMicroUsd: "2000000" });
+    const less = await buy({ amountMicroUsd: "1999999" });
+    say(least.status === 200 && less.status === 400 && less.body.error === "BELOW_MINIMUM" && /^Orders have a minimum/.test(less.body.detail), "$2 is enough and less is not", less);
+  }
+  await start();
+  {
+    const once = await buy({ idempotencyKey: "one-and-the-same" });
+    launches.known = "down";
+    chain.down = "getMultipleAccounts";
+    const twice = await buy({ idempotencyKey: "one-and-the-same" });
+    say(twice.status === 200 && twice.body.replayed && twice.body.payload === once.body.payload && books().locked === usd(25), "a second tap is the first one's order, whatever cannot be looked up by then", twice);
+  }
+  await start(100, having([accountOf(COIN), held(COIN, 1n)], [OWNER, walletAccount(KEEP + 20_000n)]));
+  say((await buy()).status === 200, "somebody who has the coin already needs no SOL for its account");
+  await start(40);
+  {
+    db.turn = () => new Promise((r) => setTimeout(r, Math.random() * 3));
+    const both = await Promise.all([buy(), buy()]);
+    say(both.map((r) => r.status).sort().join() === "200,402" && books().locked === usd(25), "two at once against the same dollars: one of them", both);
+  }
+
+  /** One that must not be built, and what the person is told. */
+  const no = async (ask: () => Promise<Said>, what: string, status: number, code: string, words: RegExp, first: () => void = () => {}, w?: World) => {
+    await start(100, w);
+    first();
+    const r = await ask();
+    say(
+      r.status === status && r.body.error === code && words.test(r.body.detail) && untouched() && orders().every((o) => o.state !== "SIGNING"),
+      what,
+      { r, books: books(), orders: orders().length }
+    );
+  };
+
+  out("\nno purchase, and why");
+  const curve = PublicKey.findProgramAddressSync([Buffer.from("market"), COIN.toBuffer()], LAUNCHPAD)[0];
+  const stock = { targetToken: STOCK.toBase58() };
+  const says = (status: number, error: string) => () => void (jupiter.says = { status, body: { error } });
+  await no(buy, "a coin launched on Sigma", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; });
+  await no(() => buy({ outsideCoin: true }), "and no word of the client's changes that", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; });
+  await no(buy, "one whose row was never written", 400, "USE_EXISTING_DEX", /its own market on Sigma/, undefined, having([curve, { owner: LAUNCHPAD, lamports: RENT, data: Buffer.alloc(200) }]));
+  await no(buy, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", /couldn't be looked up/, () => { launches.known = "down"; });
+  await no(() => buy({ targetToken: USDC.toBase58() }), "the dollars themselves", 400, "NOT_A_COIN", /isn't a coin on Solana that can be bought/);
+  await no(buy, "there is no way to it", 422, "THIN_LIQUIDITY", /^This coin/, says(400, "No routes found"));
+  await no(buy, "nobody trades it", 422, "NO_ROUTE", /^This coin isn't supported/, says(400, "Not tradable"));
+  await no(buy, "Jupiter is busy", 422, "ROUTING_UNAVAILABLE", /^Routing for this coin is unavailable/, says(429, ""));
+  await no(buy, "it loses too much on the way", 422, "ROUTE_TOO_COSTLY", /^This coin can't be bought at this size/, () => { jupiter.impact = "0.31"; });
+  await no(buy, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved/, () => { chain.delivers = (n) => n / 2n; });
+  await no(() => buy(stock), "a stock is called by its name", 409, "PRICE_MOVED", /^The price of NVDA/, () => { chain.delivers = (n) => n / 2n; });
+  await no(buy, "the way takes something on the side", 502, "ROUTE_REFUSED", /^The route for this coin/, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; });
+  await no(buy, "it is frozen", 422, "WOULD_FAIL", /^This coin can't be bought right now\. The trade was tried out first/, () => { chain.fails = { err: { InstructionError: [4, { Custom: 17 }] }, logs: ["Program log: Error: Account is frozen"] }; });
+  await no(buy, "too little SOL to receive it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs at least 0\.001094 SOL .* This wallet holds 0\.000900 SOL\. Nothing has been charged/, undefined, having([OWNER, walletAccount(900_000n)]));
+  await no(buy, "too little SOL for what the way opens", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs a little more SOL/, () => {
+    jupiter.tamper = (a) => {
+      a.setupInstructions.push(open(WSOL));
+      a.swapInstruction.accounts.push(meta(accountOf(WSOL), "w"));
+    };
+  }, having([OWNER, walletAccount(1_200_000n)]));
+  await no(buy, "Solana falls silent while it is built", 503, "CUSTODY_PREFLIGHT_UNAVAILABLE", /^Couldn't check this order on Solana just now/, () => { chain.down = "getLatestBlockhash"; });
+
+  /* ───────────── the price ───────────── */
+  out("\nthe price, held against somebody else's");
+  const ABOVE = /^The price for this amount is too far above the market, so nothing was bought\.$/;
+  const BELOW = /^The price for this amount is too far below the market, so nothing was sold\.$/;
+  const UNSURE = /^We can't confirm this price right now, so nothing was (bought|sold)\.$/;
+  const sellStock = () => sell({ token: STOCK.toBase58() });
+  await no(buy, "a coin at more than twice the market", 422, "PRICE_TOO_FAR", ABOVE, () => { market.coin = 0.0012; });
+  await no(sell, "a coin sold at less than half of it", 422, "PRICE_TOO_FAR", BELOW, () => { market.coin = 0.0052; }, coins);
+  await no(() => buy(stock), "a stock 8% too dear", 422, "PRICE_TOO_FAR", ABOVE, () => { jupiter.impact = "0.08"; });
+  await no(sellStock, "a stock 8% too cheap", 422, "PRICE_TOO_FAR", BELOW, () => { jupiter.impact = "0.08"; }, shares);
+  await no(() => buy(stock), "a stock nobody else has a price for", 503, "PRICE_NOT_CONFIRMED", UNSURE, () => { market.book = market.company = null; });
+  await no(sellStock, "neither is it sold", 503, "PRICE_NOT_CONFIRMED", UNSURE, () => { market.book = market.company = null; }, shares);
+  await start();
+  {
+    market.coin = 0.0012;
+    const r = await buy({ dryRun: true });
+    say(r.status === 200 && r.body.blockers.length === 1 && r.body.blockers[0].code === "PRICE_TOO_FAR" && ABOVE.test(r.body.blockers[0].detail), "a preview says so beforehand", r);
+  }
+  await start();
+  {
+    market.coin = null;
+    say((await buy()).status === 200, "a coin the feed has never heard of is bought");
+  }
+  /** How much of what is quoted the order still accepts, when Jupiter has no
+   *  estimate of its own and the order would allow all of 20%. */
+  const accepts = async (ask: () => Promise<Said>, w: World, impact: string) => {
+    await start(100, w);
+    Object.assign(jupiter, { slippage: undefined, impact });
+    const { quote } = (await ask()).body;
+    return Number(orders()[0]?.buyMinRaw) / Number(quote?.estimatedOutRaw ?? quote?.notionalMicroUsd);
+  };
+  const near = (n: number, want: number) => Math.abs(n - want) < 0.006;
+  for (const [what, ask, w] of [["bought", () => buy(stock), START], ["sold", sellStock, shares]] as const) {
+    const usual = await accepts(ask, w, "0.0012");
+    say(near(usual, 0.953), `a stock is ${what} for as long as its price stays confirmed, not down to 20% less`, usual);
+    const late = await accepts(ask, w, "0.045");
+    say(near(late, 0.995), "and quoted near that limit, there is next to nothing left to lose", late);
+  }
+  const coin = await accepts(buy, START, "0.0012");
+  say(near(coin, 0.8), "a coin's price moves more: as the order says", coin);
+  await start();
+  {
+    jupiter.slippage = undefined;
+    const { quote } = (await buy({ ...stock, dryRun: true })).body;
+    const least = Number(quote.minReceiveRaw) / Number(quote.estimatedOutRaw);
+    say(near(least, 0.953), "a preview names the same least", quote);
+  }
+
+  /* ───────────── a sale ───────────── */
+  out("\na sale, from the tap to dollars that can be spent");
+  for (const [what, token, w, before, gross, fee] of [
+    ["all of a coin", COIN, coins, 10_000_000_000n, 24_970_000n, 174_790n],
+    ["a tenth of a stock", STOCK, shares, 10_000_000n, 14_682_360n, 102_776n],
+  ] as const) {
+    await start(100, w);
+    const asks = await sell({ token: token.toBase58() });
+    const q = asks.body.quote ?? {};
+    say(
+      asks.status === 200 && q.soldRaw === String(before) && q.notionalMicroUsd === String(gross) && q.sigmaFeeMicroUsd === String(fee) && q.proceedsMicroUsd === String(gross - fee),
+      `${what}: ${gross} less a fee of ${fee}`,
+      asks
+    );
+    say(q.minProceedsMicroUsd === String(orders()[0].buyMinRaw - fee), "the least it can bring, after the fee", q);
+    say(untouched() && holds(token) === before, "nothing is reserved, and nothing has moved", books());
+    const sent = await submit(asks.body.intentId, signed(asks.body.payload));
+    say(sent.status === 200 && holds(token) === 0n && holds(USDC) === usd(100) + gross, "it is sent: the coin is gone, the dollars are in the wallet", sent);
+    const landed = await call("status", { id: asks.body.intentId });
+    const p = landed.body.proceeds ?? {};
+    say(
+      landed.body.phase === "filled" && landed.body.detail === "Sold. Your dollars are on their way." && p.microUsd === String(gross - fee) && p.spendable === false && landed.body.pollAfterMs === 4_000,
+      "sold, and the dollars on their way",
+      landed
+    );
+    say(books().available === usd(100) && books().pending > 0n && books().faults.length === 0, "they cannot be spent while the network could take them back", books());
+    chain.landed!.forEach((l) => (l.final = true));
+    const over = await call("status", { id: asks.body.intentId });
+    const b = books();
+    say(over.body.proceeds.spendable && over.body.detail === "Sold. The dollars are in your balance." && over.body.pollAfterMs === null, "then they are in the balance", over);
+    say(b.available === usd(100) + gross - fee && b.pending === 0n && b.locked === 0n && b.fees === fee && b.faults.length === 0, "what it brought less the fee, and the fee is Sigma's", b);
+    await call("status", { id: asks.body.intentId });
+    say(text(books()) === text(b), "asked again, nothing is counted twice", books());
+  }
+
+  out("\nhow much of it");
+  for (const [what, more, sold] of [
+    ["half", { shareBps: 5_000 }, 5_000_000_000n],
+    ["an exact amount", { shareBps: undefined, amountRaw: "4000000000" }, 4_000_000_000n],
+    ["a hair more than there is: all there is", { shareBps: undefined, amountRaw: "10000000001" }, 10_000_000_000n],
+  ] as const) {
+    await start(100, coins);
+    const r = await sell(more);
+    say(r.status === 200 && r.body.quote.soldRaw === String(sold) && orders()[0].sellRaw === sold, what, r);
+  }
+  await start();
+  {
+    const r = await sell({ token: WSOL.toBase58() });
+    say(r.status === 200 && r.body.quote.soldRaw === "990000000", "all the SOL, but for what the network's fees will take", r);
+  }
+  await start();
+  {
+    const r = await sell({ token: WSOL.toBase58(), shareBps: 5_000 });
+    say(r.status === 200 && r.body.quote.soldRaw === "495000000", "half of it is half of that", r);
+  }
+  await start(100, having([accountOf(COIN), held(COIN, 2n ** 64n - 1n)]));
+  {
+    const usual = PRICE[COIN.toBase58()];
+    PRICE[COIN.toBase58()] = [1n, 400_000_000_000n]; // a coin of which there are very many
+    market.coin = null;
+    const r = await sell();
+    PRICE[COIN.toBase58()] = usual;
+    say(orders()[0]?.sellRaw === 2n ** 63n - 1n, "more units than an order can name: as many as it can", r);
+  }
+
+  out("\none tap, one sale");
+  await start(100, coins);
+  {
+    const once = await sell({ idempotencyKey: "one-and-the-same" });
+    chain.down = "getMultipleAccounts";
+    const twice = await sell({ idempotencyKey: "one-and-the-same" });
+    say(twice.status === 200 && twice.body.replayed && twice.body.payload === once.body.payload && orders().length === 1, "a second tap is the first one's sale", twice);
+  }
+  await start(100, coins);
+  {
+    db.turn = () => new Promise((r) => setTimeout(r, Math.random() * 3));
+    const both = await Promise.all([1, 2].map(() => sell({ idempotencyKey: "one-and-the-same" })));
+    say(both.every((r) => r.status === 200 && r.body.payload === both[0].body.payload) && orders().length === 1, "both at once: one sale, handed to both", both);
+  }
+  await start(100, coins);
+  {
+    const first = await sell({ idempotencyKey: "one-and-the-same" });
+    await submit(first.body.intentId, signed(first.body.payload));
+    const r = await sell({ idempotencyKey: "one-and-the-same" });
+    say(r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && /Nothing was sold/.test(r.body.detail), "one that is on its way is not handed out again", r);
+  }
+  await start(100, coins);
+  {
+    await sell({ idempotencyKey: "one-and-the-same" });
+    const now = Date.now;
+    Date.now = () => now() + 91_000;
+    const r = await sell({ idempotencyKey: "one-and-the-same" });
+    Date.now = now;
+    say(r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && !r.body.payload, "nor is one whose price is a minute and a half old", r);
+  }
+  await start(100, coins);
+  {
+    const mine = await sell({ idempotencyKey: "one-and-the-same" });
+    const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
+    await client.wallet.create({ data: { userId: "somebody else", caip2: caip2For("solana"), address: STRANGER.toBase58(), provider: "PRIVY_EMBEDDED", isPrimary: true } });
+    signedIn = { id: "somebody else" };
+    const theirs = await sell({ idempotencyKey: "one-and-the-same" });
+    say(mine.status === 200 && theirs.body.error === "NOTHING_TO_SELL", "somebody else's tap with the same key is their own", theirs);
+  }
+  await start(100, coins);
+  {
+    await buy({ idempotencyKey: "sell:one-and-the-same" });
+    const r = await sell({ idempotencyKey: "one-and-the-same" });
+    say(r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && !r.body.payload, "a purchase is never handed out as a sale", r);
+  }
+
+  out("\nno sale, and why");
+  await no(sell, "nothing there to sell", 409, "NOTHING_TO_SELL", /^You don't have any of this coin to sell\.$/);
+  await no(sellStock, "none of the stock", 409, "NOTHING_TO_SELL", /^You don't have any NVDAX? to sell\.$/i);
+  await no(sell, "the coin is frozen in the wallet", 409, "FROZEN", /has frozen it in your wallet, so it can't be moved\. Nothing was sold\.$/, undefined, having([accountOf(COIN), frozen(held(COIN, 5n))]));
+  await no(sell, "a coin launched on Sigma", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; }, coins);
+  await no(() => sell({ token: USDC.toBase58() }), "the dollars themselves", 400, "NOT_A_COIN", /can be sold\. Nothing was sold\.$/);
+  await no(sell, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", /^This coin couldn't be looked up just now\. Nothing was sold/, () => { launches.known = "down"; }, coins);
+  await no(sellStock, "nobody can say what is there", 503, "ROUTING_UNAVAILABLE", /^NVDAX? couldn't be looked up just now\. Nothing was sold/i, () => { chain.down = "getAccountInfo"; }, shares);
+  await no(sell, "there is no way for it", 422, "THIN_LIQUIDITY", /^This coin .*Nothing was sold\.$/, says(400, "No routes found"), coins);
+  await no(sell, "worth less than a cent", 400, "AMOUNT_TOO_SMALL", /less than a cent/, undefined, having([accountOf(COIN), held(COIN, 4_000_000n)]));
+  await no(() => sell({ shareBps: 1 }), "a share that rounds to nothing", 400, "AMOUNT_TOO_SMALL", /rounds to nothing/, undefined, having([accountOf(COIN), held(COIN, 9_000n)]));
+  await no(sell, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved .*Nothing was sold\. Try again\.$/, () => { chain.delivers = (n) => n / 2n; }, coins);
+  await no(sell, "no SOL for the network", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Selling this coin needs a little more SOL .*Nothing was sold\.$/, undefined, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null], [OWNER, walletAccount(600_000n)]));
+  await no(sell, "some of it went elsewhere meanwhile", 409, "HOLDING_CHANGED", /^You have less of this coin than a moment ago\. Nothing was sold\. Try again\.$/, () => {
+    jupiter.tamper = () => { chain.world = having([accountOf(COIN), held(COIN, 9_000_000_000n)]); };
+  }, coins);
+  await no(sell, "Solana falls silent while it is built", 503, "ROUTING_UNAVAILABLE", /^Couldn't check this sale against Solana just now\. Nothing was sold/, () => { chain.down = "getLatestBlockhash"; }, coins);
+  await no(sell, "the way takes something on the side", 502, "ROUTE_REFUSED", /^The route for this coin .*Nothing was sold\./, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; }, coins);
+  const gone = () => { for (const w of db.rows("wallet")) w.userId = "somebody else"; };
+  await no(sell, "no wallet", 409, "NO_SOLANA_WALLET", /isn't a Solana wallet linked/, gone, coins);
+  await no(sell, "one that was never linked properly, whose signature is not taken", 409, "NO_SOLANA_WALLET", /finish linking .*Nothing was sold\.$/, () => { gone(); legacy = OWNER.toBase58(); }, coins);
+  await no(sell, "nobody is signed in", 401, "UNAUTHENTICATED", /signed in/, () => { signedIn = null; }, coins);
+  for (const [what, more] of [
+    ["both an amount and a share", { amountRaw: "5" }],
+    ["neither", { shareBps: undefined }],
+    ["more than all", { shareBps: 10_001 }],
+    ["a minus", { shareBps: undefined, amountRaw: "-5" }],
+    ["no coin named", { token: "SOL" }],
+    ["no key", { idempotencyKey: "" }],
+  ] as const) {
+    await no(() => sell(more), `an order that makes no sense: ${what}`, 400, "INVALID_BODY", /malformed.*Nothing was sold\.$/, undefined, coins);
+  }
+
+  /* ───────────── what does not go as planned ───────────── */
+  out("\nit was signed, and then");
+  const DAYS = 200; // blocks: nothing signed before them can land any more
+  for (const [what, ask, w, back] of [["a purchase", buy, START, "released"], ["a sale", sell, coins, "nothing to release"]] as const) {
+    await start(100, w);
+    const asks = await ask();
+    chain.delivers = (n) => n / 2n;
+    const sent = await submit(asks.body.intentId, signed(asks.body.payload));
+    say(sent.status === 502 && sent.body.error === "BROADCAST_REJECTED" && chain.landed!.length === 0, `${what} the network would not take`, sent);
+    chain.height += DAYS;
+    const over = await call("cancel", { id: asks.body.intentId });
+    say(over.status === 200 && ["EXPIRED", "FAILED"].includes(orders()[0].state) && untouched(), `is over a minute later (${back})`, { over, books: books(), order: orders()[0] });
+  }
+  for (const [what, ask, w] of [["a purchase", buy, START], ["a sale", sell, coins]] as const) {
+    // Taken into a block, and turned down there.
+    await start(100, w);
+    const asks = await ask();
+    const sent = await submit(asks.body.intentId, signed(asks.body.payload));
+    const [l] = chain.landed!;
+    Object.assign(l, { err: { InstructionError: [4, { Custom: 6001 }] }, after: l.before });
+    chain.world = l.before;
+    const r = await call("status", { id: asks.body.intentId });
+    say(sent.status === 200 && r.body.phase === "failed" && r.body.settled && orders()[0].state === "FAILED" && untouched(), `${what} that failed on chain costs nothing`, { r, books: books() });
+  }
+  for (const [what, ask, w] of [["a purchase", buy, START], ["a sale", sell, coins]] as const) {
+    // The wallet's window is closed again: nothing is signed at all.
+    await start(100, w);
+    const asks = await ask();
+    const early = await call("cancel", { id: asks.body.intentId });
+    say(early.body.cancelled === false && early.body.pending === true, `${what} nobody signed is held while it could still be`, early);
+    chain.height += DAYS;
+    const late = await call("cancel", { id: asks.body.intentId });
+    say(late.body.cancelled === true && orders()[0].state === "EXPIRED" && untouched(), "and given up after that", { late, books: books() });
+  }
+  for (const [what, next] of [["purchase", buy], ["sale", sell]] as const) {
+    // The answer to the tap never came back, and the page was closed.
+    await start(100, coins);
+    const asks = await sell({ shareBps: 5_000 });
+    await submit(asks.body.intentId, signed(asks.body.payload));
+    Object.assign(orders()[0], { state: "SIGNING", sourceTxId: null });
+    chain.landed!.forEach((l) => (l.final = true));
+    chain.height += DAYS;
+    await next();
+    const b = books();
+    say(orders()[0].state === "FILLED" && b.available + b.locked === usd(100) + 12_485_000n - 87_395n && b.faults.length === 0, `a sale nobody followed is booked at their next ${what}`, { b, order: orders()[0] });
+  }
+
+  /* ───────────── what is there ───────────── */
+  out("\nwhat a wallet has of a coin");
+  const has = async (mint: string, w: World = coins) => {
+    await start(100, w);
+    return call("held", { search: `?token=${mint}` });
+  };
+  const said = (r: Said, raw: string, sellable: string, decimals: number) => r.status === 200 && r.body.raw === raw && r.body.sellable === sellable && r.body.decimals === decimals;
+  say(said(await has(COIN.toBase58()), "10000000000", "10000000000", 6), "all of it");
+  say(said(await has(COIN.toBase58(), START), "0", "0", 6), "none of it");
+  say(said(await has(COIN.toBase58(), having([accountOf(COIN), frozen(held(COIN, 7n))])), "7", "0", 6), "some, and it is frozen");
+  say(said(await has(WSOL.toBase58()), "1000000000", "990000000", 9), "SOL, less what the network's fees will take");
+  say((await has("not-a-coin")).status === 400, "something that is no address");
+  await start(100, coins);
+  chain.down = "getAccountInfo";
+  say((await call("held", { search: `?token=${COIN.toBase58()}` })).status === 503, "nobody can say: never a zero");
+  await start(100, coins);
+  signedIn = null;
+  say((await call("held", { search: `?token=${COIN.toBase58()}` })).status === 401, "nobody is signed in");
+
+  out(`\n${passed} passed, ${failed.length} failed`);
+  for (const f of failed) out(`  FAILED: ${f}`);
+  process.exit(failed.length > 0 ? 1 : 0);
+}
+void main().catch((e) => {
+  out("the check itself broke:", e);
+  process.exit(1);
+});

@@ -1,5 +1,5 @@
 // The Jupiter rail, from the question to the finished bytes, on a made-up
-// Jupiter and a made-up Solana (solana/imitation.ts).
+// Jupiter and a made-up Solana (solana/stage.ts).
 //
 // Every order that may be signed is then RUN, and the wallet has to end up with
 // what the order said. Every way the answer could be made to take something, or
@@ -10,43 +10,62 @@
 // Run: npx tsx src/lib/execution/jupiter.check.ts
 
 import { spawnSync } from "node:child_process";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import {
-  type AddressLookupTableAccount,
-  ComputeBudgetProgram,
-  Connection,
-  Keypair,
-  PublicKey,
-  SystemProgram,
-  VersionedTransaction,
-} from "@solana/web3.js";
-import {
-  ASSOCIATED_TOKEN_PROGRAM_ID,
-  getAssociatedTokenAddressSync,
-  TOKEN_2022_PROGRAM_ID,
-  TOKEN_PROGRAM_ID,
-} from "@solana/spl-token";
+import { type AddressLookupTableAccount, PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   amountOf,
-  askNode,
-  type Chain,
   KEEP,
-  mintAccount,
   RENT,
   run,
   tableAccount,
-  tokenAccount,
   walletAccount,
-  world,
   type Account,
   type World,
 } from "@/lib/execution/solana/imitation";
+import {
+  accountOf,
+  asked,
+  budget,
+  chain,
+  close,
+  COIN,
+  DEX,
+  fresh,
+  having,
+  held,
+  IN_TABLE,
+  ix,
+  JUPITER,
+  jupiter,
+  key,
+  LAUNCHPAD,
+  launches,
+  lookup,
+  meta,
+  open,
+  OWNER,
+  PROGRAMS,
+  raise,
+  relay,
+  send,
+  START,
+  STOCK,
+  STRANGER,
+  TABLE,
+  tokenLaunch,
+  u64,
+  UNSEEN,
+  USDC,
+  VENUE_PROGRAM,
+  WSOL,
+  type Answer,
+  type Pretend,
+} from "@/lib/execution/solana/stage";
 import type { Ordered } from "@/lib/execution/refusal";
 import type { RouteDecision } from "@/lib/execution/router";
 import { solToReceive } from "@/lib/execution/solana/holding";
 import { RouteWouldFailError } from "@/lib/execution/solana/spendBound";
-import { USDC_MINT, WSOL_MINT } from "@/lib/execution/solana/venues";
+import { USDC_MINT } from "@/lib/execution/solana/venues";
 import {
   InsufficientSellBalanceError,
   NoRouteError,
@@ -54,232 +73,6 @@ import {
   UnsafeRouteError,
   type TradeIntent,
 } from "@/lib/execution/types";
-
-const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
-const EVENTS = "D8cy77BBepLMngZx6ZukaTff5hCt1HrWyKk3Hnd9oitf";
-
-const key = () => Keypair.generate().publicKey;
-const OWNER = key();
-const STRANGER = key();
-const VENUE = key();
-const VENUE_PROGRAM = key();
-const TABLE = key();
-const USDC = new PublicKey(USDC_MINT);
-const WSOL = new PublicKey(WSOL_MINT);
-const STOCK = new PublicKey("Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh"); // Token-2022, in the registry
-const COIN = key();
-const UNSEEN = key(); // a coin nobody has asked about before
-/** Sigma's own programs. The app reads their addresses when its modules load, so
- *  they are set before the first of those does. Two more runs of this file leave
- *  one of them out. */
-const LAUNCHPAD = key();
-const DEX = key();
-const PROGRAMS = { NEXT_PUBLIC_SIGMA_PROGRAM_ID: LAUNCHPAD, NEXT_PUBLIC_SIGMA_DEX_PROGRAM_ID: DEX };
-const without = process.argv[2];
-for (const [name, id] of Object.entries(PROGRAMS)) {
-  process.env[name] = process.env[`${name}_MAINNET`] = name === without ? "" : id.toBase58();
-}
-const programOf = (mint: PublicKey) => (mint.equals(STOCK) ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID);
-const accountOf = (mint: PublicKey, owner = OWNER) =>
-  getAssociatedTokenAddressSync(mint, owner, true, programOf(mint));
-const poolOf = new Map([USDC, WSOL, STOCK, COIN, UNSEEN].map((m) => [m.toBase58(), key()]));
-
-/** Millionths of a dollar for so many of a coin's smallest unit. */
-const PRICE: Record<string, [usd: bigint, raw: bigint]> = {
-  [USDC_MINT]: [1n, 1n],
-  [WSOL_MINT]: [60n, 1_000n], // $60
-  [STOCK.toBase58()]: [147n, 100n], // $147, 8 decimals
-  [COIN.toBase58()]: [1n, 400n], // $0.0025, 6 decimals
-  [UNSEEN.toBase58()]: [1n, 400n],
-};
-
-/* ───────────── a pretend Solana ───────────── */
-
-const held = (mint: PublicKey, n: bigint, o: { owner?: PublicKey; lamports?: bigint } = {}): Account =>
-  tokenAccount(mint, o.owner ?? OWNER, n, { program: programOf(mint), lamports: o.lamports });
-const IN_TABLE = [VENUE_PROGRAM, USDC, WSOL, STOCK, COIN, ...poolOf.values()];
-const everywhere: Array<[PublicKey, Account]> = [
-  [USDC, mintAccount(TOKEN_PROGRAM_ID, 6)],
-  [WSOL, mintAccount(TOKEN_PROGRAM_ID, 9)],
-  [STOCK, mintAccount(TOKEN_2022_PROGRAM_ID, 8)],
-  [COIN, mintAccount(TOKEN_PROGRAM_ID, 6)],
-  [UNSEEN, mintAccount(TOKEN_PROGRAM_ID, 6)],
-  [TABLE, tableAccount(IN_TABLE)],
-  ...[...poolOf].map(([m, pool]): [PublicKey, Account] => [
-    pool,
-    held(new PublicKey(m), 10n ** 15n, { owner: VENUE, lamports: m === WSOL_MINT ? 10n ** 15n + RENT : RENT }),
-  ]),
-  [accountOf(USDC, STRANGER), held(USDC, 0n, { owner: STRANGER })],
-  [accountOf(STOCK, STRANGER), held(STOCK, 0n, { owner: STRANGER })],
-];
-/** 1 SOL and $100. */
-const START = world([...everywhere, [OWNER, walletAccount(1_000_000_000n)], [accountOf(USDC), held(USDC, 100_000_000n)]]);
-const having = (...more: Array<[PublicKey, Account | null]>): World => {
-  const w = new Map(START);
-  for (const [k, a] of more) {
-    if (a) w.set(k.toBase58(), a);
-    else w.delete(k.toBase58());
-  }
-  return w;
-};
-const chain: Chain & { down: string | null; asks: string[] } = {
-  world: START,
-  blockhash: key().toBase58(),
-  height: 5_000,
-  down: null,
-  asks: [],
-};
-const node = createServer((req, res) => {
-  const parts: Buffer[] = [];
-  req.on("data", (d: Buffer) => parts.push(d));
-  req.on("end", () => {
-    const { id, method, params } = JSON.parse(Buffer.concat(parts).toString()) as { id: string; method: string; params: unknown[] };
-    chain.asks.push(method);
-    if (chain.down === method) return res.writeHead(503).end();
-    let answer: object;
-    try {
-      answer = { result: askNode(chain, method, params) };
-    } catch (e) {
-      answer = { error: { code: -32_000, message: (e as Error).message } };
-    }
-    res.end(JSON.stringify({ jsonrpc: "2.0", id, ...answer }));
-  });
-});
-
-/* ───────────── a pretend Jupiter ───────────── */
-
-type Meta = { pubkey: string; isSigner: boolean; isWritable: boolean };
-type Ix = { programId: string; accounts: Meta[]; data: string };
-type Answer = {
-  inAmount: string;
-  outAmount: string;
-  slippageBps?: number;
-  priceImpactPct: string;
-  routePlan: Array<{ swapInfo: { label: string } }>;
-  computeBudgetInstructions: Ix[];
-  setupInstructions: Ix[];
-  swapInstruction: Ix;
-  cleanupInstruction: Ix | null;
-  otherInstructions: Ix[];
-  tipInstruction: Ix | null;
-  addressesByLookupTableAddress: Record<string, string[]>;
-};
-const meta = (k: PublicKey | string, flags = ""): Meta => ({
-  pubkey: typeof k === "string" ? k : k.toBase58(),
-  isSigner: flags.includes("s"),
-  isWritable: flags.includes("w"),
-});
-const ix = (program: PublicKey | string, accounts: Meta[], data: Buffer | number[]): Ix => ({
-  programId: typeof program === "string" ? program : program.toBase58(),
-  accounts,
-  data: Buffer.from(data as Buffer).toString("base64"),
-});
-const u64 = (n: bigint) => {
-  const b = Buffer.alloc(8);
-  b.writeBigUInt64LE(n);
-  return b;
-};
-const open = (mint: PublicKey, owner = OWNER): Ix =>
-  ix(ASSOCIATED_TOKEN_PROGRAM_ID, [meta(OWNER, "sw"), meta(accountOf(mint, owner), "w"), meta(owner), meta(mint), meta(SystemProgram.programId), meta(programOf(mint))], [1]);
-const send = (to: PublicKey, lamports: bigint): Ix =>
-  ix(SystemProgram.programId, [meta(OWNER, "sw"), meta(to, "w")], Buffer.concat([Buffer.from([2, 0, 0, 0]), u64(lamports)]));
-const close = (account: PublicKey, to = OWNER): Ix =>
-  ix(TOKEN_PROGRAM_ID, [meta(account, "w"), meta(to, "w"), meta(OWNER, "s")], [9]);
-const budget = (d: Buffer): Ix => ix(ComputeBudgetProgram.programId, [], d);
-const unitPrice = (n: bigint) => budget(Buffer.concat([Buffer.from([3]), u64(n)]));
-
-type Pretend = {
-  impact: string;
-  slippage?: number;
-  label: string;
-  price: bigint;
-  /** What the answer is turned into before it goes out. */
-  tamper: (a: Answer, asked: number) => void;
-  /** Instead of an answer. */
-  says: null | { status: number; body: unknown } | "nothing";
-};
-const usual = (): Pretend => ({ impact: "0.0012", slippage: 50, label: "Whirlpool", price: 20_000n, tamper: () => {}, says: null });
-let jupiter = usual();
-let relay: () => { status: number; body: unknown } = () => ({ status: 400, body: { message: "Unsupported currency" } });
-const asked: { jupiter: Array<{ q: Record<string, string>; key: string | null }>; relay: number } = { jupiter: [], relay: 0 };
-
-function swapFor(q: URLSearchParams): Answer {
-  const sell = new PublicKey(q.get("inputMint")!);
-  const buy = new PublicKey(q.get("outputMint")!);
-  const n = BigInt(q.get("amount")!);
-  const [inUsd, inRaw] = PRICE[sell.toBase58()];
-  const [outUsd, outRaw] = PRICE[buy.toBase58()];
-  const kept = BigInt(Math.round((1 - Number(jupiter.impact)) * 1_000_000));
-  const out = (n * inUsd * outRaw * kept) / (inRaw * outUsd * 1_000_000n);
-  // route_v2: 100% of coin 0 into coin 1 over one step that has no settings.
-  const data = Buffer.concat([
-    Buffer.from("bb64facc31c4af14", "hex"),
-    u64(n),
-    u64(out),
-    Buffer.from([jupiter.slippage ?? 50, 0, 0, 0, 0, 0]),
-    Buffer.from([1, 0, 0, 0, 0, 0x10, 0x27, 0, 1]),
-  ]);
-  const sol = sell.equals(WSOL) || buy.equals(WSOL);
-  return {
-    inAmount: n.toString(),
-    outAmount: out.toString(),
-    slippageBps: jupiter.slippage,
-    priceImpactPct: jupiter.impact,
-    routePlan: [{ swapInfo: { label: jupiter.label } }],
-    computeBudgetInstructions: [unitPrice(jupiter.price)],
-    setupInstructions: sell.equals(WSOL)
-      ? [open(WSOL), send(accountOf(WSOL), n), ix(TOKEN_PROGRAM_ID, [meta(accountOf(WSOL), "w")], [17]), open(buy)]
-      : [open(buy)],
-    swapInstruction: ix(
-      JUPITER,
-      [
-        meta(OWNER, "s"),
-        meta(accountOf(sell), "w"),
-        meta(accountOf(buy), "w"),
-        meta(sell),
-        meta(buy),
-        meta(programOf(sell)),
-        meta(programOf(buy)),
-        meta(JUPITER),
-        meta(EVENTS),
-        meta(JUPITER),
-        // the step: its venue, whom it takes from, whom it pays, its two pools
-        meta(VENUE_PROGRAM),
-        meta(accountOf(sell), "w"),
-        meta(accountOf(buy), "w"),
-        meta(poolOf.get(sell.toBase58())!, "w"),
-        meta(poolOf.get(buy.toBase58())!, "w"),
-      ],
-      data
-    ),
-    cleanupInstruction: sol ? close(accountOf(WSOL)) : null,
-    otherInstructions: [],
-    tipInstruction: null,
-    addressesByLookupTableAddress: { [TABLE.toBase58()]: [] },
-  };
-}
-
-const reply = ({ status, body }: { status: number; body: unknown }) =>
-  new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
-globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
-  const url = new URL(String(input));
-  if (url.host === "api.jup.ag" && url.pathname === "/swap/v2/build") {
-    const q = Object.fromEntries(url.searchParams);
-    asked.jupiter.push({ q, key: new Headers(init?.headers).get("x-api-key") });
-    if (jupiter.says === "nothing") throw new TypeError("fetch failed");
-    if (jupiter.says) return reply(jupiter.says);
-    const a = swapFor(url.searchParams);
-    jupiter.tamper(a, asked.jupiter.length);
-    return reply({ status: 200, body: a });
-  }
-  if (url.host === "api.relay.link" && url.pathname === "/quote") {
-    asked.relay++;
-    return reply(relay());
-  }
-  throw new Error(`the check asked ${url.host}${url.pathname}, which it must never do`);
-}) as typeof fetch;
-
-/* ───────────── orders ───────────── */
 
 const order = (sell: PublicKey, buy: PublicKey, raw: bigint, slippageBps = 2_000): TradeIntent => ({
   userId: "somebody",
@@ -299,31 +92,14 @@ const say = (ok: boolean, what: string, got: unknown = "") => {
   else failed.push(what);
   console.log(`${ok ? "  ok  " : "  FAIL"} ${what}${ok ? "" : `: ${String(got)}`}`);
 };
-const fresh = (w: World = START) => {
-  jupiter = usual();
-  asked.jupiter = [];
-  asked.relay = 0;
-  chain.world = w;
-  chain.delivers = undefined;
-  chain.fails = null;
-  chain.behind = null;
-  chain.down = null;
-  chain.asks = [];
-};
 const tables = () => [{ key: TABLE, state: { addresses: IN_TABLE } } as unknown as AddressLookupTableAccount];
 const ceil = (n: bigint, d: bigint) => (n + d - 1n) / d;
 
-/** Launches the database knows of. */
-let launched: string[] | "down" = [];
-(globalThis as { prisma?: unknown }).prisma = {
-  tokenLaunch: {
-    findUnique: async ({ where }: { where: { mint: string } }) => {
-      if (launched === "down") throw new Error("the database is not there");
-      return launched.includes(where.mint) ? { id: "a launch" } : null;
-    },
-  },
-};
-const lookup = () => new Connection(process.env.SOLANA_MAINNET_RPC_URL!, { commitment: "confirmed", disableRetryOnRateLimit: true });
+(globalThis as { prisma?: unknown }).prisma = { tokenLaunch };
+
+/** Two more runs of this file leave the address of one of Sigma's programs out. */
+const without = process.argv[2];
+if (without) process.env[without] = process.env[`${without}_MAINNET`] = "";
 
 /** One of the short runs: nobody has told the app where one of Sigma's programs
  *  is. */
@@ -334,8 +110,7 @@ async function withoutOne() {
 }
 
 async function main() {
-  await new Promise<void>((ready) => node.listen(0, "127.0.0.1", ready));
-  process.env.SOLANA_MAINNET_RPC_URL = `http://127.0.0.1:${(node.address() as AddressInfo).port}`;
+  await raise();
   if (without) return withoutOne();
   delete process.env.JUPITER_API_KEY;
   console.warn = () => {}; // the rail notes a refused route; the stories below make many
@@ -689,16 +464,18 @@ async function main() {
       body: { requestId: "0x1", details: { currencyIn: { amount: "25000000", amountUsd: usd(25) }, currencyOut: { amount: out, amountUsd: usd(outUsd), currency: { decimals: 8 } }, timeEstimate: 1 } },
     });
     fresh();
-    relay = relayQuote("17000000", 24.99);
+    relay.says = relayQuote("17000000", 24.99);
     let d = await routeIntent(buyStock, report);
     say(d?.best.provider === "SIGMA_SOLANA" && asked.relay === 0, "Jupiter first; Relay is not asked when it answers", d?.best.provider);
 
     fresh();
+    relay.says = relayQuote("17000000", 24.99);
     jupiter.says = { status: 400, body: { error: "Not tradable" } };
     d = await routeIntent(buyStock, report);
     say(d?.best.provider === "RELAY" && asked.relay === 1 && /Not tradable/.test(report.considered?.[0].rejected ?? ""), "Relay when Jupiter has no way", JSON.stringify(report.considered?.map((c) => c.rejected)));
 
     fresh();
+    relay.says = relayQuote("17000000", 24.99);
     jupiter.impact = "0.2501";
     d = await routeIntent(buyStock, report);
     say(d?.best.provider === "RELAY" && /2501bps exceeds/.test(report.considered?.[0].rejected ?? ""), "and when Jupiter's way loses more than a quarter", JSON.stringify(report.considered?.map((c) => c.rejected)));
@@ -709,7 +486,6 @@ async function main() {
 
     fresh();
     jupiter.says = { status: 400, body: { error: "No routes found" } };
-    relay = () => ({ status: 400, body: { message: "Unsupported currency" } });
     d = await routeIntent(buyStock, report);
     say(d === null && report.considered?.length === 2 && report.considered[0].provider === "SIGMA_SOLANA", "nobody has a way: none is made up, and both reasons are kept", JSON.stringify(report.considered?.map((c) => [c.provider, c.rejected])));
     for (let i = 0; i < 8; i++) await routeIntent(buyStock, report);
@@ -770,11 +546,9 @@ async function main() {
     says("nobody can read the route", await refusal(() => { jupiter.tamper = (a) => bytes(a, (d) => { d[34] = 230; }); }, sale),
       502, "ROUTE_REFUSED", /^The route for this coin came back .*Nothing was sold\. Try again shortly\.$/, /price|SOL|bought/);
 
-    const unsupported = () => ({ status: 400, body: { message: "Unsupported currency" } });
     const nowhere = async (first: () => void, o = stock) => {
       const report: { considered?: RouteDecision["considered"] } = {};
       fresh();
-      relay = unsupported;
       first();
       const d = await routeIntent(buyStock, report);
       if (d) throw new Error("there was a way");
@@ -804,15 +578,14 @@ async function main() {
     const pool = at("pool", DEX);
     const theirs = (owner: PublicKey, data = Buffer.alloc(200, 7)): Account => ({ owner, lamports: RENT, data });
     const coin = COIN.toBase58();
-    const of = async (mint: string, w: World = START, down: string | null = null) => {
+    const of = async (mint: string, w: World = START, down: string | null = null, known: typeof launches.known = []) => {
       fresh(w);
       chain.down = down;
+      launches.known = known;
       return marketOf(mint, connection).catch((e: Error) => e);
     };
     say((await of(coin)) === "outside", "no launch, no curve and no pool: somebody else's");
-    launched = [coin];
-    say((await of(coin)) === "sigma", "launched here: ours");
-    launched = [];
+    say((await of(coin, START, null, [coin])) === "sigma", "launched here: ours");
     say((await of(coin, having([curve, theirs(LAUNCHPAD)]))) === "sigma", "launched here, and its row was never written: ours");
     say((await of(coin, having([pool, theirs(DEX)]))) === "sigma", "a pool of ours: ours");
     say((await of(coin, having([curve, theirs(LAUNCHPAD, Buffer.alloc(0))]))) === "sigma", "a curve we could not read: ours all the same");
@@ -825,9 +598,7 @@ async function main() {
     for (const nothing of ["BonkButNotAnAddress", `${coin} `, `solana:${coin}`, "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82"]) {
       say((await of(nothing)) === "none", `"${nothing.replace(coin, "<coin>")}" is no address`);
     }
-    launched = "down";
-    say((await of(coin)) instanceof Error, "the launches cannot be read: not somebody else's");
-    launched = [];
+    say((await of(coin, START, null, "down")) instanceof Error, "the launches cannot be read: not somebody else's");
     say((await of(coin, START, "getMultipleAccounts")) instanceof Error, "the chain cannot be read: not somebody else's");
     for (const name of Object.keys(PROGRAMS)) {
       const child = spawnSync(process.execPath, [...process.execArgv, process.argv[1], name], { encoding: "utf8" });

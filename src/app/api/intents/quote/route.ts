@@ -16,6 +16,7 @@ import {
 } from "@/lib/execution/types";
 import { orderWithin } from "@/lib/execution/allIn";
 import { builtHashOf } from "@/lib/execution/landedScan";
+import { priceCheck } from "@/lib/execution/priceCheck";
 import { noRoute, notBuilt, notOutside, type Ordered } from "@/lib/execution/refusal";
 import { solToReceive } from "@/lib/execution/solana/holding";
 import { marketOf, type CoinMarket } from "@/lib/execution/solana/outsideCoin";
@@ -607,6 +608,7 @@ export async function POST(req: Request) {
   }
 
   const order: Ordered = { side: "buy", symbol: stock?.symbol ?? null, sameChain };
+  const checkPrice = priceCheck({ chain: body.targetChain, token: intent.buy.token, side: "buy" });
   const routeReport: { considered?: RouteDecision["considered"] } = {};
   const decision = await routeIntent(intent, routeReport);
   if (!decision) {
@@ -649,6 +651,21 @@ export async function POST(req: Request) {
       : null;
   const more = costsMore(decision.best.requiredInRaw);
   if (more) return more;
+
+  // ── IS THAT A PRICE? ──
+  // The rail's word, held against the market's (priceCheck.ts). A stock may from
+  // here on slip no further than its price stays confirmed.
+  const price = await checkPrice({
+    usdMicro: notionalMicroUsd,
+    raw: decision.best.estimatedOutRaw,
+    decimals: decision.best.buyDecimals,
+  });
+  if (!price.ok) {
+    const r = blocked(price.no.code, price.no.detail, price.no.status);
+    if (r) return r;
+  } else if (price.roomBps !== null) {
+    intent.slippageBps = Math.min(intent.slippageBps, price.roomBps);
+  }
 
   // ── CAN THEY PAY THE SOLANA RENT? ──
   // Affording the trade in USD is not the same as being able to place it. A DLN
@@ -793,7 +810,7 @@ export async function POST(req: Request) {
   // estimate of the floor, and the real quote's build is still authoritative.
   if (dryRun) {
     const slipDen = 10_000n;
-    const slip = Math.min(slippageBps, decision.best.slippageBps ?? slippageBps);
+    const slip = Math.min(intent.slippageBps, decision.best.slippageBps ?? intent.slippageBps);
     const minReceiveRaw =
       (decision.best.estimatedOutRaw * (slipDen - BigInt(slip))) / slipDen;
     return NextResponse.json({
