@@ -479,14 +479,15 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   const trade = practice ? practiceTrade(liveTrade, pretend.heldUsd) : liveTrade;
   const quick = useQuickBuy();
   // The account's recorded position in this asset, for its average entry: a
-  // Sigma launch's trades and a registry stock's filled buys are on record;
-  // a demo token and a token that did not launch here have none to read.
+  // Sigma launch's trades, and what was bought and sold for dollars. A demo
+  // token has none, nor one from outside that cannot be bought here yet.
   // After a real trade the page names it, so the records' answer and the
   // trade are counted once between them (phoneTradeMath.entryAfterTrade).
   const recorded = usePositionEntry({
     chain: stock ? stock.chain : boardLaunch.chain === "robinhood" ? "robinhood" : "solana",
     address: boardMint,
-    enabled: (d.isSigma || stock !== null) && liveTrade.kind !== "demo",
+    outside: stock === null && liveTrade.inDollars,
+    enabled: (d.isSigma || stock !== null || marketChain === "solana") && liveTrade.kind !== "demo",
     sig: done && done.id && done.id !== PRACTICE_ID ? done.id : null,
   });
 

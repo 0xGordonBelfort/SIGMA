@@ -7,6 +7,7 @@
 import { type Connection, PublicKey } from "@solana/web3.js";
 import { AccountLayout, AccountState } from "@solana/spl-token";
 import { accountFor, readMints } from "@/lib/execution/solana/mints";
+import type { CoinMarket } from "@/lib/execution/solana/outsideCoin";
 import { WSOL_MINT } from "@/lib/execution/solana/venues";
 
 /** SOL that stays when SOL itself is sold: what the network makes every wallet
@@ -20,6 +21,19 @@ export type Holding = {
   sellable: bigint;
   /** Whoever made the coin has frozen it in this wallet: it cannot move. */
   frozen: boolean;
+};
+
+/** The same, as GET /api/positions/held answers it. */
+export type HeldAnswer = {
+  token: string;
+  decimals: number;
+  raw: string;
+  sellable: string;
+  /** Shares one token of a stock stands for; 1 for a coin. A stock's price is a
+   *  share's. */
+  perToken: number;
+  /** Whose market a coin is on. Null for a stock, and where nobody could say. */
+  market: CoinMarket | null;
 };
 
 /** Null: no such coin on this network. Throws when it cannot be asked. */

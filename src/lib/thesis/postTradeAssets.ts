@@ -30,11 +30,22 @@ export function launchBuyTrade(i: {
   };
 }
 
-/** A filled tokenized-stock buy. `id` is the order intent's id. */
+/** What a coin bought for dollars has that a registry stock does not need. */
+export interface BoughtCoin {
+  imageUrl: string | null;
+}
+
+/** A filled buy out of the dollar balance: a tokenized stock, or a coin Sigma
+ *  has no market for (`coin`). `id` is the order intent's id. */
 export function stockBuyTrade(
-  stock: { chain: "solana" | "base" | "robinhood"; address: string; symbol: string; name: string },
+  stock: { chain: "solana" | "base" | "robinhood"; address: string; symbol: string; name: string; coin?: BoughtCoin },
   id: string
 ): PostTrade {
+  if (stock.coin) {
+    const key = `${stock.chain}:${stock.address}`;
+    const { imageUrl } = stock.coin;
+    return { kind: "spot", id, side: "LONG", asset: { assetClass: "MEME", key, name: stock.name, ticker: tick(stock.symbol), imageUrl, chain: stock.chain } };
+  }
   return {
     kind: "spot",
     id,

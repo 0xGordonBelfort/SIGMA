@@ -41,6 +41,8 @@ export type LandedBalances = {
   accounts: string[] | null;
   pre: TokenBalance[];
   post: TokenBalance[];
+  /** The same accounts' lamports. */
+  sol: { pre: number[]; post: number[] };
   /** Hash of its message, in the one format Sigma builds. Null in any other. */
   messageHash: string | null;
 };
@@ -61,6 +63,7 @@ export function balancesOf(tx: VersionedTransactionResponse): LandedBalances {
     accounts,
     pre: tx.meta?.preTokenBalances ?? [],
     post: tx.meta?.postTokenBalances ?? [],
+    sol: { pre: tx.meta?.preBalances ?? [], post: tx.meta?.postBalances ?? [] },
     messageHash: messageHashOf(tx),
   };
 }
@@ -81,7 +84,8 @@ const READ_TIMEOUT_MS = 15_000;
  */
 export async function readLanded(
   connection: Connection,
-  signature: string
+  signature: string,
+  timeoutMs = READ_TIMEOUT_MS
 ): Promise<{ failed: boolean; balances: LandedBalances } | null> {
   try {
     const tx = await connection.getTransaction(signature, {
@@ -102,7 +106,7 @@ export async function readLanded(
       method: "getTransaction",
       params: [signature, { commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: 255 }],
     }),
-    signal: AbortSignal.timeout(READ_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const { result: tx, error } = (await res.json()) as {
     error?: { message?: string };
@@ -112,6 +116,7 @@ export async function readLanded(
       meta: {
         err: unknown;
         preBalances: number[];
+        postBalances: number[];
         preTokenBalances?: TokenBalance[] | null;
         postTokenBalances?: TokenBalance[] | null;
         loadedAddresses?: { writable: string[]; readonly: string[] } | null;
@@ -129,6 +134,7 @@ export async function readLanded(
       accounts: accounts.length === tx.meta.preBalances.length ? accounts : null,
       pre: tx.meta.preTokenBalances ?? [],
       post: tx.meta.postTokenBalances ?? [],
+      sol: { pre: tx.meta.preBalances, post: tx.meta.postBalances },
       messageHash: null,
     },
   };

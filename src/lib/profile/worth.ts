@@ -28,9 +28,10 @@ import { accountPastForOwner, accountStateForOwner, perpsOwnerOf } from "@/featu
 import { candlesForBrowser } from "@/features/perps/server/venueReads";
 import { fallbackCache } from "@/features/perps/venueFallbackCache";
 import { fetchSolUsd } from "@/lib/launchpad/solUsdOracle";
+import { readLanded } from "@/lib/ledger/solanaArrivals";
 import { prisma } from "@/lib/prisma";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
-import { cashPart, coinPast, linesOf, NONE, perpsPart, readsFor, through, UNREAD, walletPart, windowsOf, type Part, type Point, type Windows } from "./worthPast";
+import { cashPart, coinPast, linesOf, NONE, perpsPart, readsFor, through, togetherOf, UNREAD, walletPart, windowsOf, type Part, type Point, type Windows } from "./worthPast";
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -54,17 +55,20 @@ const within = <T,>(p: Promise<T>, ms: number): Promise<T | null> => Promise.rac
 // ── Cash ────────────────────────────────────────────────────────────────────
 
 async function cashOf(userId: string): Promise<Part> {
-  // ledger/accounts.ts says which account this is. Read, and never made here.
-  const account = await prisma.ledgerAccount.findUnique({
-    where: { ownerType_ownerId_kind_currency_caip2: { ownerType: "USER", ownerId: userId, kind: "USER_AVAILABLE", currency: "USD", caip2: "" } },
+  // ledger/accounts.ts says which accounts these are: what they can spend, and on
+  // each network what is on its way in. Read, and never made here.
+  const accounts = await prisma.ledgerAccount.findMany({
+    where: { ownerType: "USER", ownerId: userId, kind: { in: ["USER_AVAILABLE", "USER_PENDING"] }, currency: "USD" },
     select: {
       balanceMicroUsd: true,
       entries: { select: { direction: true, amountMicroUsd: true, createdAt: true }, orderBy: { createdAt: "desc" }, take: MOST_CHANGES },
     },
   });
-  if (!account) return NONE;
-  const changes = account.entries.map((e) => ({ at: e.createdAt.getTime(), micro: e.direction === "DEBIT" ? e.amountMicroUsd : -e.amountMicroUsd }));
-  return cashPart(account.balanceMicroUsd, changes, changes.length < MOST_CHANGES);
+  if (accounts.length === 0) return NONE;
+  return cashPart(
+    accounts.reduce((sum, a) => sum + a.balanceMicroUsd, 0n),
+    ...togetherOf(accounts.map((a) => a.entries.map((e) => ({ at: e.createdAt.getTime(), micro: e.direction === "DEBIT" ? e.amountMicroUsd : -e.amountMicroUsd }))), MOST_CHANGES)
+  );
 }
 
 // ── The perps account ───────────────────────────────────────────────────────
@@ -159,11 +163,9 @@ async function tell(w: Listed, which: readonly number[], until: number): Promise
   const reader = async () => {
     for (let i = left.shift(); i !== undefined && Date.now() < until; i = left.shift()) {
       try {
-        const tx = await solana().getTransaction(w.signatures[i], { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-        if (!tx?.meta) continue;
-        const keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses }).keySegments().flat();
-        const me = keys.findIndex((k) => k.equals(w.owner));
-        if (me >= 0) told.set(keyOf(w, i), [tx.meta.preBalances[me] / LAMPORTS_PER_SOL, tx.meta.postBalances[me] / LAMPORTS_PER_SOL]);
+        const { accounts, sol } = (await readLanded(solana(), w.signatures[i], RPC_MS))?.balances ?? {};
+        const me = accounts?.indexOf(w.owner.toBase58()) ?? -1;
+        if (sol && me >= 0) told.set(keyOf(w, i), [sol.pre[me] / LAMPORTS_PER_SOL, sol.post[me] / LAMPORTS_PER_SOL]);
       } catch {
         // Refused, or too slow: the rest is for the next answer.
         left.length = 0;

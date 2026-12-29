@@ -10,7 +10,7 @@
 // JSON numbers are doubles, and a rounded balance is precisely what an integer
 // ledger exists to prevent.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // ── ONE FETCH, SHARED ──
 // Four components call this hook (top bar, wallet panel, withdraw modal,
@@ -25,11 +25,15 @@ import { useCallback, useEffect, useState } from "react";
 const FRESH_MS = 4_000;
 let inflight: Promise<LedgerBalance | null> | null = null;
 let cached: { at: number; value: LedgerBalance } | null = null;
+/** How often the balance has moved. A read begun before a move tells what it
+ *  was: it is nobody's answer any more, and it is not kept. */
+let moves = 0;
 
 async function fetchBalance(): Promise<LedgerBalance | null> {
   if (cached && Date.now() - cached.at < FRESH_MS) return cached.value;
   if (inflight) return inflight;
-  inflight = (async () => {
+  const begun = moves;
+  const reading = (async () => {
     try {
       const res = await fetch("/api/ledger/balance", {
         credentials: "same-origin",
@@ -49,18 +53,31 @@ async function fetchBalance(): Promise<LedgerBalance | null> {
         pending: BigInt(j.pendingMicroUsd),
         locked: BigInt(j.lockedMicroUsd),
       };
-      cached = { at: Date.now(), value };
+      if (begun === moves) cached = { at: Date.now(), value };
       return value;
     } finally {
-      inflight = null;
+      if (begun === moves) inflight = null;
     }
   })();
-  return inflight;
+  inflight = reading;
+  return reading;
 }
 
 /** Drop the shared cache — call after anything that MOVES the balance. */
 export function invalidateLedgerBalance(): void {
   cached = null;
+  inflight = null;
+  moves += 1;
+}
+
+/** Heard by every figure of the balance on screen: each reads it again. A
+ *  dropped cache alone tells nobody. */
+export const LEDGER_MOVED = "sigma:stock-ledger-moved";
+
+/** The balance has moved, or may have: every figure of it is read again. */
+export function ledgerMoved(): void {
+  invalidateLedgerBalance();
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(LEDGER_MOVED));
 }
 
 export type LedgerBalance = {
@@ -77,10 +94,17 @@ export type LedgerBalanceState = {
   refresh: () => Promise<void>;
 };
 
+/** After a move that could not be read: how long until the next try. */
+const AGAIN_MS = [4_000, 12_000];
+
 /** micro-USD → a display number. Lossy ON PURPOSE, and only for rendering. */
 export function microUsdToDisplay(micro: bigint): number {
   return Number(micro) / 1_000_000;
 }
+
+/** The cash of an account: what it can spend, and what has come in and is not
+ *  final yet, a sale's dollars for its first seconds. Never what a buy may take. */
+export const cashOf = (b: LedgerBalance): number => microUsdToDisplay(b.available + b.pending);
 
 /**
  * `enabled: false` makes the hook inert — no fetch, `balance` null, `loading`
@@ -95,32 +119,57 @@ export function useLedgerBalance(opts?: { enabled?: boolean }): LedgerBalanceSta
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = useCallback(async () => {
+  // The last one asked is the one that counts, in whatever order they answer.
+  const asked = useRef(0);
+  /** False: it could not be read. */
+  const read = useCallback(async (): Promise<boolean> => {
+    const mine = ++asked.current;
     try {
       const value = await fetchBalance();
+      if (mine !== asked.current) return true;
       setBalance(value);
       // A 401 is "signed out", not an error worth showing. Anything else must
       // NOT render a confident $0 — that is how a user concludes their money
       // is gone.
       setError(null);
+      return true;
     } catch (e) {
+      if (mine !== asked.current) return true;
       setError(e instanceof Error ? e.message : String(e));
       setBalance(null);
+      return false;
     } finally {
-      setLoading(false);
+      if (mine === asked.current) setLoading(false);
     }
   }, []);
+  const refresh = useCallback(async () => void (await read()), [read]);
 
   useEffect(() => {
     if (!enabled) {
+      asked.current += 1;
       setBalance(null);
       setError(null);
       setLoading(false);
       return;
     }
     setLoading(true);
-    void refresh();
-  }, [enabled, refresh]);
+    void read();
+    // A phone loses requests on a weak signal, and this one follows a trade.
+    let live = true;
+    let timer = 0;
+    const again = async (tries: number) => {
+      window.clearTimeout(timer);
+      if ((await read()) || !live || tries >= AGAIN_MS.length) return;
+      timer = window.setTimeout(() => void again(tries + 1), AGAIN_MS[tries]);
+    };
+    const moved = () => void again(0);
+    window.addEventListener(LEDGER_MOVED, moved);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      window.removeEventListener(LEDGER_MOVED, moved);
+    };
+  }, [enabled, read]);
 
   return { balance, loading, error, refresh };
 }

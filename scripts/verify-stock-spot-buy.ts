@@ -445,7 +445,7 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
   check(/announceFill\(\)/.test(bodyAt(buyFn, 'if (final?.phase === "filled")')) &&
       /announceFill\(\)/.test(bodyAt(engine, "function watchLate(")),
     "a fill, in the window or late, tells every open portfolio to re-read");
-  check(/function announceFill\(\)\s*\{[^}]*notifyPortfolioChanged\(\)/.test(engine),
+  check(/function announceFill\(\)\s*\{[^}]*notifyPortfolioChanged\(\)/.test(code("src/lib/execution/orderWatch.ts")),
     "announceFill notifies the portfolio");
   const deletes = engine.match(/IN_FLIGHT\.delete\(/g) ?? [];
   check(/IN_FLIGHT\.has\(/.test(engine) && /IN_FLIGHT\.add\(/.test(engine) && deletes.length === 1 &&
@@ -470,8 +470,9 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
     "a half-cent total is rounded UP, never understated ($5.035 → $5.04)");
   check(ticketRefusal("NVDAX", "Not enough balance") === "NVDAX: Not enough balance. Nothing was charged." &&
       ticketRefusal("NVDAX", "NVDAX has no route. Nothing was charged.") === "NVDAX has no route. Nothing was charged." &&
-      ticketRefusal("NVDAX", stockInFlightRefusal("NVDAX")) === stockInFlightRefusal("NVDAX"),
-    "a pre-lock refusal names the stock and says 'Nothing was charged' exactly once");
+      ticketRefusal("NVDAX", stockInFlightRefusal("NVDAX")) === stockInFlightRefusal("NVDAX") &&
+      ticketRefusal("NVDAX", "The price is too high, so nothing was bought.") === "NVDAX: The price is too high, so nothing was bought.",
+    "a pre-lock refusal names the stock and says 'Nothing was charged' exactly once, or that nothing was bought");
   check([stockSellRefusal("NVDAX"), stockDemoRefusal("NVDAX")].every((s) => s.includes("NVDAX") && /Nothing was charged/.test(s)),
     "the sell and sample-data refusals name the stock");
 }

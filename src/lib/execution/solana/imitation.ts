@@ -234,6 +234,8 @@ export type Chain = {
   behind?: { runs: number; world: World } | null;
   /** What it has taken so far, oldest first. */
   landed?: Landed[];
+  /** How many of a token one of it is shown as: a stock's shares. 1 for the rest. */
+  shownAs?: Record<string, number>;
 };
 
 export type Landed = {
@@ -338,7 +340,27 @@ const amountSaid = (w: World, mint: string, raw: bigint) => {
   return { amount: String(raw), decimals, uiAmount: ui, uiAmountString: String(ui) };
 };
 
-/** What a node says to the few questions an order needs answered. */
+/** An account the way a node reads it out for whoever asks. */
+function readOut(state: Chain, key: string, how: { encoding?: string; dataSlice?: { offset: number; length: number } } = {}) {
+  const a = state.world.get(key);
+  if (!a) return null;
+  if (how.encoding === "jsonParsed" && [82, 165].includes(a.data.length)) {
+    const type = a.data.length === 82 ? "mint" : "account";
+    const mint = type === "mint" ? key : new PublicKey(a.data.subarray(0, 32)).toBase58();
+    const each = state.shownAs?.[mint] ?? 1;
+    const amount = amountSaid(state.world, mint, amountOf(a));
+    const scaled = { extension: "scaledUiAmountConfig", state: { multiplier: String(each), newMultiplier: String(each), newMultiplierEffectiveTimestamp: 0 } };
+    const info =
+      type === "mint"
+        ? { decimals: a.data[44], extensions: each === 1 ? [] : [scaled] }
+        : { mint, owner: new PublicKey(a.data.subarray(32, 64)).toBase58(), tokenAmount: { ...amount, uiAmount: amount.uiAmount * each } };
+    return { ...asJson(a), data: { program: "spl-token", parsed: { type, info }, space: a.data.length } };
+  }
+  const { offset = 0, length = a.data.length } = how.dataSlice ?? {};
+  return asJson({ ...a, data: a.data.subarray(offset, offset + length) });
+}
+
+/** What a node says to the few questions the app needs answered. */
 export function askNode(state: Chain, method: string, params: unknown[]): unknown {
   const slot = state.height + EMPTY_SLOTS;
   const value = <T>(v: T) => ({ context: { slot, apiVersion: "4.0.0" }, value: v });
@@ -391,9 +413,19 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
       return value(amountSaid(state.world, new PublicKey(a.data.subarray(0, 32)).toBase58(), amountOf(a)));
     }
     case "getAccountInfo":
-      return value(asJson(state.world.get(params[0] as string)));
+      return value(readOut(state, params[0] as string, params[1] as object));
     case "getMultipleAccounts":
-      return value((params[0] as string[]).map((k) => asJson(state.world.get(k))));
+      return value((params[0] as string[]).map((k) => readOut(state, k, params[1] as object)));
+    case "getTokenAccountsByOwner": {
+      const [owner, { programId }, how] = params as [string, { programId: string }, object];
+      return value(
+        [...state.world].flatMap(([pubkey, a]) =>
+          a.data.length === 165 && a.owner.toBase58() === programId && new PublicKey(a.data.subarray(32, 64)).toBase58() === owner
+            ? [{ pubkey, account: readOut(state, pubkey, how) }]
+            : []
+        )
+      );
+    }
     case "getLatestBlockhash":
       return value({ blockhash: state.blockhash, lastValidBlockHeight: state.height + 150 });
     case "simulateTransaction": {

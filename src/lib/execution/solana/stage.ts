@@ -66,6 +66,9 @@ export const PRICE: Record<string, [usd: bigint, raw: bigint]> = {
   [UNSEEN.toBase58()]: [1n, 400n],
 };
 
+/** The shares one token of the stock stands for. */
+export const SHARES = 1.00282;
+
 /* ───────────── a pretend Solana ───────────── */
 
 export const held = (mint: PublicKey, n: bigint, o: { owner?: PublicKey; lamports?: bigint } = {}): Account =>
@@ -273,6 +276,7 @@ const pair = (chain: string, base: PublicKey, usd: number) => ({
   baseToken: { address: base.toBase58(), symbol: "IT", name: "It" },
   quoteToken: { address: WSOL_MINT, symbol: "SOL", name: "SOL" },
   priceUsd: String(usd),
+  marketCap: usd * 1e9,
   liquidity: { usd: 500_000 },
 });
 function priceSaid(url: URL): Said {
@@ -294,8 +298,10 @@ function priceSaid(url: URL): Said {
 }
 
 const reply = ({ status, body }: Said) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status });
+const wire = globalThis.fetch;
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input));
+  if (url.hostname === "127.0.0.1") return wire(input, init); // the node above
   if (url.host === "api.jup.ag" && url.pathname === "/swap/v2/build") {
     const q = Object.fromEntries(url.searchParams);
     asked.jupiter.push({ q, key: new Headers(init?.headers).get("x-api-key") });
@@ -325,6 +331,7 @@ export function fresh(w: World = START) {
   asked.relay = 0;
   chain.world = w;
   chain.landed = [];
+  chain.shownAs = { [STOCK.toBase58()]: SHARES };
   chain.delivers = undefined;
   chain.fails = null;
   chain.behind = null;

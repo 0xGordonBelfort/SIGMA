@@ -57,6 +57,9 @@ export type StockHoldingsResult = {
   holdings: StockHolding[];
   /** True when some chain could not be read — the list may be incomplete. */
   partial: boolean;
+  /** Everything in the Solana wallets, by mint, in whole tokens. Null when it
+   *  could not be read. */
+  onSolana: ReadonlyMap<string, number> | null;
 };
 
 const ERC20_BALANCE = [
@@ -93,6 +96,7 @@ export async function readStockHoldings(args: {
   baseOwners: string[];
 }): Promise<StockHoldingsResult> {
   let partial = false;
+  let onSolana: Map<string, number> | null = new Map();
   const held = new Map<string, { token: StockToken; raw: bigint; ui: number }>();
   const add = (token: StockToken, raw: bigint, ui: number) => {
     const k = stockMarkKey(token.chain, token.address);
@@ -133,10 +137,12 @@ export async function readStockHoldings(args: {
               | { mint?: string; tokenAmount?: { amount?: string; uiAmount?: number | null } }
               | undefined;
             const mint = info?.mint;
-            if (typeof mint !== "string" || !spotEquityForMint(mint)) continue;
-            const token = stockTokenFor("solana", mint);
+            if (typeof mint !== "string") continue;
             const rawStr = info?.tokenAmount?.amount;
             const ui = info?.tokenAmount?.uiAmount;
+            if (typeof ui === "number" && ui > 0) onSolana.set(mint, (onSolana.get(mint) ?? 0) + ui);
+            if (!spotEquityForMint(mint)) continue;
+            const token = stockTokenFor("solana", mint);
             if (!token || typeof rawStr !== "string" || !/^[0-9]+$/.test(rawStr)) continue;
             const raw = BigInt(rawStr);
             // Zero-balance accounts are left behind by routes that pass
@@ -149,6 +155,7 @@ export async function readStockHoldings(args: {
     } catch (e) {
       console.error("[stocks/holdings] Solana mainnet read failed:", e);
       partial = true;
+      onSolana = null;
     }
   }
 
@@ -201,7 +208,7 @@ export async function readStockHoldings(args: {
     }
   }
 
-  if (held.size === 0) return { holdings: [], partial };
+  if (held.size === 0) return { holdings: [], partial, onSolana };
 
   // ── PRICE: one batched venue read per chain ──
   const byChain = { solana: [] as string[], base: [] as string[] };
@@ -232,5 +239,5 @@ export async function readStockHoldings(args: {
       change24hPct: mark?.change24hPct ?? null,
     });
   }
-  return { holdings, partial };
+  return { holdings, partial, onSolana };
 }

@@ -218,16 +218,18 @@ export function HoldersTab({
     for (const h of open) {
       const name = h.handle ? at(h.handle) : (h.name ?? "—");
       const value = priceUsd !== null && priceUsd > 0 ? h.tokens * priceUsd : null;
-      // A stock's entry is a price in dollars; a launch's is a ratio to its
-      // latest trade, shown as the market cap it was.
+      // What was bought for dollars has its entry in dollars; a launch's is a
+      // ratio to its latest trade. A coin's is shown as the market cap it was,
+      // a stock's as the price.
       const ratio = h.entryUsd !== null ? (priceUsd !== null && priceUsd > 0 ? h.entryUsd / priceUsd : null) : ratioNow(h.entryRatio, capAtRead, capUsd);
       const came = holderEntry(ratio, capUsd);
+      const cap = stock ? null : came.entryCapUsd;
       rows.push({
         key: h.key,
         name,
         handle: h.handle,
         avatarUrl: h.avatarUrl,
-        entry: h.entryUsd !== null ? usdPrice(h.entryUsd) : came.entryCapUsd !== null ? `${usdCompact(came.entryCapUsd, 1)} MC` : null,
+        entry: cap !== null ? `${usdCompact(cap, 1)} MC` : h.entryUsd !== null ? usdPrice(h.entryUsd) : null,
         valueUsd: value,
         movePct: came.movePct,
         words: words.ofMember(h.handle),

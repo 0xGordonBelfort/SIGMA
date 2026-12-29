@@ -7,8 +7,8 @@ import "server-only";
 //   tokens launched on Sigma   what the wallets hold is the chain's own answer;
 //                              what was bought and sold is on the tapes
 //                              (TokenTrade, DexSwap, EvmTrade)
-//   stocks                     the chain, and the buys made here
-//                              (CrossChainIntent)
+//   stocks, and coins from     the chain, and what was bought and sold here for
+//   outside bought here        dollars (portfolio/orderFills)
 //   perps                      the account on the test network, and the fills
 //                              Sigma keeps (PerpsFillLedger)
 //
@@ -28,19 +28,24 @@ import "server-only";
 // and the page asks again.
 
 import { createPublicClient, erc20Abi, getAddress, http } from "viem";
+import type { DexChain } from "@/components/launchpad/dexScreenerData";
 import type { Held, Launched, PublicBook } from "@/components/profile/phone/book";
 import { SIGMA_PERPS } from "@/features/perps/config";
 import { CRYPTO_NAMES, baseSymbol, describeCoin, perpLogoUrl, tickerOf } from "@/features/perps/marketNames";
+import { shortWallet } from "@/lib/dashboard/preLaunch";
+import { WSOL_MINT } from "@/lib/execution/solana/venues";
 import { ACTIVE_EVM_CHAIN_ID, ROBINHOOD_NETWORK_FILTER, ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
 import { splBalances } from "@/lib/marketplace/holdings";
+import { coinsByAddress, withFigures } from "@/lib/marketTokens/figures";
 import { isMissingTable } from "@/lib/perps/builderWhitelist";
+import { coinKey, fillsOf, type Coin, type CoinFills, type OrderFill } from "@/lib/portfolio/orderFills";
 import { prisma } from "@/lib/prisma";
 import { companyFor, stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { readStockHoldings } from "@/lib/stocks/stockHoldings";
-import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { livePerpPositions, type LivePosition } from "@/lib/thesis/perpsFill";
+import { CHAINS, isNativeEvmToken } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
-import { bookOf, launchRows, perpRows, stockRows, tradingOf, type PerpFill, type PerpNow, type Rows, type TapeFill } from "./bookMath";
+import { bookOf, launchRows, orderRows, perpRows, tradingOf, type PerpFill, type PerpNow, type Rows, type TapeFill } from "./bookMath";
 
 /** One account's trades are few; this only bounds a runaway. */
 const MOST_FILLS = 5_000;
@@ -161,33 +166,6 @@ async function robinhoodTape(owners: string[]): Promise<Tape> {
   );
 }
 
-/** Their filled buys of a stock, in dollars and shares: what a buy took from the
- *  balance is the order and Sigma's fee on it. */
-async function stockTape(userId: string): Promise<Map<string, { stock: StockToken; fills: TapeFill[] }>> {
-  const rows = await prisma.crossChainIntent.findMany({
-    where: { userId, state: "FILLED", buyFilledRaw: { not: null } },
-    select: { buyToken: true, buyDecimals: true, buyFilledRaw: true, notionalMicroUsd: true, feeMicroUsd: true, createdAt: true },
-    orderBy: { createdAt: "asc" },
-    take: MOST_FILLS,
-  });
-  const out = new Map<string, { stock: StockToken; fills: TapeFill[] }>();
-  for (const r of rows) {
-    const stock = stockTokenFor("solana", r.buyToken) ?? stockTokenFor("base", r.buyToken) ?? stockTokenFor("robinhood", r.buyToken);
-    if (!stock) continue;
-    const key = stockKey(stock);
-    const of = out.get(key) ?? { stock, fills: [] };
-    out.set(key, of);
-    of.fills.push({
-      key: `${key}:${of.fills.length}`,
-      side: "buy",
-      quote: Number(r.notionalMicroUsd + r.feeMicroUsd) / 1e6,
-      tokens: (Number(r.buyFilledRaw ?? 0n) / 10 ** r.buyDecimals) * (await sharesPerToken(stock.chain))(stock.address),
-      at: r.createdAt.getTime(),
-    });
-  }
-  return out;
-}
-
 /** The fills of their perps that Sigma keeps, by market. */
 async function perpTape(userId: string): Promise<Map<string, PerpFill[]>> {
   const rows = await prisma.perpsFillLedger.findMany({
@@ -217,8 +195,8 @@ const orNone = async <T,>(read: Promise<T>, none: T): Promise<T> =>
 async function recordsOf(userId: string, who: Wallets, perps: boolean) {
   const solana = await solanaTape(who.solana);
   const robinhood = await orNone(robinhoodTape(who.evm), { by: new Map(), missed: 0 });
-  const stocks = await stockTape(userId);
-  return { solana, robinhood, stocks, perps: perps ? await orNone(perpTape(userId), new Map<string, PerpFill[]>()) : new Map<string, PerpFill[]>() };
+  const orders = await fillsOf(userId);
+  return { solana, robinhood, orders, perps: perps ? await orNone(perpTape(userId), new Map<string, PerpFill[]>()) : new Map<string, PerpFill[]>() };
 }
 
 const LISTED_MS = 60_000;
@@ -314,16 +292,67 @@ async function newestRates(solana: readonly string[], robinhood: readonly string
   return out;
 }
 
-const stockKey = (s: StockToken): string => `${s.chain}:${s.chain === "solana" ? s.address : s.address.toLowerCase()}`;
-
 const stockAs = (s: StockToken): Held => ({
   assetClass: "STOCK",
   name: s.name,
   ticker: s.symbol,
   imageUrl: companyFor(s.chain, s.address)?.logo ?? null,
   chain: s.chain,
-  marketMint: stockKey(s),
+  marketMint: coinKey(s),
 });
+
+/** A coin from outside, as the market has it now. */
+interface CoinNow {
+  name: string;
+  ticker: string;
+  imageUrl: string | null;
+  priceUsd: number | null;
+  capUsd: number | null;
+}
+
+/** What these coins are called and cost: the board's own row where it has one, or
+ *  else the feed, asked by address. Absent: neither could say. */
+async function coinsNow(all: readonly CoinFills[]): Promise<Map<string, CoinNow>> {
+  const out = new Map<string, CoinNow>();
+  // ETH on Base goes by an address that is no token's, so no list has it.
+  for (const c of all) {
+    const own = CHAINS[c.chain].nativeSymbol;
+    if (isNativeEvmToken(c.address)) out.set(coinKey(c), { name: CRYPTO_NAMES[own] ?? own, ticker: own, imageUrl: perpLogoUrl(own), priceUsd: null, capUsd: null });
+  }
+  const coins = all.filter((c) => !out.has(coinKey(c)));
+  if (coins.length === 0) return out;
+  // Nothing where the feed says it trades nowhere, and unknown where it did not say.
+  const cost = (priceUsd: unknown, told: boolean) => positive(priceUsd) ?? (told ? 0 : null);
+  const rows = await prisma.marketToken.findMany({
+    where: { OR: coins.map((c) => ({ chain: c.chain, tokenAddress: c.chain === "solana" ? c.address : { equals: c.address, mode: "insensitive" as const } })) },
+    select: { chain: true, tokenAddress: true, pairAddress: true, symbol: true, name: true, imageUrl: true, coingeckoId: true, priceUsd: true, marketCapUsd: true },
+  });
+  for (const r of await withFigures(rows)) {
+    out.set(coinKey({ chain: r.chain, address: r.tokenAddress }), { name: r.name, ticker: r.symbol, imageUrl: r.imageUrl, priceUsd: cost(r.priceUsd, r.live), capUsd: positive(r.marketCapUsd) });
+  }
+  const others = coins.filter((c) => !out.has(coinKey(c)));
+  if (others.length === 0) return out;
+  const told = await coinsByAddress(others.map((c) => ({ chain: c.chain, tokenAddress: c.address })));
+  for (const c of others) {
+    const now = told.get(coinKey(c));
+    if (now === undefined) continue;
+    const short = shortWallet(c.address);
+    out.set(coinKey(c), { name: now?.name ?? short, ticker: now?.symbol ?? short, imageUrl: now?.imageUrl ?? null, priceUsd: cost(now?.priceUsd, true), capUsd: positive(now?.marketCapUsd) });
+  }
+  return out;
+}
+
+const coinAs = (c: Coin, now: CoinNow): Held => ({
+  assetClass: "MEME",
+  name: now.name,
+  ticker: now.ticker.replace(/^\$+/, ""),
+  imageUrl: now.imageUrl,
+  chain: (c.chain === "bsc" ? "bnb" : c.chain) as DexChain,
+  marketMint: coinKey(c),
+});
+
+/** An order goes by its place in the list: its own id is nobody else's business. */
+const ordered = (key: string, fills: readonly OrderFill[]): TapeFill[] => fills.map(({ side, quote, tokens, at }, i) => ({ key: `${key}:${i}`, side, quote, tokens, at }));
 
 const perpAs = (coin: string): Held => ({
   assetClass: "PERP",
@@ -352,13 +381,13 @@ async function read(userId: string): Promise<PublicBook> {
     partial = true;
     return null;
   };
-  const [records, spl, robinhood, stocks, live] = await Promise.all([
+  const [records, spl, robinhood, onMain, live] = await Promise.all([
     recordsOf(userId, who, perps),
     within(splBalances(who.solana), CHAIN_MS).catch(miss),
     within(robinhoodBalances(who.evm, onEvm), CHAIN_MS).catch(miss),
     within(readStockHoldings({ solanaOwners: who.solana, baseOwners: who.evm }), CHAIN_MS).then((r) => {
       if (r.partial) partial = true;
-      return r.holdings;
+      return r;
     }, miss),
     perps && who.perps ? livePerpPositions([userId]).then((all) => all.get(userId) ?? miss(), miss) : null,
   ]);
@@ -388,12 +417,32 @@ async function read(userId: string): Promise<PublicBook> {
       tape.missed === 0
     );
   });
-  const heldStocks = new Map((stocks ?? []).map((h) => [stockKey(h.token), h]));
-  for (const key of new Set([...records.stocks.keys(), ...heldStocks.keys()])) {
+
+  const { coins: traded, missed } = records.orders;
+  const heldStocks = new Map((onMain?.holdings ?? []).map((h) => [coinKey(h.token), h]));
+  const coins: CoinFills[] = [];
+  for (const key of new Set([...traded.keys(), ...heldStocks.keys()])) {
+    const of = traded.get(key);
     const h = heldStocks.get(key);
-    const stock = h?.token ?? records.stocks.get(key)?.stock;
-    if (stock) rows.push(stockRows(stockAs(stock), records.stocks.get(key)?.fills ?? [], h ? { shares: h.uiAmount, valueUsd: h.valueUsd, priceUsd: h.priceUsd } : null));
+    const stock = h?.token ?? stockTokenFor(of?.chain, of?.address);
+    if (stock) rows.push(orderRows({ on: stockAs(stock), priceUsd: h?.priceUsd ?? null, capUsd: null }, ordered(key, of?.fills ?? []), h?.uiAmount ?? 0, missed === 0));
+    else if (of) coins.push(of);
   }
+  const known = await coinsNow(coins);
+  for (const c of coins) {
+    const key = coinKey(c);
+    const now = known.get(key);
+    if (!now) {
+      partial = true;
+      continue;
+    }
+    // SOL and ETH in the wallet are cash: what was made on them is listed here,
+    // and what there is of them is not.
+    const cash = c.address === WSOL_MINT || isNativeEvmToken(c.address);
+    const held = cash ? 0 : c.chain === "solana" && onMain?.onSolana ? (onMain.onSolana.get(c.address) ?? 0) : null;
+    rows.push(orderRows({ on: coinAs(c, now), priceUsd: now.priceUsd, capUsd: now.capUsd }, ordered(key, c.fills), held, missed === 0));
+  }
+
   for (const coin of new Set([...records.perps.keys(), ...(live?.keys() ?? [])])) {
     const now = live?.get(coin);
     rows.push(perpRows(perpAs(coin), records.perps.get(coin) ?? [], now ? perpNow(now) : null));
@@ -405,7 +454,7 @@ async function read(userId: string): Promise<PublicBook> {
     closed: book.closed.slice(0, MOST_LISTED),
     trades: book.trades.slice(0, MOST_LISTED),
     launches: own.map((l): Launched => ({ key: l.mint, on: launchAs(l), capUsd: positive(l.marketCapUsd), at: (l.liveAt ?? l.createdAt).getTime() })),
-    trading: tradingOf(book.trades.length + records.solana.missed + records.robinhood.missed, book.holds),
+    trading: tradingOf(book.trades.length + records.solana.missed + records.robinhood.missed + missed, book.holds),
     ...(partial ? { partial: true as const } : {}),
   };
 }

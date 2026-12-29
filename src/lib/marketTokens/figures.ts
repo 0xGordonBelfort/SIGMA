@@ -53,12 +53,16 @@ export async function liveTokens(rows: readonly StoredToken[]): Promise<Map<stri
   return readAgain(plan, await Promise.all(plan.map(async (p) => pairsIn(await read(p.url)))));
 }
 
+/** The same for coins the board may not have, by their addresses alone. */
+export async function coinsByAddress(coins: readonly Omit<StoredToken, "pairAddress">[]): Promise<Map<string, NormalizedToken | null>> {
+  const plan = rereadPlan(coins.map((c) => ({ ...c, pairAddress: "" }))).filter((p) => p.url.includes("/tokens/"));
+  return readAgain(plan, await Promise.all(plan.map(async (p) => pairsIn(await read(p.url)))));
+}
+
 /** What one coin costs on the market, whether the board has it or not. Null when
  *  the feed did not answer, or knows no pool whose price says anything. */
 export async function marketPrice(chain: string, tokenAddress: string): Promise<number | null> {
-  const [byToken] = rereadPlan([{ chain, tokenAddress, pairAddress: "" }]);
-  if (!byToken) return null;
-  const now = readAgain([byToken], [pairsIn(await read(byToken.url))]).get(tokenKey({ chain, tokenAddress }));
+  const now = (await coinsByAddress([{ chain, tokenAddress }])).get(tokenKey({ chain, tokenAddress }));
   return now && realPool(now) && now.priceUsd !== null && now.priceUsd > 0 ? now.priceUsd : null;
 }
 

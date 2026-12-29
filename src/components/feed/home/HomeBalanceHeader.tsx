@@ -165,7 +165,7 @@ import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { cashOf, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
 import { cn } from "@/lib/utils";
 import { pct } from "../creators/TokenRow";
@@ -279,8 +279,8 @@ export function HomeBalanceHeader({
       solUsd,
       noWallet: wallet.address == null && session.status === "resolved",
     }),
-    // 2. The USD ledger's available balance.
-    ledger.balance ? microUsdToDisplay(ledger.balance.available) : null,
+    // 2. The USD ledger's cash.
+    ledger.balance ? cashOf(ledger.balance) : null,
     // 3. The beta funds: the perps test account, where the airdrop was paid.
     testUsd,
   ]);

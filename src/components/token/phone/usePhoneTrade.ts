@@ -6,7 +6,11 @@
 //
 //   a registry stock      useStockBuy: priced first (a dry run, nothing
 //                         locked), then bought at that exact all-in total,
-//                         from the USD balance. No Sell from Sigma.
+//                         from the USD balance. One on Solana is sold back
+//                         into it (useDollarSale); on another network there
+//                         is no Sell yet.
+//   a coin on Solana      the same two, in one slide each way: what is typed
+//   from outside          is all that leaves the balance, the fee included.
 //   a Robinhood launch    useEvmTrade: the Sigma wallet's ETH, dollars turned
 //                         to wei at the live rate past the submit only.
 //   everything else       useTokenTrade: the bonding curve or the Sigma pool
@@ -19,15 +23,18 @@
 // LAUNCHED WITH US, OR JUST TRADED WITH US (his D3, the decisions register).
 // A token launched here pays 1.30% in all on its curve and its pool (0.30%
 // past the size line on Solana); one that did not is the lower tier (0.70%
-// on Solana, FEE-MAP.md), and a stock counts as not launched with us and
-// buys through the USD balance. The tier is the program's and the server's
-// to charge: this screen shows no fee of its own, as the desktop ticket
-// shows none, except a stock's all-in total, which is confirmed before it is
-// spent. Today no order for an outside token that is not a stock can reach a
-// venue (FEE-MAP.md: "Nothing executes"), so the engine's answer for one is
-// a refusal; this file only words that refusal as the DEX screener already
-// does, instead of the shared guard's sentence about another chain, and
-// never sends anyone to add funds or connect a wallet for it first.
+// on Solana, FEE-MAP.md), and a stock counts as not launched with us. The
+// tier is the program's and the server's to charge: this screen shows no fee
+// of its own, as the desktop ticket shows none, except a stock's all-in
+// total, which is confirmed before it is spent. A coin from outside on
+// another network than Solana cannot be bought here yet, so the engine's
+// answer for one is a refusal; this file only words that refusal as the DEX
+// screener already does, instead of the shared guard's sentence about another
+// chain, and never sends anyone to add funds or connect a wallet for it first.
+//
+// WHOSE COIN IT IS is looked up again on the server. A board can miss that a
+// coin was launched here; its page then finds out with what is held of it
+// (/api/positions/held), and it is traded as the launch it is.
 //
 // THE ONE ADDITION is a demo token (a fixture off terminalData): nothing about
 // one is ever sent. With the Demo switch on its page trades it as a practice
@@ -71,6 +78,8 @@ import { useNativeUsd, useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
+import type { HeldAnswer } from "@/lib/execution/solana/holding";
+import { useDollarSale, type SaleSize } from "@/lib/execution/useDollarSale";
 import { associatedTokenAddressFor } from "@/lib/solana/quickSell";
 import { useReferrerWallet } from "@/lib/solana/useReferrerWallet";
 import { tradeFailureWords } from "@/lib/solana/describeTxError";
@@ -86,10 +95,11 @@ import {
   stockUnconfirmedSentence,
   ticketRefusal,
 } from "@/lib/stocks/stockBuyCopy";
-import { STOCK_LEDGER_MOVED, useStockBuy, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { useStockBuy, type DollarAsset, type StockPreview } from "@/lib/stocks/useStockBuy";
 import { toast } from "@/lib/ui/toast";
 import { curveWhitelist } from "./curveWhitelist";
 import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
+import { useRead } from "./useRead";
 import { useWalletMoved, walletMoved } from "./walletMoved";
 
 export type TradeKind = "solana" | "robinhood" | "stock" | "demo";
@@ -145,6 +155,11 @@ export interface PhoneTrade {
   heldUsd: number | null;
   /** Something of this token is held, and it can be sold from here. */
   canSell: boolean;
+  /** Held or not, it can only be bought from here. */
+  buyOnly?: boolean;
+  /** It is traded out of the USD balance and into it: a stock, and a coin from
+   *  outside. */
+  inDollars?: boolean;
   deposit: () => void;
   buy: (usd: number, opts?: { slippagePct?: number; confirmTotalMicro?: bigint }) => Promise<TradeOutcome>;
   sell: (sizing: { pct: number } | { usd: number }, opts?: { slippagePct?: number }) => Promise<TradeOutcome>;
@@ -192,8 +207,7 @@ export function practiceTrade(live: PhoneTrade, pretendHeldUsd: number): PhoneTr
     ...live,
     practice: true,
     gate: () => null,
-    // The phone has no Sell for a stock (usePhoneTrade's own rule).
-    canSell: live.kind !== "stock" && held > 0,
+    canSell: !live.buyOnly && held > 0,
     heldUsd: held > 0 ? held : live.heldUsd,
     buy: (usd) => (usd > 0 ? fill("buy", usd) : Promise.resolve(none)),
     sell: (sizing) => {
@@ -266,38 +280,52 @@ export function usePhoneTrade(
   // Whether the Solana engines can take this mint at all (an 0x address on
   // another chain, or a `chain:address` row identity, cannot).
   const solanaMint = launchTradeChain(launch.mint) === "solana";
+
+  // ── What the USD balance trades: a stock, and a coin from outside ──
+  // What is held of one is asked of the server, which looks on the network the
+  // dollars are on: this browser talks to the one Sigma's programs are on.
+  const bareMint = launch.mint.replace(/^solana:/, "");
+  const outsideMint = outside && launchTradeChain(bareMint) === "solana" ? bareMint : null;
+  const dollarMint = stock ? (stock.chain === "solana" ? stock.address : null) : outsideMint;
+  const owned = useRead<HeldAnswer>(dollarMint && session.status !== "no-session" ? `/api/positions/held?token=${dollarMint}` : null);
+  const inWallet = owned.data && typeof owned.data.sellable === "string" ? owned.data : null;
+  const market = inWallet?.market ?? null;
+  const coin = useMemo<DollarAsset | null>(
+    () =>
+      outsideMint && market !== "sigma"
+        ? // Its decimals are the server's to read.
+          { chain: "solana", address: outsideMint, symbol: launch.ticker.replace(/^\$/, ""), name: launch.name, decimals: 0, coin: { imageUrl: launch.imageUrl ?? null } }
+        : null,
+    [outsideMint, market, launch.ticker, launch.name, launch.imageUrl]
+  );
+  const asset = stock ?? coin;
   // A fixed-raise presale's buy is a contribution with no tokens-out leg.
   const isPresale = launch.kind === "max" && launch.phase === "presale";
 
   // Every engine is called on every render (the rules of hooks). Each is
   // inert until used: the EVM hook is `enabled: false` off Robinhood, and the
-  // USD balance read is off unless this is a stock.
+  // USD balance is read only where it is what is spent.
   const trade = useTokenTrade(launch);
   const evm = useEvmTrade({ mint: launch.mint, ticker: launch.ticker, enabled: isEvm });
   const { price: ethUsd } = useNativeUsd(isEvm ? "robinhood" : "solana");
   const stockEngine = useStockBuy();
-  const ledger = useLedgerBalance({ enabled: isStock });
-  const refreshLedger = ledger.refresh;
-  useEffect(() => {
-    if (!isStock) return;
-    const onMoved = () => void refreshLedger();
-    window.addEventListener(STOCK_LEDGER_MOVED, onMoved);
-    return () => window.removeEventListener(STOCK_LEDGER_MOVED, onMoved);
-  }, [isStock, refreshLedger]);
+  const saleEngine = useDollarSale();
+  const ledger = useLedgerBalance({ enabled: asset !== null });
 
-  // ── The position (Solana): the wallet's token account, as the ticket reads
-  // it. Null while loading or after a failed read; a real zero when the
-  // wallet never held any. ──
+  // ── The position in a launch (Solana): the wallet's token account, as the
+  // ticket reads it. Null while loading or after a failed read; a real zero
+  // when the wallet never held any. ──
+  const curved = kind === "solana" && !coin;
   const [position, setPosition] = useState<Held | null>(null);
   const [positionVersion, setPositionVersion] = useState(0);
   // The last read of it, answered or still on its way: what a sale is sized by.
   const heldRead = useRef<Promise<Held | null>>(Promise.resolve(null));
   // Of another coin, or in another wallet, nothing is known yet.
-  useEffect(() => setPosition(null), [kind, wallet.address, launch.mint]);
+  useEffect(() => setPosition(null), [curved, wallet.address, launch.mint]);
   useEffect(() => {
     let cancelled = false;
     // Not a Solana mint, or the read failed: no position to state.
-    const read = kind === "solana" && wallet.address && launch.mint ? readHeld(launch.mint, wallet.address).catch(() => null) : Promise.resolve(null);
+    const read = curved && wallet.address && launch.mint ? readHeld(launch.mint, wallet.address).catch(() => null) : Promise.resolve(null);
     heldRead.current = read;
     void read.then((held) => {
       if (!cancelled) setPosition(held);
@@ -305,14 +333,16 @@ export function usePhoneTrade(
     return () => {
       cancelled = true;
     };
-  }, [kind, wallet.address, launch.mint, positionVersion]);
+  }, [curved, wallet.address, launch.mint, positionVersion]);
 
   // Whatever moved the wallet, from this screen or another one: what is in it is
   // read again. What was there stays on screen until then.
   const { refresh: refreshWallet } = wallet;
   const { refresh: refreshEvm } = evm;
+  const { reload: readOwned } = owned;
   useWalletMoved(() => {
     if (isEvm) refreshEvm();
+    if (dollarMint) readOwned();
     if (kind !== "solana") return;
     void refreshWallet();
     setPositionVersion((v) => v + 1);
@@ -327,7 +357,7 @@ export function usePhoneTrade(
     session.status === "no-session" || ledger.loading || ledger.error !== null || ledger.balance === null
       ? null
       : microUsdToDisplay(ledger.balance.available);
-  const availableUsd: number | null = isStock
+  const availableUsd: number | null = asset
     ? ledgerUsd
     : isEvm
       ? ethBalance == null || ethUsd == null
@@ -336,9 +366,12 @@ export function usePhoneTrade(
       : solBalance == null || solUsd == null
         ? null
         : solBalance * solUsd;
-  const maxBuyUsd: number | null = isStock
-    ? stock && ledger.balance !== null && ledgerUsd !== null
-      ? maxStockNotionalUsdFor(stock.chain, ledger.balance.available)
+  const maxBuyUsd: number | null = asset
+    ? ledger.balance !== null && ledgerUsd !== null
+      ? stock
+        ? maxStockNotionalUsdFor(stock.chain, ledger.balance.available)
+        : // A coin's fee is in the amount: all of it can be spent, to the cent.
+          Math.min(MAX_ORDER_USD, Number(ledger.balance.available / 10_000n) / 100)
       : null
     : isEvm
       ? ethBalance == null || !ethUsd || ethUsd <= 0
@@ -348,18 +381,24 @@ export function usePhoneTrade(
         ? null
         : Math.min(MAX_ORDER_USD, Math.floor(Math.max(0, solBalance - SOL_FEE_RESERVE) * solUsd));
 
-  const heldTokens: number | null = isStock || kind === "demo"
-    ? null
-    : isEvm
-      ? evm.tokenBalanceRaw == null
-        ? null
-        : Number(evm.tokenBalanceRaw) / 10 ** evm.tokenDecimals
-      : position
-        ? Number(position.raw) / 10 ** position.decimals
-        : null;
+  // A stock in shares, as it is priced.
+  const heldTokens: number | null = asset
+    ? inWallet
+      ? (Number(inWallet.sellable) / 10 ** inWallet.decimals) * inWallet.perToken
+      : null
+    : kind === "demo"
+      ? null
+      : isEvm
+        ? evm.tokenBalanceRaw == null
+          ? null
+          : Number(evm.tokenBalanceRaw) / 10 ** evm.tokenDecimals
+        : position
+          ? Number(position.raw) / 10 ** position.decimals
+          : null;
   const priceUsd = priceNow != null && priceNow > 0 && Number.isFinite(priceNow) ? priceNow : null;
   const heldUsd = heldTokens != null && priceUsd != null ? heldTokens * priceUsd : null;
-  const canSell = !isStock && kind !== "demo" && (heldTokens ?? 0) > 0;
+  const canSell = kind !== "demo" && (heldTokens ?? 0) > 0;
+  const buyOnly = stock !== null && stock.chain !== "solana";
 
   const signIn = useCallback(() => {
     router.push(`/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
@@ -384,8 +423,11 @@ export function usePhoneTrade(
   const gate = useCallback(
     (side: TradeSide): TradeGate | null => {
       if (kind === "demo") return null;
-      if (isStock) {
-        if (side === "buy" && session.status === "no-session") return { label: "Sign in to trade", act: signIn };
+      if (asset) {
+        if (session.status === "no-session") return { label: "Sign in to trade", act: signIn };
+        // With nothing to buy a coin with, the bar leads to it, as it does for
+        // a launch.
+        if (coin && side === "buy" && ledgerUsd !== null && ledgerUsd < 0.01) return { label: "Add funds", act: deposit };
         return null;
       }
       if (isEvm) {
@@ -433,7 +475,7 @@ export function usePhoneTrade(
       }
       return null;
     },
-    [kind, isStock, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, wallet.address, wallet.ready, deposit, trade]
+    [kind, asset, coin, ledgerUsd, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, wallet.address, wallet.ready, deposit, trade]
   );
 
   const done = useCallback(
@@ -471,9 +513,9 @@ export function usePhoneTrade(
       // ── A demo token: never sent. Its page trades with practiceTrade. ──
       if (kind === "demo") return cannotTrade(launch.ticker);
 
-      // ── A registry stock: priced, then bought at that exact total ──
-      if (stock) {
-        const symbol = stock.symbol;
+      // ── Out of the USD balance: a stock, or a coin from outside ──
+      if (asset) {
+        const symbol = asset.symbol;
         if (session.status === "no-session") {
           signIn();
           return { status: "handled" };
@@ -481,7 +523,10 @@ export function usePhoneTrade(
         // Never a real buy with the Demo switch on: the chart under the price
         // is a sample's then.
         if (demo) return cannotTrade(symbol);
-        if (opts?.confirmTotalMicro === undefined) {
+        // A stock is priced first, then bought at that exact total. A coin takes
+        // one slide: what was typed is its total.
+        const total = coin ? BigInt(Math.floor(usd * 1_000_000)) : opts?.confirmTotalMicro;
+        if (stock && total === undefined) {
           let p: StockPreview;
           try {
             p = await stockEngine.preview(stock, usd, slippagePct);
@@ -492,19 +537,26 @@ export function usePhoneTrade(
           return { status: "priced", totalMicro: p.notionalMicroUsd + p.sigmaFeeMicroUsd };
         }
         try {
-          const r = await stockEngine.buy(stock, usd, slippagePct, {
-            onLate: (late) => toast(late.ok ? stockLateFillSentence(symbol, usd) : late.detail),
-            // The total the second slide confirmed: a quote above it is never signed.
-            expectTotalMicroUsd: opts.confirmTotalMicro,
+          const r = await stockEngine.buy(asset, usd, slippagePct, {
+            onLate: (late) => {
+              walletMoved();
+              toast(late.ok ? stockLateFillSentence(symbol, usd) : late.detail);
+            },
+            // The total the slide confirmed: a quote above it is never signed.
+            expectTotalMicroUsd: total,
+            amountIsTotal: coin !== null,
             // The slide says "Buying…" until the order is bought or not.
             untilFinal: true,
           });
           if (r.ok) {
+            walletMoved();
             return r.state === "filled"
               ? done("buy", usd, r.txId)
               : { status: "pending", message: stockPendingSentence(symbol, usd) };
           }
           if (r.code === "UNCONFIRMED") return { status: "pending", message: r.detail };
+          // The wallet's own window was closed on it.
+          if (r.code === "NOT_SENT") return notSent(`${symbol} wasn't bought. What was held for it is back in your balance within a minute.`);
           if (r.mayHaveSent) {
             return { status: "refused", message: r.detail, mayHaveSent: true, ...(r.txId ? { txId: r.txId } : {}) };
           }
@@ -512,8 +564,6 @@ export function usePhoneTrade(
           return notSent(r.prelock ? ticketRefusal(symbol, r.detail) : r.detail);
         } catch {
           return { status: "pending", message: stockUnconfirmedSentence(symbol) };
-        } finally {
-          void refreshLedger();
         }
       }
 
@@ -570,7 +620,7 @@ export function usePhoneTrade(
         return notSent(tradeFailureWords(e));
       }
     },
-    [kind, stock, session.status, signIn, demo, stockEngine, done, refreshLedger, isEvm, gate, ethUsd, evm, trade, launch.mint, launch.ticker, solUsd, referrer, outside, solanaMint, isPresale]
+    [kind, stock, coin, asset, session.status, signIn, demo, stockEngine, done, isEvm, gate, ethUsd, evm, trade, launch.mint, launch.ticker, solUsd, referrer, outside, solanaMint, isPresale]
   );
 
   // Pricing a stock (the first of its two slides) sends nothing, so it neither
@@ -584,7 +634,7 @@ export function usePhoneTrade(
   const sendSell = useCallback<PhoneTrade["sell"]>(
     async (sizing, opts) => {
       const slippagePct = opts?.slippagePct ?? getActivePreset().slippagePct;
-      if (stock) return notSent(stockSellRefusal(stock.symbol));
+      if (buyOnly && asset) return notSent(stockSellRefusal(asset.symbol));
       if (kind === "demo") return cannotTrade(launch.ticker);
       const g = gate("sell");
       if (g) {
@@ -597,6 +647,30 @@ export function usePhoneTrade(
       // The dollars this sale comes to, for the after-trade screen: the typed
       // amount, or the share of the position at today's price.
       let usd = "usd" in sizing ? sizing.usd : heldUsd != null ? (heldUsd * sizing.pct) / 100 : null;
+
+      // ── Into the USD balance: a stock, or a coin from outside ──
+      if (asset) {
+        if (demo) return cannotTrade(asset.symbol);
+        let size: SaleSize;
+        if ("pct" in sizing) size = { shareBps: Math.round(sizing.pct * 100) };
+        // A figure that is all of it, to the cent, sells all of it.
+        else if (heldUsd !== null && heldUsd - sizing.usd < 0.01) {
+          size = { shareBps: 10_000 };
+          usd = heldUsd;
+        } else {
+          if (!inWallet || priceUsd === null) return notSent("Live price unavailable. Try again in a moment.");
+          const raw = Math.floor(Math.min(Number(inWallet.sellable), (sizing.usd / (priceUsd * inWallet.perToken)) * 10 ** inWallet.decimals));
+          if (!(raw > 0)) return notSent("That amount is too small to sell.");
+          size = { raw: BigInt(raw) };
+        }
+        const r = await saleEngine.sell(asset, size, slippagePct);
+        walletMoved();
+        if (r.ok) return done("sell", usd, r.txId);
+        if (r.code === "UNCONFIRMED") return { status: "pending", message: r.detail };
+        return r.mayHaveSent
+          ? { status: "refused", message: r.detail, mayHaveSent: true, ...(r.txId ? { txId: r.txId } : {}) }
+          : notSent(r.detail);
+      }
 
       if (isEvm) {
         try {
@@ -649,7 +723,7 @@ export function usePhoneTrade(
         return notSent(tradeFailureWords(e));
       }
     },
-    [stock, kind, gate, heldUsd, isEvm, evm, launch.ticker, ethUsd, done, trade, position, solUsd, referrer, outside, solanaMint]
+    [asset, buyOnly, kind, gate, heldUsd, demo, inWallet, priceUsd, saleEngine, isEvm, evm, launch.ticker, ethUsd, done, trade, position, solUsd, referrer, outside, solanaMint]
   );
 
   const sell = useCallback<PhoneTrade["sell"]>(
@@ -657,5 +731,5 @@ export function usePhoneTrade(
     [sendSell, oneAtATime]
   );
 
-  return { kind, gate, availableUsd, maxBuyUsd, heldTokens, heldUsd, canSell, deposit, buy, sell };
+  return { kind, gate, availableUsd, maxBuyUsd, heldTokens, heldUsd, canSell, buyOnly, inDollars: asset !== null, deposit, buy, sell };
 }

@@ -21,7 +21,7 @@ import { Prisma } from "@prisma/client";
 type Row = Record<string, unknown>;
 type Where = Record<string, unknown>;
 
-const TABLES = ["crossChainIntent", "ledgerAccount", "ledgerTransfer", "ledgerEntry", "wallet"] as const;
+const TABLES = ["crossChainIntent", "ledgerAccount", "ledgerTransfer", "ledgerEntry", "wallet", "withdrawal"] as const;
 type Table = (typeof TABLES)[number];
 type Tables = Record<Table, Map<string, Row>>;
 
@@ -58,11 +58,16 @@ class Open {
   readonly over = new Promise<void>((done) => (this.finish = done));
 }
 
+type Way = Record<string, "asc" | "desc">;
 type FindArgs = {
   where?: Where;
-  orderBy?: Record<string, "asc" | "desc">;
+  orderBy?: Way | Way[];
+  cursor?: { id: string };
   skip?: number;
   take?: number;
+  /** Every column comes back whatever is picked. A row of another table comes
+   *  only when it is asked for, as from Prisma. */
+  select?: Record<string, unknown>;
 };
 
 export class ImitationDb {
@@ -114,14 +119,28 @@ export class ImitationDb {
           (e) => e.transferId === row.id && this.fits("ledgerEntry", e, some, tx)
         );
       }
+      if (table === "ledgerEntry" && (key === "account" || key === "transfer")) {
+        const of = this.of(key, row, tx);
+        return !!of && this.fits(key === "account" ? "ledgerAccount" : "ledgerTransfer", of, want as Where, tx);
+      }
       const has = row[key] as never;
       if (want === null || typeof want !== "object" || want instanceof Date) return has === want;
-      const f = want as { in?: unknown[]; lt?: never; startsWith?: string };
+      const f = want as { in?: unknown[]; lt?: never; startsWith?: string; not?: unknown; equals?: unknown; mode?: string };
       if (f.in) return f.in.includes(has);
       if (f.lt !== undefined) return has < f.lt;
       if (f.startsWith !== undefined) return String(has).startsWith(f.startsWith);
+      if (f.not !== undefined) return has !== f.not;
+      if (f.equals !== undefined) {
+        return f.mode === "insensitive" ? String(has).toLowerCase() === String(f.equals).toLowerCase() : has === f.equals;
+      }
       throw new Error(`imitation: no such filter on ${key}: ${JSON.stringify(want)}`);
     });
+  }
+
+  /** What an entry belongs to. */
+  private of(what: "account" | "transfer", entry: Row, tx?: Open): Row | undefined {
+    const table = what === "account" ? "ledgerAccount" : "ledgerTransfer";
+    return this.view(table, tx).find((r) => r.id === entry[`${what}Id`]);
   }
 
   private async take(key: string, tx: Open) {
@@ -208,20 +227,34 @@ export class ImitationDb {
   /* ───────────── Prisma's face ───────────── */
 
   private model(table: Table, tx?: Open) {
-    const find = async ({ where = {}, orderBy, skip = 0, take }: FindArgs = {}) => {
-      await this.statement();
-      const found = this.view(table, tx).filter((r) => this.fits(table, r, where, tx));
-      const [by, way] = Object.entries(orderBy ?? {})[0] ?? [];
-      if (by) {
-        found.sort((a, b) => {
+    const inOrder = (rows: Row[], orderBy: Way | Way[] = []) => {
+      const ways = [orderBy].flat().flatMap((o) => Object.entries(o));
+      return rows.sort((a, b) => {
+        for (const [by, way] of ways) {
           const [x, y] = [a[by] as never, b[by] as never];
-          return (x < y ? -1 : x > y ? 1 : 0) * (way === "desc" ? -1 : 1);
-        });
-      }
-      return found.slice(skip, skip + (take ?? found.length)).map((r) => structuredClone(r));
+          if (x !== y) return (x < y ? -1 : 1) * (way === "desc" ? -1 : 1);
+        }
+        return 0;
+      });
+    };
+    const find = async ({ where = {}, orderBy, cursor, skip = 0, take, select }: FindArgs = {}) => {
+      await this.statement();
+      const found = inOrder(this.view(table, tx).filter((r) => this.fits(table, r, where, tx)), orderBy);
+      const from = (cursor ? found.findIndex((r) => r.id === cursor.id) : 0) + skip;
+      return found.slice(from, from + (take ?? found.length)).map((r) => {
+        const row = structuredClone(r);
+        if (table === "ledgerEntry" && select?.transfer) row.transfer = structuredClone(this.of("transfer", r, tx));
+        if (table === "ledgerAccount" && select?.entries) {
+          const asked = select.entries as FindArgs;
+          const own = this.view("ledgerEntry", tx).filter((e) => e.accountId === r.id);
+          row.entries = structuredClone(inOrder(own, asked.orderBy).slice(0, asked.take));
+        }
+        return row;
+      });
     };
     return {
       findMany: find,
+      count: async (a?: FindArgs) => (await find(a)).length,
       findFirst: async (a?: FindArgs) => (await find(a))[0] ?? null,
       findUnique: async (a: FindArgs) => (await find(a))[0] ?? null,
       create: ({ data }: { data: Row }) =>

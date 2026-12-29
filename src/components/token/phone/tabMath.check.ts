@@ -104,6 +104,10 @@ ok("a closed trade: bought at a tenth of today's price, sold at today's", () => 
   assert.equal(closedFigures({ tokens: 100, entryRatio: 1, exitRatio: 2 }, null).gainUsd, null);
 });
 
+ok("one closed for dollars came to what it did, whatever the token costs now", () => {
+  for (const price of [0.006, 900, null]) assert.deepEqual(closedFigures({ tokens: 4, entryRatio: 200, exitRatio: 250, usd: true }, price), { gainUsd: 200, pct: 25 });
+});
+
 ok("a trade's market cap stands in its price's ratio to the newest trade's", () => {
   assert.equal(capAtTrade(2, 4, 1_000_000), 500_000);
   assert.equal(capAtTrade(2, 0, 1_000_000), null);

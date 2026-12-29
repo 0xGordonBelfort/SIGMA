@@ -43,7 +43,7 @@ export function microMoney(micro: bigint): string {
   return `$${(Number(cents) / 100).toFixed(2)}`;
 }
 
-const NOTHING_CHARGED = /nothing (new )?(was|has been) charged/i;
+const NOTHING_CHARGED = /nothing (new )?(was|has been) (charged|bought)/i;
 
 /** The arm sentence: the all-in figure, and a thin route's cost first. */
 export function armSentence(

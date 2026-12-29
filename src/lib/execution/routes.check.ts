@@ -1,10 +1,11 @@
-// A purchase and a sale for dollars, from the tap to the closed books.
+// A purchase and a sale for dollars, from the tap to the closed books, and what
+// every list of the app says of them afterwards.
 //
-// The real routes (quote, sell, submit, status, cancel, held) on a pretend
-// Jupiter, market and Solana (solana/stage.ts) and a pretend database
-// (ledger/imitation.ts). The wallet signs, the network takes the transaction or
-// does not, and what is in the balance afterwards has to be what the chain shows.
-// Every story has a server that has just started.
+// The real routes and readers on a pretend Jupiter, market and Solana
+// (solana/stage.ts) and a pretend database (ledger/imitation.ts). The wallet
+// signs, the network takes the transaction or does not, and what is in the balance
+// afterwards has to be what the chain shows. Every story has a server that has
+// just started.
 //
 // Run: npx tsx src/lib/execution/routes.check.ts
 
@@ -29,6 +30,7 @@ import {
   PRICE,
   raise,
   send,
+  SHARES,
   SIGNER,
   START,
   STOCK,
@@ -67,42 +69,72 @@ stand("next/server", {
   NextResponse: load("next/dist/server/web/spec-extension/response").NextResponse,
   after: (work: () => Promise<unknown>) => void later.push(work()),
 });
-stand("@/lib/auth", { getCurrentUser: async () => signedIn });
+stand("@/lib/auth", {
+  getCurrentUser: async () => signedIn,
+  requireUser: async () => signedIn ?? Promise.reject(new Error("nobody is signed in")),
+});
 stand("@/lib/ledger/reconcile", { solvencyBlock: async () => null }); // reads all books in plain SQL
+stand("@/lib/marketplace/holdings", { splBalances: async () => new Map() }); // launches, on their own network
 
-const db = new ImitationDb();
-const client = Object.assign(db.client(), {
-  tokenLaunch,
-  user: { findUnique: async () => ({ referredByCode: null, embeddedWalletAddress: null, walletAddress: legacy }) },
-}) as unknown as { wallet: { create: (q: { data: object }) => Promise<unknown> } };
-(globalThis as { prisma?: unknown }).prisma = client;
 /** The wallet of an account from before wallets had a table of their own. */
 let legacy: string | null = null;
+const me = () => ({
+  id: ME,
+  username: "me",
+  displayName: null,
+  avatarUrl: null,
+  isPrivate: false,
+  referredByCode: null,
+  embeddedWalletAddress: null,
+  walletAddress: legacy,
+  wallets: [{ address: OWNER.toBase58(), chainType: "SOLANA", provider: "PRIVY_EMBEDDED" }],
+});
+/** What they wrote about the coin the story is about. */
+let about = { subjectId: "", assetClass: "MEME" };
+const thesis = () => ({
+  id: "a thesis", createdAt: new Date(), userId: ME, postId: null, quote: "Going up", heartCount: 0, stance: "LONG", ...about,
+  subjectName: "It", assetTicker: "IT", assetChain: "solana", assetImageUrl: null, user: { ...me(), xAccount: null }, post: null, rewards: [],
+});
+
+const db = new ImitationDb();
+/** A table with nothing in it. */
+const empty = { findMany: async () => [], findFirst: async () => null, count: async () => 0 };
+const others = ["tokenTrade", "dexSwap", "evmTrade", "perpsFillLedger", "marketToken", "block", "like", "repost", "predictionMarket"];
+const client = Object.assign(db.client(), {
+  ...Object.fromEntries(others.map((table) => [table, empty])),
+  tokenLaunch: { ...empty, ...tokenLaunch },
+  user: { findUnique: async () => me(), findMany: async () => [me()] },
+  follow: { findMany: async () => [{ followingId: ME }] },
+  callout: { findMany: async () => [thesis()] },
+}) as unknown as { wallet: { create: (q: { data: object }) => Promise<unknown> } };
+(globalThis as { prisma?: unknown }).prisma = client;
 
 const APP = /\/src\/(app|lib|features)\//;
 const STAGE = /(\.check|\/stage|\/imitation)\.ts$/;
-/** The app as a server that has just started has it. */
-function server() {
+/** The server starts anew: what it kept in memory is gone. */
+function restart() {
   for (const at of Object.keys(load.cache)) {
     if (APP.test(at) && !STAGE.test(at) && !stoodIn.has(at)) delete load.cache[at];
   }
-  return {
-    quote: load("@/app/api/intents/quote/route").POST,
-    sell: load("@/app/api/intents/sell/route").POST,
-    submit: load("@/app/api/intents/[id]/submit/route").POST,
-    look: load("@/app/api/intents/[id]/route").GET,
-    status: load("@/app/api/intents/[id]/route").POST,
-    cancel: load("@/app/api/intents/[id]/cancel/route").POST,
-    held: load("@/app/api/positions/held/route").GET,
-  };
 }
-type App = ReturnType<typeof server>;
-let app: App;
+const ROUTES = {
+  quote: ["intents/quote", "POST"],
+  sell: ["intents/sell", "POST"],
+  submit: ["intents/[id]/submit", "POST"],
+  look: ["intents/[id]", "GET"],
+  status: ["intents/[id]", "POST"],
+  cancel: ["intents/[id]/cancel", "POST"],
+  held: ["positions/held", "GET"],
+  entry: ["positions/entry", "GET"],
+  balance: ["ledger/balance", "GET"],
+  history: ["me/history", "GET"],
+} as const;
 
 type Said = { status: number; body: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
-async function call(route: keyof App, o: { body?: object; id?: string; search?: string } = {}): Promise<Said> {
+async function call(route: keyof typeof ROUTES, o: { body?: object; id?: string; search?: string } = {}): Promise<Said> {
+  const [at, how] = ROUTES[route];
   const req = new Request(`https://x.test/${o.search ?? ""}`, o.body ? { method: "POST", body: JSON.stringify(o.body) } : {});
-  const res: Response = await app[route](req, { params: Promise.resolve({ id: o.id }) });
+  const res: Response = await load(`@/app/api/${at}/route`)[how](req, { params: Promise.resolve({ id: o.id }) });
   const said = { status: res.status, body: await res.json() };
   await Promise.all(later.splice(0));
   return said;
@@ -116,7 +148,7 @@ async function start(balance = 100, w: World = START) {
   chain.height = 5_000;
   signedIn = { id: ME };
   legacy = null;
-  app = server();
+  restart();
   const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
   const { postTransfer } = load("@/lib/ledger/postTransfer") as typeof import("@/lib/ledger/postTransfer");
   const books = load("@/lib/ledger/accounts") as typeof import("@/lib/ledger/accounts");
@@ -176,6 +208,38 @@ const frozen = (a: Account): Account => {
   a.data[108] = 2;
   return a;
 };
+
+/** An order signed, sent and closed. The transaction it went by. */
+async function through(asks: Said): Promise<string> {
+  const { intentId, payload } = asks.body;
+  const sent = await submit(intentId, signed(payload));
+  await call("status", { id: intentId });
+  return sent.body.txId;
+}
+/** What the app shows of what they did in a coin. */
+async function shown(token: PublicKey, sig: string) {
+  restart();
+  const address = token.toBase58();
+  const { stockTokenFor } = load("@/lib/stocks/spotEquities") as typeof import("@/lib/stocks/spotEquities");
+  const { profileBook } = load("@/lib/profile/book") as typeof import("@/lib/profile/book");
+  const { readWorth } = load("@/lib/profile/worth") as typeof import("@/lib/profile/worth");
+  const { followedHolders, memberHolders } = load("@/lib/holders/members") as typeof import("@/lib/holders/members");
+  const { thesesOnToken } = load("@/lib/thesis/byToken") as typeof import("@/lib/thesis/byToken");
+  const stock = stockTokenFor("solana", address);
+  about = { subjectId: `${stock ? "stock" : "meme"}:solana:${address}`, assetClass: stock ? "STOCK" : "MEME" };
+  const coin = stock ? { kind: "stock" as const, chain: "solana", address, stock } : { kind: "outside" as const, chain: "solana", address };
+  const { lines } = await readWorth({ id: ME, createdAt: new Date(0), embeddedWalletAddress: null, walletAddress: null });
+  return {
+    entry: (await call("entry", { search: `?chain=solana&address=${address}&outside=1&sig=${sig}` })).body.entry,
+    book: await profileBook(ME),
+    holders: await memberHolders(coin, "a reader"),
+    followed: await followedHolders(coin, "a reader"),
+    thesis: (await thesesOnToken("solana", address, null))[0],
+    balance: (await call("balance")).body,
+    line: lines["24h"].points[lines["24h"].points.length - 1],
+    moves: (await call("history")).body.moves,
+  };
+}
 
 async function main() {
   await raise();
@@ -477,6 +541,89 @@ async function main() {
     await no(() => sell(more), `an order that makes no sense: ${what}`, 400, "INVALID_BODY", /malformed.*Nothing was sold\.$/, undefined, coins);
   }
 
+  /* ───────────── what is on record of it ───────────── */
+  const like = (got: unknown, want: unknown): boolean =>
+    typeof want === "number" && typeof got === "number"
+      ? Math.abs(got - want) <= 1e-6 * Math.max(1, Math.abs(want))
+      : want !== null && typeof want === "object"
+        ? got !== null && typeof got === "object" && (!Array.isArray(want) || want.length === (got as unknown[]).length) && Object.entries(want).every(([k, v]) => like((got as Record<string, unknown>)[k], v))
+        : got === want;
+  const same = (what: string, got: unknown, want: unknown) => say(like(got, want), what, { got, want });
+  for (const [what, token, unit, now, on] of [
+    ["a coin", COIN, 1e6, 0.0025, { assetClass: "MEME", name: "It", ticker: "IT" }],
+    ["a stock", STOCK, 1e8 / SHARES, 147 / SHARES, { assetClass: "STOCK", ticker: "NVDAX" }],
+  ] as const) {
+    out(`\n${what} for $25, and what every list says of it`);
+    const address = token.toBase58();
+    const row = { on: { ...on, chain: "solana", marketMint: `solana:${address}` } };
+    const who = { key: ME, handle: "me", owner: null };
+    await start();
+    const bought = await through(await buy({ targetToken: address }));
+    const tokens = Number(holds(token)) / unit;
+    const paid = 25 / tokens;
+    const has = await shown(token, bought);
+    same("their own page: what they paid for one", has.entry, { tokens, avgRatio: null, avgEntryUsd: paid, included: true });
+    same("the profile: open, and what it has made", has.book, {
+      open: [{ ...row, valueUsd: tokens * now, gainUsd: tokens * now - 25, gainPct: (now / paid - 1) * 100 }],
+      closed: [],
+      trades: [{ ...row, side: "buy", usd: 25, capUsd: on.assetClass === "MEME" ? paid * 1e9 : null }],
+      trading: { tradeCount: 1, avgHoldSeconds: null },
+      partial: undefined,
+    });
+    say(!text(has.book).includes(orders()[0].id), "and nothing the order goes by");
+    const holder = { open: [{ ...who, tokens, entryRatio: null, entryUsd: paid }], closed: [] };
+    same("the holders of it, and those the reader follows", [has.holders, has.followed], [holder, holder]);
+    same("under their thesis", has.thesis, { held: { tokens, entryRatio: null, entryUsd: paid }, sold: null });
+    same("the balance, its line, and no deposit", [has.balance, has.line, has.moves], [{ availableMicroUsd: "75000000", pendingMicroUsd: "0", lockedMicroUsd: "0" }, 75, []]);
+
+    await through(await sell({ token: address, shareBps: 5_000 }));
+    const left = await shown(token, bought);
+    same("half of it sold: the rest is still in, at what it was bought for", [left.entry, left.holders.open, left.holders.closed, left.thesis], [
+      { tokens: Number(holds(token)) / unit, avgEntryUsd: paid },
+      [{ tokens: Number(holds(token)) / unit, entryUsd: paid }],
+      [],
+      { held: { entryUsd: paid }, sold: null },
+    ]);
+    same("and that half is a trade, not yet a position closed", left.book, { open: [{ ...row, gainPct: (now / paid - 1) * 100 }], closed: [], trades: [{ side: "sell" }, { side: "buy" }] });
+
+    const asks = await sell({ token: address });
+    const sold = await through(asks);
+    const brought = orders().slice(1).map((o) => Number(o.buyFilledRaw - o.feeMicroUsd) / 1e6);
+    const got = brought[0] + brought[1];
+    const soon = await shown(token, sold);
+    const coming = Number(books().pending);
+    same("all of it sold: the dollars count from the moment they are seen", [soon.balance, soon.line, soon.moves], [{ availableMicroUsd: "75000000", pendingMicroUsd: String(coming) }, 75 + coming / 1e6, []]);
+    chain.landed!.forEach((l) => (l.final = true));
+    const before = text([orders(), books()]);
+    say((await call("look", { id: asks.body.intentId })).status === 200 && text([orders(), books()]) === before, "a page that looks moves nothing");
+    for (const o of orders().slice(1)) await call("status", { id: o.id });
+    const over = await shown(token, sold);
+    same("their own page: out of it", over.entry, { tokens: 0, avgRatio: null, avgEntryUsd: null, included: true });
+    same("the profile: closed, and what it made", over.book, {
+      open: [],
+      closed: [{ ...row, valueUsd: got, gainUsd: got - 25, gainPct: (got / 25 - 1) * 100 }],
+      trades: [{ ...row, side: "sell", usd: brought[1] }, { ...row, side: "sell", usd: brought[0] }, { ...row, side: "buy", usd: 25 }],
+      trading: { tradeCount: 3 },
+      partial: undefined,
+    });
+    const shut = { tokens, entryRatio: paid, exitRatio: got / tokens, usd: true };
+    same("those who sold it", [over.holders, over.followed], [{ open: [], closed: [{ ...who, ...shut }] }, { open: [], closed: [{ ...who, ...shut }] }]);
+    same("under their thesis: where they got out", over.thesis, { held: null, sold: shut });
+    same("the balance, its line, and still no deposit", [over.balance, over.line, over.moves], [{ availableMicroUsd: String(Math.round((75 + got) * 1e6)), pendingMicroUsd: "0" }, 75 + got, []]);
+
+    const { creditDepositPending } = load("@/lib/ledger/deposits") as typeof import("@/lib/ledger/deposits");
+    await creditDepositPending({ chain: "solana", userId: ME, txId: "somebody sent it", index: 0, rawAmount: usd(10), blockNumber: 1n, messageHash: "of a transaction of no order" });
+    const then = await shown(token, sold);
+    same("money that was sent to them is one", [then.moves, then.line], [[{ kind: "in", usd: 10, who: "Solana" }], 85 + got]);
+  }
+  out("\nSOL for dollars");
+  await start();
+  {
+    const sig = await through(await buy({ targetToken: WSOL.toBase58() }));
+    const has = await shown(WSOL, sig);
+    same("a trade on the profile, and nothing they hold there: it is cash", has.book, { open: [], closed: [], trades: [{ side: "buy", usd: 25 }] });
+  }
+
   /* ───────────── what does not go as planned ───────────── */
   out("\nit was signed, and then");
   const DAYS = 200; // blocks: nothing signed before them can land any more
@@ -542,6 +689,17 @@ async function main() {
   await start(100, coins);
   signedIn = null;
   say((await call("held", { search: `?token=${COIN.toBase58()}` })).status === 401, "nobody is signed in");
+  /** Whose market it is, and how many of what its price is for one token of it is. */
+  const whose = async (mint: PublicKey, w: World, market: string | null, perToken: number, what: string, first: () => void = () => {}) => {
+    await start(100, w);
+    first();
+    const r = await call("held", { search: `?token=${mint.toBase58()}` });
+    say(r.status === 200 && r.body.raw === String(holds(mint)) && r.body.market === market && r.body.perToken === perToken, what, r);
+  };
+  await whose(COIN, coins, "outside", 1, "a coin from outside");
+  await whose(COIN, coins, "sigma", 1, "a launch of ours the board took for one", () => { launches.known = [COIN.toBase58()]; });
+  await whose(COIN, coins, null, 1, "nobody can say whose: what is held is still told", () => { launches.known = "down"; });
+  await whose(STOCK, shares, null, SHARES, "a stock, and the shares a token of it is");
 
   out(`\n${passed} passed, ${failed.length} failed`);
   for (const f of failed) out(`  FAILED: ${f}`);

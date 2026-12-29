@@ -16,7 +16,8 @@ export interface OpenHolder {
   tokens: number;
   /** Their average entry, where their buys are on record. */
   entryRatio: number | null;
-  /** The same in dollars, for a stock: its buys are recorded in dollars. */
+  /** The same in dollars, for a stock and a coin from outside: what was bought
+   *  of them is on record in dollars. */
   entryUsd: number | null;
 }
 
@@ -30,6 +31,8 @@ export interface ClosedHolder {
   tokens: number;
   entryRatio: number;
   exitRatio: number;
+  /** The two are dollars and no ratios: these trades are on record in dollars. */
+  usd?: true;
   /** When the last of it was sold, in milliseconds. */
   closedAt: number;
 }

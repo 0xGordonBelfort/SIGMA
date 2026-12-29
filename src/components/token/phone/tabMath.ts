@@ -59,12 +59,14 @@ export function countShort(n: number): string {
 export const signedFull = (n: number): string => `${n < 0 ? "\u2212" : "+"}${usdFull(Math.abs(n))}`;
 
 /** What a closed trade came to, at `priceAtRead`: the token's price as the
- *  list was read, which its ratios are to. */
+ *  list was read, which its ratios are to. One on record in dollars came to
+ *  what it did, whatever the token costs now. */
 export function closedFigures(
-  row: Pick<ClosedHolder, "tokens" | "entryRatio" | "exitRatio">,
+  row: Pick<ClosedHolder, "tokens" | "entryRatio" | "exitRatio" | "usd">,
   priceAtRead: number | null
 ): { gainUsd: number | null; pct: number } {
-  const usd = real(priceAtRead) && priceAtRead > 0 ? row.tokens * priceAtRead * (row.exitRatio - row.entryRatio) : null;
+  const per = row.usd ? 1 : priceAtRead;
+  const usd = real(per) && per > 0 ? row.tokens * per * (row.exitRatio - row.entryRatio) : null;
   return { gainUsd: usd, pct: (row.exitRatio / row.entryRatio - 1) * 100 };
 }
 

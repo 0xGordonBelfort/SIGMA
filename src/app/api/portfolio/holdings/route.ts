@@ -82,7 +82,7 @@ export async function GET(req: Request) {
   // its own timeout, and the leg as a whole gets STOCK_LEG_BUDGET_MS on top —
   // past that it answers `partial` so a slow chain can never hold up the
   // holdings the rest of the page is waiting for.
-  const unavailable: StockHoldingsResult = { holdings: [], partial: true };
+  const unavailable: StockHoldingsResult = { holdings: [], partial: true, onSolana: null };
   const stockLeg: Promise<StockHoldingsResult> = Promise.race([
     (async () => {
       try {

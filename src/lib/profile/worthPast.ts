@@ -75,6 +75,15 @@ export function cashPart(nowMicro: bigint, changes: readonly { at: number; micro
   return { now: Number(nowMicro) / 1e6, at: (then) => points[lastBy(times, then)]?.value ?? before, since: times[0] ?? null };
 }
 
+/** The changes of several accounts as those of one, the newest first, and whether
+ *  these are all of them. `most`: how many of one account were read at most. One
+ *  that has more says nothing of the time before them, and so neither do the rest. */
+export function togetherOf<T extends { at: number }>(lists: readonly (readonly T[])[], most: number): [changes: T[], whole: boolean] {
+  const cut = lists.filter((l) => l.length >= most).map((l) => l[l.length - 1].at);
+  const from = Math.max(-Infinity, ...cut);
+  return [lists.flatMap((l) => l.filter((c) => c.at >= from)).sort((a, b) => b.at - a.at), cut.length === 0];
+}
+
 /** The perps account: what it is `now`, and what the venue wrote down of it, in any
  *  order. A record that opens on nothing opens with the account; one that opens on
  *  something says nothing of the time before. `past` null: it could not be read. */
