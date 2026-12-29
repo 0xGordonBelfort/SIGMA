@@ -1453,8 +1453,9 @@ function words(): void {
     "a reason this build does not know is null, and so is a word every object answers to",
     closeReasonOf("mystery") === null && closeReasonOf("constructor") === null && closeReasonOf("toString") === null && closeReasonOf("") === null && closeReasonOf(null) === null
   );
-  check("attention", attentionOf("unconfirmed-attempt") === "unconfirmed-attempt" && attentionOf("???") === null && attentionOf(null) === null);
-  check("an executor this build does not know reads as the one that only tells the owner", executorOf("notify") === "notify" && executorOf("robot") === "notify" && executorOf("valueOf") === "notify" && executorOf(null) === "notify");
+  check("attention", (["unconfirmed-attempt", "earlier-attempt"] as const).every((its) => attentionOf(its) === its) && attentionOf("???") === null && attentionOf(null) === null);
+  check("each of the three that fill an order", (["notify", "signer", "handed"] as const).every((e) => executorOf(e) === e));
+  check("an executor this build does not know reads as the one that only tells the owner", executorOf("robot") === "notify" && executorOf("valueOf") === "notify" && executorOf(null) === "notify");
 
   check("a time, there and back", timeOf(T0).getTime() === T0 && msOf(new Date(T0)) === T0 && msOf(null) === null && msOf(new Date(Number.NaN)) === null);
   check(
@@ -1482,6 +1483,7 @@ function words(): void {
       same(moveLine({ type: "cancel", reason: "partner-filled" }), { priceUsd: null, detail: "partner-filled" }) &&
       same(moveLine({ type: "fail", reason: "unconfirmed", endedAt: T0 }), { priceUsd: null, detail: "unconfirmed" }) &&
       same(moveLine({ type: "expire" }), { priceUsd: null, detail: null }) &&
+      same(moveLine({ type: "hand-back", executor: "handed", notify: true, why: "it holds too little" }), { priceUsd: null, detail: "handed: it holds too little" }) &&
       same(moveLine(rearm), { priceUsd: null, detail: null })
   );
   check(
@@ -1718,7 +1720,7 @@ async function rows(): Promise<void> {
 
   // What a move may and may not write.
   const sample = read(buy);
-  const FIXED = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "placedPriceUsd", "sharesPerToken", "executor", "createdAt"] as const;
+  const FIXED = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "placedPriceUsd", "sharesPerToken", "createdAt"] as const;
   check(
     "an order has a field for every column but the key it was placed under, and no field without a column",
     same(Object.keys(sample).sort(), ORDER_COLUMNS.map((c) => c.name).filter((c) => c !== "idempotencyKey").sort()),
@@ -1728,7 +1730,7 @@ async function rows(): Promise<void> {
   const written = (Object.keys(sample) as (keyof OrderRecord)[]).filter((f) => !(FIXED as readonly string[]).includes(f));
   check(
     `every other field of an order has a column it is written to (${written.length} of them)`,
-    written.length === 36 && written.every((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() === f),
+    written.length === 37 && written.every((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() === f),
     written.filter((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() !== f)
   );
   check("a field no column is written for is refused, never dropped", throws(() => patchToRow({ mystery: 1 } as unknown as Partial<OrderRecord>)));
@@ -2058,6 +2060,15 @@ function wheres(): void {
       same(moveWhere("o1", "claim", {}, seen), { id: "o1", status: { in: ["TRIGGERED"] }, fillAttempts: 2 }) &&
       same(moveWhere("o1", "recover", {}, seen), { id: "o1", status: { in: ["OPEN", "TRIGGERED"] }, fillAttempts: 2 })
   );
+  const told = { id: "o1", status: "TRIGGERED", triggerCount: 3, lastNotifiedAt: null as Date | null };
+  check(
+    "an order is handed back once: only as often ready as it was seen to be, and only while its owner was last told what was seen",
+    lands(told, "hand-back", { triggerCount: 3, notifiedAt: null }) &&
+      !lands({ ...told, lastNotifiedAt: new Date(T0) }, "hand-back", { triggerCount: 3, notifiedAt: null }) &&
+      lands({ ...told, lastNotifiedAt: new Date(T0) }, "hand-back", { triggerCount: 3, notifiedAt: T0 }) &&
+      !lands({ ...told, lastNotifiedAt: new Date(T0 + 1) }, "hand-back", { triggerCount: 3, notifiedAt: T0 }) &&
+      !lands({ ...told, triggerCount: 4 }, "hand-back", { triggerCount: 3, notifiedAt: null })
+  );
   const once = { id: "o1", status: "TRIGGERED", fillAttempts: 1 };
   check(
     "a slide decided on some number of slides lands only on an order that has had that many, none included",
@@ -2084,6 +2095,7 @@ function wheres(): void {
     [{ fillAttempts: 2 }, { fillAttempts: 2 }],
     [{ attention: null }, { attention: null }],
     [{ reportedAt: null }, { fillReportedAt: null }],
+    [{ notifiedAt: null }, { lastNotifiedAt: null }],
   ];
   check(
     "but whichever move it is, each thing its guard names is compared in the write itself",
@@ -2443,7 +2455,7 @@ function world(): World {
     ...store,
     move: async (orderId, input, now, guard) => {
       const out = await store.move(orderId, input, now, guard);
-      if (out.ok && (input.type === "claim" || input.type === "release" || input.type === "fail")) moved.set(lineKey(orderId, MOVE_EVENT[input.type], now), input);
+      if (out.ok && (input.type === "claim" || input.type === "recover" || input.type === "release" || input.type === "fail")) moved.set(lineKey(orderId, MOVE_EVENT[input.type], now), input);
       return out;
     },
   });
@@ -2581,12 +2593,13 @@ async function place(w: World, label: string, draft: Draft, opts: PlaceOptions =
  *  an order that became ready, when the call says so; a slide that was let go,
  *  when the call says so and the order is ready again; a fill that ends
  *  unconfirmed, always; an order whose own end date has come, always, but for
- *  an exit that ends with its buy; and a fill whose slide was over before it,
- *  or whose order was. Nothing else, ever. */
-const tells = (input: MoveInput, order: OrderRecord | undefined): boolean => {
-  if (input.type === "trigger") return input.notify === true;
+ *  an exit that ends with its buy; a fill whose slide was over before it, or
+ *  whose order was, or that nobody slid for; and an order that is handed back,
+ *  when the call says so. Nothing else, ever. */
+const tells = (input: MoveInput, order: OrderRecord | undefined, own = false): boolean => {
+  if (input.type === "trigger" || input.type === "hand-back") return input.notify === true;
   if (input.type === "release") return input.notify === true && order?.status === "triggered";
-  if (input.type === "fill") return input.late === true || (order?.fillEndedAt ?? null) !== null;
+  if (input.type === "fill") return input.late === true || (order?.fillEndedAt ?? null) !== null || own;
   return input.type === "fail" || (input.type === "expire" && order?.parentId === null);
 };
 /** Is there a buy of theirs that this sale of everything has not taken: held in
@@ -2600,8 +2613,16 @@ function spared(all: readonly OrderRecord[], sale: OrderRecord): boolean {
     return (b.filledAt ?? 0) >= (sale.filledAt ?? 0) || (b.filledWallet !== null && sale.filledWallet !== null && b.filledWallet !== sale.filledWallet);
   });
 }
+/** Was the last fill that this order was in Sigma's own trade? By its history:
+ *  the order itself no longer says, once it is over. */
+function nobodySlid(w: World, order: OrderRecord | undefined): boolean {
+  const of = w.database.ids[ordinalOf(order)];
+  const last = w.db.events.filter((e) => e.orderId === of && (e.type === "claimed" || e.type === "recovered")).pop();
+  const by = last && w.moved.get(lineKey(of, last.type, (last.createdAt as Date).getTime()));
+  return (by?.type === "claim" || by?.type === "recover") && by.claimId.startsWith("auto:");
+}
 function heardBell(w: World, label: string, input: MoveInput, out: Answer): void {
-  if (out.ok === true && (out.notificationId === true) !== tells(input, out.order)) w.misrung.push(label);
+  if (out.ok === true && (out.notificationId === true) !== tells(input, out.order, input.type === "fill" && nobodySlid(w, out.order))) w.misrung.push(label);
 }
 
 async function move(w: World, label: string, n: number, input: MoveInput, guard?: MoveGuard): Promise<Answer> {
@@ -2670,11 +2691,11 @@ async function reckon(w: World, label: string): Promise<void> {
   const total = w.reference.ids.length;
   check(`${label}: the same ${total} orders on both sides, each as the other has it`, w.database.ids.length === total && orders === total, wrong);
   check(`${label}: and the same history for each, line for line`, histories === total, wrong);
-  // An order becoming ready may ring, and so may a slide that was let go; one
-  // that ends unconfirmed always does, one whose end date has come unless it is
-  // a buy's own exit, and one filled after its slide was over. Nothing else has
-  // a bell row.
-  const RINGS = ["triggered", "released", "failed", "expired", "filled"];
+  // An order becoming ready may ring, and so may a slide that was let go and an
+  // order that is handed back; one that ends unconfirmed always does, one whose
+  // end date has come unless it is a buy's own exit, and one filled after its
+  // slide was over, or with nobody there. Nothing else has a bell row.
+  const RINGS = ["triggered", "handed-back", "released", "failed", "expired", "filled"];
   const bellsRight = w.db.bells.every((bell) => {
     const lines = w.db.events.filter((e) => e.notificationId === bell.id);
     const owner = lines.length === 1 ? w.db.row(lines[0].orderId as string)?.userId : undefined;
@@ -2720,9 +2741,10 @@ async function reckon(w: World, label: string): Promise<void> {
   });
   check(`${label}: every buy that filled started what it carried, once, and what it started is over with it; and one whose tokens had been sold started nothing`, astray.length === 0, astray.slice(0, 3));
   // The quiet minute between two rings is counted from this time (executor.ts),
-  // so a bell for a slide let go must not move it.
+  // so a bell for a slide let go must not move it. (One that is handed back is
+  // told of for the first time then.)
   const lastTold = (orderId: string): number | null =>
-    w.db.events.reduce<number | null>((last, e) => (e.orderId === orderId && e.notificationId !== null && e.type === "triggered" ? Math.max(last ?? 0, (e.createdAt as Date).getTime()) : last), null);
+    w.db.events.reduce<number | null>((last, e) => (e.orderId === orderId && e.notificationId !== null && (e.type === "triggered" || e.type === "handed-back") ? Math.max(last ?? 0, (e.createdAt as Date).getTime()) : last), null);
   const untrue = w.db.orders.filter((o) => msOf(o.lastNotifiedAt as Date | null) !== lastTold(o.id)).map((o) => o.id);
   check(`${label}: each order says when its owner was last told that its level was reached, and no other bell moves that`, untrue.length === 0, untrue.slice(0, 4));
   // The same of its last slide. It began when the last claim said, and was over
@@ -3047,9 +3069,9 @@ async function scripted(): Promise<void> {
   check("it is as it was", print(rowOf(w, buy)) === midFill);
 
   // What a browser says of its slide. Kept beside the order, and never proof.
-  const report = async (label: string, n: number, claim: string, ref: string | null, want: boolean): Promise<void> => {
+  const report = async (label: string, n: number, claim: string, ref: string | null, want: boolean, unsent = false): Promise<void> => {
     now = tick(w);
-    const did = await both(w, label, (s) => s.store.keepReport(id(s, n), claim, ref, now));
+    const did = await both(w, label, (s) => s.store.keepReport(id(s, n), claim, ref, now, unsent));
     check(`${label}: ${want ? "kept" : "not kept"}`, did === want, did);
   };
   await report("a report against another claim", buy, "claim-b", "sig:AAA", false);
@@ -3912,7 +3934,7 @@ interface Cut {
 }
 
 /** The calls another request is cut into. */
-type Raced = "move" | "place" | "putAway" | "putInShares" | "setPending" | "clearPending" | "stampChecked" | "stampSearched" | "keepReport";
+type Raced = "move" | "place" | "putAway" | "putInShares" | "setPending" | "clearPending" | "stampChecked" | "stampSearched" | "keepReport" | "handTo";
 
 /**
  * The same thing done by another request on both sides: before the
@@ -4061,6 +4083,16 @@ async function carried(): Promise<void> {
   await move(w, "(and mid-slide)", unsaid.tp, aClaim("claim-mid"));
   await putAway(w, "its buy is put away while it slides", unsaid.n);
   check("it is left mid-slide, with that moment as its end", stand(w, unsaid.tp, unsaid.sl) === "FILLING,CANCELLED" && msOf(rowOf(w, unsaid.tp).expiresAt as Date | null) === w.now, rowOf(w, unsaid.tp));
+  const theirs = await both(w, "an order that is its owner's to fill has no trade of Sigma's named on it", (s) => s.store.keepReport(id(s, unsaid.tp), "claim-mid", null, w.now - 1, true));
+  check("whatever time it has left", theirs === false);
+  await both(w, "(it is one that fills by itself)", (s) => s.store.handTo(U1, [id(s, unsaid.tp)], "notify", "signer", w.now));
+  const asItStands = print(rowOf(w, unsaid.tp));
+  const unsentNow = await both(w, "a trade of Sigma's own is not named on it any more, and so is never sent", (s) => s.store.keepReport(id(s, unsaid.tp), "claim-mid", "sig:own-late", w.now, true));
+  check("and leaves nothing on it", unsentNow === false && print(rowOf(w, unsaid.tp)) === asItStands, unsentNow);
+  const before = await both(w, "(as it was a moment before its end)", (s) => s.store.keepReport(id(s, unsaid.tp), "claim-mid", null, w.now - 1, true));
+  check("a moment before, it was", before === true);
+  const saidNow = await both(w, "what its owner's browser says of a trade that is out is kept all the same", (s) => s.store.keepReport(id(s, unsaid.tp), "claim-mid", null, w.now));
+  check("whatever the date", saidNow === true);
   const over = await move(w, "let go, it is over by that date, in the same write and with no bell, though one was asked for", unsaid.tp, letGo(w.now, null, true), { claimId: "claim-mid" });
   check("for the reason that its buy was", over.ok === true && over.order?.status === "expired" && over.order.closeReason === "partner-filled" && over.notificationId === false, over);
   check("and its history says both", linesOf(w, unsaid.tp).map((e) => e.type).slice(-2).join() === "released,expired", linesOf(w, unsaid.tp).map((e) => e.type));
@@ -4475,6 +4507,26 @@ async function races(): Promise<void> {
   wroteNothing(w, "it stays ready, told once more by the look that saw it", out, cut);
   check("ready for the second time", out.current?.status === "triggered" && out.current.triggerCount === 2 && rowOf(w, n).status === "TRIGGERED", out);
 
+  // And for who fills it: while a look is on its way with what it has read, the
+  // owner's list comes to hold the order, or no longer does.
+  for (const [what, was, to, input] of [
+    ["read as its owner's to fill", "notify", "signer", { type: "rearm" }],
+    ["read as left to its owner this once", "handed", "notify", { type: "rearm", executor: "signer" }],
+    ["read as one that fills by itself", "signer", "notify", { type: "hand-back", executor: "handed", notify: true, why: "it could not be made" }],
+  ] as [string, "notify" | "signer" | "handed", "notify" | "signer" | "handed", MoveInput][]) {
+    n = await ready(w, "limit-buy", U1, RH);
+    if (was !== "notify") await both(w, `(${what})`, (s) => s.store.handTo(U1, [id(s, n)], "notify", was, w.now));
+    now = tick(w);
+    cut = meanwhile(w, "move", "spotOrder.updateMany", n, (store, s) => store.handTo(U1, [id(s, n)], was, to, now));
+    out = await move(w, `an order ${what} is not moved once it is another's`, n, input, { triggerCount: 1, executor: was });
+    wroteNothing(w, `it stands as it was made over (${what})`, out, cut);
+    check(`and is shown so (${what})`, out.current?.status === "triggered" && out.current.executor === to && rowOf(w, n).executor === to, out);
+    out = await move(w, `nor on a copy from before (${what})`, n, input, { triggerCount: 1, executor: was });
+    check(`refused, with nothing between the two (${what})`, out.ok === false && out.current?.executor === to, out);
+    out = await move(w, `read anew, it is (${what})`, n, input, { triggerCount: 1, executor: to });
+    check(`(${what}: it went)`, out.ok === true, out);
+  }
+
   // A slide is begun on a copy of the order from before another came and went.
   // That one may have left a trade nobody has looked for: the status is back
   // where it was, and only the number of slides says so.
@@ -4754,6 +4806,43 @@ async function races(): Promise<void> {
     meanwhile(w, "stampSearched", "spotOrder.updateMany", n, (store, s) => store.move(id(s, n), aClaim(`claim-searched-${n}`), now));
     await both(w, "a look for the last slide's trade, stamped after a new slide began", (s) => s.store.stampSearched(id(s, n), now));
     check("the new slide has no such time", stand(w, n) === "FILLING" && rowOf(w, n).fillSearchedAt === null);
+  }
+  // ... and one that found out that this slide had traded nothing: that ends what is
+  // noted of it, and of no other.
+  {
+    const { n, claimId } = await sliding(w, "limit-sell");
+    await move(w, "(it is let go, and nobody knows what it did)", n, letGo(w.now, "unconfirmed-attempt"), { claimId });
+    const its = rowOf(w, n).fillAttempts as number;
+    const noted = () => rowOf(w, n).attention !== null;
+    for (const [what, of, stays] of [
+      ["a look that says nothing for good", undefined, true],
+      ["one that says so of the slide before it", its - 1, true],
+      ["one that says so of the next", its + 1, true],
+      ["one that says so of it", its, false],
+      ["and once more", its, false],
+    ] as const) {
+      now = tick(w);
+      await both(w, what, async (s) => {
+        await s.store.stampSearched(id(s, n), now, of);
+        return s.store.get(id(s, n));
+      });
+      check(`${what}: what is noted of it ${stays ? "stands" : "is over"}, and the look is stamped`, noted() === stays && msOf(rowOf(w, n).fillSearchedAt as Date) === now, [rowOf(w, n).attention, its]);
+    }
+    // (Its history has no line of that. One more slide, with nothing to say of it.)
+    await move(w, "(slid on once more)", n, aClaim(`claim-last-${n}`));
+    await move(w, "(and let go)", n, letGo(w.now), { claimId: `claim-last-${n}` });
+    const again = await sliding(w, "limit-sell");
+    await move(w, "(let go)", again.n, letGo(w.now, "unconfirmed-attempt"), { claimId: again.claimId });
+    now = tick(w);
+    meanwhile(w, "stampSearched", "spotOrder.updateMany", again.n, async (store, s) => {
+      await store.move(id(s, again.n), aClaim(`claim-anew-${again.n}`), now);
+      return store.move(id(s, again.n), letGo(now, "unconfirmed-attempt"), now, { claimId: `claim-anew-${again.n}` });
+    });
+    await both(w, "and one that was slid on and let go just before that is written", async (s) => {
+      await s.store.stampSearched(id(s, again.n), now, 1);
+      return s.store.get(id(s, again.n));
+    });
+    check("... has a story of its own, which stands", rowOf(w, again.n).fillAttempts === 2 && rowOf(w, again.n).attention !== null, rowOf(w, again.n));
   }
 
   // A stock's split, and what another request did a moment before it is
@@ -5227,6 +5316,12 @@ async function allOrNothing(): Promise<void> {
       return buy;
     }, (store, buy, now) => store.putAway(buy, U1, now))],
     ["a fill given up on, with its bell", scene(aSlide, (store, o, now) => store.move(o, { type: "fail", reason: "unconfirmed", endedAt: now }, now, { claimId: "claim", reportedAt: null }))],
+    ["an order handed back to its owner, with its bell", scene(async (w) => {
+      const orderId = await anOrder(w);
+      await w.database.store.move(orderId, TRIGGER, tick(w));
+      return orderId;
+    }, (store, o, now) => store.move(o, { type: "hand-back", executor: "handed", notify: true, why: "it holds too little" }, now, { triggerCount: 1, notifiedAt: null }))],
+    ["two orders that somebody else fills from now on", scene(aPair, async (store, { tp, sl }, now) => (await store.handTo(U1, [tp, sl], "notify", "signer", now)) === 2)],
     ["an order taken down", scene(anOrder, (store, o, now) => store.move(o, { type: "cancel", reason: "user" }, now, { userId: U1 }))],
     ["a placement", scene(async () => null, placing("limit-buy"))],
     ["a placement that takes another's place", scene(aPair, placing("take-profit"))],
@@ -5241,6 +5336,11 @@ async function allOrNothing(): Promise<void> {
     ["a look stamped", scene(anOrder, (store, o, now) => store.stampChecked([o], now, { priceUsd: 1, observedAt: now }))],
     ["a stock's split", scene(async (w) => (await put(w, newOrder(U1, NVDA, "limit-buy"))).id, (store, o, now) => store.putInShares(o, 8, { sharesPerToken: 16, levelUsd: 0.25, placedPriceUsd: 0.5, triggeredPriceUsd: null }, { priceUsd: 0.3, observedAt: now }, now))],
     ["a look for a slide's trade stamped", scene(anOrder, (store, o, now) => store.stampSearched(o, now))],
+    ["... and one that found that there was none", scene(async (w) => {
+      const orderId = await aSlide(w);
+      await w.database.store.move(orderId, letGo(w.now, "unconfirmed-attempt"), tick(w));
+      return orderId;
+    }, (store, o, now) => store.stampSearched(o, now, 1))],
     ["a line of history", scene(anOrder, (store, o, now) => store.note(o, "reported", "said", now))],
   ];
   const seenByAnother = async (w: World): Promise<string> => print(await w.other.listForUser(U1, { scope: SCOPE, limit: 100 }));
@@ -5326,6 +5426,21 @@ async function databaseOnly(): Promise<void> {
   await store.move(a.id, aClaim("claim-bell-3"), tick(w));
   const ended = await store.move(a.id, { type: "fail", reason: "unconfirmed", endedAt: w.now }, tick(w), { claimId: "claim-bell-3" });
   check("and one for a fill given up on", ended.ok && ended.notificationId === w.db.bells[2]?.id && w.db.bells.length === 3 && bellOf(a.id, "failed"));
+
+  // An order that fills by itself: its bell is the fill's own, or the one that
+  // hands it back to its owner.
+  const itself = await put(w, newOrder(U1, MEME, "limit-sell", { executor: "signer" }), `${U1}:itself`);
+  await store.move(itself.id, TRIGGER, tick(w));
+  w.db.bellRefuses = true;
+  before = w.db.dump();
+  const handed: MoveInput = { type: "hand-back", executor: "handed", notify: true, why: "it holds too little" };
+  check("an order cannot be handed back in silence either", (await rejects(() => store.move(itself.id, handed, tick(w), { triggerCount: 1, notifiedAt: null }))) && w.db.dump() === before && w.db.row(itself.id)?.executor === "signer");
+  await store.move(itself.id, aClaim("auto:1"), tick(w));
+  before = w.db.dump();
+  check("... nor filled in silence, with nobody there", (await rejects(() => store.move(itself.id, proof("sig:itself", w), tick(w), { claimId: "auto:1" }))) && w.db.dump() === before && w.db.row(itself.id)?.status === "FILLING");
+  w.db.bellRefuses = false;
+  const done = await store.move(itself.id, proof("sig:itself", w), tick(w), { claimId: "auto:1" });
+  check("with the bell there, the fill of one that nobody slid for tells its owner", done.ok && done.notificationId === w.db.bells[3]?.id && w.db.bells.length === 4 && bellOf(itself.id, "filled"));
 
   // An absurd reading must not undo the write it rides on. The stand-in
   // raises PostgreSQL's overflow if the figure is ever sent.
@@ -5574,7 +5689,7 @@ async function databaseOnly(): Promise<void> {
 
 /** A call the generator has drawn: the same thing to ask of either store. */
 interface Drawn {
-  kind: MoveName | "place" | "put away" | "report" | "sighting" | "drop" | "look" | "split" | "gone back and ready" | "a slide that came and went" | "a slide taken back and let go";
+  kind: MoveName | "place" | "put away" | "handed over" | "report" | "sighting" | "drop" | "look" | "split" | "gone back and ready" | "a slide that came and went" | "a slide taken back and let go";
   what: string;
   /** The account whose lock it takes, if it takes one. */
   locks: string | null;
@@ -5595,7 +5710,7 @@ async function generated(seed: number, calls: number): Promise<void> {
   const PRICES = [0.49, 1.3, 101, 0.0000012, 12000, 0.0000003, 2];
   // A legal move is drawn with these weights, so that orders go on to be
   // ready, slid on and proved more often than they are simply ended.
-  const WEIGHT: Record<MoveName, number> = { trigger: 6, rearm: 2, claim: 6, recover: 1, release: 4, fill: 6, fail: 1, cancel: 1, expire: 1 };
+  const WEIGHT: Record<MoveName, number> = { trigger: 6, rearm: 2, "hand-back": 2, claim: 6, recover: 1, release: 4, fill: 6, fail: 1, cancel: 1, expire: 1 };
   // And where a slide has been let go already: it is taken back or slid on
   // anew, and let go once more.
   const AFTER_ONE: Partial<Record<MoveName, number>> = { claim: 10, recover: 5, release: 7 };
@@ -5661,7 +5776,8 @@ async function generated(seed: number, calls: number): Promise<void> {
     if (type === "trigger") input = { type, priceUsd: pick(PRICES), notify: chance(0.5) };
     else if (type === "claim") {
       // From a wallet, mostly; and dated from when its request came in.
-      input = { type, claimId: `claim-${(serial += 1)}`, attention: pick([null, "unconfirmed-attempt"] as const), wallet: pick([null, "w1", "w1", "w2"]), startedAt: now - pick([0, 0, 1, 700, 5_000, 90_000, 600_000]), ...(chance(0.3) ? { tokens: pick([0.277777777777777778, 7, 1234.5]) } : {}) };
+      // (Now and then it is Sigma's own trade, that nobody slid for.)
+      input = { type, claimId: `${chance(0.25) ? "auto:" : "claim-"}${(serial += 1)}`, attention: pick([null, "unconfirmed-attempt"] as const), wallet: pick([null, "w1", "w1", "w2"]), startedAt: now - pick([0, 0, 1, 700, 5_000, 90_000, 600_000]), ...(chance(0.3) ? { tokens: pick([0.277777777777777778, 7, 1234.5]) } : {}) };
       claims.push(input.claimId);
     } else if (type === "recover") {
       input = { type, claimId: `claim-${(serial += 1)}`, ref: chance(0.6) ? aTrade() : null };
@@ -5693,6 +5809,8 @@ async function generated(seed: number, calls: number): Promise<void> {
       };
     } else if (type === "fail") input = { type, reason: "unconfirmed", endedAt: now - pick([0, 1_000, 90_000]) };
     else if (type === "cancel") input = { type, reason: pick(["user", "replaced", "partner-filled"] as const), ...(chance(0.4) ? { askedAt: now - pick([0, 1_500, 9_000, 600_000]) } : {}) };
+    else if (type === "hand-back") input = { type, executor: pick(["notify", "signer", "handed"] as const), notify: chance(0.6), why: pick(["no permission", "it holds too little"]) };
+    else if (type === "rearm") input = { type, ...(chance(0.4) ? { executor: "signer" as const } : {}) };
     else input = { type };
     // Guarded as the service guards it, three times in four on the order as it
     // is, and otherwise on what it no longer is.
@@ -5701,6 +5819,7 @@ async function generated(seed: number, calls: number): Promise<void> {
     const claimId = right ? (o?.fillClaimId ?? "no-claim") : claims.length > 0 ? pick(claims) : "stale";
     const triggerCount = (o?.triggerCount ?? 0) + (right || chance(0.5) ? 0 : 1);
     const fillAttempts = (o?.fillAttempts ?? 0) + (right ? 0 : chance(0.5) ? 1 : -1);
+    const filler = chance(0.6) ? { executor: right && o ? o.executor : pick(["notify", "signer", "handed"] as const) } : {};
     const g = rnd();
     const guard: MoveGuard | undefined =
       g < 0.25
@@ -5712,7 +5831,9 @@ async function generated(seed: number, calls: number): Promise<void> {
             : type === "trigger"
               ? { pendingSince: seen(o?.pendingSince ?? null), triggerCount }
               : type === "rearm"
-                ? { triggerCount }
+                ? { triggerCount, ...filler }
+              : type === "hand-back"
+                ? { triggerCount, notifiedAt: seen(o?.lastNotifiedAt ?? null), ...filler }
               : type === "release" || type === "fail"
                 ? { claimId: o?.fillClaimId ?? "no-claim", reportedAt: seen(o?.fillReportedAt ?? null) }
                 : type === "fill"
@@ -5786,7 +5907,9 @@ async function generated(seed: number, calls: number): Promise<void> {
   const aReport = (n: number, o: OrderRecord | null, now: number, sure = 0.75): Drawn => {
     const claim = o?.fillClaimId && chance(sure) ? o.fillClaimId : claims.length > 0 ? pick(claims) : "stale";
     const ref = chance(0.3) ? null : aTrade();
-    return { kind: "report", what: `a report on #${n + 1}`, locks: null, run: (s) => s.store.keepReport(id(s, n), claim, ref, now) };
+    const unsent = chance(0.4);
+    if (unsent && o?.expiresAt != null && claim === o.fillClaimId) met.add(now >= o.expiresAt ? "a trade named after its order's end" : "a trade named before its order's end");
+    return { kind: "report", what: `a report on #${n + 1}${unsent ? ", of a trade not sent yet" : ""}`, locks: null, run: (s) => s.store.keepReport(id(s, n), claim, ref, now, unsent) };
   };
   /** The two calls that answer nothing are asked what they did: the orders
    *  they named, as they stand after it. */
@@ -5830,6 +5953,15 @@ async function generated(seed: number, calls: number): Promise<void> {
     const price = { priceUsd: pick(PRICES), observedAt: readAt(o, now) };
     return { kind: "split", what: `#${n + 1} put in new shares`, locks: null, run: async (s) => (await s.store.putInShares(id(s, n), was, next, price, now)) ?? false };
   };
+  /** Orders that somebody else fills from now on: mostly those that were the
+   *  one's, and mostly the account's own. */
+  const aHandover = (ns: number[], o: OrderRecord | null, now: number): Drawn => {
+    const EXECUTORS = ["notify", "signer", "handed"] as const;
+    const user = chance(0.88) ? (o?.userId ?? U1) : o?.userId === U1 ? U2 : U1;
+    const from = o && chance(0.85) ? o.executor : pick(EXECUTORS);
+    const to = pick(EXECUTORS.filter((e) => e !== from));
+    return { kind: "handed over", what: `from ${from} to ${to}`, locks: null, run: (s) => s.store.handTo(user, ns.map((n) => id(s, n)), from, to, now) };
+  };
   /** An order on a stock that can still act, if there is one. */
   const aStock = (): number => {
     const stocks = w.twin.all().flatMap((o, n) => (o.assetKind === "stock" && isLive(o.status) ? [n] : []));
@@ -5848,6 +5980,10 @@ async function generated(seed: number, calls: number): Promise<void> {
     if ((into.kind === "release" || into.kind === "fail" || (into.kind === "fill" && into.guard?.reportedAt !== undefined)) && chance(0.5)) return { ...aReport(n, o, now, 1), against: "a report" };
     if (into.kind === "trigger" && chance(0.8)) {
       return o?.pendingSince && chance(0.75) ? { ...aDrop([n], now), against: "a dropped sighting" } : { ...aSighting(n, o, now), against: "a new sighting" };
+    }
+    if ((into.kind === "rearm" || into.kind === "hand-back") && into.guard?.executor !== undefined && o && chance(0.5)) {
+      const to = pick((["notify", "signer", "handed"] as const).filter((e) => e !== o.executor));
+      return { kind: "handed over", what: `#${n + 1} from ${o.executor} to ${to}`, locks: null, against: "somebody else to fill it", run: (s) => s.store.handTo(o.userId, [id(s, n)], o.executor, to, now) };
     }
     if (into.kind === "rearm" && chance(0.75)) {
       // Gone back, and ready once more: the status it is looked for in, and
@@ -5918,7 +6054,8 @@ async function generated(seed: number, calls: number): Promise<void> {
     const m = chance(0.65) ? n : anOrder();
     const at = m === n ? o : await standingAt(m);
     const r = rnd();
-    if (r < 0.6) return aMove(m, at, now);
+    if (r < 0.55) return aMove(m, at, now);
+    if (r < 0.62) return aHandover(some(m), at, now);
     if (r < 0.7) return aSighting(m, at, now);
     if (r < 0.8) return aDrop(some(m), now);
     if (r < 0.9) return aLook(some(m), at, now);
@@ -6117,6 +6254,8 @@ async function generated(seed: number, calls: number): Promise<void> {
         (g.triggerCount === undefined || g.triggerCount === o.triggerCount) &&
         (g.fillAttempts === undefined || g.fillAttempts === o.fillAttempts) &&
         (g.attention === undefined || g.attention === o.attention) &&
+        (g.notifiedAt === undefined || g.notifiedAt === o.lastNotifiedAt) &&
+        (g.executor === undefined || g.executor === o.executor) &&
         (g.reportedAt === undefined || g.reportedAt === o.fillReportedAt);
       const op = call.locks !== null && chance(0.5) ? "lock" : "spotOrder.updateMany";
       let cut = reaches && chance(0.5) ? await aCut(n, o, call, now) : null;
@@ -6213,7 +6352,9 @@ async function generated(seed: number, calls: number): Promise<void> {
         const there = await soldWith(w, label("has it sold all, with that line"), o.userId, o, "from the browser");
         met.add(there !== null ? "a line found on an order that sold all" : "a line not on such an order");
       }
-      await both(w, label("a look for its slide's trade, stamped"), (s) => andAfter(s, [n], s.store.stampSearched(id(s, n), now)));
+      const none = chance(0.5) ? undefined : (o?.fillAttempts ?? 0) - (chance(0.2) ? 1 : 0);
+      await both(w, label("a look for its slide's trade, stamped"), (s) => andAfter(s, [n], s.store.stampSearched(id(s, n), now, none)));
+      if (none !== undefined && o?.attention && (await standingAt(n))?.attention === null) met.add("a look that ended a warning");
       met.add(o && (o.status === "open" || o.status === "triggered") ? "a look for a trade stamped" : "a look for a trade that stamps nothing");
     } else if (r < 0.92) {
       const n = chance(0.9) ? aStock() : anOrder();
@@ -6226,6 +6367,14 @@ async function generated(seed: number, calls: number): Promise<void> {
       else if (against && !saidNo(cutOut)) met.add(`${against} that won over a split`);
       else met.add(o?.status === "filling" ? "a split of an order mid-fill" : "a split that was none");
     } else if (r < 0.94) {
+      const n = anOrder();
+      const o = await standingAt(n);
+      const call = aHandover([...new Set(some(n))], o, now);
+      // (Before it has looked which there are: one that is somebody else's by
+      // the time it is written is no longer one of them.)
+      const { got } = await make(call, "handTo", n, "spotOrder.findMany", chance(0.4) ? await aCut(n, o, call, now) : null);
+      met.add(got === 0 ? "nobody's to hand over" : Number(got) > 1 ? "several handed over" : "one handed over");
+    } else if (r < 0.95) {
       const n = anOrder();
       const key = keys.length ? pick(keys) : "nobody:none";
       await both(w, label("get"), (s) => s.store.get(id(s, n)));
@@ -6262,22 +6411,23 @@ async function generated(seed: number, calls: number): Promise<void> {
   }
 
   const lines = new Set(w.db.events.map((e) => `${String(e.type)}${e.type === "cancelled" ? `:${String(e.detail)}` : ""}`));
-  const EVERY_LINE = ["placed", "triggered", "rearmed", "claimed", "recovered", "reported", "released", "filled", "failed", "expired", "put-away", "split", "cancelled:user", "cancelled:replaced", "cancelled:partner-filled"];
+  const EVERY_LINE = ["placed", "triggered", "rearmed", "handed-back", "handed", "claimed", "recovered", "reported", "released", "filled", "failed", "expired", "put-away", "split", "cancelled:user", "cancelled:replaced", "cancelled:partner-filled"];
   const EVERYTHING = [
     ...["placed", "replayed", "replaced", "replaced at a cap", "TOO_MANY_ORDERS", "TOO_MANY_ON_ASSET", "FILL_IN_PROGRESS", "ALREADY_FILLED", "CHANGED_SINCE", "BUSY", "a buy that is held in a new one's way", "short of its money"],
     ...["a sale of everything that a buy outlived", "a sale of everything that ended the asset's own", "a named one sold out, and a buy that outlived that"],
     ...["a buy that came to nothing, and a sale of everything asked about again", "a buy proved late, and a sale of everything asked about again", "a sale proved late, and another one asked about again"],
     ...["a limit order that took another's place", "a limit order that named one whose place it could not take", "a cut before the one named was looked at", "a cut after the one named was looked at", "a take profit or a stop for what had been sold", "a take profit or a stop that named one that a buy carried", "a take profit or a stop that named a limit-sell", "one that was mid-slide when it was looked at"],
     ...NAMES.map((m) => `${m}: done`),
-    ...["a trade that was used", "nobody's order", "a move that came too late", "a report kept", "a report not kept"],
+    ...["a trade that was used", "nobody's order", "a move that came too late", "a report kept", "a report not kept", "a trade named before its order's end"],
     ...["a line found on an order that sold all", "a line not on such an order"],
     ...["a sighting kept", "a sighting older than the last reading", "a sighting dropped", "a sighting newer than the reading that would drop it"],
     ...["a cut that made the call say no", "a cut that the call went past"],
     ...["a slide let go, and its owner told", "a slide let go, and nobody told", "a slide let go again, over when it first was", "a new slide, with the last one's end gone", "a new slide, the last one settled", "a new slide, the last one's warning standing"],
     ...["a trade that turned up after its order had ended", "a slide let go that ended its order"],
     ...["a stock that split", "a ready stock that split", "a split that was none", "a split of an order mid-fill", "the same split that won over a split", "a newer reading that won over a split"],
-    ...["a report that won", "a dropped sighting that won", "a new sighting that won", "a newer reading that won", "a newer sighting that won", "a new time ready that won", "the same trade that won", "a slide that came and went that won", "another word about the last slide that won"],
-    ...["a look at one order, mid-fill", "a look at several, one of them mid-fill", "a look for a trade stamped", "a look for a trade that stamps nothing"],
+    ...["a report that won", "a dropped sighting that won", "a new sighting that won", "a newer reading that won", "a newer sighting that won", "a new time ready that won", "the same trade that won", "a slide that came and went that won", "another word about the last slide that won", "somebody else to fill it that won"],
+    ...["nobody's to hand over", "one handed over", "several handed over"],
+    ...["a look at one order, mid-fill", "a look at several, one of them mid-fill", "a look for a trade stamped", "a look for a trade that stamps nothing", "a look that ended a warning"],
     ...["a buy's own exits begun", "a buy sold by its own exit", "buys ended by a sale of everything", "a buy that was over as it filled", "a buy's tokens sold as it was being written", "a buy put away", "a buy put away again", "a buy put away, one of its exits mid-slide", "an exit that moved as its buy was put away", "not a buy that filled"],
     "a look of several pages",
   ];

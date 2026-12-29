@@ -29,7 +29,7 @@
 // GET WORKS WHATEVER IS SWITCHED OFF, so an owner can always see what they
 // have placed and take it down, and `system` says what the server will and
 // will not do right now: whether orders can be placed and filled, whether
-// they are being watched, and that nothing fills while the owner is away.
+// they are being watched, and whether any fills with its owner away.
 // POST is refused by name while orders are off or nothing is watching them,
 // and when the server cannot read the asset's price itself: an order is only
 // kept where it can be watched, and no order is judged by a price that a

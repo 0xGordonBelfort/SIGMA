@@ -21,6 +21,7 @@ import {
   readCheckAsset,
   readFlag,
   readListQuery,
+  readPermitRequest,
   readTime,
   refusalBody,
 } from "../../../app/api/orders/_shape";
@@ -54,7 +55,7 @@ import {
   type SweepRun,
   type SweepSchedule,
 } from "./sweepLoop";
-import { orderSwitches } from "./switches";
+import { autofillSwitch, orderSwitches } from "./switches";
 
 let passed = 0;
 let failed = 0;
@@ -81,7 +82,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 // ─────────────────────────── the switches ───────────────────────────
 
 function switches(): void {
-  const NAMES = ["SPOT_ORDERS_ENABLED", "SPOT_ORDERS_WATCH_ENABLED"] as const;
+  const NAMES = ["SPOT_ORDERS_ENABLED", "SPOT_ORDERS_WATCH_ENABLED", "SPOT_ORDERS_AUTOFILL_ENABLED", "SPOT_ORDERS_SIGNER_ID"] as const;
   const before = NAMES.map((n) => process.env[n]);
   const set = (name: (typeof NAMES)[number], value: string | undefined) => {
     if (value === undefined) delete process.env[name];
@@ -141,6 +142,25 @@ function switches(): void {
       [on, watchOff, allOff]
     );
     check("the answer is a fresh object each time", orderSwitches() !== orderSwitches());
+
+    // Orders that fill by themselves: a third one, which counts only with both.
+    const fills: unknown[] = [];
+    for (const a of ["1", "0"]) {
+      for (const b of ["1", "0"]) {
+        for (const c of [...VALUES, ...near]) {
+          set("SPOT_ORDERS_ENABLED", a);
+          set("SPOT_ORDERS_WATCH_ENABLED", b);
+          set("SPOT_ORDERS_AUTOFILL_ENABLED", c);
+          if (autofillSwitch().on !== (a === "1" && b === "1" && c === "1")) fills.push([a, b, c, autofillSwitch()]);
+        }
+      }
+    }
+    check('orders fill by themselves only when SPOT_ORDERS_AUTOFILL_ENABLED is exactly "1" and both of the others are', fills.length === 0, fills);
+    const ids = [undefined, "", "  ", "a-key", " a-key "].map((v) => {
+      set("SPOT_ORDERS_SIGNER_ID", v);
+      return autofillSwitch().signerId;
+    });
+    check("the key's id, or none", same(ids, [null, null, null, "a-key", "a-key"]), ids);
   } finally {
     NAMES.forEach((n, i) => set(n, before[i]));
   }
@@ -208,6 +228,50 @@ function orderIds(): void {
     { id: "abcdefgh" },
   ];
   check("nothing else is: too short, too long, any other character, any other type", !bad.some(isOrderId), bad.filter(isOrderId));
+}
+
+// ─────────────────────────── what is asked of the permission ───────────────────────────
+
+function permission(): void {
+  const signature = `MEUCIQ${"aB3+/".repeat(18)}==`;
+  const good: [Record<string, unknown>, unknown][] = [
+    [{ do: "ask", rules: 1 }, { do: "ask", rules: 1 }],
+    [{ do: "ask", rules: 1, keys: true }, { do: "ask", rules: 1, keys: true }],
+    [{ do: "ask", rules: 1, keys: false, more: "?" }, { do: "ask", rules: 1 }],
+    [{ do: "on", rules: 12, userId: "somebody" }, { do: "on", rules: 12 }],
+    [{ do: "off", rules: "?" }, { do: "off" }],
+    [{ do: "on", rules: 1, askedAt: 1_766_700_000_000, keys: true }, { do: "on", rules: 1, askedAt: 1_766_700_000_000 }],
+    [{ do: "off", askedAt: 0 }, { do: "off", askedAt: 0 }],
+    [{ do: "ask", rules: 1, askedAt: 12 }, { do: "ask", rules: 1 }],
+    [{ do: "give", askId: "0b9d1d8e-1f7f-4f0e-9d2b-6f1f0e1d2c3b", signature }, { do: "give", askId: "0b9d1d8e-1f7f-4f0e-9d2b-6f1f0e1d2c3b", signature }],
+  ];
+  const misread = good.filter(([sent, want]) => !same(readPermitRequest(sent), want));
+  check("what a page asks of the permission is read as it was sent, and nothing beside it", misread.length === 0, misread);
+  const none: Record<string, unknown>[] = [
+    {},
+    { do: "" },
+    { do: "ASK", rules: 1 },
+    { do: ["off"] },
+    { do: "ask" },
+    { do: "on", rules: "1" },
+    { do: "on", rules: 0 },
+    { do: "on", rules: 1.5 },
+    { do: "on", rules: Infinity },
+    { do: "ask", rules: 1, keys: "yes" },
+    { do: "ask", rules: 1, keys: null },
+    ...[-1, 1.5, "12", null, Infinity, 2 ** 60, [12]].flatMap((askedAt) => [{ do: "on", rules: 1, askedAt }, { do: "off", askedAt }]),
+    { do: "give" },
+    { do: "give", askId: "0b9d1d8e-1f7f", signature: 12 },
+    { do: "give", askId: "short", signature },
+    { do: "give", askId: "a".repeat(65), signature },
+    { do: "give", askId: "../../../etc/passwd", signature },
+    { do: "give", askId: "0b9d1d8e-1f7f", signature: "" },
+    { do: "give", askId: "0b9d1d8e-1f7f", signature: "a".repeat(201) },
+    { do: "give", askId: "0b9d1d8e-1f7f", signature: `${signature}\r\nx: y` },
+    { do: "give", askId: "0b9d1d8e-1f7f", signature: `${signature}, ${signature}` },
+  ];
+  const taken = none.filter((b) => readPermitRequest(b) !== null);
+  check("nothing else is read as one", taken.length === 0, taken);
 }
 
 // ─────────────────────────── a request's body ───────────────────────────
@@ -438,6 +502,9 @@ const look = (over: Partial<SweepResult> = {}): SweepResult => ({
   errors: 0,
   capped: 0,
   deferred: 0,
+  sent: 0,
+  handedBack: 0,
+  because: null,
   trouble: null,
   next: null,
   ...over,
@@ -905,11 +972,11 @@ async function loop(): Promise<void> {
 
   // ── The counts ──
   {
-    const sample = look({ scanned: 1, assets: 1, priced: 1, blind: 1, triggered: 1, rearmed: 1, expired: 1, filled: 1, released: 1, failed: 1, errors: 1, capped: 1, unread: 1, deferred: 1 });
+    const sample = look({ scanned: 1, assets: 1, priced: 1, blind: 1, triggered: 1, rearmed: 1, expired: 1, filled: 1, released: 1, failed: 1, errors: 1, capped: 1, unread: 1, deferred: 1, sent: 1, handedBack: 1 });
     const totals = emptyTotals();
     addSweep(totals, sample);
     addSweep(totals, { ...sample, paused: true });
-    const keys = Object.keys(sample).filter((k) => k !== "paused" && k !== "trouble" && k !== "next").sort();
+    const keys = Object.keys(sample).filter((k) => k !== "paused" && k !== "trouble" && k !== "because" && k !== "next").sort();
     check("every count a look reports is added, and nothing else is", same(Object.keys(totals).sort(), keys) && Object.values(totals).every((v) => v === 2), totals);
     check("a run's counts start from nothing", Object.values(emptyTotals()).every((v) => v === 0) && emptyTotals() !== emptyTotals());
   }
@@ -1046,6 +1113,7 @@ function sources(): void {
     ["[id]/fill/route.ts", ["POST"]],
     ["[id]/fill/report/route.ts", ["POST"]],
     ["check/route.ts", ["POST"]],
+    ["permission/route.ts", ["POST"]],
   ];
   const offPath: string[] = [];
   for (const [path, methods] of routes) {
@@ -1095,7 +1163,7 @@ function sources(): void {
   // Those say how long they may run, and it is longer than the page waits.
   const sources = ["evidence.ts", "pricesDecide.ts"].map((name) => readFileSync(join(__dirname, name), "utf8")).join("\n");
   const figure = (name: string) => Number((new RegExp(`^(?:export )?const ${name} = ([\\d_]+);$`, "m").exec(sources)?.[1] ?? "NaN").replace(/_/g, ""));
-  const reading = ["route.ts", "[id]/route.ts", "[id]/fill/route.ts", "[id]/fill/report/route.ts", "check/route.ts"];
+  const reading = ["route.ts", "[id]/route.ts", "[id]/fill/route.ts", "[id]/fill/report/route.ts", "check/route.ts", "permission/route.ts"];
   const mayRun = (p: string) => Number(/^export const maxDuration = (\d+);$/m.exec(read(p))?.[1] ?? "0") * 1000;
   const short = reading.filter((p) => !(mayRun(p) > Math.max(...Object.values(REQUEST_LIMIT_MS))));
   check("every route that reads a chain may run longer than its page waits for it", short.length === 0, short);
@@ -1125,6 +1193,7 @@ async function main(): Promise<void> {
   switches();
   leaseName();
   orderIds();
+  permission();
   await bodies();
   assets();
   origins();

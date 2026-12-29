@@ -130,6 +130,8 @@ export function isBehind(askedAtMs: number, chainSeconds: number | null): boolea
 /** The answer of a reader whose source did not answer at all, or is too far
  *  behind to (`isBehind`): nothing has been learned (ports.ts). */
 export const SOURCE_UNREAD = { state: "unavailable", why: "the proof's source could not be read", unread: true } as const;
+/** ... or of one that answers, and has not got to where its search has to. */
+const SOURCE_NOT_THERE = { ...SOURCE_UNREAD, notReached: true } as const;
 /** What a search answers when something since the slide was left unread, or
  *  was listed and could not be shown. */
 export const NOT_RULED_OUT: EvidenceResult = unavailable("a trade since the slide could not be ruled out");
@@ -193,10 +195,13 @@ export async function firstTaken<T>(walk: {
    *  as good as down, unless a trade is taken. Then there is no doubt of that
    *  one. What a node that is behind leaves out is newer, and never older. */
   behind?: boolean;
+  /** ... or up to date by its own clock, and short of the block that this search
+   *  has to reach (ports.ts `reaches`). The same, and it says so. */
+  notReached?: boolean;
 }): Promise<EvidenceResult> {
   let settling: EvidenceResult | null = null;
   let doubt: EvidenceResult | null = null;
-  let unread: EvidenceResult | null = walk.failed || walk.behind ? SOURCE_UNREAD : walk.partial ? NOT_RULED_OUT : null;
+  let unread: EvidenceResult | null = walk.failed || walk.behind ? SOURCE_UNREAD : walk.notReached ? SOURCE_NOT_THERE : walk.partial ? NOT_RULED_OUT : null;
   let traded: EvidenceResult | null = null;
   let read = 0;
   while (read < walk.candidates.length) {

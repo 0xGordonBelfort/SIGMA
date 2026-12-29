@@ -4,6 +4,7 @@
 // the checks. Types only: nothing here runs.
 
 import type { InShares } from "./evaluate";
+import type { HandDeps } from "./hand/ports";
 import type { MoveInput, OrderEventType } from "./machine";
 import type {
   ExecutorId,
@@ -146,6 +147,13 @@ export interface MoveGuard {
    *  decision read it. (One made and let go in between may have left a trade
    *  that nobody has looked for.) */
   fillAttempts?: number;
+  /** For a `hand-back`: only while its owner was last told what the decision
+   *  saw (null: never). Two looks at once ring once. */
+  notifiedAt?: number | null;
+  /** For a `rearm` or a `hand-back`, which may say who fills it from now on: only
+   *  while that is whom the decision saw. (Its owner may have turned that off in
+   *  between, and what they said stands.) */
+  executor?: ExecutorId;
   /** For a `claim`: only while the warning on the order is the one the
    *  decision saw. (A slide taken back and let go in between is not a new one,
    *  and can leave a warning that nobody has read.) */
@@ -333,8 +341,10 @@ export interface OrderStore {
 
   /** Record that the trade of this order's last slide, which was let go, has
    *  just been looked for (`fillSearchedAt`). Only an order that waits or is
-   *  ready is marked: one that moved meanwhile has its own story. */
-  stampSearched(id: string, now: number): Promise<void>;
+   *  ready is marked: one that moved meanwhile has its own story. `nothing`: and that
+   *  this slide of it (`fillAttempts`) is known now to have traded nothing, which
+   *  ends its `attention`, unless there has been another since. */
+  stampSearched(id: string, now: number, nothing?: number): Promise<void>;
 
   /**
    * Keep what the browser said of the slide in flight: that a trade went out
@@ -342,8 +352,21 @@ export interface OrderStore {
    * (`fillReportedRef`; a report with no name leaves a name kept earlier).
    * A CLAIM, not a proof: it holds nothing, and it is never refused for being
    * another order's. False when this is no longer the fill in flight.
+   *
+   * `unsent`: the trade is Sigma's own and has not gone out yet (hand/hand.ts):
+   * false as well where the order's end has come, which is how an exit ends whose
+   * buy its owner has just put away, and where it does not fill by itself any
+   * more, which is what turning that off does.
    */
-  keepReport(id: string, claimId: string, ref: string | null, now: number): Promise<boolean>;
+  keepReport(id: string, claimId: string, ref: string | null, now: number, unsent?: boolean): Promise<boolean>;
+
+  /**
+   * These orders of this account's are filled by `to` from now on, of those
+   * that are live and that `from` fills. Not a move: nothing has become of them.
+   * A permission makes orders its own with this, and hands them back
+   * (permit/service.ts). Each gets a history line. How many there were.
+   */
+  handTo(userId: string, ids: readonly string[], from: ExecutorId, to: ExecutorId, now: number): Promise<number>;
 
   /** A history line that is not a move (the browser's report). */
   note(id: string, type: OrderEventType, detail: string | null, now: number): Promise<void>;
@@ -472,6 +495,9 @@ export interface EvidenceOrder {
    *  the slide must not be taken for it. A trade the browser named is held to
    *  no such moment. */
   notAfter?: number;
+  /** The block that a SEARCH has to have got to, where one is known. A node short
+   *  of it that lists nothing has said nothing. */
+  reaches?: bigint;
   /** The one trade that its browser has named, for a SEARCH: it looks at that
    *  one and at nothing else that is listed there. */
   named?: string;
@@ -539,8 +565,10 @@ export type EvidenceResult =
    *  `traded`: a trade of this asset DID go through after the slide and could
    *  not be tied to a wallet on the owner's record (a wallet that is not
    *  linked yet). The order is ready again, with a note of it (types.ts
-   *  `OrderAttention`). */
-  | { state: "rejected"; why: string; traded?: boolean }
+   *  `OrderAttention`).
+   *  `block`: the one it is in, on Robinhood's chain. What the same account sent
+   *  before it is in that block or in an earlier one. */
+  | { state: "rejected"; why: string; traded?: boolean; block?: bigint }
   /** The source answered and has no such trade (yet). */
   | { state: "not-found" }
   /** Nothing can be concluded. Either the source could not be read, or it
@@ -563,6 +591,9 @@ export type EvidenceResult =
        *  all has been learned, and it may be there again at any moment. Not said
        *  of one that answered with what cannot be judged. */
       unread?: true;
+      /** It does answer, and has not got to the block that the search has to
+       *  reach (`reaches`). Before long it has. */
+      notReached?: true;
     };
 
 export interface FillEvidence {
@@ -596,14 +627,11 @@ export interface FillEvidence {
 
 // ─────────────────────────── the executor ───────────────────────────
 
-/**
- * What happens when an order's level is reached. The founder's decision on
- * who signs while the owner is away is ONE implementation of this interface;
- * nothing else in the system changes with it.
- */
+/** What happens when an order's level is reached (executor.ts). */
 export interface OrderExecutor {
+  /** Who fills an order as it is placed. */
   readonly id: ExecutorId;
-  /** True only for an executor that can fill with the owner away. */
+  /** Orders whose owner has allowed it fill by themselves just now. */
   readonly fillsWhileAway: boolean;
   /** What reaching the level writes together with the status change. */
   onTrigger(order: OrderRecord, now: number): { notify: boolean };
@@ -629,6 +657,9 @@ export interface OrderServiceDeps {
   purses: PurseReader;
   evidence: FillEvidence;
   executor: OrderExecutor;
+  /** What makes the trade of an order that fills by itself (hand/hand.ts). Left
+   *  out: no order does. */
+  hand?: HandDeps;
   switches: () => OrderSwitches;
   scope: NetworkScope;
   now: () => number;

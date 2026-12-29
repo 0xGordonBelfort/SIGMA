@@ -16,7 +16,7 @@
 // no stand-in knows is counted and fails the check. No key, no server. The
 // clock is moved by hand, and for the watcher's own minute the timers run at
 // once and take the clock with them.
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import type { PublicKey as Key } from "@solana/web3.js";
@@ -185,8 +185,9 @@ const listEntries: Row[] = [];
 const leases: Row[] = [];
 const events: Row[] = [];
 const balances: Row[] = [];
-/** The two SQL files: is each one's own mark in the catalog? */
-const applied = { tables: false, bell: false };
+/** The orders' two SQL files, and the two tables of the third: is each one's own
+ *  mark in the catalog? */
+const applied = { tables: false, bell: false, permits: false, tries: false };
 /** Holds the catalog's answer back until it is let go. */
 let catalogWaits: Promise<void> | null = null;
 
@@ -203,21 +204,31 @@ const prisma = {
       return balances.find((r) => fits(r, q.where.ownerType_ownerId_kind_currency_caip2)) ?? null;
     },
   },
-  /** The one question asked in SQL: are both files there? Answered as the
-   *  database would, from the text that is sent: each half that is in it, put
-   *  together by the word between them. */
+  /** The one question asked in SQL: which of the files are there? Answered as the
+   *  database would, from the text that is sent: for each thing it asks, the
+   *  halves that are in it, put together by the word between them. */
   $queryRaw: async (text: TemplateStringsArray, ...values: unknown[]) => {
     await catalogWaits;
     ask("the catalog");
-    const sql = text.join("?").replace(/\s+/g, " ");
-    const halves = sql.split(/\b(AND|OR)\s+EXISTS/);
+    const there: Record<string, boolean> = { SpotOrder: applied.tables, SpotOrderPermit: applied.permits, SpotOrderTry: applied.tries };
+    const sql = text.join("?").replace(/\s+/g, " ").trim();
+    let at = 0;
     const half = (part: string): boolean => {
-      if (/information_schema\.tables WHERE table_schema = 'public' AND table_name = \?/.test(part)) return applied.tables && values.includes("SpotOrder");
-      if (/pg_enum e JOIN pg_type t ON t\.oid = e\.enumtypid WHERE t\.typname = 'NotificationType' AND e\.enumlabel = \?/.test(part)) return applied.bell && values.includes("SPOT_ORDER");
-      throw new Error(`the stand-in does not know this question: ${part}`);
+      const name = String(values[at]);
+      at += 1;
+      if (/information_schema\.tables WHERE table_schema = 'public' AND table_name = \?/.test(part) && name in there) return there[name];
+      if (/pg_enum e JOIN pg_type t ON t\.oid = e\.enumtypid WHERE t\.typname = 'NotificationType' AND e\.enumlabel = \?/.test(part)) return applied.bell && name === "SPOT_ORDER";
+      throw new Error(`the stand-in does not know this question: ${part} (${name})`);
     };
-    const ready = halves.length === 1 ? half(halves[0]) : halves[1] === "AND" ? half(halves[0]) && half(halves[2]) : half(halves[0]) || half(halves[2]);
-    return [{ ready }];
+    const said: Record<string, boolean> = {};
+    const left = sql.replace(/\( EXISTS (.*?) \) AS "(\w+)"/g, (_all, its: string, name: string) => {
+      const halves = its.split(/\b(AND|OR) EXISTS/);
+      const each = halves.filter((_h, i) => i % 2 === 0).map(half);
+      said[name] = halves[1] === "OR" ? each.some(Boolean) : each.every(Boolean);
+      return "";
+    });
+    if (left.replace(/[\s,]/g, "") !== "SELECT") throw new Error(`the stand-in does not know this question: ${left}`);
+    return [said];
   },
 };
 
@@ -238,6 +249,14 @@ const solanaNode = {
   /** So many of the next answers are of a moment before the tokens came in. */
   late: 0,
 };
+/** The server's own node (solanaNode.ts). `of`: the first block of the network that
+ *  it says it is of; null: it does not answer. */
+const ownNode = { of: null as string | null, asked: [] as string[] };
+function ownAnswer(q: { id: unknown; method: string }): Response {
+  ownNode.asked.push(q.method);
+  if (ownNode.of === null) throw new TypeError(`fetch failed: ${SECRET}`);
+  return q.method === "getGenesisHash" ? json({ jsonrpc: "2.0", id: q.id, result: ownNode.of }) : solanaAnswer(q as never);
+}
 /** The clock's account: five eight-byte fields. The other four hold times a
  *  reader could take for the one it wants. */
 function clockAccount(seconds: number): Buffer {
@@ -450,6 +469,7 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
     return json(Array.isArray(sent) ? sent.map(robinhoodAnswer) : robinhoodAnswer(sent!));
   }
   if (first && url.hostname === "solana.invalid") return solanaAnswer(first as never);
+  if (first && url.hostname === "own-solana.invalid") return ownAnswer(first as never);
   strangers.push(url.href);
   throw new Error("there is no network here");
 }) as typeof fetch;
@@ -472,7 +492,7 @@ Object.assign(process.env, {
   NEXT_PUBLIC_ROBINHOOD_NETWORK: "testnet",
   NEXT_PUBLIC_SIGMA_LAUNCHPAD_EVM: CURVE,
 });
-for (const name of ["SOL_USD_ORACLE_URL", "ETH_USD_ORACLE_URL", "COINGECKO_API_KEY", "COINGECKO_API_TIER", "SPOT_ORDERS_ENABLED", "SPOT_ORDERS_WATCH_ENABLED", "SPOT_ORDERS_FEE_SOL", "SPOT_ORDERS_FEE_ETH", "NEXT_PUBLIC_EVM_SPONSOR"]) delete process.env[name];
+for (const name of ["SOLANA_RPC_URL", "SOL_USD_ORACLE_URL", "ETH_USD_ORACLE_URL", "COINGECKO_API_KEY", "COINGECKO_API_TIER", "SPOT_ORDERS_ENABLED", "SPOT_ORDERS_WATCH_ENABLED", "SPOT_ORDERS_FEE_SOL", "SPOT_ORDERS_FEE_ETH", "NEXT_PUBLIC_EVM_SPONSOR"]) delete process.env[name];
 
 /** Base58, for the made-up addresses above: the library that would do it is
  *  one of the two that must not be loaded yet. */
@@ -601,6 +621,61 @@ function launchOnSolana(mint: Key, o: Partial<MarketBytes> = {}): void {
 }
 const MOVED = { status: 1, finalized: 1, migrated: 1 };
 const curveUsd = (lamports: bigint, solUsd = 200) => (Number(lamports) / 1e9 / 1_073_000_000) * solUsd;
+
+/** Which node the server asks: its own, where that is one of the app's network. */
+async function whichNode(): Promise<void> {
+  const [DEVNET, MAINNET] = ["EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"];
+  const [SHARED, OWN, OTHER] = ["https://solana.invalid/", "https://own-solana.invalid/?api-key=nobody-may-see-this", "https://own-solana.invalid/?api-key=another"];
+  /** As a process that has just started has it. */
+  const started = (address: string | null, of: string | null) => {
+    if (address === null) delete process.env.SOLANA_RPC_URL;
+    else process.env.SOLANA_RPC_URL = address;
+    Object.assign(ownNode, { of, asked: [] });
+    anew("./solanaNode");
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { solanaNode: node } = require("./solanaNode") as typeof import("./solanaNode");
+    return async () => (await node()).rpcEndpoint;
+  };
+  const questions = () => ownNode.asked.filter((q) => q === "getGenesisHash").length;
+
+  let at = started(null, DEVNET);
+  check("with none of its own the server asks the app's shared node", (await at()) === SHARED && ownNode.asked.length === 0);
+  at = started(OWN, DEVNET);
+  const first = await Promise.all([at(), at(), at()]);
+  check("with one of its own it asks that, and once whether it is of the app's network", eq(first, [OWN, OWN, OWN]) && (await at()) === OWN && questions() === 1, [first, ownNode.asked]);
+  process.env.SOLANA_RPC_URL = OTHER;
+  check("... and anew where the setting is another", (await at()) === OTHER && questions() === 2);
+  check("(it may have been pasted in quotes)", (await started(` "${OWN}" `, DEVNET)()) === OWN);
+
+  at = started(OWN, MAINNET);
+  let heard = await quietly(async () => [await at(), await at(), await at()]);
+  check("one of another network is never asked for anything else", eq(heard.out, [SHARED, SHARED, SHARED]) && eq(ownNode.asked, ["getGenesisHash"]), [heard.out, ownNode.asked]);
+  check("... which the log says once, with the setting's name and not what is in it", heard.log.split("\n").length === 1 && /SOLANA_RPC_URL is a node of another network/.test(heard.log) && !heard.log.includes("own-solana") && !heard.log.includes("nobody-may-see-this"), heard.log);
+
+  at = started(OWN, null);
+  heard = await quietly(async () => [await at(), await at()]);
+  check("where it does not say, the shared one is asked for a minute", eq(heard.out, [SHARED, SHARED]) && questions() === 1, [heard.out, ownNode.asked]);
+  ownNode.of = DEVNET;
+  ahead += 59 * SEC;
+  check("(not every read asks it again)", (await at()) === SHARED && questions() === 1);
+  ahead += 2 * SEC;
+  check("... and then it is asked again", (await at()) === OWN && questions() === 2);
+
+  heard = await quietly(async () => {
+    const node = started("not an address", DEVNET);
+    return [await node(), await node()];
+  });
+  check("what is no address at all is said once, without what it is", eq(heard.out, [SHARED, SHARED]) && heard.log.split("\n").length === 1 && /SOLANA_RPC_URL is no address/.test(heard.log) && !heard.log.includes("not an address"), heard);
+
+  // What reads a price goes through it.
+  started(OWN, DEVNET);
+  launchOnSolana(new PublicKey(made(40)));
+  const said = await newProcess().solana([solanaAsset(made(40))]);
+  check("a price is read from it", [...said.values()].every((r) => r.ok) && said.size === 1 && ownNode.asked.includes("getMultipleAccounts"), [[...said.values()].map(told), ownNode.asked]);
+  started(null, null);
+  solanaNode.accounts.clear();
+  solanaNode.asked.length = 0;
+}
 
 async function solanaPrices(): Promise<void> {
   const inAnHour = BigInt(Math.floor(Date.now() / 1000) + 3600);
@@ -1041,6 +1116,7 @@ async function assetsAndWallets(): Promise<void> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { createAssetResolver, networkScope } = require("./assets") as typeof import("./assets");
   const { accountAddresses } = require("./wallets") as typeof import("./wallets");
+  const { createPermitOwner } = require("./permitOwner") as typeof import("./permitOwner");
   const { createFillEvidence } = require("./evidence") as typeof import("./evidence");
   /* eslint-enable @typescript-eslint/no-require-imports */
   const assets = createAssetResolver();
@@ -1107,6 +1183,39 @@ async function assetsAndWallets(): Promise<void> {
   Object.assign(users[0], { embeddedWalletAddress: made(62), walletAddress: "0x00000000000000000000000000000000000000aa" });
   const mine = await accountAddresses("ann");
   check("an account's addresses: its rows and its older Solana columns, and nobody else's", eq(mine, { solana: [made(60), made(62)], evm: [mixed.toLowerCase()] }), mine);
+
+  // Those that orders can fill by themselves from: kept by Privy, once each, on
+  // this deployment's own networks.
+  const kept = wallets.length;
+  wallets.push(
+    { userId: "cat", address: made(63), chainType: "SOLANA", provider: "PRIVY_EMBEDDED" },
+    { userId: "cat", address: made(64), chainType: "SOLANA", provider: "EXTERNAL" },
+    { userId: "cat", address: mixed, chainType: "EVM", provider: "PRIVY_EMBEDDED" },
+    { userId: "cat", address: mixed.toLowerCase(), chainType: "EVM", provider: "PRIVY_EMBEDDED" },
+    { userId: "cat", address: evm(0x77), chainType: "EVM", provider: "SMART_ACCOUNT" },
+    { userId: "bob", address: made(65), chainType: "SOLANA", provider: "PRIVY_EMBEDDED" }
+  );
+  const passedOn: unknown[][] = [];
+  const store = {
+    listForUser: async (...a: unknown[]) => (passedOn.push(a), []),
+    handTo: async (...a: unknown[]) => (passedOn.push(a), 2),
+  };
+  const permits = createPermitOwner(store as never, networkScope());
+  const from = await permits.wallets("cat");
+  check(
+    "the wallets that orders can fill by themselves from: those that Privy keep for this account, one for each address",
+    eq(from, [
+      { chain: "solana", network: "devnet", address: made(63) },
+      { chain: "robinhood", network: String(EVM_LAUNCHPAD_CHAIN_ID), address: mixed.toLowerCase() },
+    ]),
+    from
+  );
+  await permits.orders("cat");
+  check("... its live orders on these networks, and the store's own word on who fills one", (await permits.handTo("cat", ["o1"], "notify", "signer", 7)) === 2 && eq(passedOn, [["cat", { scope: networkScope(), statuses: ["open", "triggered", "filling"], limit: 200 }], ["cat", ["o1"], "notify", "signer", 7]]), passedOn);
+  base.down = true;
+  check("a database that does not answer is not an account with no wallet", await permits.wallets("cat").then(() => false, () => true));
+  base.down = false;
+  wallets.length = kept;
 
   const evidence = createFillEvidence();
   const order = (chain: string, assetKind: "launch" | "stock" = "launch") => ({ userId: "ann", chain, assetKind }) as EvidenceOrder;
@@ -1391,6 +1500,46 @@ async function leaseAndReadiness(): Promise<void> {
   base.down = false;
   check("... and is not kept as a no", (await unsure.ordersReady()) === true);
 
+  // ... and the two tables of orders that fill by themselves?
+  for (const [permits, tries] of [
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ]) {
+    Object.assign(applied, { permits, tries });
+    const want = permits && tries;
+    const asked = loadReady();
+    const before = asked.fillsReady();
+    const orders = (await asked.ordersReady()) && asked.fillsReady() === want;
+    const watcher = loadReady();
+    check(`the permissions' table ${permits ? "is" : "is not"} there and the trades' own ${tries ? "is" : "is not"}: orders are ready, and ${want ? "may" : "do not"} fill by themselves`, !before && orders && (await watcher.ordersReadyStrict()) && watcher.fillsReady() === want);
+  }
+  applied.tables = false;
+  const none = loadReady();
+  await none.ordersReady();
+  check("with the orders' own tables missing none does, whatever else is there", !none.fillsReady());
+  Object.assign(applied, { tables: true, permits: false });
+  const later = loadReady();
+  await later.ordersReady();
+  base.queries = 0;
+  ahead += 31 * SEC;
+  check("switched off, nobody asks for them again", (await later.ordersReady()) && base.queries === 0);
+  const switches = { SPOT_ORDERS_ENABLED: "1", SPOT_ORDERS_WATCH_ENABLED: "1", SPOT_ORDERS_AUTOFILL_ENABLED: "1" };
+  Object.assign(process.env, switches);
+  check("switched on, they are asked for", (await later.ordersReady()) && base.queries === 1 && !later.fillsReady());
+  check("... every half minute, and orders are ready meanwhile", (await later.ordersReady()) && base.queries === 1);
+  ahead += 31 * SEC;
+  base.down = true;
+  check("... a database that does not answer changes nothing", (await later.ordersReady()) && !later.fillsReady());
+  base.down = false;
+  applied.permits = true;
+  check("... until they are there", (await later.ordersReady()) && later.fillsReady());
+  base.queries = 0;
+  ahead += 31 * SEC;
+  check("... and that is for good", (await later.ordersReady()) && later.fillsReady() && base.queries === 0);
+  for (const name of Object.keys(switches)) delete process.env[name];
+
   // ── is the watcher running? ──
   const on: OrderSystemView = SYSTEM;
   const service = (system: OrderSystemView) => ({ system: () => system });
@@ -1406,6 +1555,11 @@ async function leaseAndReadiness(): Promise<void> {
   };
   check("the watcher looked a minute ago: orders are watched", (await watching(MIN)) === true);
   check("it last looked four minutes ago, or never did: they are not", (await watching(4 * MIN)) === false && (await watching(null)) === false);
+  const fills = async (ago: number | null) => {
+    looked(ago);
+    return (await loadAlive().systemNow(service({ ...on, fillsWhileAway: true }))).fillsWhileAway;
+  };
+  check("... and nothing fills by itself then: it is the watcher that would do it", (await fills(MIN)) === true && (await fills(4 * MIN)) === false && (await fills(null)) === false);
   base.queries = 0;
   const off: OrderSystemView = { ...SYSTEM, watching: false };
   check("switched off, they are not, and nobody is asked", eq(await loadAlive().systemNow(service(off)), off) && base.queries === 0);
@@ -1423,6 +1577,10 @@ async function leaseAndReadiness(): Promise<void> {
   check("... and no longer", (await alive.systemNow(service(on))).watching === false && base.queries === 1);
 }
 
+/** What keeps orders from filling by themselves, as the wiring says to the
+ *  watcher's route (I), and what that asked of it. */
+const fills = { not: null as string | null, asked: [] as string[] };
+
 // ═════════════════════════════ G. the bell's orders, and the service as it is wired ═════════════════════════════
 
 async function bellAndWiring(): Promise<void> {
@@ -1431,10 +1589,15 @@ async function bellAndWiring(): Promise<void> {
   // Everything the service is given is its own but two: the store (its queries
   // have a check of their own, prismaStore.check.ts), and the live nudge.
   const kept = (require("../memoryStore") as typeof import("../memoryStore")).createMemoryOrderStore();
-  stub("./prismaStore", { createPrismaOrderStore: () => kept });
+  stub("./prismaStore", { ...(require("./prismaStore") as object), createPrismaOrderStore: () => kept });
   const nudged: unknown[][] = [];
   stub("@/lib/notifications", { broadcastNotification: async (...to: unknown[]) => void nudged.push(to) });
-  const { getOrderService } = require("./runtime") as typeof import("./runtime");
+  // (Read by the kit as it is made, and never called: every call of it would be a
+  // request that no stand-in knows.)
+  Object.assign(process.env, { NEXT_PUBLIC_PRIVY_APP_ID: "an-app-of-nobody", PRIVY_APP_SECRET: "a-secret-of-nobody" });
+  anew("@/lib/privy/server", "./signer", "./ready", "./runtime");
+  const { fillsNot, getOrderService, getPermitService } = require("./runtime") as typeof import("./runtime");
+  const ready = require("./ready") as typeof import("./ready");
   /* eslint-enable @typescript-eslint/no-require-imports */
   const order = (over: Row = {}): Row => ({
     id: "ord1", userId: "ann", kind: "STOP_LOSS", status: "TRIGGERED", chain: "solana", address: MINT, label: "MEME",
@@ -1475,6 +1638,45 @@ async function bellAndWiring(): Promise<void> {
   check("off unless it is switched on", eq(service.system(), { ...SYSTEM, placing: false, watching: false }), service.system());
   Object.assign(process.env, { SPOT_ORDERS_ENABLED: "1", SPOT_ORDERS_WATCH_ENABLED: "1" });
   check("... and the switches are read each time, not when it is built", eq(service.system(), SYSTEM), service.system());
+
+  // Orders fill by themselves where all three say so, and nowhere else.
+  const { privateKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const ALL = { SPOT_ORDERS_AUTOFILL_ENABLED: "1", SPOT_ORDERS_SIGNER_ID: "a-key-of-nobody", SPOT_ORDERS_SIGNER_KEY: privateKey.export({ type: "pkcs8", format: "der" }).toString("base64") };
+  const away = () => service.system().fillsWhileAway;
+  Object.assign(applied, { permits: false, tries: false });
+  check("without their tables there is no permission to ask for", (await ready.ordersReady()) && getPermitService() === null);
+  Object.assign(process.env, ALL);
+  check("the switch and the key alone: they do not, and the log says what is missing", !away() && /SpotOrderPermit and SpotOrderTry/.test(fillsNot() ?? ""), fillsNot());
+  Object.assign(applied, { permits: true, tries: true });
+  ahead += 31 * SEC;
+  await ready.ordersReady();
+  check("... with the tables: they do, and there is nothing to say", away() && getPermitService() !== null && fillsNot() === null, fillsNot());
+  for (const [name, wrong, says] of [
+    ["SPOT_ORDERS_AUTOFILL_ENABLED", "true", /SPOT_ORDERS_AUTOFILL_ENABLED counts where it is exactly "1"/],
+    ["SPOT_ORDERS_WATCH_ENABLED", "0", /with SPOT_ORDERS_ENABLED and SPOT_ORDERS_WATCH_ENABLED/],
+    ["SPOT_ORDERS_SIGNER_ID", " ", /^SPOT_ORDERS_SIGNER_ID is not set$/],
+    ["SPOT_ORDERS_SIGNER_KEY", "", /^SPOT_ORDERS_SIGNER_KEY is not set, is not a key/],
+    ["SPOT_ORDERS_SIGNER_KEY", "no key at all", /^SPOT_ORDERS_SIGNER_KEY is not set, is not a key/],
+    ["VERCEL_ENV", "preview", /on the live deployment/],
+    ["VERCEL_ENV", "development", /on the live deployment/],
+  ] as const) {
+    const was = process.env[name];
+    process.env[name] = wrong;
+    const { out, log } = await quietly(async () => [away(), away()]);
+    check(`... not with ${name} "${wrong}", and what is said of it says nothing of the key`, eq(out, [false, false]) && !log.includes(wrong === "" ? "\n" : wrong) && log.split("\n").length === 1, log);
+    check(`... and the watcher's log says so (${name} "${wrong}")`, says.test(fillsNot() ?? "") && !(fillsNot() ?? "").includes(ALL.SPOT_ORDERS_SIGNER_KEY), fillsNot());
+    if (was === undefined) delete process.env[name];
+    else process.env[name] = was;
+  }
+  process.env.VERCEL_ENV = "production";
+  check("on the live deployment they do", away());
+  delete process.env.VERCEL_ENV;
+  process.env.SPOT_ORDERS_SIGNER_ID = ` "${ALL.SPOT_ORDERS_SIGNER_ID}" `;
+  check("(and with a name that was pasted in quotes)", away());
+  process.env.SPOT_ORDERS_SIGNER_ID = ALL.SPOT_ORDERS_SIGNER_ID;
+  check("(all as it was)", away());
+  for (const name of Object.keys(ALL)) delete process.env[name];
+  check("switched off again, they do not, and nobody asked for it", !away() && fillsNot() === null);
 
   // A limit buy and a stop, two minutes apart; the price comes down to both; a slide on each.
   launches.length = 0;
@@ -1540,6 +1742,16 @@ const service = new Proxy({} as Record<string, unknown>, {
           return typeof says === "function" ? (says as (name: string, args: unknown[]) => unknown)(String(name), args) : says;
         },
 });
+/** ... and the permission's, in the same list. Null: its tables are not there. */
+let permitSays: unknown;
+const permits = new Proxy({} as Record<string, unknown>, {
+  get: (_t, name) => async (...args: unknown[]) => {
+    asked.push([`permission: ${String(name)}`, ...args]);
+    if (serviceBreaks) throw new Error(`the store failed at ${SECRET}`);
+    return permitSays;
+  },
+});
+let permitsThere = true;
 /** What was written to the log meanwhile. */
 async function quietly<T>(work: () => Promise<T>): Promise<{ out: T; log: string }> {
   const real = { log: console.log, warn: console.warn, error: console.error };
@@ -1571,10 +1783,15 @@ function loadRoutes() {
     },
   });
   stub("@/lib/cronAuth", { isCronAuthorized: async () => edge.cron });
-  stub("@/lib/orders/server/runtime", { getOrderService: () => service });
+  stub("@/lib/orders/server/runtime", {
+    getOrderService: () => service,
+    getPermitService: () => (permitsThere ? permits : null),
+    fillsKnown: async () => void fills.asked.push("known"),
+    fillsNot: () => (fills.asked.push("not"), fills.not),
+  });
   const load = (path: string) => require(`@/app/api/orders${path}/route`) as Record<string, Handler>;
   /* eslint-enable @typescript-eslint/no-require-imports */
-  return { list: load(""), one: load("/[id]"), fill: load("/[id]/fill"), report: load("/[id]/fill/report"), look: load("/check"), sweep: load("/cron/sweep") };
+  return { list: load(""), one: load("/[id]"), fill: load("/[id]/fill"), report: load("/[id]/fill/report"), look: load("/check"), permission: load("/permission"), sweep: load("/cron/sweep") };
 }
 
 const ID = "cm00000000000000000000001";
@@ -1615,7 +1832,9 @@ async function routes(): Promise<void> {
     ["a slide", () => call(r.fill.POST, "POST", `/${ID}/fill`, { body: { claimId: "c" } }), "fill"],
     ["its report", () => call(r.report.POST, "POST", `/${ID}/fill/report`, { body: { claimId: "c" } }), "report"],
     ["a look", () => call(r.look.POST, "POST", "/check", { body: place.asset }), "check"],
+    ["the permission", () => call(r.permission.POST, "POST", "/permission", { body: { do: "ask", rules: 1 } }), "permission"],
   ];
+  permitSays = { state: "on", wallets: [], sign: [], remove: [], later: false };
   const all = async (what: string, want: (a: Awaited<ReturnType<typeof call>>, action: string) => boolean) => {
     const wrong: unknown[] = [];
     for (const [name, go, action] of every) {
@@ -1640,7 +1859,7 @@ async function routes(): Promise<void> {
   serviceBreaks = false;
   const answers = says;
   says = NOT_FOUND;
-  await all("the service's refusal is passed on: its code, its words, its number", (a) => a.status === 404 && eq(a.body, { error: "NOT_FOUND", message: "No such order." }));
+  await all("the service's refusal is passed on: its code, its words, its number", (a, action) => action === "permission" || (a.status === 404 && eq(a.body, { error: "NOT_FOUND", message: "No such order." })));
   says = answers;
 
   // Another site's page may read nothing it could not anyway, and may change
@@ -1655,6 +1874,7 @@ async function routes(): Promise<void> {
       ["a slide", await call(r.fill.POST, "POST", `/${ID}/fill`, { body: {}, ...from })],
       ["its report", await call(r.report.POST, "POST", `/${ID}/fill/report`, { body: {}, ...from })],
       ["a look", await call(r.look.POST, "POST", "/check", { body: place.asset, ...from })],
+      ["the permission", await call(r.permission.POST, "POST", "/permission", { body: { do: "on", rules: 1 }, ...from })],
     ] as const) {
       if (a.status !== 403 || a.asked.length > 0 || a.counted.length > 0 || a.kept !== "private, no-store") wrong.push([name, a.status, a.asked, a.counted]);
     }
@@ -1723,6 +1943,34 @@ async function routes(): Promise<void> {
   const nowhere = await call(r.look.POST, "POST", "/check", { body: { chain: "solana" } });
   check("... and at half of one: refused", nowhere.status === 400 && nowhere.body.error === "INVALID_ASSET" && nowhere.asked.length === 0, nowhere);
 
+  // The permission: what was sent and nothing else, for the account that is signed in.
+  const permission = (body: unknown) => call(r.permission.POST, "POST", "/permission", { body });
+  const says1 = permitSays;
+  for (const [sent, want] of [
+    [{ do: "ask", rules: 1 }, ["permission: ask", "ann", 1, undefined]],
+    [{ do: "ask", rules: 2, keys: true, userId: "bob" }, ["permission: ask", "ann", 2, true]],
+    [{ do: "on", rules: 1, keys: true }, ["permission: on", "ann", 1, undefined]],
+    [{ do: "on", rules: 1, askedAt: 1_766_700_000_000 }, ["permission: on", "ann", 1, 1_766_700_000_000]],
+    [{ do: "off" }, ["permission: off", "ann", undefined]],
+    [{ do: "off", askedAt: 1_766_700_000_001, rules: 7 }, ["permission: off", "ann", 1_766_700_000_001]],
+  ] as const) {
+    const a = await permission(sent);
+    check(`the permission, ${JSON.stringify(sent)}: that, and its answer`, a.status === 200 && eq(a.asked, [want]) && eq(a.body, { permission: says1 }), a);
+  }
+  permitSays = "done";
+  const signature = "MEUCIQ" + "a".repeat(88) + "==";
+  const handedIn = await permission({ do: "give", askId: "4b1f0f3e-0000-4000-8000-00000000aaaa", signature });
+  check("... a list that was signed", handedIn.status === 200 && eq(handedIn.asked, [["permission: give", "ann", "4b1f0f3e-0000-4000-8000-00000000aaaa", signature]]) && eq(handedIn.body, { given: "done" }), handedIn);
+  for (const odd of [{}, { do: "allow" }, { do: "ask" }, { do: "on", rules: "1" }, { do: "give", askId: "x" }]) {
+    const a = await permission(odd);
+    check(`... and nothing for ${JSON.stringify(odd)}`, a.status === 400 && a.body.error === "INVALID_BODY" && a.asked.length === 0, a);
+  }
+  permitsThere = false;
+  const nothing = [await permission({ do: "ask", rules: 1 }), await permission({ do: "off" }), await permission({ do: "give", askId: "4b1f0f3e-0000-4000-8000-00000000aaaa", signature })];
+  check("... without its tables it does not come up", nothing.every((a) => a.status === 200 && a.asked.length === 0) && eq(nothing.map((a) => a.body), [{ permission: { state: "none", wallets: [], sign: [], remove: [], later: false } }, { permission: { state: "none", wallets: [], sign: [], remove: [], later: false } }, { given: "ask-again" }]), nothing);
+  permitsThere = true;
+  permitSays = says1;
+
   // Every refusal there is comes out of a route as itself.
   const wrong: unknown[] = [];
   for (const code of REFUSAL_CODES) {
@@ -1734,7 +1982,7 @@ async function routes(): Promise<void> {
   says = answers;
 
   // Until both SQL files are applied.
-  anew("./ready", "@/app/api/orders/_lib", "@/app/api/orders/route", "@/app/api/orders/[id]/route", "@/app/api/orders/[id]/fill/route", "@/app/api/orders/[id]/fill/report/route", "@/app/api/orders/check/route");
+  anew("./ready", "@/app/api/orders/_lib", "@/app/api/orders/route", "@/app/api/orders/[id]/route", "@/app/api/orders/[id]/fill/route", "@/app/api/orders/[id]/fill/report/route", "@/app/api/orders/check/route", "@/app/api/orders/permission/route");
   Object.assign(r, loadRoutes());
   applied.bell = false;
   await all("the tables are not all there: 503, and nothing is asked", (a) => a.status === 503 && a.body.error === "ORDERS_NOT_READY" && a.asked.length === 0);
@@ -1754,7 +2002,7 @@ async function sweepRoute(): Promise<void> {
   const lease = () => leases.find((x) => x.name === sweepLeaseName(scope));
   const mark = () => leases.find((x) => x.name === lookedName(scope));
   const free = () => (lease()?.expiresAt as Date | undefined)?.getTime() === 0;
-  const look = (over: Row = {}) => ({ scanned: 4, assets: 1, priced: 1, blind: 0, unread: 0, triggered: 0, rearmed: 0, expired: 0, filled: 0, released: 0, failed: 0, deferred: 0, capped: 0, errors: 0, trouble: null, paused: false, next: null, ...over });
+  const look = (over: Row = {}) => ({ scanned: 4, assets: 1, priced: 1, blind: 0, unread: 0, triggered: 0, rearmed: 0, expired: 0, filled: 0, released: 0, failed: 0, deferred: 0, sent: 0, handedBack: 0, because: null, capped: 0, errors: 0, trouble: null, paused: false, next: null, ...over });
   const run = async (answer: unknown = look(), method: "GET" | "POST" = "GET") => {
     asked.length = 0;
     says = answer;
@@ -1786,6 +2034,15 @@ async function sweepRoute(): Promise<void> {
   check("... and a run that changed nothing says nothing", minute.log === "", minute.log);
   const busy = await run(look({ scanned: 0, triggered: 2, filled: 1, deferred: 3 }));
   check("one that did something says what, in counts", busy.log.startsWith("[orders/cron/sweep] passes=1 stopped=idle scanned=0 ") && ["triggered=2", "filled=1", "deferred=3", "errors=0"].every((w) => busy.log.includes(w)) && !busy.log.includes("\n"), busy.log);
+  const traded = await run(look({ scanned: 0, sent: 2 }));
+  check("... a trade of Sigma's own above all", traded.log.includes(" sent=2 "), traded.log);
+  const back = await run(look({ scanned: 0, handedBack: 3, because: "zero_correct_authorization_signatures" }));
+  check("... and those that did not fill by themselves after all, with why the first did not", back.log.includes(" handedBack=3 ") && back.log.endsWith(" first handed back: zero_correct_authorization_signatures"), back.log);
+  fills.asked.length = 0;
+  fills.not = "SPOT_ORDERS_SIGNER_ID is not set";
+  const missing = await run(look({ scanned: 0 }));
+  fills.not = null;
+  check("where they were to and something for it is missing, that is said, once Privy have been asked", missing.log === "[orders/cron/sweep] no order fills by itself: SPOT_ORDERS_SIGNER_ID is not set" && eq(fills.asked, ["known", "not"]) && missing.body.passes === 1, [missing, fills.asked]);
   const idle = await run(look({ scanned: 0 }), "POST");
   check("none: one look, and it ends", idle.status === 200 && idle.body.passes === 1 && free(), idle);
 
@@ -1831,6 +2088,7 @@ async function sweepRoute(): Promise<void> {
 async function main(): Promise<void> {
   // Everything the app's own files say meanwhile, whatever failed under them.
   const { log } = await quietly(async () => {
+    await whichNode();
     await solanaPrices();
     await robinhoodPrices();
     await dollarRates();

@@ -166,6 +166,12 @@ export function sellsAll(order: Pick<OrderRecord, "kind" | "sizePct" | "fillToke
   return left === null ? order.sizePct === 100 && order.fillTokens === null : leftNothing(left);
 }
 
+/** Is this one FOR everything there is, and no buy's own? Whatever a slide before it
+ *  has sold, it can only sell what is left: nothing that nobody knows of that slide
+ *  keeps Sigma from making it (service.ts `begin`). */
+export const ofEverything = (o: Pick<OrderRecord, "kind" | "parentId" | "sizePct">): boolean =>
+  ORDER_SIDE[o.kind] === "sell" && o.parentId === null && o.sizePct === 100;
+
 /** So little of a holding that it is none: what a sale of "everything" leaves
  *  behind, in dust. */
 export const leftNothing = (share: number): boolean => share <= 1 - FOUND_TRADE_ALL_OF_IT;
@@ -272,7 +278,8 @@ export function exitsOf(filled: OrderRecord): NewOrder[] {
     sharesPerToken: filled.sharesPerToken,
     // A reading from before the buy was made is no news about what it bought.
     placedPriceAt: filled.filledAt ?? filled.updatedAt,
-    executor: filled.executor,
+    // What its owner allowed for this buy is for its exits too (permit/grants.ts).
+    executor: filled.executor === "notify" ? "notify" : "signer",
     expiresAt: null,
   }));
 }

@@ -25,6 +25,7 @@ import {
   FILL_CLAIM_TTL_MS,
   FILL_DISCOVER_EVERY_MS,
   FILL_DISCOVER_SKEW_MS,
+  FILL_OTHER_WITHIN_MS,
   FILL_EVIDENCE_SKEW_MS,
   FILL_EVIDENCE_WINDOW_MS,
   FILL_LANDING_MS,
@@ -38,6 +39,7 @@ import {
   FOUND_TRADE_MIN_RATIO,
   JUDGE_BUDGET_MS,
   JUDGE_LEAST_MS,
+  LAST_LOOK_BEFORE_MS,
   MAX_CLOCK_SKEW_MS,
   MAX_LIMIT_ORDERS_PER_ASSET,
   MAX_LIVE_ORDERS_PER_USER,
@@ -65,7 +67,7 @@ import {
   LIMIT_ORDER_LASTS_MS,
 } from "./constants";
 import { BUY_IS_OPEN, CHANGED_BEFORE, EXIT_COPY, FUNDS_COPY, LEVEL_LEFT_WAITING, SLIDE_CHECKING, SLIDE_PAUSED, SLIDE_TOO_MANY, WALLET_NOT_YOURS, refusal } from "./copy";
-import { notifyExecutor } from "./executor";
+import { orderExecutor } from "./executor";
 import { countOf } from "./exits";
 import { tokensOf, tokensToSell } from "./fill";
 import { MOVES, MOVE_EVENT, type MoveInput, type MoveName } from "./machine";
@@ -567,7 +569,7 @@ function world(opts: WorldOptions = {}) {
     going: 0,
     most: 0,
   };
-  const executor = notifyExecutor({
+  const executor = orderExecutor({
     async announce(userId, notificationId) {
       bell.going += 1;
       bell.most = Math.max(bell.most, bell.going);
@@ -981,6 +983,54 @@ async function theStore() {
     check("the stop beside a take profit that is mid-fill can still be replaced, and keeps the link", sl2.ok && sl2.replaced?.id === sl1.id && sl2.order.linkId === sl1.linkId);
   });
 
+  await scene("the store: who fills an order from now on", async () => {
+    const store = createMemoryOrderStore();
+    const open = await must(store);
+    const readyNow = await must(store, { address: "Mint2" });
+    await store.move(readyNow.id, fires(), T0);
+    const flying = await slid(store, "c-1", { address: "Mint3" });
+    const over = await must(store, { address: "Mint4" });
+    await store.move(over.id, { type: "cancel", reason: "user" }, T0);
+    const bobs = await must(store, { userId: "bob" });
+    const all = [open, readyNow, flying, over, bobs].map((o) => o.id);
+    const lines = store.events.length;
+    check("a new order is its owner's to fill", store.all().every((o) => o.executor === "notify"));
+
+    check("an account's own live orders are handed over, and are counted", (await store.handTo("ann", [...all, "nope"], "notify", "signer", T0 + 1_000)) === 3);
+    const is = async (id: string) => (await store.get(id))?.executor;
+    check("... the waiting, the ready and the one that is mid-fill", (await is(open.id)) === "signer" && (await is(readyNow.id)) === "signer" && (await is(flying.id)) === "signer");
+    check("... and not one that is over, nor anybody else's", (await is(over.id)) === "notify" && (await is(bobs.id)) === "notify");
+    check("one line of history each, of which none is a move or rings", eq(store.events.slice(lines).map((e) => [e.orderId, e.type, e.detail, e.at, e.move, e.notificationId]), [open, readyNow, flying].map((o) => [o.id, "handed", "signer", T0 + 1_000, null, null])), show(store.events.slice(lines)));
+    check("nothing else of them has changed", (await store.get(readyNow.id))?.status === "triggered" && (await store.get(flying.id))?.fillClaimId === "c-1" && (await store.get(open.id))?.updatedAt === T0 + 1_000);
+
+    const now = store.events.length;
+    check("only from those that fill it now", (await store.handTo("ann", all, "notify", "signer", T0 + 2_000)) === 0 && store.events.length === now);
+    check("only the ones that are named", (await store.handTo("ann", [open.id], "signer", "notify", T0 + 3_000)) === 1 && (await is(readyNow.id)) === "signer");
+    check("of none, none", (await store.handTo("ann", [], "signer", "notify", T0 + 4_000)) === 0 && store.events.length === now + 1);
+
+    // A move decides it too, where it says so, and leaves it where it does not.
+    const back = await store.move(readyNow.id, { type: "hand-back", executor: "handed", notify: true, why: "it could not be made" }, T0 + 5_000, { notifiedAt: null });
+    check("handed back: its owner's to slide this once, and told", back.ok && back.order.executor === "handed" && back.order.lastNotifiedAt === T0 + 5_000 && back.notificationId !== null);
+    const twice = await store.move(readyNow.id, { type: "hand-back", executor: "handed", notify: true, why: "it could not be made" }, T0 + 6_000, { notifiedAt: null });
+    check("... and by the second of two that decided it at once, not again", !twice.ok && twice.current?.lastNotifiedAt === T0 + 5_000);
+    await store.move(readyNow.id, { type: "rearm", executor: "signer" }, T0 + 7_000);
+    check("its price gone, it fills by itself again", (await is(readyNow.id)) === "signer");
+    await store.move(readyNow.id, fires(), T0 + 8_000);
+    await store.move(readyNow.id, { type: "rearm" }, T0 + 9_000);
+    check("a move that says nothing of it leaves it", (await is(readyNow.id)) === "signer");
+
+    // And one that was decided while somebody else filled it does not go.
+    await store.move(readyNow.id, fires(), T0 + 10_000);
+    const [count, stands] = [store.events.length, await store.get(readyNow.id)];
+    const late = [
+      await store.move(readyNow.id, { type: "rearm" }, T0 + 11_000, { executor: "notify" }),
+      await store.move(readyNow.id, { type: "rearm", executor: "signer" }, T0 + 11_000, { executor: "handed" }),
+      await store.move(readyNow.id, { type: "hand-back", executor: "handed", notify: true, why: "it could not be made" }, T0 + 11_000, { executor: "notify" }),
+    ];
+    check("a move that was decided while it was another's to fill is refused, and shows who fills it", late.every((l) => !l.ok && l.current?.executor === "signer") && store.events.length === count && eq(await store.get(readyNow.id), stands), show(late));
+    check("... and goes once that is known", (await store.move(readyNow.id, { type: "rearm" }, T0 + 12_000, { executor: "signer" })).ok);
+  });
+
   await scene("the store: at a cap, a take profit can still be moved", async () => {
     // ports.ts: the one about to be replaced is not counted (a replacement
     // adds nothing), and one that is mid-fill refuses before any counting.
@@ -1065,6 +1115,7 @@ async function theStore() {
     const inputs: Record<MoveName, MoveInput> = {
       trigger: fires(1, true),
       rearm: { type: "rearm" },
+      "hand-back": { type: "hand-back", executor: "handed", notify: true, why: "w" },
       claim: { type: "claim", claimId: "y", attention: null },
       recover: { type: "recover", claimId: "y", ref: "sig:late" },
       release: { type: "release", attention: null, endedAt: T0 },
@@ -1302,6 +1353,18 @@ async function theStore() {
     check("nor under a claim that is not the one in flight", (await store.keepReport(a.id, "c-older", "sig:one", T0)) === false && eq(await store.get(a.id), standing));
     check("nor on an order that does not exist", (await store.keepReport("nope", "c-a", "sig:one", T0)) === false);
 
+    // A trade of Sigma's own is named BEFORE it is sent, and one whose order has
+    // come to its end, or does not fill by itself any more, is not sent. What a
+    // browser says is of a trade that is out already: that is kept either way.
+    const c0 = await slid(store, "c-0", { userId: "cat", expiresAt: T0 + 60_000 });
+    check("a trade that is not sent yet is not named on an order that is its owner's to fill", (await store.keepReport(c0.id, "c-0", "sig:own", T0 + 1, true)) === false && (await store.get(c0.id))?.fillReportedRef === null);
+    await store.handTo("cat", [c0.id], "notify", "signer", T0);
+    check("... and it is on one that fills by itself, while that has time left", (await store.keepReport(c0.id, "c-0", "sig:own", T0 + 59_999, true)) === true);
+    check("... and not from its end on", (await store.keepReport(c0.id, "c-0", "sig:own-2", T0 + 60_000, true)) === false && (await store.get(c0.id))?.fillReportedRef === "sig:own");
+    check("... while what a browser says is kept all the same", (await store.keepReport(c0.id, "c-0", "sig:sent", T0 + 60_000)) === true && (await store.get(c0.id))?.fillReportedRef === "sig:sent");
+    await store.handTo("ann", [a.id], "notify", "signer", T0);
+    check("an order with no end date has no end to come", (await store.keepReport(a.id, "c-a", "sig:one", T0 + 10 ** 9, true)) === true);
+
     check("under the claim in flight it is kept, with when it was said", (await store.keepReport(a.id, "c-a", "sig:one", T0 + 1_000)) === true);
     const told = await store.get(a.id);
     check("... as what the browser said, not as proof: the order is still filling, and filled by nothing", told?.status === "filling" && told.fillReportedRef === "sig:one" && told.fillReportedAt === T0 + 1_000 && told.fillRef === null);
@@ -1317,7 +1380,7 @@ async function theStore() {
     await store.move(b.id, { type: "fail", reason: "unconfirmed", endedAt: T0 + 5_000 }, T0 + 5_000);
     const c = await slid(store, "c-c");
     check("an order that failed holds nothing either, whatever it had been told", (await store.keepReport(b.id, "c-b", "sig:three", T0)) === false && (await store.move(c.id, fillBy("sig:three"), T0)).ok);
-    check("a report writes no history line by itself", store.events.every((e) => e.type === "placed" || e.move !== null));
+    check("a report writes no history line by itself", store.events.every((e) => e.type === "placed" || e.type === "handed" || e.move !== null));
 
     await store.note(c.id, "reported", "the wallet said it was sent", T0 + 9_000);
     check("a note is a history line that is not a move", eq(store.events[store.events.length - 1], { orderId: c.id, type: "reported", detail: "the wallet said it was sent", at: T0 + 9_000, priceUsd: null, notificationId: null, move: null }));
@@ -1460,6 +1523,7 @@ async function placing() {
           fill: { startedAt: null, reported: false, ref: null, filledAt: null, tokens: null, usd: null, priceUsd: null },
           closed: { at: null, reason: null },
           executor: "notify",
+          fillsItself: false,
         },
         replayed: false,
         replacedId: null,
@@ -3114,6 +3178,23 @@ async function lookedAfter() {
       await look(w);
       check("... and it is filled", peek(w, s.id).status === "filled" && searches(w, s.id) === 1, standing(w, s.id));
     });
+
+    // On Robinhood one that failed is followed by a look for another of the same slide's.
+    await scene(`the watcher hears that a named trade failed, on Robinhood, and its time ${what}`, async () => {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "stop-loss", 80);
+      w.lands(`tx:${hash(1)}`, soldShare(100), { asset: RH });
+      value(await sent(w, "ann", s, hash(2)), "the report");
+      w.proofs.ofRef.set(`tx:${hash(2)}`, { state: "rejected", why: "the trade failed" });
+      w.advance(FILL_CHECK_EVERY_MS);
+      w.proofs.pace = async () => w.advance(4 * SEC);
+      const [looked, asked] = [peek(w, s.id).lastCheckedAt, searches(w, s.id)];
+      const did = await w.svc.sweep({ withinMs: SETTLE_ROOM_MS + left });
+      check(looks ? "the other one is looked for" : "that is left to the next look, and said", searches(w, s.id) - asked === (looks ? 1 : 0) && peek(w, s.id).status === (looks ? "filled" : "filling") && did.deferred === (looks ? 0 : 1) && (looks || peek(w, s.id).lastCheckedAt === looked), show([standing(w, s.id), did.deferred]));
+      w.proofs.pace = null;
+      await look(w);
+      check("... and it is filled by it", peek(w, s.id).fillRef === `tx:${hash(1)}`, standing(w, s.id));
+    });
   }
 
   // (Marked as looked at, it had its turn after the others again, and again no
@@ -3654,7 +3735,7 @@ async function stillHeld() {
 const bandEdge = (kind: OrderKind, level: number) => (ORDER_WAITS_ABOVE[kind] ? level - level * REARM_BAND_FRACTION : level + level * REARM_BAND_FRACTION);
 /** A hair past that edge. */
 const pastBand = (kind: OrderKind, level: number) => (ORDER_WAITS_ABOVE[kind] ? bandEdge(kind, level) * 0.999 : bandEdge(kind, level) * 1.001);
-const emptyTally = (over: Partial<SweepResult> = {}): SweepResult => ({ paused: false, scanned: 0, assets: 0, priced: 0, blind: 0, triggered: 0, rearmed: 0, expired: 0, filled: 0, released: 0, failed: 0, errors: 0, capped: 0, next: null, deferred: 0, trouble: null, unread: 0, ...over });
+const emptyTally = (over: Partial<SweepResult> = {}): SweepResult => ({ handedBack: 0, because: null, paused: false, scanned: 0, assets: 0, priced: 0, blind: 0, triggered: 0, rearmed: 0, expired: 0, filled: 0, released: 0, failed: 0, errors: 0, capped: 0, next: null, deferred: 0, sent: 0, trouble: null, unread: 0, ...over });
 
 async function watching() {
   check("the watcher's own pace is slow enough for a second look to confirm the first, and fast enough to do it in time", SWEEP_EVERY_MS >= CONFIRM_AFTER_MS && SWEEP_EVERY_MS <= CONFIRM_WITHIN_MS);
@@ -5707,6 +5788,108 @@ async function filling() {
     check("... the history keeps the proof's own words", lastNote(unlinked, u.id)?.detail === "the trade was not signed by one of this account's wallets");
   });
 
+  await scene("the fill: on Robinhood, one that failed need not be all that the slide has sent", async () => {
+    // The wallet's own screen has a Retry there, and gives back the last one's name.
+    const failed: EvidenceResult = { state: "rejected", why: "the trade failed on chain" };
+    const searches = (w: World) => w.proofs.asked.filter((a) => a.how === "discover").length;
+    for (const [kind, level, size] of [["limit-buy", 90, worth(25)], ["limit-sell", 110, soldShare(25)], ["stop-loss", 80, soldShare(100)]] as const) {
+      const w = world();
+      const s = await sliding(w, "ann", RH, kind, level);
+      w.advance(2 * SEC);
+      w.lands(`tx:${hash(1)}`, size, { asset: RH, side: kind === "limit-buy" ? "buy" : "sell" });
+      w.advance(2 * SEC);
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      const r = value(await sent(w, "ann", s, hash(2)), "the report");
+      check(`the one before it went through, and fills the ${kind}`, r.status === "filled" && r.fill.ref === `tx:${hash(1)}`, show([r.status, r.fill.ref]));
+    }
+    {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "limit-buy", 90);
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      const r = value(await sent(w, "ann", s, hash(2)), "the report");
+      check("where there was no other: ready again after that one look, and warning of nothing", r.status === "triggered" && flagged(w, r) === null && searches(w) === 1 && lastNote(w, s.id)?.detail === "the trade failed on chain", show([r.status, flagged(w, r), searches(w)]));
+    }
+    for (const [what, met] of [["could not be made", SOURCE_DOWN], ["met one that nobody could tie to its owner", { state: "rejected", why: "by a wallet that is not on this account", traded: true }]] as const) {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "limit-buy", 90);
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      w.proofs.ofOrder.set(s.id, met);
+      const r = value(await sent(w, "ann", s, hash(2)), "the report");
+      check(`where that look ${what}: ready again, and WARNED`, r.status === "triggered" && flagged(w, r) === "unconfirmed-attempt", show([r.status, flagged(w, r)]));
+    }
+    // A node that has not got to where the named one failed need not show the one before it
+    // yet. It is asked again, for a minute.
+    for (const what of ["the one before it went through", "there was no other", "nobody can say"] as const) {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "limit-buy", 90);
+      if (what === "the one before it went through") w.lands(`tx:${hash(1)}`, worth(25), { asset: RH, side: "buy" });
+      w.advance(2 * SEC);
+      w.proofs.ofRef.set(`tx:${hash(2)}`, { state: "rejected", why: "the trade failed on chain", block: 41n });
+      w.proofs.ofOrder.set(s.id, { state: "unavailable", why: "the node has not got there", unread: true, notReached: true });
+      const r = value(await sent(w, "ann", s, hash(2)), "the report");
+      const to = w.proofs.asked.find((a) => a.how === "discover")?.order.reaches;
+      check(`where that look did not get to where the named one failed, it is in flight still (${what})`, r.status === "filling" && flagged(w, r) === null && to === 41n, show([r.status, flagged(w, r), to]));
+      if (what === "nobody can say") {
+        w.advance(FILL_SHOWN_WITHIN_MS - SWEEP_EVERY_MS - 1);
+        await look(w);
+        check("... for a minute", peek(w, s.id).status === "filling" && searches(w) === 2, show([peek(w, s.id).status, searches(w)]));
+      } else w.proofs.ofOrder.delete(s.id);
+      await look(w);
+      const o = peek(w, s.id);
+      const right =
+        what === "the one before it went through" ? o.status === "filled" && o.fillRef === `tx:${hash(1)}` && o.attention === null
+        : o.status === "triggered" && o.fillRef === null && o.attention === (what === "nobody can say" ? "unconfirmed-attempt" : null);
+      check(`... and then: ${{ "the one before it went through": "filled by that one", "there was no other": "ready again, and warning of nothing", "nobody can say": "ready again, and WARNED" }[what]}`, right, show([o.status, o.fillRef, o.attention]));
+    }
+    // The chain takes what it is sent within 12 seconds. What its owner sells by hand later
+    // than that is none of the slide's. (The watcher hears only then that the slide's own
+    // has failed.)
+    for (const [what, later, fills] of [["the one before it, twelve seconds later", 12 * SEC, true], ["a sale by hand after that", FILL_OTHER_WITHIN_MS + SEC, false]] as const) {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "limit-sell", 110);
+      check("(it is named, and not there yet)", value(await sent(w, "ann", s, hash(2)), "the report").status === "filling");
+      w.advance(later);
+      w.lands(`tx:${hash(3)}`, soldShare(25), { asset: RH });
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      await look(w);
+      const o = peek(w, s.id);
+      const right = fills ? o.status === "filled" && o.fillRef === `tx:${hash(3)}` : o.status === "triggered" && o.fillRef === null;
+      check(`${what}: it ${fills ? "is the slide's" : "fills nothing"}`, right && o.attention === null && searches(w) === 1, show([o.status, o.fillRef, o.attention, searches(w)]));
+    }
+    {
+      // The one it finds is another order's fill.
+      const w = world();
+      const one = await sliding(w, "ann", RH, "limit-buy", 90);
+      w.lands(`tx:${hash(1)}`, worth(25), { asset: RH, side: "buy" });
+      check("(a buy, filled)", value(await sent(w, "ann", one, hash(1)), "the report").status === "filled");
+      w.market.live(RH, 100);
+      const two = await sliding(w, "ann", RH, "limit-buy", 90);
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      w.proofs.ofOrder.set(two.id, proved(`tx:${hash(1)}`, w.clock.now, worth(25)));
+      const r = value(await sent(w, "ann", two, hash(2)), "the report");
+      check("one that fills another order fills no second", r.status === "triggered" && r.fill.ref === null && flagged(w, r) === null, show([r.status, r.fill.ref, flagged(w, r)]));
+    }
+    {
+      const w = world();
+      const s = await sliding(w, "ann", RH, "limit-buy", 90);
+      value(await sent(w, "ann", s, hash(2)), "the report");
+      w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
+      w.advance(FILL_CHECK_EVERY_MS);
+      const cut = await w.svc.sweep({ withinMs: SETTLE_ROOM_MS });
+      check("a look with no time left for that leaves it to the next", cut.deferred === 1 && peek(w, s.id).status === "filling", show([cut, peek(w, s.id).status]));
+      const next = await look(w);
+      check("... which looks, and lets go", next.released === 1 && peek(w, s.id).status === "triggered" && peek(w, s.id).attention === null, show([next, peek(w, s.id).status]));
+    }
+    {
+      // On Solana what a wallet sends again is the same one.
+      const w = world();
+      const s = await sliding(w, "ann", MEME, "limit-buy", 90);
+      w.proofs.ofRef.set(`sig:${sig(2)}`, failed);
+      const r = value(await sent(w, "ann", s, sig(2)), "the report");
+      check("on Solana it is, and nothing else is looked for", r.status === "triggered" && flagged(w, r) === null && searches(w) === 0, show([r.status, flagged(w, r), searches(w)]));
+    }
+  });
+
   await scene("the fill: sent, and the chain cannot show the trade", async () => {
     const w = world();
     const stop = (await place(w, "ann", MEME, "stop-loss", 50)).order.id;
@@ -5889,7 +6072,7 @@ async function filling() {
       show(f)
     );
     check("... noting what the stock traded at when the proof was found", filled.filledPriceUsd === 89.5);
-    check("... asked for as a buy of this stock by this account, on no network of its own", eq({ ...found.proofs.asked[0].order, notAfter: null }, { id: buy.id, userId: "ann", assetKind: "stock", chain: "solana", evmChainId: null, cluster: null, address: STOCK.address, side: "buy", fillStartedAt: buy.began, notAfter: null }));
+    check("... asked for as a buy of this stock by this account, on no network of its own", eq({ ...found.proofs.asked[0].order, notAfter: null }, { id: buy.id, userId: "ann", assetKind: "stock", chain: "solana", evmChainId: null, cluster: null, address: STOCK.address, side: "buy", fillStartedAt: buy.began, reaches: undefined, notAfter: null }));
     check("another limit order on the stock is untouched", peek(found, other).status === "open");
 
     // The source cannot be read: never let go on that, whatever the time.
@@ -6685,7 +6868,7 @@ async function foundAndMended() {
     value(await nothingSent(kept, "ann", stopped, "Transaction was not confirmed"), "the stop's report");
     kept.advance(PRIOR_SLIDE_WAIT_MS + MIN);
     kept.market.live(MEME, 99.9);
-    check("the stop's own last slide cannot be looked into, and the take profit's is clean: the stop's stays unsettled", codeOf(await kept.svc.beginFill("ann", k.sl)) === "ok" && peek(kept, k.sl).attention === "unconfirmed-attempt", standing(kept, k.tp, k.sl));
+    check("the stop's own last slide cannot be looked into, and the take profit's is clean: the stop's stays unsettled", codeOf(await kept.svc.beginFill("ann", k.sl)) === "ok" && peek(kept, k.sl).attention === "earlier-attempt", standing(kept, k.tp, k.sl));
 
     // Two orders that are no pair wait for nothing of each other's.
     const free = world();
@@ -6935,7 +7118,7 @@ async function auditedProofs() {
           fills ? o.status === "filled" && peek(w, stop).status === "cancelled" : o.status === "triggered" && o.fillRef === null && peek(w, stop).status === "open" && codeOf(r) === (late ? "CLAIM_MISMATCH" : "ok"),
           `${codeOf(r)}, ${standing(w, s.id)}, its stop ${peek(w, stop).status}`
         );
-        if (!fills && !late) check("... and its history says why", lastNote(w, s.id)?.detail === "the reported trade sold too little to be this order's", lastNote(w, s.id)?.detail ?? "nothing");
+        if (!fills && !late) check("... and its history says why, and what that slide did stays in doubt", lastNote(w, s.id)?.detail === "the reported trade sold too little to be this order's" && peek(w, s.id).attention === "unconfirmed-attempt", [lastNote(w, s.id)?.detail ?? "nothing", peek(w, s.id).attention].join());
       }
     }
   });
@@ -8045,12 +8228,18 @@ async function settledRight() {
     w.advance(MIN);
     w.market.live(MEME, 80);
     const second = await slideOn(w, "ann", s.id);
-    check("the second slide begins with it still standing", peek(w, s.id).attention === "unconfirmed-attempt");
+    check("the second slide begins with it still standing, as one about a slide before the last", peek(w, s.id).attention === "earlier-attempt");
     const during = value(await w.svc.get("ann", s.id), "the order");
-    check("... and a screen is not told of it while the slide is in flight", during.status === "filling" && !JSON.stringify(during).includes("unconfirmed-attempt"));
+    check("... and a screen is not told of it while the slide is in flight", during.status === "filling" && !JSON.stringify(during).includes("-attempt"));
     w.advance(MIN);
     const after = value(await nothingSent(w, "ann", second, "User rejected the request"), "the second report");
-    check("the second is declined: the warning about the first still stands, and is said again", after.status === "triggered" && flagged(w, after) === "unconfirmed-attempt", `${after.status}, ${flagged(w, after)}`);
+    check("the second is declined: the warning about the first still stands, and is said again", after.status === "triggered" && flagged(w, after) === "earlier-attempt", `${after.status}, ${flagged(w, after)}`);
+    // The looks that go on are for the second. That there is no such trade says nothing
+    // of the first, whichever of them it is that finds out.
+    w.market.live(MEME, 100);
+    for (let t = 0; t < 7 * 60; t += 10) await look(w, 10 * MIN);
+    check("... and however often that one's is looked for and not found, for good", peek(w, s.id).status === "open" && flagged(w, peek(w, s.id)) === "earlier-attempt", standing(w, s.id));
+    await reach(w, MEME, s.id, 80);
 
     // A third slide that trades has nothing to do with it.
     w.market.live(MEME, 80);
@@ -8072,7 +8261,7 @@ async function settledRight() {
     failed.proofs.ofRef.set(`sig:${sig(2)}`, { state: "rejected", why: "the trade failed on chain" });
     failed.advance(5 * SEC);
     const told = value(await sent(failed, "ann", f2, sig(2)), "the second report");
-    check("a second slide whose trade failed on chain: ready again, with the warning about the first still standing", told.status === "triggered" && flagged(failed, told) === "unconfirmed-attempt", `${told.status}, ${flagged(failed, told)}`);
+    check("a second slide whose trade failed on chain: ready again, with the warning about the first still standing", told.status === "triggered" && flagged(failed, told) === "earlier-attempt", `${told.status}, ${flagged(failed, told)}`);
 
     // What settles it is the answer that there is no such trade.
     const settled = world();
@@ -8126,7 +8315,7 @@ async function settledRight() {
     still.w.market.live(MEME, 80);
     const through = await still.w.svc.beginFill("ann", still.id);
     check("past half an hour, with a source that is still down, nobody is held up any longer", through.ok, codeOf(through));
-    check("... and the warning is kept through that slide", peek(still.w, still.id).attention === "unconfirmed-attempt" && flagged(still.w, value(await nothingSent(still.w, "ann", { id: still.id, claimId: through.ok ? through.value.claimId : "", began: 0 }), "the report")) === "unconfirmed-attempt");
+    check("... and the warning is kept through that slide", peek(still.w, still.id).attention === "earlier-attempt" && flagged(still.w, value(await nothingSent(still.w, "ann", { id: still.id, claimId: through.ok ? through.value.claimId : "", began: 0 }), "the report")) === "earlier-attempt");
 
     // Warned or not: a trade that landed just after the one look left no
     // warning, and forty minutes later nobody looked for it.
@@ -8230,7 +8419,7 @@ async function settledRight() {
         const still = await slideAgain(s, d);
         at(s, v.began, PRIOR_SLIDE_SEARCH_MS + 1);
         const gone = await slideAgain(s, d);
-        check("... for six hours after its last slide, and a millisecond later it goes ahead, its warning kept", still === "BUSY" && gone === "ok" && peek(s, d).attention === "unconfirmed-attempt", `${still}, ${gone}`);
+        check("... for six hours after its last slide, and a millisecond later it goes ahead, its warning kept", still === "BUSY" && gone === "ok" && peek(s, d).attention === "earlier-attempt", `${still}, ${gone}`);
       }
     }
   });
@@ -8263,7 +8452,7 @@ async function settledRight() {
     w.advance(20 * SEC);
     w.market.live(MEME, 80);
     const read = await w.svc.beginFill("ann", s.id);
-    check("asked for again, by an owner who has been shown it, it is accepted, with the warning kept", read.ok && peek(w, s.id).attention === "unconfirmed-attempt", codeOf(read));
+    check("asked for again, by an owner who has been shown it, it is accepted, with the warning kept", read.ok && peek(w, s.id).attention === "earlier-attempt", codeOf(read));
   });
 
   await scene("audit: a found trade and two slides that could have made it", async () => {
@@ -8666,7 +8855,7 @@ async function settledRight() {
         const second = await slideOn(w, "ann", s.id);
         w.advance(5 * SEC);
         const seen = value(await nothingSent(w, "ann", second, "User rejected the request"), "the second report");
-        check(`${what}, landed ${when}: the next slide is accepted, and declined, and its owner is warned of the trade`, seen.status === "triggered" && flagged(w, seen) === "unconfirmed-attempt" && first === (at < 20 * SEC ? "unconfirmed-attempt" : null), `warned at the report: ${first}, at the end: ${flagged(w, seen)}`);
+        check(`${what}, landed ${when}: the next slide is accepted, and declined, and its owner is warned of the trade`, seen.status === "triggered" && flagged(w, seen) === "earlier-attempt" && first === (at < 20 * SEC ? "unconfirmed-attempt" : null), `warned at the report: ${first}, at the end: ${flagged(w, seen)}`);
       }
     }
     // A buy waits on: it would be paid for twice.
@@ -8678,7 +8867,7 @@ async function settledRight() {
     for (const [what, after, code] of [["half an hour and a minute after its slide", PRIOR_SLIDE_WAIT_MS + MIN, "BUSY"], ["six hours after it", PRIOR_SLIDE_SEARCH_MS, "BUSY"], ["a millisecond later", PRIOR_SLIDE_SEARCH_MS + 1, "ok"]] as const) {
       paid.clock.now = once.began + after;
       const next = await slideAgain(paid, once.id);
-      check(`a buy nobody can measure, ${what}: the next slide ${code === "ok" ? "is accepted, its warning kept" : "still waits"}`, next === code && peek(paid, once.id).attention === "unconfirmed-attempt", next);
+      check(`a buy nobody can measure, ${what}: the next slide ${code === "ok" ? "is accepted, its warning kept" : "still waits"}`, next === code && peek(paid, once.id).attention === (code === "ok" ? "earlier-attempt" : "unconfirmed-attempt"), next);
     }
     // A look that could not be made says nothing new, either way.
     const dark = world();
@@ -8772,7 +8961,7 @@ async function settledRight() {
       return { w, id: first.id, first, second, at };
     }
     const { w, id, first, at } = await twice();
-    check("(slid on twice, ready again, and warned about the first)", peek(w, id).status === "triggered" && peek(w, id).fillAttempts === 2 && peek(w, id).attention === "unconfirmed-attempt", standing(w, id));
+    check("(slid on twice, ready again, and warned about the first)", peek(w, id).status === "triggered" && peek(w, id).fillAttempts === 2 && peek(w, id).attention === "earlier-attempt", standing(w, id));
     w.advance(MIN);
     const r = value(await sent(w, "ann", first, sig(1)), "the late report");
     check("it fills the order, at the time it was made", r.status === "filled" && r.fill.ref === `sig:${sig(1)}` && r.fill.filledAt === iso(at) && flagged(w, r) === null, standing(w, id));
@@ -9054,8 +9243,34 @@ async function lookedForSince() {
       check(`${how}: at one, two, four, eight ... minutes after it was over, then every half hour, for six hours, and no more`, eq(at, want), show(at));
       const id = w.store.all()[0].id;
       check("... and the order stands as it did", peek(w, id).status === (how === "waiting again" ? "open" : "triggered") && peek(w, id).fillAttempts === 1, standing(w, id));
+      check("... with nothing left to say of that slide: the last look found that it made no trade", peek(w, id).attention === null, standing(w, id));
       if (how === "in a pause") check("... with no price read for it", w.market.reads.length === reads);
     }
+  });
+
+  await scene("a slide let go: what is noted of it, once nobody looks for its trade any more", async () => {
+    // The last look must be able to say that there is none.
+    for (const [what, answers] of [
+      ["the chain could not be read", SOURCE_DOWN],
+      ["a trade is there that nobody can show", LISTED_NOT_SHOWN],
+      ["a trade is there that could not be told to be its own", { state: "rejected", why: "another wallet's", traded: true }],
+    ] as const) {
+      const w = world();
+      const s = await unsettledSlide(w, "ann", MEME, "limit-buy", 90, buy);
+      await watchFor(w, 5 * 60 * MIN);
+      check(`(${what}: noted for as long as it is looked for)`, peek(w, s.id).attention !== null, standing(w, s.id));
+      w.proofs.ofOrder.set(s.id, answers);
+      await watchFor(w, 4 * 60 * MIN);
+      check(`${what}, at the last look: it stands`, peek(w, s.id).attention !== null && peek(w, s.id).fillAttempts === 1, standing(w, s.id));
+    }
+    // A slide that began as that look was made has a story of its own.
+    const w = world();
+    const s = await unsettledSlide(w, "ann", MEME, "limit-buy", 90, buy);
+    const [was, at] = [peek(w, s.id), w.clock.now + 1];
+    await w.store.stampSearched(s.id, at, was.fillAttempts - 1);
+    check("what was found of an earlier slide says nothing of the last one", peek(w, s.id).attention !== null && peek(w, s.id).fillSearchedAt === at, standing(w, s.id));
+    await w.store.stampSearched(s.id, at + 1, was.fillAttempts);
+    check("... and what was found of the last one does", peek(w, s.id).attention === null && peek(w, s.id).fillSearchedAt === at + 1, standing(w, s.id));
   });
 
   await scene("a slide let go: its trade is found within half an hour of the chain's return", async () => {
@@ -10107,10 +10322,11 @@ async function carried() {
   // Rule 3, for a size in tokens: what a search may take for an exit's trade.
   for (const [what, size, fits] of [
     ["as many tokens", soldTokens(0.28, 40), true],
-    ["half as many", soldTokens(0.14, 20), true],
-    ["fewer than half", soldTokens(0.139, 20), false],
-    ["half as many again", soldTokens(0.42, 60), true],
-    ["more than that", soldTokens(0.421, 60), false],
+    ["a tenth fewer", soldTokens(0.2521, 36), true],
+    ["fewer than that", soldTokens(0.2519, 36), false],
+    ["half as many", soldTokens(0.14, 20), false],
+    ["a tenth more", soldTokens(0.3079, 44), true],
+    ["more than that", soldTokens(0.3081, 44), false],
     ["a tenth of them, which was everything there was", soldTokens(0.028, 100), true],
     ["ten times as many, which was everything there was", soldTokens(2.8, 100), false],
     ["a sale whose tokens cannot be told", soldTokens(null, 100, 38), false],
@@ -11810,8 +12026,10 @@ function rulesOf(w: World, users: readonly string[], away: ReadonlySet<string>, 
       if (over !== null && !slid && o.fillEndedAt !== over) return `order ${o.id}: its last slide was over at ${over}, and now at ${o.fillEndedAt}`;
       if (o.fillEndedAt !== null && (o.fillStartedAt === null || o.fillEndedAt < o.fillStartedAt || o.fillEndedAt > w.clock.now)) return `order ${o.id}: its slide of ${o.fillStartedAt} was over at ${o.fillEndedAt}`;
       if ((o.status === "open" || o.status === "triggered") && (o.fillEndedAt === null) !== (o.fillAttempts === 0)) return `order ${o.id} is ${o.status} after ${o.fillAttempts} slides, the last of them over at ${o.fillEndedAt}`;
-      // A warning stands until a new slide has looked into it.
-      if (warnedBefore.get(o.id) && o.attention === null && isLive(o.status) && !slid) return `order ${o.id}: its warning went away by itself`;
+      // A warning stands until a new slide has looked into it, or the last look of six
+      // hours has found nothing.
+      const lastLook = o.fillSearchedAt !== null && o.fillStartedAt !== null && o.fillSearchedAt >= o.fillStartedAt + PRIOR_SLIDE_SEARCH_MS - LAST_LOOK_BEFORE_MS;
+      if (warnedBefore.get(o.id) && o.attention === null && isLive(o.status) && !slid && !lastLook) return `order ${o.id}: its warning went away by itself`;
 
       // A trade's name is held by a FILLED order and by no other; no two hold one.
       if ((o.status === "filled") !== (o.fillRef !== null)) return `order ${o.id} is ${o.status} and holds the trade ${o.fillRef}`;
@@ -12490,13 +12708,15 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
           // But for a warning about the last one. The look before this slide
           // settles it with "there is no such trade", and makes one where it
           // saw a trade that could be the last slide's; a look that could not
-          // be made leaves it as it was. (Many hours on nobody looks.)
+          // be made leaves it as it was. (Many hours on nobody looks.) What stands
+          // is about a slide before the last from now on, and no look settles that.
           const answer = w.proofs.asked.slice(asked).filter((q) => q.how === "discover" && q.order.id === t.id).pop()?.answer ?? null;
           if (answer === null && w.clock.now - (t.o.fillStartedAt ?? w.clock.now) <= PRIOR_SLIDE_SEARCH_MS && t.o.fillAttempts > 0) return `${at}: ${what}: accepted without a look for the last slide's trade`;
           // (A source that does not ask whose a trade is may have named one that the service then threw out.)
           if (answer?.state !== "confirmed") {
             const saw = answer !== null && (answer.state === "unavailable" ? answer.maybe === true : answer.state === "rejected" && answer.traded === true);
-            const warned = saw ? "unconfirmed-attempt" : answer?.state === "unavailable" ? t.o.attention : null;
+            const stands = saw || (t.o.attention !== null && (answer === null || answer.state === "unavailable" || t.o.attention === "earlier-attempt"));
+            const warned = stands ? "earlier-attempt" : null;
             if (o.attention !== warned) return `${at}: ${what}: the slide began with the warning ${o.attention}, not ${warned}: the last one's was ${t.o.attention}, and the look before this one answered ${show(answer)}`;
           }
           // Never on top of a trade that is there and cannot be judged yet: a

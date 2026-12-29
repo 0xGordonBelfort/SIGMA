@@ -83,7 +83,7 @@ export function lookedName(scope: NetworkScope): string {
 
 /** Every count a look reports, added up over the looks of one run. Counts
  *  only: nothing here names an order, an asset or an account. */
-export type SweepTotals = Omit<SweepResult, "paused" | "trouble" | "next">;
+export type SweepTotals = Omit<SweepResult, "paused" | "trouble" | "because" | "next">;
 
 export function emptyTotals(): SweepTotals {
   return {
@@ -101,6 +101,8 @@ export function emptyTotals(): SweepTotals {
     errors: 0,
     capped: 0,
     deferred: 0,
+    sent: 0,
+    handedBack: 0,
   };
 }
 
@@ -195,6 +197,8 @@ export interface SweepRun {
   stopped: SweepStop;
   /** What the first error of the run said, for the log. */
   trouble: string | null;
+  /** Why the first order that was to fill by itself was left to its owner. */
+  because: string | null;
 }
 
 export async function runSweepLoop(run: SweepRunner, plan: SweepSchedule): Promise<SweepRun> {
@@ -202,8 +206,9 @@ export async function runSweepLoop(run: SweepRunner, plan: SweepSchedule): Promi
   let passes = 0;
   let longestMs = 0;
   let trouble: string | null = null;
+  let because: string | null = null;
   let after: string | null = null;
-  const done = (stopped: SweepStop): SweepRun => ({ passes, totals, stopped, trouble });
+  const done = (stopped: SweepStop): SweepRun => ({ passes, totals, stopped, trouble, because });
   // Rule 5.
   const mayStart = (at: number): boolean => {
     const since = at - plan.startedAt;
@@ -235,6 +240,7 @@ export async function runSweepLoop(run: SweepRunner, plan: SweepSchedule): Promi
       after = look.next;
       addSweep(totals, look);
       trouble ??= look.trouble;
+      because ??= look.because;
       longestMs = Math.max(longestMs, run.now() - at);
 
       // Rule 2.

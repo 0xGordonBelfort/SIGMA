@@ -5,8 +5,10 @@
 //
 // A look is the service's `sweep` (src/lib/orders/service.ts): judge every
 // waiting and ready order against a fresh price, and bring every slide in
-// flight to its end. NOTHING HERE TRADES, SIGNS OR HOLDS A KEY: reaching a
-// level tells the owner, and the owner fills the order.
+// flight to its end. Reaching a level tells the owner, who fills the order; or,
+// where its owner has allowed that and it is switched on, the same look makes the
+// trade (src/lib/orders/hand/hand.ts). THIS ROUTE HOLDS NO KEY AND SIGNS NOTHING,
+// and no other route begins a trade.
 //
 // Auth is the cron's own (a bearer token, or a signed-in admin running it by
 // hand). There is no owner's session here and no owner's data in any answer:
@@ -54,7 +56,7 @@ import {
 import { networkScope } from "@/lib/orders/server/assets";
 import { acquire, lookStoppedAt, markLooked, release, renew } from "@/lib/orders/server/lease";
 import { ordersReadyStrict } from "@/lib/orders/server/ready";
-import { getOrderService } from "@/lib/orders/server/runtime";
+import { fillsKnown, fillsNot, getOrderService } from "@/lib/orders/server/runtime";
 import { orderSwitches } from "@/lib/orders/server/switches";
 import { lookedName, runSweepLoop, sawNothing, sweepLeaseName, waitForLease, type SweepRun } from "@/lib/orders/server/sweepLoop";
 import { NO_STORE, errorLine } from "../../_shape";
@@ -89,12 +91,13 @@ function note(run: SweepRun): void {
   // Orders that could not be judged are always said, and so is a slide whose
   // proof had to wait: a run that saw nothing must not be a quiet one.
   const worth =
-    t.triggered + t.rearmed + t.expired + t.filled + t.released + t.failed + t.errors + t.blind + t.deferred;
+    t.triggered + t.rearmed + t.expired + t.filled + t.released + t.failed + t.sent + t.handedBack + t.errors + t.blind + t.deferred;
   if (worth === 0 && run.stopped !== "lease-lost") return;
   const line =
     `[orders/cron/sweep] passes=${run.passes} stopped=${run.stopped} scanned=${t.scanned} priced=${t.priced} ` +
     `blind=${t.blind} unread=${t.unread} triggered=${t.triggered} rearmed=${t.rearmed} expired=${t.expired} ` +
-    `filled=${t.filled} released=${t.released} failed=${t.failed} deferred=${t.deferred} errors=${t.errors}` +
+    `sent=${t.sent} handedBack=${t.handedBack} filled=${t.filled} released=${t.released} failed=${t.failed} deferred=${t.deferred} errors=${t.errors}` +
+    (run.because === null ? "" : ` first handed back: ${errorLine(run.because)}`) +
     (run.trouble === null ? "" : ` first error: ${errorLine(run.trouble)}`);
   if (run.stopped === "lease-lost" || t.errors > 0 || t.unread > 0) console.warn(line);
   else console.log(line);
@@ -146,6 +149,12 @@ async function handle(req: Request): Promise<Response> {
     // at most one.
     const leaseEndsAt = takenAt + SWEEP_LEASE_TTL_MS;
     const leaseLeftMs = () => Math.max(1_000, leaseEndsAt - Date.now());
+
+    // Orders were to fill by themselves, and something for that is missing: said
+    // each time, or a switch that does nothing would look like one that works.
+    await fillsKnown();
+    const not = fillsNot();
+    if (not !== null) console.warn(`[orders/cron/sweep] no order fills by itself: ${not}`);
 
     // From here the lease is this run's, and the loop gives it back whatever
     // happens (sweepLoop.ts, rule 8).

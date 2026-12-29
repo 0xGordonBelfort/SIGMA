@@ -9,12 +9,15 @@
 // ── WHAT AN ORDER IS HERE ──
 // A level in dollars, kept on the ACCOUNT, for one asset named by its chain
 // and its address (never by its ticker: two tokens can share one). The server
-// watches the price. When the level is reached the order becomes READY, the
-// owner is told, and ONE SLIDE FILLS IT through the same engine a market trade
-// uses, signed in the owner's own browser by the owner's own wallet. Nothing
-// in this folder holds, reads or uses a key that can sign for a user: who
-// signs while the owner is away is the founder's decision, and until it is
-// made the only executor is the one that tells the owner (executor.ts).
+// watches the price. When the level is reached the order becomes READY, and
+// one of two things happens.
+//   • The owner is told, and ONE SLIDE FILLS IT through the same engine a
+//     market trade uses, signed in the owner's own browser by their own wallet.
+//   • Or IT FILLS BY ITSELF, with a trading key of Sigma's that its owner has
+//     allowed to make that one trade and nothing else (permit/types.ts). It is
+//     off unless its own switch is on (server/switches.ts), and what the key may
+//     sign is a list kept beside the wallet's own key, which only the owner can
+//     write.
 //
 // The four kinds are the phone chart's own (src/components/token/phone/
 // orderMath.ts `OrderKind`), spelled the same so the two map without a table.
@@ -130,10 +133,17 @@ export function assetKey(asset: OrderAsset): string {
   return `${asset.chain}:${asset.address}`;
 }
 
-/** Which executor an order is handled by. There is one today: the owner is
- *  told, and the owner fills it. An executor that fills while the owner is
- *  away gets its own name here once the founder has decided who signs. */
-export type ExecutorId = "notify";
+/**
+ * Who fills an order.
+ *   notify   its owner, with one slide, once they have been told.
+ *   signer   it fills by itself, on the permission its owner gave
+ *            (permit/types.ts). Only a permission that was SEEN to hold what
+ *            the order needs makes it so.
+ *   handed   it would fill by itself, and this once it is its owner's to slide:
+ *            the trade could not be made for them, and they have been told. When
+ *            its price goes away and comes back it is `signer` again.
+ */
+export type ExecutorId = "notify" | "signer" | "handed";
 
 /** How a fill is sized, as the engines take it: dollars, a share of the
  *  position held when the trade is made, or so many whole tokens. */
@@ -237,8 +247,9 @@ export interface OrderRecord {
    *  server need not take for that slide's. Null where it named none. */
   fillWallet: string | null;
   /** Whole tokens: how many the LAST slide of a sell was to sell, where the
-   *  server counted them out, because another plan of its owner's is to sell the
-   *  rest (funds.ts `ownTokens`). Null where the order's own size said it. */
+   *  server counted them out: because another plan of its owner's is to sell the
+   *  rest (funds.ts `ownTokens`), or because there were fewer left of its own. Null
+   *  where the order's own size said it. */
   fillTokens: number | null;
   /** When the LAST slide was accepted. Kept after that slide ends, so that a
    *  trade which turns up late can still be held against the slide it
@@ -263,7 +274,7 @@ export interface OrderRecord {
    *  for a stock buy. Written only by the fill itself. One trade proves one
    *  order: no two orders hold the same one. */
   fillRef: string | null;
-  /** Set while an earlier slide on it is not settled; null normally. */
+  /** Set while a slide on it is not settled; null normally. */
   attention: OrderAttention | null;
   filledAt: number | null;
   /** What the server saw the asset trade at when the fill was proved. Not
@@ -300,10 +311,13 @@ export interface OrderRecord {
   updatedAt: number;
 }
 
-/** An earlier slide was let go with nothing learned of its trade. The server's
- *  own note, to go on looking for it and to look once more before a new slide
- *  (service.ts); its owner is told nothing of it. */
-export type OrderAttention = "unconfirmed-attempt";
+/** A slide of it was let go, and what became of its trade was never learned. The
+ *  server's own note; its owner is told nothing of it.
+ *    unconfirmed-attempt   its last slide. The server goes on looking for that trade,
+ *                          and looks once more before a new slide (service.ts).
+ *    earlier-attempt       one before the last. No look reaches back to that any more,
+ *                          and nothing that is learned of a later one settles it. */
+export type OrderAttention = "unconfirmed-attempt" | "earlier-attempt";
 
 /**
  * One order as a route sends it. Decimals cross the wire as strings (a float
@@ -364,9 +378,15 @@ export interface SpotOrderView {
     priceUsd: string | null;
   };
   closed: { at: string | null; reason: CloseReason | null };
-  /** Who fills it. "notify": the owner is told and fills it with one slide;
-   *  nothing trades while they are away. */
+  /** Who fills it (`ExecutorId`). */
   executor: ExecutorId;
+  /** It fills by itself: nobody has to be there when its price comes, and a
+   *  screen asks for no slide. False where nothing does just now; of a ready
+   *  order whose owner has been told to slide after all (the bell and the slide
+   *  go together); and while nobody knows what came of a slide of theirs on it, or
+   *  on the other one of its pair: Sigma makes no trade that could be a second. (One
+   *  that is for everything can only sell what is left, and says so still.) */
+  fillsItself: boolean;
 }
 
 /** What the server will and will not do right now, sent with every list so a
@@ -378,7 +398,8 @@ export interface OrderSystemView {
    *  NOT being watched. */
   watching: boolean;
   executor: ExecutorId;
-  /** True only for an executor that can fill with the owner away. */
+  /** Orders whose owner has allowed it fill by themselves here: the switch for
+   *  that is on, and Sigma's trading key is set up. */
   fillsWhileAway: boolean;
   /** About how often an order is looked at, in seconds. */
   checkEverySeconds: number;
@@ -486,6 +507,8 @@ export type OrderRefusalCode =
   | "WALLET_NOT_LINKED"
   | "OTHER_WALLET"
   | "LEVEL_NOT_REACHED"
+  // (Only the hand is told this, hand/hand.ts: the next slide is its owner's.)
+  | "YOURS_TO_FILL"
   | "FILL_IN_PROGRESS"
   | "ALREADY_FILLED"
   | "CHANGED_SINCE"

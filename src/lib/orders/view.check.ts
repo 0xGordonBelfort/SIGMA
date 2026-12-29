@@ -10,7 +10,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { drawnOrders, orderWords, soundOrder, type TokenOrder } from "@/components/token/phone/orderMath";
 import { CHECK_EVERY_SECONDS, MAX_LEVEL_USD, MAX_ORDER_USD, MIN_LEVEL_USD, SWEEP_EVERY_MS, WATCH_STALE_AFTER_MS } from "./constants";
-import { notifyExecutor } from "./executor";
+import { orderExecutor } from "./executor";
 import { ORDER_KINDS, ORDER_SIDE, ORDER_STATUSES, type OrderRecord, type OrderStatus, type SpotOrderView } from "./types";
 import { chartOrders, decimalText, isDrawnWatched, isWatched, laysAlone, systemView, toChartOrder, toView, type ChartOrder } from "./view";
 
@@ -234,6 +234,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
       fill: { startedAt: null, reported: false, ref: null, filledAt: null, tokens: null, usd: null, priceUsd: null },
       closed: { at: null, reason: null },
       executor: "notify",
+      fillsItself: false,
     } satisfies SpotOrderView),
     show(fresh)
   );
@@ -310,6 +311,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
       fill: { startedAt: null, reported: false, ref: "sig:proof", filledAt: iso(T + 5_000), tokens: "123.5", usd: "247", priceUsd: "2" },
       closed: { at: iso(T + 6_000), reason: "partner-filled" },
       executor: "notify",
+      fillsItself: false,
     } satisfies SpotOrderView),
     show(v)
   );
@@ -330,6 +332,33 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
   check("an order is held only as a filled limit buy of a launch that was not put away", toView(record({ kind: "limit-buy", status: "filled" })).held && !toView(record({ kind: "limit-buy", status: "filled", assetKind: "stock" })).held);
   check("when it was put away is not sent, only that it is not held", !/putAway/i.test(JSON.stringify(v)));
 
+  // Which orders a screen asks no slide for: those that fill by themselves here
+  // just now, and of a ready one only while its owner has not been told.
+  {
+    const said = (over: Parameters<typeof record>[0], away: boolean) => toView(record(over), away).fillsItself;
+    const wrong = (["notify", "signer", "handed"] as const).flatMap((executor) =>
+      ORDER_STATUSES.flatMap((status) => [false, true].filter((away) => said({ executor, status }, away) !== (away && executor === "signer")).map((away) => `${executor} ${status} ${away}`))
+    );
+    check("an order fills by itself where its owner has allowed it and orders do so here", wrong.length === 0, wrong.join(", "));
+    // ... nor one of which nobody knows what a slide of its owner's did, but for one that
+    // is for everything: that one can only sell what is left.
+    const doubted = (over: Parameters<typeof record>[0]) => (["unconfirmed-attempt", "earlier-attempt"] as const).map((attention) => said({ executor: "signer", attention, sizeUsd: null, ...over }, true)).join();
+    check(
+      "one with a slide behind it that nobody can explain does not, but a sell of everything does",
+      doubted({ kind: "stop-loss", sizePct: 100 }) === "true,true" &&
+        doubted({ kind: "limit-sell", sizePct: 100 }) === "true,true" &&
+        doubted({ kind: "stop-loss", sizePct: 99 }) === "false,false" &&
+        doubted({ kind: "stop-loss", sizePct: null, sizeTokens: 5, parentId: "ord_0" }) === "false,false" &&
+        doubted({ kind: "take-profit", sizePct: 100, sizeTokens: 5, parentId: "ord_0" }) === "false,false" &&
+        doubted({ kind: "limit-buy", sizePct: null, sizeUsd: 50 }) === "false,false"
+    );
+    const readied = { executor: "signer", status: "triggered", triggeredAt: T + 9_000 } as const;
+    check(
+      "a ready one whose owner has been told to slide does not, until it is ready anew",
+      !said({ ...readied, lastNotifiedAt: T + 9_000 }, true) && !said({ ...readied, lastNotifiedAt: T + 20_000 }, true) && said({ ...readied, lastNotifiedAt: T + 8_999 }, true) && said({ ...readied, lastNotifiedAt: null }, true)
+    );
+  }
+
   // What must never cross the wire.
   const wire = JSON.stringify(v);
   check("an order can be sent as it is (nothing in it that JSON cannot carry)", typeof wire === "string" && eq(JSON.parse(wire), v));
@@ -339,7 +368,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
   check("the name the browser gave for its trade is not sent: only the trade that PROVED the fill is", !wire.includes("what-the-browser-named") && v.fill.ref === "sig:proof");
   check(
     "what is sent is exactly these fields",
-    eq(Object.keys(v).sort(), ["askedAt", "asset", "closed", "createdAt", "executor", "expiresAt", "fill", "held", "id", "kind", "levelUsd", "linkId", "parentId", "placedPriceUsd", "side", "sizePct", "sizeTokens", "sizeUsd", "slPct", "slippageBps", "status", "tpPct", "trigger", "watch"]) &&
+    eq(Object.keys(v).sort(), ["askedAt", "asset", "closed", "createdAt", "executor", "expiresAt", "fill", "fillsItself", "held", "id", "kind", "levelUsd", "linkId", "parentId", "placedPriceUsd", "side", "sizePct", "sizeTokens", "sizeUsd", "slPct", "slippageBps", "status", "tpPct", "trigger", "watch"]) &&
       eq(Object.keys(v.asset).sort(), ["address", "chain", "kind", "label"]) &&
       eq(Object.keys(v.watch).sort(), ["lastPriceAt", "lastPriceUsd"]) &&
       eq(Object.keys(v.trigger).sort(), ["at", "count", "priceUsd"]) &&
@@ -425,7 +454,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
 
 // ─────────────────────────── What the server says of itself ───────────────────────────
 {
-  const executor = notifyExecutor({ announce: () => {} });
+  const executor = orderExecutor({ announce: () => {} });
   for (const placing of [true, false]) {
     for (const watching of [true, false]) {
       const s = systemView({ placing, watching }, executor);
@@ -534,7 +563,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
     const slOf = exitOf("stop-loss");
     const bought = { ...base, filledAt: T + 200 };
     /** A buy that is held, and what of its own still stands on it. */
-    const heldWith = (...exits: SpotOrderView[]) => ({ ...bought, held: { tokens: 200, usd: 98, entryUsd: 0.49, exits: exits.map(({ id, kind, status }) => ({ id, kind, status })) } });
+    const heldWith = (...exits: SpotOrderView[]) => ({ ...bought, held: { tokens: 200, usd: 98, entryUsd: 0.49, exits: exits.map(({ id, kind, status, fillsItself }) => ({ id, kind, status, fillsItself })) } });
     check("filled, it is a trade that is held, its exits folded into it", eq(chartOrders([filled, tpOf, slOf]), [{ ...heldWith(tpOf, slOf), tpPct: 50, slPct: -20 }]), show(chartOrders([filled, tpOf, slOf])));
     check("... whatever order they come in", eq(chartOrders([slOf, filled, tpOf]), chartOrders([filled, tpOf, slOf])));
     check(
@@ -546,7 +575,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
     // in, and which orders a slide would fill.
     {
       const [chart] = chartOrders([filled, tpOf, exitOf("stop-loss", { status: "triggered" })]);
-      check("... with the tokens it brought in, what it spent and at what price, and its own two orders, each by its id and as it stands", eq(chart.held, { tokens: 200, usd: 98, entryUsd: 0.49, exits: [{ id: "c-take-profit", kind: "take-profit", status: "open" }, { id: "c-stop-loss", kind: "stop-loss", status: "triggered" }] }), show(chart.held));
+      check("... with the tokens it brought in, what it spent and at what price, and its own two orders, each by its id and as it stands", eq(chart.held, { tokens: 200, usd: 98, entryUsd: 0.49, exits: [{ id: "c-take-profit", kind: "take-profit", status: "open", fillsItself: false }, { id: "c-stop-loss", kind: "stop-loss", status: "triggered", fillsItself: false }] }), show(chart.held));
       const unsaid = toView(record({ ...carrying, status: "filled", fillRef: "sig:x", filledAt: T + 200, filledTokens: null }));
       check("... or that nobody knows how many", chartOrders([unsaid])[0].held?.tokens === null && chartOrders([unsaid])[0].held?.entryUsd === null && chartOrders([unsaid])[0].held?.exits.length === 0);
       check("an order that waits has no such thing", !("held" in chartOrders([waiting])[0]) && !("held" in chartOrders([toView(record({ id: "own", kind: "stop-loss", levelUsd: 0.3, sizePct: 100 }))])[0]));

@@ -10,16 +10,20 @@
 // things race (a cancel and a slide, two runs of the watcher, two taps) one
 // of them wins and the other is told the order moved.
 
-import type { CloseReason, OrderAttention, OrderRecord, OrderStatus } from "./types";
+import type { CloseReason, ExecutorId, OrderAttention, OrderRecord, OrderStatus } from "./types";
 
-export type MoveName = "trigger" | "rearm" | "claim" | "recover" | "release" | "fill" | "fail" | "cancel" | "expire";
+export type MoveName = "trigger" | "rearm" | "hand-back" | "claim" | "recover" | "release" | "fill" | "fail" | "cancel" | "expire";
 
 export const MOVES: Record<MoveName, { from: readonly OrderStatus[]; to: OrderStatus }> = {
   /** The level was reached and confirmed. */
   trigger: { from: ["open"], to: "triggered" },
   /** A ready order's price went back before its owner acted. */
   rearm: { from: ["triggered"], to: "open" },
-  /** The owner slid: one fill is now in flight. */
+  /** An order that was to fill by itself is ready, and its owner is told so
+   *  after all: it is theirs to slide, or is going on trying (`executor`). */
+  "hand-back": { from: ["triggered"], to: "triggered" },
+  /** The owner slid, or Sigma's own trade is being made: one fill is now in
+   *  flight. */
   claim: { from: ["triggered"], to: "filling" },
   /** A slide that was let go is taken back, because its trade has turned up
    *  after all (a report that came late, or the search before the next
@@ -52,7 +56,11 @@ export const startsFrom = (move: MoveName, late = false): readonly OrderStatus[]
 
 export type MoveInput =
   | { type: "trigger"; priceUsd: number; notify: boolean }
-  | { type: "rearm" }
+  /** `executor`: who fills it from now on, where that changes. */
+  | { type: "rearm"; executor?: ExecutorId }
+  /** `executor`: who fills it from now on. `notify`: false where its owner has
+   *  been told already that it is ready. `why`: for its history. */
+  | { type: "hand-back"; executor: ExecutorId; notify: boolean; why: string }
   /** `attention`: what is still not settled about the slide before this one.
    *  It stays on the order through this slide, so that one which sends nothing
    *  does not wipe the warning about one that may have traded.
@@ -102,6 +110,12 @@ export type MoveInput =
   | { type: "cancel"; reason: Extract<CloseReason, "user" | "replaced" | "partner-filled">; askedAt?: number }
   | { type: "expire" };
 
+/** How the claim of Sigma's own trade begins. No browser's can: it may spell
+ *  none with a colon in it (service.ts `CLAIM_TOKEN`). */
+export const OWN_CLAIM = "auto:";
+/** Is the fill in flight Sigma's own trade, made while the owner is away? */
+export const isOwnClaim = (order: Pick<OrderRecord, "fillClaimId">): boolean => order.fillClaimId?.startsWith(OWN_CLAIM) === true;
+
 export function canMove(status: OrderStatus, move: MoveName, late = false): boolean {
   return startsFrom(move, late).includes(status);
 }
@@ -149,12 +163,13 @@ export const placedAfterSlide = (order: Pick<OrderRecord, "createdAt">, filled: 
  *  standing is told when it is not. (A limit buy's own exit has an end date
  *  only once that buy is over, which is its owner's doing.) And a fill by a
  *  trade that turned up after its slide was over: the last its owner heard is
- *  that the order had not traded. Any other fill has its owner looking at it. */
-export function moveRings(input: MoveInput, order: Pick<OrderRecord, "parentId" | "fillEndedAt">): boolean {
+ *  that the order had not traded. And a fill that nobody slid for: that bell is
+ *  how its owner learns of it. Any other fill has its owner looking at it. */
+export function moveRings(input: MoveInput, order: Pick<OrderRecord, "parentId" | "fillEndedAt" | "fillClaimId">): boolean {
   if (input.type === "fail") return true;
   if (input.type === "expire") return order.parentId === null;
-  if (input.type === "fill") return isLate(input) || order.fillEndedAt !== null;
-  return (input.type === "trigger" || input.type === "release") && input.notify === true;
+  if (input.type === "fill") return isLate(input) || order.fillEndedAt !== null || isOwnClaim(order);
+  return (input.type === "trigger" || input.type === "release" || input.type === "hand-back") && input.notify === true;
 }
 
 /** The fields a move writes, given the order as it stands. Throws on a move
@@ -180,7 +195,17 @@ export function movePatch(order: OrderRecord, input: MoveInput, now: number): Pa
     case "rearm":
       // The count starts again from nothing: the next crossing needs its own
       // two sightings.
-      return { ...base, triggeredAt: null, triggeredPriceUsd: null, pendingSince: null, pendingPriceUsd: null };
+      return {
+        ...base,
+        triggeredAt: null,
+        triggeredPriceUsd: null,
+        pendingSince: null,
+        pendingPriceUsd: null,
+        ...(input.executor ? { executor: input.executor } : {}),
+      };
+    case "hand-back":
+      // (That it is told of now is what keeps it from being told again.)
+      return { ...base, executor: input.executor, ...(input.notify ? { lastNotifiedAt: now } : {}) };
     case "claim":
       // A new slide. The name the last one was told is this slide's to write
       // afresh. The warning about the last one goes too, unless the service
@@ -292,6 +317,7 @@ export type OrderEventType =
   | "placed"
   | "triggered"
   | "rearmed"
+  | "handed-back"
   | "claimed"
   | "recovered"
   | "reported"
@@ -302,12 +328,15 @@ export type OrderEventType =
   | "expired"
   /** Not a move of the order's: a filled buy that is no longer held. */
   | "put-away"
+  /** Nor is this: from now on somebody else fills it (ports.ts `handTo`). */
+  | "handed"
   /** Nor is this one: its stock split, and its figures are in the new shares. */
   | "split";
 
 export const MOVE_EVENT: Record<MoveName, OrderEventType> = {
   trigger: "triggered",
   rearm: "rearmed",
+  "hand-back": "handed-back",
   claim: "claimed",
   recover: "recovered",
   release: "released",

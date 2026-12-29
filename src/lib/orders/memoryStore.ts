@@ -196,6 +196,8 @@ function moveDetail(input: MoveInput): string | null {
       return input.ref;
     case "release":
       return input.attention;
+    case "hand-back":
+      return `${input.executor}: ${input.why}`;
     case "trigger":
     case "rearm":
     case "claim":
@@ -535,6 +537,8 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       if (guard.triggerCount !== undefined && o.triggerCount !== guard.triggerCount) return { ok: false, current: copy(o) };
       if (guard.fillAttempts !== undefined && o.fillAttempts !== guard.fillAttempts) return { ok: false, current: copy(o) };
       if (guard.attention !== undefined && o.attention !== guard.attention) return { ok: false, current: copy(o) };
+      if (guard.notifiedAt !== undefined && o.lastNotifiedAt !== guard.notifiedAt) return { ok: false, current: copy(o) };
+      if (guard.executor !== undefined && o.executor !== guard.executor) return { ok: false, current: copy(o) };
       if (guard.reportedAt !== undefined && o.fillReportedAt !== guard.reportedAt) return { ok: false, current: copy(o) };
 
       // One trade proves one order. Only a filled order holds a trade, so
@@ -687,18 +691,20 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       return copy(o);
     },
 
-    async stampSearched(id, now) {
+    async stampSearched(id, now, nothing) {
       await enter("stampSearched", [id]);
       const o = byId.get(id);
       if (!o || (o.status !== "open" && o.status !== "triggered")) return;
       o.fillSearchedAt = now;
+      if (nothing === o.fillAttempts) o.attention = null;
       o.updatedAt = now;
     },
 
-    async keepReport(id, claimId, ref, now) {
+    async keepReport(id, claimId, ref, now, unsent = false) {
       await enter("keepReport", [id]);
       const o = byId.get(id);
       if (!o || o.status !== "filling" || o.fillClaimId !== claimId) return false;
+      if (unsent && (o.executor !== "signer" || (o.expiresAt !== null && now >= o.expiresAt))) return false;
       // A claim, kept as one: it holds nothing, so it is never compared with
       // what another order was told. A report with no name leaves the name an
       // earlier one gave.
@@ -706,6 +712,17 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       if (ref !== null) o.fillReportedRef = ref;
       o.updatedAt = now;
       return true;
+    },
+
+    async handTo(userId, ids, from, to, now) {
+      await enter("handTo", ids);
+      const its = rows.filter((o) => ids.includes(o.id) && o.userId === userId && isLive(o.status) && o.executor === from);
+      for (const o of its) {
+        o.executor = to;
+        o.updatedAt = now;
+        events.push({ orderId: o.id, type: "handed", detail: to, at: now, priceUsd: null, notificationId: null, move: null });
+      }
+      return its.length;
     },
 
     async note(id, type, detail, now) {

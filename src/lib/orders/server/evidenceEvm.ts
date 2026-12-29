@@ -33,7 +33,9 @@
 // for this order (evidenceMatch.ts `firstTaken`).
 // A search ends at the newest block, and that block's own time says whether
 // "no such trade" is an answer (evidenceMatch.ts `isBehind`). Everything else
-// is asked as of that block, and a node that has not got there refuses.
+// is asked as of that block, and a node that has not got there refuses. (Both
+// public nodes do, asked on 2026-12-29: "block range extends beyond current head
+// block". A search leans on it, so ask a new provider before it is used.)
 //
 // ── WHAT SHARE OF A HOLDING WAS SOLD ──
 // The events say how much was sold and not what was held. That is asked of
@@ -272,6 +274,9 @@ function isNoReceipt(e: unknown): boolean {
   );
 }
 
+/** What is not this order's fill says which block it is in (ports.ts). */
+const inItsBlock = (r: EvidenceResult, block: bigint): EvidenceResult => (r.state === "rejected" ? { ...r, block } : r);
+
 /**
  * Fetch one transaction's receipt and judge it. The one path every hash
  * takes, whoever named it. `known`: the token's pool, or that it has none, by
@@ -302,7 +307,7 @@ async function readAndJudge(
   }
   // A reverted transaction traded nothing, whatever else is true of it.
   if (receipt.status !== "success") {
-    return judgeEvmLaunchReceipt({ ...base, ...none, receipt, blockTimestamp: null });
+    return inItsBlock(judgeEvmLaunchReceipt({ ...base, ...none, receipt, blockTimestamp: null }), receipt.blockNumber);
   }
 
   // Every Trade-shaped and Swap-shaped log, whoever emitted it, each with its
@@ -376,7 +381,7 @@ async function readAndJudge(
   }
 
   const r = judgeEvmLaunchReceipt({ ...base, receipt, blockTimestamp: timestamp, pool, curveTrades, poolSwaps, transfers, heldBefore });
-  if (r.state !== "confirmed" || !r.size) return r;
+  if (r.state !== "confirmed" || !r.size) return inItsBlock(r, receipt.blockNumber);
   const usd = quoteInUsd(r.quoteRaw, robinhoodChain.nativeCurrency.decimals, await ethUsd);
   return { ...r, size: { ...r.size, usd } };
 }
@@ -465,10 +470,12 @@ export async function discoverRobinhoodLaunch(
   let pool: Address | null;
   let found: Listed[];
   let behind: boolean;
+  let notReached: boolean;
   try {
     const block = await newest();
     const head = block.number;
     behind = block.behind;
+    notReached = head < (order.reaches ?? 0n);
     // A token on its curve has no pool, and one that has left it stands
     // without one until somebody moves it there; nothing can trade it in a
     // pool till then. A node that is behind says the same of one that HAS been
@@ -537,5 +544,6 @@ export async function discoverRobinhoodLaunch(
     limit: MAX_READS,
     outOfTime: () => Date.now() >= stopAt,
     behind,
+    notReached,
   });
 }

@@ -15,10 +15,10 @@ import { FOUND_TRADE_ALL_OF_IT } from "./constants";
 import type { EvidenceResult, MetTrade } from "./ports";
 import { ORDER_SIDE, type FillPlan, type FillSizing, type OrderAssetKind, type OrderRecord } from "./types";
 
-/** So many whole tokens, where that is what a sell's slide sells: its order's own
- *  size, or what the server counted out for that slide. Null where it is sized
+/** So many whole tokens, where that is what a sell's slide sells: what the server
+ *  counted out for that slide, or its order's own size. Null where it is sized
  *  another way. */
-export const tokensOf = (order: Pick<OrderRecord, "sizeTokens" | "fillTokens">): number | null => order.sizeTokens ?? order.fillTokens;
+export const tokensOf = (order: Pick<OrderRecord, "sizeTokens" | "fillTokens">): number | null => order.fillTokens ?? order.sizeTokens;
 
 /** The trade to prepare for an order whose level was reached. `priceUsd`: what
  *  the asset trades at NOW, by the server's own reading. */

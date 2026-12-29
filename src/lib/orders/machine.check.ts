@@ -3,7 +3,7 @@
 //   npx tsx src/lib/orders/machine.check.ts
 // Pure: fetches nothing, stores nothing.
 import { isDeepStrictEqual } from "node:util";
-import { MOVES, MOVE_EVENT, canMove, movePatch, moveRings, type MoveInput, type MoveName, type OrderEventType } from "./machine";
+import { MOVES, MOVE_EVENT, OWN_CLAIM, canMove, isOwnClaim, movePatch, moveRings, type MoveInput, type MoveName, type OrderEventType } from "./machine";
 import { LIVE_STATUSES, ORDER_STATUSES, isLive, type OrderRecord, type OrderStatus } from "./types";
 
 let pass = 0;
@@ -35,6 +35,7 @@ function throws(fn: () => unknown): string | null {
 const TABLE: Record<MoveName, { from: OrderStatus[]; to: OrderStatus }> = {
   trigger: { from: ["open"], to: "triggered" },
   rearm: { from: ["triggered"], to: "open" },
+  "hand-back": { from: ["triggered"], to: "triggered" },
   claim: { from: ["triggered"], to: "filling" },
   recover: { from: ["open", "triggered"], to: "filling" },
   release: { from: ["filling"], to: "triggered" },
@@ -47,7 +48,7 @@ const MOVE_NAMES = Object.keys(TABLE) as MoveName[];
 const STATUSES: OrderStatus[] = ["open", "triggered", "filling", "filled", "failed", "cancelled", "expired"];
 
 check("there are seven statuses and they are these", isDeepStrictEqual([...ORDER_STATUSES], STATUSES), show(ORDER_STATUSES));
-check("there are nine moves and they are these", isDeepStrictEqual(Object.keys(MOVES).sort(), [...MOVE_NAMES].sort()), show(Object.keys(MOVES)));
+check("there are ten moves and they are these", isDeepStrictEqual(Object.keys(MOVES).sort(), [...MOVE_NAMES].sort()), show(Object.keys(MOVES)));
 
 for (const move of MOVE_NAMES) {
   check(`${move} ends in ${TABLE[move].to}`, MOVES[move]?.to === TABLE[move].to, show(MOVES[move]));
@@ -56,12 +57,13 @@ for (const move of MOVE_NAMES) {
     isDeepStrictEqual([...(MOVES[move]?.from ?? [])].sort(), [...TABLE[move].from].sort()),
     show(MOVES[move])
   );
-  // Every (status, move) pair, legal or not: all sixty-three.
+  // Every (status, move) pair, legal or not: all seventy.
   for (const status of STATUSES) {
     const legal = TABLE[move].from.includes(status);
     check(`${status} ${legal ? "can" : "cannot"} ${move}`, canMove(status, move) === legal);
   }
-  check(`${move} never ends where it started`, !TABLE[move].from.includes(MOVES[move].to));
+  // (An order that is handed back to its owner stays ready: only who fills it changes.)
+  check(`${move} ${move === "hand-back" ? "leaves an order where it is" : "never ends where it started"}`, TABLE[move].from.includes(MOVES[move].to) === (move === "hand-back"));
 }
 
 // ── What the table means, said as the rules the rest of the system leans on ──
@@ -85,13 +87,13 @@ for (const move of MOVE_NAMES) {
       isDeepStrictEqual([...MOVES.recover.from], ["open", "triggered"])
   );
   check(
-    "an order becomes ready by its level, or by a fill that ended with no trade",
-    isDeepStrictEqual(reaching("triggered"), ["release", "trigger"]),
+    "an order becomes ready by its level, or by a fill that ended with no trade, and stays so when it is handed back",
+    isDeepStrictEqual(reaching("triggered"), ["hand-back", "release", "trigger"]),
     show(reaching("triggered"))
   );
   check("an order waits again only from ready", isDeepStrictEqual(reaching("open"), ["rearm"]) && isDeepStrictEqual([...MOVES.rearm.from], ["triggered"]));
   check("a waiting order can become ready, be cancelled, expire, or have an old slide taken back", isDeepStrictEqual(leaving("open"), ["cancel", "expire", "recover", "trigger"]), show(leaving("open")));
-  check("a ready order can go back, be slid, be cancelled, expire, or have an old slide taken back", isDeepStrictEqual(leaving("triggered"), ["cancel", "claim", "expire", "rearm", "recover"]), show(leaving("triggered")));
+  check("a ready order can go back, be handed back, be slid, be cancelled, expire, or have an old slide taken back", isDeepStrictEqual(leaving("triggered"), ["cancel", "claim", "expire", "hand-back", "rearm", "recover"]), show(leaving("triggered")));
 
   // Every status is somewhere an order can actually get to from `open`.
   const seen = new Set<OrderStatus>(["open"]);
@@ -240,6 +242,20 @@ patchIs("rearm", "triggered", { type: "rearm" }, {
   pendingSince: null,
   pendingPriceUsd: null,
 });
+patchIs("rearm, of one that was its owner's to slide this once", "triggered", { type: "rearm", executor: "signer" }, {
+  status: "open",
+  updatedAt: NOW,
+  triggeredAt: null,
+  triggeredPriceUsd: null,
+  pendingSince: null,
+  pendingPriceUsd: null,
+  executor: "signer",
+});
+
+// hand-back: it stays ready, since when it was, and whoever is named fills it.
+// Its owner is told now, or was told before.
+patchIs("hand-back, with its owner told", "triggered", { type: "hand-back", executor: "handed", notify: true, why: "w" }, { status: "triggered", updatedAt: NOW, executor: "handed", lastNotifiedAt: NOW });
+patchIs("hand-back, of one its owner was told of", "triggered", { type: "hand-back", executor: "notify", notify: false, why: "w" }, { status: "triggered", updatedAt: NOW, executor: "notify" });
 
 // claim: a new slide. What the last one left behind (what the browser said of
 // it, the name it gave, the warning about it) is this slide's to write
@@ -442,6 +458,7 @@ for (const from of ["open", "triggered"] as const) {
   const INPUT: Record<MoveName, MoveInput> = {
     trigger: { type: "trigger", priceUsd: 151.5, notify: true },
     rearm: { type: "rearm" },
+    "hand-back": { type: "hand-back", executor: "handed", notify: true, why: "the wallet holds too little" },
     claim: { type: "claim", claimId: "claim-2", attention: null },
     recover: { type: "recover", claimId: "server-1", ref: "sig:late" },
     release: { type: "release", attention: null, endedAt: 4_700 },
@@ -552,8 +569,8 @@ for (const from of ["open", "triggered"] as const) {
 }
 
 // ── Which moves write a bell row ──
-const PLACED = { parentId: null, fillEndedAt: null };
-const EXIT = { parentId: "parent-1", fillEndedAt: null };
+const PLACED = { parentId: null, fillEndedAt: null, fillClaimId: "claim-1" };
+const EXIT = { parentId: "parent-1", fillEndedAt: null, fillClaimId: "claim-1" };
 const A_FILL: Extract<MoveInput, { type: "fill" }> = { type: "fill", ref: "sig:p", at: 1, priceUsd: null, tokensRaw: null, quoteRaw: null, tokens: null, usd: null, wallet: null };
 for (const [whose, o] of [
   ["an order its owner placed", PLACED],
@@ -569,6 +586,11 @@ for (const [whose, o] of [
   );
   check(`${whose}: ended unconfirmed, it always rings`, moveRings({ type: "fail", reason: "unconfirmed", endedAt: 4_700 }, o));
   check(`${whose}: filled while its slide is in flight, it does not: its owner is looking at it`, !moveRings(A_FILL, o));
+  check(`${whose}: filled by Sigma's own trade, it does: nobody was there to see it`, moveRings(A_FILL, { ...o, fillClaimId: `${OWN_CLAIM}claim-1` }) && isOwnClaim({ fillClaimId: `${OWN_CLAIM}claim-1` }) && !isOwnClaim(o) && !isOwnClaim({ fillClaimId: null }));
+  check(
+    `${whose}: handed back to its owner it rings, unless they were told before`,
+    moveRings({ type: "hand-back", executor: "handed", notify: true, why: "w" }, o) && !moveRings({ type: "hand-back", executor: "handed", notify: false, why: "w" }, o)
+  );
   check(`${whose}: filled by a trade that turned up after its slide was over, it does: the last its owner heard is that it had not traded`, moveRings(A_FILL, { ...o, fillEndedAt: 4_700 }) && moveRings({ ...A_FILL, late: true }, o));
 }
 check("an order whose end date passed rings: its owner believes that it stands", moveRings({ type: "expire" }, PLACED));
@@ -589,6 +611,7 @@ check(
   const NAMES: Record<MoveName, OrderEventType> = {
     trigger: "triggered",
     rearm: "rearmed",
+    "hand-back": "handed-back",
     claim: "claimed",
     recover: "recovered",
     release: "released",

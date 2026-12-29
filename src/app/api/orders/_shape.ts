@@ -7,6 +7,7 @@
 // from the session and from nowhere else (`_lib.ts`, step 1).
 
 import { refusal } from "@/lib/orders/copy";
+import type { PermitRequest } from "@/lib/orders/permit/types";
 import { readAsset } from "@/lib/orders/rules";
 import type { OrderAsset, OrderRefusal } from "@/lib/orders/types";
 
@@ -123,6 +124,32 @@ export function readListQuery(query: URLSearchParams): ListQuery {
  *  as a placement's. */
 export function readCheckAsset(body: JsonObject): OrderAsset | null {
   return readAsset({ asset: { chain: body.chain, address: body.address } });
+}
+
+// ─────────────────────────── the permission ───────────────────────────
+
+/** A name the server gave a list that waits for its owner's signature. */
+const ASK_ID = /^[A-Za-z0-9-]{8,64}$/;
+/** A signature by a key of their browser's, in base64. (The longest there is of
+ *  that kind has 72 bytes.) */
+const SIGNATURE = /^[A-Za-z0-9+/]{16,200}={0,2}$/;
+
+/** What the owner's browser asks of the permission (permit/types.ts), or null. */
+export function readPermitRequest(body: JsonObject): PermitRequest | null {
+  const { do: what, rules, keys, askedAt, askId, signature } = body;
+  if (what === "on" || what === "off") {
+    if (askedAt !== undefined && (typeof askedAt !== "number" || !Number.isSafeInteger(askedAt) || askedAt < 0)) return null;
+  }
+  const at = typeof askedAt === "number" ? { askedAt } : {};
+  if (what === "off") return { do: what, ...at };
+  if (what === "ask" || what === "on") {
+    if (typeof rules !== "number" || !Number.isSafeInteger(rules) || rules < 1) return null;
+    if (what === "on") return { do: what, rules, ...at };
+    if (keys !== undefined && typeof keys !== "boolean") return null;
+    return { do: what, rules, ...(keys ? { keys } : {}) };
+  }
+  if (what !== "give" || typeof askId !== "string" || typeof signature !== "string") return null;
+  return ASK_ID.test(askId) && SIGNATURE.test(signature) ? { do: "give", askId, signature } : null;
 }
 
 // ─────────────────────────── where a request came from ───────────────────────────

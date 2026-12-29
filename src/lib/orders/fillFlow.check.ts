@@ -133,6 +133,7 @@ function order(status: OrderStatus, over: Partial<SpotOrderView> = {}): SpotOrde
     fill: { startedAt: status === "filling" ? new Date(T0).toISOString() : null, reported: false, ref: null, filledAt: null, tokens: null, usd: null, priceUsd: null },
     closed: { at: null, reason: null },
     executor: "notify",
+    fillsItself: false,
     ...over,
   };
 }

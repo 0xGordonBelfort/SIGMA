@@ -40,9 +40,11 @@
 //   POST   /api/orders/[id]/fill                beginFill
 //   POST   /api/orders/[id]/fill/report         reportFill
 //   POST   /api/orders/check                    checkOrders
+//   POST   /api/orders/permission               askPermission, givePermission
 
 import { PLACE_ANSWER_WITHIN_MS, REQUEST_RUNS_MS } from "./constants";
 import { REFUSAL_CODES, refusal } from "./copy";
+import type { PermitAnswer, PermitGiven, PermitRequest } from "./permit/types";
 import type { BegunFill, PlacedOrder } from "./service";
 import {
   ORDER_KINDS,
@@ -134,7 +136,7 @@ export function asOrdersError(e: unknown): OrdersError {
 
 /** How long each kind of request may take. All but a read: before it answers
  *  one of those the server may read a price and look for a trade. */
-export const REQUEST_LIMIT_MS = { read: 15_000, place: PLACE_ANSWER_WITHIN_MS, begin: 35_000, report: 35_000, cancel: 30_000 } as const;
+export const REQUEST_LIMIT_MS = { read: 15_000, place: PLACE_ANSWER_WITHIN_MS, begin: 35_000, report: 35_000, cancel: 30_000, permission: 45_000 } as const;
 
 export interface CallOptions {
   /** Stops the request. The fetcher then throws an `OrdersError` "ABORTED". */
@@ -475,17 +477,28 @@ export interface FillReport {
   detail?: string;
 }
 
+/** What a list said last of what the system does right now: the answers about one
+ *  order do not say. */
+let lately: OrderSystemView | null = null;
+
+/** Nothing fills by itself where nothing does right now, whatever an order says of
+ *  who fills it: a screen that has no slide for one that waits for nobody would
+ *  leave its owner with neither. */
+const asItIs = (order: SpotOrderView, system = lately): SpotOrderView => ({ ...order, fillsItself: order.fillsItself === true && system?.fillsWhileAway !== false });
+
 function readList({ body, status }: Answer): OrdersList {
   if (!Array.isArray(body.orders) || !body.orders.every(isOrderView) || !isSystemView(body.system)) throw unreadable(status);
+  const { system } = body;
+  lately = system;
   const kinds = Array.isArray(body.placeable)
     ? body.placeable.filter((k): k is OrderKind => typeof k === "string" && (ORDER_KINDS as readonly string[]).includes(k))
     : undefined;
-  return { orders: body.orders, system: body.system, ...(kinds ? { placeable: kinds } : {}) };
+  return { orders: body.orders.map((o) => asItIs(o, system)), system, ...(kinds ? { placeable: kinds } : {}) };
 }
 
 function readOrder({ body, status }: Answer): SpotOrderView {
   if (!isOrderView(body.order)) throw unreadable(status);
-  return body.order;
+  return asItIs(body.order);
 }
 
 const orderPath = (id: string) => `/api/orders/${encodeURIComponent(id)}`;
@@ -529,8 +542,9 @@ export async function placeOrder(input: PlaceOrderInput, opts: CallOptions = {})
     reads: false,
   });
   if (!isOrderView(body.order) || !isSystemView(body.system)) throw unreadable(status);
+  lately = body.system;
   return {
-    order: body.order,
+    order: asItIs(body.order),
     replayed: body.replayed === true,
     replacedId: typeof body.replacedId === "string" && body.replacedId ? body.replacedId : null,
     system: body.system,
@@ -577,7 +591,7 @@ export async function beginFill(id: string, claimId: string, wallet: string | nu
   if (typeof body.claimId !== "string" || !body.claimId || typeof body.claimExpiresAt !== "string" || !plan || !isOrderView(body.order)) {
     throw unreadable(status);
   }
-  return { claimId: body.claimId, plan, claimExpiresAt: body.claimExpiresAt, order: body.order };
+  return { claimId: body.claimId, plan, claimExpiresAt: body.claimExpiresAt, order: asItIs(body.order) };
 }
 
 /** Tell the server how the slide ended. Resolves with the order as the server
@@ -615,6 +629,53 @@ export async function checkOrders(asset: OrderAsset, opts: CallOptions = {}): Pr
       reads: true,
     })
   );
+}
+
+const PERMIT_STATES: readonly unknown[] = ["none", "new", "on", "off"] satisfies PermitAnswer["state"][];
+const PERMIT_GIVEN: readonly unknown[] = ["done", "ask-again", "later", "refused"] satisfies PermitGiven[];
+
+const isPermitWallet = (v: unknown): boolean =>
+  isObject(v) && (v.chain === "solana" || v.chain === "robinhood") && typeof v.network === "string" && typeof v.address === "string";
+
+function isPermitAnswer(v: unknown): v is PermitAnswer {
+  if (!isObject(v) || !PERMIT_STATES.includes(v.state) || typeof v.later !== "boolean") return false;
+  const { wallets, sign, remove } = v;
+  return (
+    Array.isArray(wallets) &&
+    wallets.every(isPermitWallet) &&
+    Array.isArray(remove) &&
+    remove.every(isPermitWallet) &&
+    Array.isArray(sign) &&
+    sign.every(
+      (s) =>
+        isObject(s) &&
+        isPermitWallet(s.wallet) &&
+        [s.askId, s.listId, s.signerId].every((name) => typeof name === "string" && name) &&
+        finite(s.expiresAt) &&
+        (s.key === "there" || s.key === "add" || s.key === "replace") &&
+        // (What each of them says is read where the rules are made of it.)
+        Array.isArray(s.grants) &&
+        s.grants.every(isObject)
+    )
+  );
+}
+
+const permission = (body: PermitRequest, opts: CallOptions) =>
+  call({ method: "POST", path: "/api/orders/permission", body, signal: opts.signal, limitMs: REQUEST_LIMIT_MS.permission, reads: false });
+
+/** What there is for this browser to sign so that its owner's orders fill by
+ *  themselves, or what they say of it: "on", "off". */
+export async function askPermission(body: Exclude<PermitRequest, { do: "give" }>, opts: CallOptions = {}): Promise<PermitAnswer> {
+  const { body: said, status } = await permission(body, opts);
+  if (!isPermitAnswer(said.permission)) throw unreadable(status);
+  return said.permission;
+}
+
+/** Hand in a list that its owner's browser has signed. */
+export async function givePermission(askId: string, signature: string, opts: CallOptions = {}): Promise<PermitGiven> {
+  const { body: said, status } = await permission({ do: "give", askId, signature }, opts);
+  if (!PERMIT_GIVEN.includes(said.given)) throw unreadable(status);
+  return said.given as PermitGiven;
 }
 
 // ─────────────────────────── sending again ───────────────────────────
@@ -733,6 +794,35 @@ export async function sendUntilAnswered<T>(run: () => Promise<T>, { from = Date.
 }
 
 const rest = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** What a screen tells an owner whose request was not carried out, or of which
+ *  nobody has said whether it was. */
+export interface NotDone {
+  ok: false;
+  message: string;
+  /** The server's own, or this file's ("NETWORK"). "UNANSWERED" with `unsure`,
+   *  whatever its last try came to. */
+  code: string;
+  /** Two minutes went by and nobody answered: the server may have done it. The
+   *  list shows it as soon as it can be read, and asking for the same again is
+   *  the same request. For the code, not for the owner to read. */
+  unsure?: true;
+}
+
+/** What is said of a write that got no answer. Trying it again is safe, and is
+ *  all its owner has to do: a cancel sent twice is one cancel, and the same
+ *  order placed again goes out as the SAME placement (useSpotOrders.ts `place`),
+ *  so the server answers with the one it already made, if it did. */
+export const NOT_ANSWERED = "Sigma didn't answer. Try again in a moment.";
+
+export const notDone = ({ error, unsure }: { error: OrdersError; unsure: boolean }): NotDone => ({
+  ok: false,
+  // What the last try ran into says nothing of the one before it, which may
+  // have been carried out: a code that means "refused" would say it was not.
+  code: unsure ? "UNANSWERED" : error.code,
+  message: unsure ? NOT_ANSWERED : error.message,
+  ...(unsure ? { unsure: true as const } : {}),
+});
 
 // ─────────────────────────── the caller's key ───────────────────────────
 

@@ -4,7 +4,8 @@
 // NOTHING IS TRADED HERE, AND NOTHING HERE CAN TRADE. The answer is a plan
 // (side, size, slippage) that the owner's own browser hands to the same
 // engine a market trade uses and that the owner's own wallet signs. This
-// route holds no key and sends nothing to any chain.
+// route holds no key and sends nothing to any chain. (An order that fills by
+// itself is the watcher's: ../../cron/sweep/route.ts.)
 //
 // The service reads the price again before it answers: the level must be
 // reached NOW on the server's own reading, or the order goes back to waiting

@@ -153,7 +153,9 @@ export interface TradeOpts {
    *  is not taken for this slide's. */
   mayStillSign: () => boolean;
   /** To be called with the trade's own signature or hash as soon as the network
-   *  has been handed it (or may have been), before it is waited for. */
+   *  has been handed it (or may have been), before it is waited for. (Where a second
+   *  one may be out for the same slide, `SentTx.another` in evmTradeCore.ts, only once
+   *  it is known which of them went through.) */
   onSent: (txId: string) => void;
 }
 

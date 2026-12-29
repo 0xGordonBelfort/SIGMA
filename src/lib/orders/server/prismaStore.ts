@@ -401,8 +401,7 @@ async function alreadySold(tx: Tx, bought: OrderRecord): Promise<boolean> {
   return which !== null && (await tx.spotOrder.findFirst({ where: { userId: bought.userId, AND: [which] } })) !== null;
 }
 
-/** The exits a limit buy starts as it fills, as their rows. Settled before the
- *  fill writes anything, as a placement's row is. */
+/** The exits a limit buy starts as it fills, as their rows. */
 function exitRows(filled: OrderRecord, now: number): Prisma.SpotOrderUncheckedCreateInput[] {
   const exits = exitsOf(filled);
   const linkId = exits.length > 1 ? randomUUID() : null;
@@ -637,6 +636,8 @@ export function createPrismaOrderStore(): OrderStore {
           if (guard.fillAttempts !== undefined && order.fillAttempts !== guard.fillAttempts) return { ok: false, current: order };
           if (guard.attention !== undefined && order.attention !== guard.attention) return { ok: false, current: order };
           if (guard.reportedAt !== undefined && order.fillReportedAt !== guard.reportedAt) return { ok: false, current: order };
+          if (guard.notifiedAt !== undefined && order.lastNotifiedAt !== guard.notifiedAt) return { ok: false, current: order };
+          if (guard.executor !== undefined && order.executor !== guard.executor) return { ok: false, current: order };
 
           // Rule 3: before this move writes anything, so that the lock always
           // comes before a row's own. A fill cancels its partners and leaves
@@ -648,12 +649,10 @@ export function createPrismaOrderStore(): OrderStore {
           // there before it, or is refused.
           if (LOCKS_ACCOUNT.includes(input.type)) await lockAccount(tx, found.userId);
 
-          // Rule 1. (And what the fill of a limit buy starts, settled before
-          // anything is written.)
+          // Rule 1.
           const kept = keepable(input, now);
           const patch = movePatch(order, kept, now);
           const gone = kept.type === "fill" && (await alreadySold(tx, { ...order, ...patch }));
-          const exits = kept.type === "fill" && !gone ? exitRows({ ...order, ...patch }, now) : [];
           const moved = await tx.spotOrder.updateMany({
             where: moveWhere(id, input.type, guard, order, late),
             data: patchToRow(patch),
@@ -701,6 +700,9 @@ export function createPrismaOrderStore(): OrderStore {
           const startedExits: OrderRecord[] = [];
           if (kept.type === "fill") {
             cancelledPartners.push(...(await cancelPartners(tx, after, now)), ...(await endSoldBuys(tx, after, now)));
+            // (Who fills them is who fills this one NOW: `handTo` may have been
+            // here since the first read.)
+            const exits = gone ? [] : exitRows({ ...order, ...patch, executor: freed.executor }, now);
             for (const row of exits) startedExits.push(await keep(tx, row, Number(row.placedPriceUsd), now));
             // (It has started none, so this only puts it away.)
             if (gone) await endBuys(tx, [after], now);
@@ -805,19 +807,28 @@ export function createPrismaOrderStore(): OrderStore {
       }
     },
 
-    async stampSearched(id, now) {
-      await prisma.spotOrder.updateMany({
-        where: { id, status: { in: WATCHED_ROW_STATUSES } },
-        data: patchToRow({ fillSearchedAt: now, updatedAt: now }),
-      });
+    async stampSearched(id, now, nothing) {
+      const where = { id, status: { in: WATCHED_ROW_STATUSES } };
+      const looked = { fillSearchedAt: now, updatedAt: now };
+      // (One guarded statement: a slide since then keeps what is noted of it.)
+      const known =
+        nothing === undefined
+          ? { count: 0 }
+          : await prisma.spotOrder.updateMany({ where: { ...where, fillAttempts: nothing }, data: patchToRow({ ...looked, attention: null }) });
+      if (known.count === 0) await prisma.spotOrder.updateMany({ where, data: patchToRow(looked) });
     },
 
-    async keepReport(id, claimId, ref, now) {
+    async keepReport(id, claimId, ref, now, unsent = false) {
       // A claim, kept as one. One guarded statement, on a column no unique
       // rule covers: whatever another order was told, this one can be told it
       // too. A report holds nothing.
       const kept = await prisma.spotOrder.updateMany({
-        where: { id, status: STATUS_TO_ROW.filling, fillClaimId: claimId },
+        where: {
+          id,
+          status: STATUS_TO_ROW.filling,
+          fillClaimId: claimId,
+          ...(unsent ? { executor: "signer", OR: [{ expiresAt: null }, { expiresAt: { gt: timeOf(now) } }] } : {}),
+        },
         data: {
           fillReportedAt: timeOf(now),
           // A report with no name leaves the name an earlier one gave.
@@ -826,6 +837,24 @@ export function createPrismaOrderStore(): OrderStore {
         },
       });
       return kept.count > 0;
+    },
+
+    async handTo(userId, ids, from, to, now) {
+      if (ids.length === 0) return 0;
+      return prisma.$transaction(async (tx): Promise<number> => {
+        await boundWaits(tx);
+        const its = { userId, status: { in: LIVE_ROW_STATUSES }, executor: from };
+        const found = await tx.spotOrder.findMany({ where: { id: { in: [...ids] }, ...its } });
+        let handed = 0;
+        for (const { id } of found) {
+          // (Its own guard once more: one that moved since is left as it is.)
+          const did = await tx.spotOrder.updateMany({ where: { id, ...its }, data: patchToRow({ executor: to, updatedAt: now }) });
+          if (did.count === 0) continue;
+          await tx.spotOrderEvent.create({ data: eventRow(id, "handed", now, { detail: to }) });
+          handed += 1;
+        }
+        return handed;
+      }, TRANSACTION);
     },
 
     async note(id, type, detail, now) {

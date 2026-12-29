@@ -1,6 +1,8 @@
 // Spot orders: what the server will and will not do RIGHT NOW, as every list
 // says it. The service knows what the switches allow; this adds whether the
-// watcher is really running.
+// watcher is really running, and first has the trading key looked up at Privy
+// (runtime.ts `fillsKnown`), so that no list says of an order that it fills by
+// itself where no wallet would take that key.
 //
 // ── WHY THE SWITCH IS NOT ENOUGH ──
 // A screen draws an order as armed only if it is being watched. With the
@@ -21,6 +23,7 @@ import type { OrderService } from "../service";
 import type { OrderSystemView } from "../types";
 import { networkScope } from "./assets";
 import { lastLooked } from "./lease";
+import { fillsKnown } from "./runtime";
 import { lookedName } from "./sweepLoop";
 
 const KEEP_MS = 10_000;
@@ -38,9 +41,12 @@ async function watcherLookedAt(now: number): Promise<number | null> {
 }
 
 export async function systemNow(service: Pick<OrderService, "system">): Promise<OrderSystemView> {
+  await fillsKnown();
   const system = service.system();
   if (!system.watching) return system;
   const now = Date.now();
   const lookedAt = await watcherLookedAt(now);
-  return { ...system, watching: lookedAt !== null && now - lookedAt <= WATCHER_SILENT_AFTER_MS };
+  const watching = lookedAt !== null && now - lookedAt <= WATCHER_SILENT_AFTER_MS;
+  // (What fills by itself is filled by the watcher, and by nothing else.)
+  return { ...system, watching, fillsWhileAway: system.fillsWhileAway && watching };
 }

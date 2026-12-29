@@ -17,10 +17,12 @@
 // ── WHO CAN DO WHAT ──
 // Every entry point but `sweep` takes the caller's account and touches that
 // account's orders only; an order that is someone else's is "not found", the
-// same answer as one that does not exist. `sweep` is the watcher's and is
-// reached only through the cron route's own auth. No path here can make any
-// account trade: a fill is the owner's slide, signed in the owner's browser.
-// The most a caller can do to an order is move their own.
+// same answer as one that does not exist. The most a caller can do to an order
+// is move their own. `sweep` is the watcher's and is reached only through the
+// cron route's own auth. A fill is the owner's slide, signed in the owner's
+// browser. Or, of an order whose owner has allowed it, Sigma's own trade: made by
+// the hand (hand/hand.ts), from `sweep` and from nowhere else, so that no
+// request of anybody's can make any account trade.
 
 import { assetRefusal, exitsRefusal, gapRefusal } from "./capability";
 import {
@@ -28,6 +30,7 @@ import {
   FILL_CLAIM_TTL_MS,
   FILL_DISCOVER_EVERY_MS,
   FILL_DISCOVER_SKEW_MS,
+  FILL_OTHER_WITHIN_MS,
   FILL_EVIDENCE_WINDOW_MS,
   FILL_LANDING_MS,
   FILL_LONGEST_MS,
@@ -37,10 +40,12 @@ import {
   OVER_FIT_STEPS,
   FOUND_BUY_MAX_RATIO,
   FOUND_BUY_MIN_RATIO,
+  FOUND_COUNT_WITHIN,
   FOUND_TRADE_MAX_RATIO,
   FOUND_TRADE_MIN_RATIO,
   FOUND_TRADE_SHARE_PART,
   FOUND_TRADE_SHARE_POINTS,
+  HAND_BUDGET_MS,
   JUDGE_BUDGET_MS,
   JUDGE_LEAST_MS,
   LAST_LOOK_BEFORE_MS,
@@ -55,6 +60,7 @@ import {
   PRIOR_SLIDE_WAIT_MS,
   SAME_COUNT_STEP,
   SAME_FIT_STEP,
+  SAME_TOKENS,
   SEARCHES_PER_MINUTE,
   SETTLES_PER_ACCOUNT,
   SETTLE_BUDGET_MS,
@@ -77,10 +83,14 @@ import {
   soldBefore,
 } from "./copy";
 import { evaluateOrder, inShares, isSplit, levelReached, nearerTo, splitInto, usablePrice } from "./evaluate";
-import { boughtBy, boughtTokens, carriedExits, countOf, leftNothing, sellsAll, setAside } from "./exits";
+import { boughtBy, boughtTokens, carriedExits, countOf, leftNothing, ofEverything, sellsAll, setAside } from "./exits";
 import { makeFillRef, metOf, planFill, tokensOf } from "./fill";
 import { cannotPay, cannotSell, ownTokens } from "./funds";
-import type { EvidenceOrder, EvidenceResult, ListFilter, MetTrade, NetworkScope, NewOrder, OrderServiceDeps, PricedAsset, Purse, TradeVerdict } from "./ports";
+import { wasTold } from "./hand/decide";
+import { runHand } from "./hand/hand";
+import type { HandCalls, HandJob, OwnLeft } from "./hand/ports";
+import { isOwnClaim } from "./machine";
+import type { EvidenceOrder, EvidenceResult, ListFilter, MetTrade, MoveGuard, NetworkScope, NewOrder, OrderServiceDeps, PricedAsset, Purse, TradeVerdict } from "./ports";
 import {
   askedAgain,
   asksForExits,
@@ -103,6 +113,7 @@ import {
   isLive,
   placeOf,
   type FillPlan,
+  type FillSizing,
   type OrderAsset,
   type OrderAttention,
   type OrderKind,
@@ -115,7 +126,7 @@ import {
   type SpotOrderView,
   type TradeSize,
 } from "./types";
-import { systemView, toView } from "./view";
+import { systemView, toView as viewOf } from "./view";
 
 export type Result<T> = { ok: true; value: T } | { ok: false; refusal: OrderRefusal };
 
@@ -168,8 +179,15 @@ export interface SweepResult {
    *  short; null: from the start. */
   next: string | null;
   /** Slides whose proof was due and was left for the next look (this one's
-   *  time for them, or their account's share of it, was used up). */
+   *  time for them, or their account's share of it, was used up), and orders
+   *  that fill by themselves and were left the same way. */
   deferred: number;
+  /** Trades of Sigma's own that were sent, for orders that fill by themselves. */
+  sent: number;
+  /** Of those orders, the ones whose owner was told after all, and why the first
+   *  of them was: a key that no wallet takes is told by nothing else. */
+  handedBack: number;
+  because: string | null;
   /** What the first error of this look said, for the job's log; null when
    *  nothing failed. A count alone hid a system that could tell nobody. */
   trouble: string | null;
@@ -213,7 +231,7 @@ export interface OrderService {
   sweep(opts?: { withinMs?: number; after?: string | null }): Promise<SweepResult>;
 }
 
-const LIST_LIMIT = 200;
+export const LIST_LIMIT = 200;
 /** The buys an account is shown as still held. Its own figure, and a large one:
  *  a trade that is held must not be missing because there are many of them. */
 const HELD_LIMIT = 1_000;
@@ -259,6 +277,14 @@ const mayTurnUp = (o: OrderRecord, now: number): boolean => now <= lastMoment(o)
  *  it, and a search still reaches back to it ... */
 const slideUnknown = (o: OrderRecord, now: number): boolean =>
   o.attention !== null && o.fillStartedAt !== null && now - o.fillStartedAt <= PRIOR_SLIDE_SEARCH_MS;
+/** What stays in doubt of an order as a slide of it is let go: what is not known of that
+ *  one (`its`), and what was not known before it. */
+const doubtAfter = (o: OrderRecord, its: OrderAttention | null): OrderAttention | null =>
+  o.attention === "earlier-attempt" ? o.attention : (its ?? o.attention);
+/** The answer that settles it: there is no such trade. (A trade that is there and could
+ *  not be told to be this order's settles nothing.) */
+const isNone = (r: EvidenceResult): boolean => r.state === "not-found" || (r.state === "rejected" && r.traded !== true);
+const NO_TRADE: EvidenceResult = { state: "not-found" };
 /** ... and the order stands. */
 const unsettled = (o: OrderRecord, now: number): boolean => (o.status === "open" || o.status === "triggered") && slideUnknown(o, now);
 /** Is another of these being slid on, to buy or to sell the same? Until that one
@@ -273,6 +299,9 @@ const inDoubt = (o: OrderRecord, among: readonly OrderRecord[], now: number): bo
 /** ... and its end date has passed: it ends after one more look for that
  *  slide's trade (`endAfterLook`), and not before. */
 const endsUnsettled = (o: OrderRecord, now: number): boolean => o.expiresAt !== null && now >= o.expiresAt && unsettled(o, now);
+
+/** When that trade is looked for the last time. */
+const lastLookAt = (o: OrderRecord): number => (o.fillStartedAt ?? slideOver(o)) + PRIOR_SLIDE_SEARCH_MS - LAST_LOOK_BEFORE_MS;
 
 /** When that trade is to be looked for again: one, two, four, eight ... minutes
  *  after the slide was over, and every half hour from then on, for as long as a
@@ -289,13 +318,28 @@ const nextLookAt = (o: OrderRecord): number => {
     since >= LOOK_AGAIN_MOST_MS
       ? over + since + LOOK_AGAIN_MOST_MS
       : over + 60_000 * 2 ** (Math.floor(Math.log2(Math.max(since / 60_000, 0.5))) + 1);
-  const last = (o.fillStartedAt ?? over) + PRIOR_SLIDE_SEARCH_MS - LAST_LOOK_BEFORE_MS;
+  const last = lastLookAt(o);
   return over + since < last ? Math.min(next, last) : next;
 };
 
 /** Was a trade made from another wallet than this order's slide was? (Null:
  *  one of the two is not known.) */
 const elsewhere = (o: OrderRecord, wallet: string | null | undefined): boolean => o.fillWallet !== null && !!wallet && wallet !== o.fillWallet;
+
+/** Does it go with a plan: a limit buy that carries a take profit or a stop, or one of
+ *  the two that such a buy has started? */
+const planned = (o: OrderRecord): boolean => o.parentId !== null || carriedExits(o).length > 0;
+/** A sell that is no buy's own: it sells of the rest of what is held. */
+const ofTheRest = (o: OrderRecord): boolean => ORDER_SIDE[o.kind] === "sell" && o.parentId === null;
+/** ... how many, where so many of them are its owner's to sell. */
+const shareOf = (order: OrderRecord, own: number, priceUsd: number): number | null =>
+  countOf(order.sizeUsd !== null ? Math.min(own, order.sizeUsd / priceUsd) : (own * (order.sizePct ?? 100)) / 100);
+/** The orders that stand beside this one: on the same coin, and for the same wallet as
+ *  far as that is known of both. */
+const isBeside =
+  (order: OrderRecord, wallet: string | null) =>
+  (o: OrderRecord): boolean =>
+    o.id !== order.id && o.chain === order.chain && o.address === order.address && (wallet === null || o.wallet === null || o.wallet === wallet);
 
 /** An address as the chain's record spells it: an EVM one in lower case, and a
  *  Solana one as it is, where the case counts. */
@@ -354,6 +398,15 @@ interface Claim {
   letGo: boolean;
 }
 
+/** How a search is to go about it (`search`). */
+interface SearchHow {
+  sentNothing?: boolean;
+  ending?: boolean;
+  lastCall?: boolean;
+  madeBy?: number;
+  reaches?: bigint;
+}
+
 /** What one search has found out on its way. */
 interface SoFar {
   /** The trades that some other order has a claim on too. */
@@ -392,6 +445,9 @@ function emptySweep(paused: boolean): SweepResult {
     capped: 0,
     next: null,
     deferred: 0,
+    sent: 0,
+    handedBack: 0,
+    because: null,
     trouble: null,
   };
 }
@@ -404,6 +460,7 @@ function troubled(tally: SweepResult, e: unknown): void {
 
 export function createOrderService(deps: OrderServiceDeps): OrderService {
   const { store, assets, prices, purses, evidence, executor } = deps;
+  const toView = (o: OrderRecord): SpotOrderView => viewOf(o, executor.fillsWhileAway);
 
   /** The freshest usable price in a read, or null. */
   function priceOf(read: PriceRead | undefined, now: number): { priceUsd: number; observedAt: number } | null {
@@ -435,19 +492,31 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   const priceFor = (order: OrderRecord, obs: PriceObservation | null | undefined): number | null =>
     obs ? inShares(obs, order.sharesPerToken).priceUsd : null;
 
+  /** Back to waiting; and one that was its owner's to slide this once fills by
+   *  itself again (types.ts `ExecutorId`). Only as the order was read: a slow look
+   *  that read an old price must not send back one that has been made ready since. */
+  const rearm = (order: OrderRecord, now: number, guard: MoveGuard = {}) =>
+    store.move(order.id, { type: "rearm", ...(order.executor === "handed" ? { executor: "signer" } : {}) }, now, {
+      ...guard,
+      triggerCount: order.triggerCount,
+      executor: order.executor,
+    });
+
   // ─────────────────────────── watching ───────────────────────────
 
   /**
    * Judge the waiting and ready orders of ONE asset against one read of its
    * price, and write what follows. Every order here shares the asset, so they
-   * share the read. False: the time was up before the last of them.
+   * share the read. False: the time was up before the last of them. `ready` is
+   * given those that fill by themselves and are at their level.
    */
   async function judge(
     orders: readonly OrderRecord[],
     read: PriceRead | undefined,
     now: number,
     tally: SweepResult,
-    until = Number.POSITIVE_INFINITY
+    until = Number.POSITIVE_INFINITY,
+    ready: HandJob[] = []
   ): Promise<boolean> {
     const told = read && read.ok ? read.observation : null;
     const fresh = priceOf(read, now);
@@ -462,6 +531,11 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     const blind: string[] = [];
     const dropCount: string[] = [];
     let whole = true;
+    // A ready one stays so a little past its level (evaluate.ts). And one that was to
+    // fill by itself when it got there, and is its owner's now, is one that nobody has
+    // told them of.
+    const isDue = (o: OrderRecord, priceUsd: number | null): boolean =>
+      o.status === "triggered" && (o.executor === "signer" || !wasTold(o)) && priceUsd !== null && levelReached(o.kind, priceUsd, o.levelUsd);
 
     for (const listed of orders) {
       if (listed.status !== "open" && listed.status !== "triggered") continue;
@@ -477,9 +551,13 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         switch (d.type) {
           case "none":
             see(order.id, d.priceUsd);
+            if (isDue(order, d.priceUsd)) ready.push({ order, priceUsd: d.priceUsd });
             break;
           case "unpriced":
             blind.push(order.id);
+            // (At its level when that was last read: its owner is to hear of it, hand.ts
+            // rule 4. A little past it, a slide would be refused.)
+            if (isDue(order, order.lastPriceUsd)) ready.push({ order, priceUsd: null });
             break;
           case "pending":
             await store.setPending(order.id, d.since, d.priceUsd, now);
@@ -505,14 +583,13 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
               // Only after the write is committed, and not waited for here: a
               // slow nudge must not hold up the orders still to be judged.
               nudge(out.order, out.notificationId);
+              if (out.order.executor === "signer") ready.push({ order: out.order, priceUsd: d.priceUsd });
             }
             see(order.id, d.priceUsd);
             break;
           }
           case "rearm": {
-            // Guarded the same way: a slow look that read an old price must not
-            // send back an order another look has made ready again since.
-            const out = await store.move(order.id, { type: "rearm" }, now, { triggerCount: order.triggerCount });
+            const out = await rearm(order, now);
             if (out.ok) tally.rearmed += 1;
             see(order.id, d.priceUsd);
             break;
@@ -619,11 +696,12 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   async function release(order: OrderRecord, attention: OrderAttention | null, why: string, now: number, tally?: SweepResult, until?: number) {
     // The owner is told, here and only here: they slid, may have closed the
     // app since, and may believe the order filled. (A slide their own browser
-    // reports as over is let go in reportFill, with them looking at it.)
+    // reports as over is let go in reportFill, with them looking at it. And of a
+    // trade that Sigma was making nobody has been told, hand/hand.ts rule 4.)
     const endedAt = Math.min(now, slideOver(order));
     const out = await store.move(
       order.id,
-      { type: "release", attention: attention ?? order.attention, endedAt, notify: true },
+      { type: "release", attention: doubtAfter(order, attention), endedAt, notify: !isOwnClaim(order) },
       now,
       sawOf(order)
     );
@@ -665,9 +743,10 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    * and how far off is it, as a part of that size?
    * A buy: it spent the order's dollars, give or take what the coin's rate has
    * moved since. A dollar-sized sell: it brought in between half and one and a
-   * half times the order. A sell of so many tokens: it sold between half and
-   * one and a half times as many. Either of the two, where it was less: it left
-   * nothing, which is the whole of what that slide could sell. A share-sized
+   * half times the order. A sell of so many tokens: it sold as many, give or take a
+   * tenth (its slide was told how many; and what its owner sells by hand a minute
+   * after one that they declined is another trade). Either of the two, where it was
+   * less: it left nothing, which is the whole of what that slide could sell. A share-sized
    * sell: the share of the owner's holding that was sold is within a quarter of
    * the order's own, and never more than fifteen points off.
    * "unknown": the source could not say how much was traded. Where it gives
@@ -697,7 +776,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       // All there was is a step off at the most: before any other size, and after
       // an order whose count it is to the token.
       if (allThereWas && sold < 1) return { fit: "fits", off: Math.min(off, SAME_COUNT_STEP) };
-      return { fit: ratio >= FOUND_TRADE_MIN_RATIO && ratio <= FOUND_TRADE_MAX_RATIO ? "fits" : "other", off };
+      return { fit: Math.abs(ratio - 1) <= FOUND_COUNT_WITHIN ? "fits" : "other", off };
     }
     if (order.sizeUsd !== null) {
       const at = priceUsd ?? order.triggeredPriceUsd ?? order.levelUsd;
@@ -751,6 +830,57 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   }
 
   /**
+   * What came of an order's last slide. Where that was one of Sigma's own it is asked
+   * for by its trade's name, and only else searched for (`search`).
+   */
+  async function whatCameOf(order: OrderRecord, priceUsd: number | null, how: SearchHow = {}): Promise<EvidenceResult> {
+    const own = await ownLast(order);
+    return own === "nothing" ? NO_TRADE : (own ?? search(order, priceUsd, how));
+  }
+
+  /**
+   * What came of an order's last slide, where that was one of Sigma's own: told by the
+   * name of its trade, which the hand has written down (hand/ports.ts `Try`). Where
+   * its chain does not show it by that, it is searched for as one that a browser named
+   * is, that one alone. (A search for whatever fits meets what its owner sells by hand,
+   * too.) "nothing": the hand has written down that it traded nothing. Null: it was its
+   * owner's slide, or nobody has the name.
+   */
+  async function ownLast(o: OrderRecord): Promise<EvidenceResult | "nothing" | null> {
+    let ref: string | null | undefined;
+    try {
+      ref = (await ownAmong([o])).get(o.id);
+    } catch {
+      return { state: "unavailable", why: "whose slide that was could not be read", maybe: true };
+    }
+    if (!ref) return ref === null ? "nothing" : null;
+    let is = await evidence.check(evidenceOrder(o), ref);
+    if ((is.state === "not-found" || is.state === "unavailable") && deps.now() - (o.fillStartedAt ?? 0) <= PRIOR_SLIDE_SEARCH_MS) {
+      is = await search({ ...o, fillReportedRef: ref, fillEndedAt: null }, null);
+    }
+    return is.state === "confirmed" && (await fillsAnother(o, is.ref)) ? { state: "rejected", why: "it fills another order" } : is;
+  }
+  /** Those of these whose last slide was one of Sigma's own: the name of its trade, or
+   *  null where it is known that there is none. (Under way, and nothing named: nothing
+   *  has been sent. hand.ts, rule 2.) */
+  async function ownAmong(orders: readonly OrderRecord[]): Promise<Map<string, string | null>> {
+    const its = new Map<string, string | null>();
+    const over: OrderRecord[] = [];
+    for (const o of orders) {
+      if (o.status !== "filling") over.push(o);
+      else if (isOwnClaim(o) && o.fillReportedRef === null) its.set(o.id, null);
+    }
+    const slid = over.filter((o) => o.fillAttempts > 0);
+    if (!deps.hand || slid.length === 0) return its;
+    const kept = await deps.hand.tries.of(slid.map((o) => o.id));
+    for (const o of slid) {
+      const t = kept.get(o.id);
+      if (t?.slide === o.fillAttempts && (t.settled || t.sent !== null)) its.set(o.id, t.sent?.ref ?? null);
+    }
+    return its;
+  }
+
+  /**
    * Rule 3: the server's own search for a slide's trade. The ONLY place a
    * search is made, so nothing it finds can fill an order without having been
    * asked about (`whose`): the source passes over what is not this order's (a
@@ -766,6 +896,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    * another order's: that one is at worst left with the older, and a new slide
    * would be made on top of this one. One still on its way after all this time
    * stands in front of nothing that has settled, and is said to be there.
+   * `madeBy`: what was made after that cannot be this slide's.
+   * `reaches`: a source that has not got to that block has not answered.
    *
    * For a slide in flight whose browser NAMED its trade the search is for that
    * one alone, and nothing else that is met says anything. It is looked for as
@@ -776,7 +908,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   async function search(
     order: OrderRecord,
     priceUsd: number | null,
-    { sentNothing = false, ending = false, lastCall = false } = {}
+    { sentNothing = false, ending = false, lastCall = false, madeBy, reaches }: SearchHow = {}
   ): Promise<EvidenceResult> {
     if (!maySearch(order.userId)) return { state: "unavailable", why: SEARCHED_TOO_OFTEN };
     const taken = new Set<string>();
@@ -803,7 +935,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     };
     const sought: EvidenceOrder =
       order.fillReportedRef === null
-        ? { ...evidenceOrder(order), notAfter: Math.max(lastMoment(order), sentNothing ? deps.now() : 0) }
+        ? { ...evidenceOrder(order), reaches, notAfter: madeBy ?? Math.max(lastMoment(order), sentNothing ? deps.now() : 0) }
         : { ...asNamed(order), named: order.fillReportedRef };
     try {
       const r = await evidence.discover(sought, accept);
@@ -849,7 +981,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     const priceUsd = await priceNow(order);
     if (flying && order.fillReportedAt !== null) await settle(order, priceUsd, now).catch(() => {});
     else {
-      const found = await search(order, priceUsd, { lastCall: !waits });
+      const found = await whatCameOf(order, priceUsd, { lastCall: !waits });
       if (found.state !== "confirmed") {
         if (found.state !== "unavailable") {
           return flying && ORDER_SIDE[order.kind] === "buy" && mayTurnUp(order, now) && found.state === "rejected" && found.traded === true;
@@ -866,15 +998,12 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    *  wallet, or at its very moment? Then what the wallet held is not what is there
    *  now: its node is a little behind, or the trade landed as it was being asked. */
   async function tradedSince(purse: Purse, o: Pick<OrderRecord, "userId" | "chain" | "address">): Promise<boolean> {
-    const last = await store.listForUser(o.userId, {
-      scope: deps.scope,
-      asset: { chain: o.chain, address: o.address },
-      statuses: ["filled"],
-      latest: "ended",
-      limit: LAST_FILLS,
-    });
-    return last.some((x) => x.filledAt !== null && x.filledAt >= purse.at);
+    return (await lastFills(o)).some((x) => x.filledAt !== null && x.filledAt >= purse.at);
   }
+  const lastFills = (o: Pick<OrderRecord, "userId" | "chain" | "address">): Promise<OrderRecord[]> =>
+    store.listForUser(o.userId, { scope: deps.scope, asset: { chain: o.chain, address: o.address }, statuses: ["filled"], latest: "ended", limit: LAST_FILLS });
+  /** Is this trade another order's already? */
+  const fillsAnother = async (o: OrderRecord, ref: string): Promise<boolean> => (await lastFills(o)).some((x) => x.id !== o.id && x.fillRef === ref);
 
   // How many searches each account has caused in the last minute, in this
   // process. One search reads the owner's recent trades from the chain, a
@@ -891,6 +1020,10 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     }
     return true;
   }
+
+  /** What the account has standing on this order's asset, the order itself among it. */
+  const liveOn = (o: OrderRecord): Promise<OrderRecord[]> =>
+    store.listForUser(o.userId, { scope: deps.scope, asset: { chain: o.chain, address: o.address }, statuses: LIVE_STATUSES, limit: LIST_LIMIT });
 
   /** The owner's other orders on this asset and this side that a trade could be
    *  for. */
@@ -925,6 +1058,9 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    *   its size: a buy cut short by its curve's end is its own slide's all the
    *   same. `unclear`.
    *
+   *   One whose last slide was Sigma's own has no claim: that trade has its name, and
+   *   is known by it.
+   *
    *   Then it goes to the order it fits best (`better`). That order takes it at
    *   its own next look or before its own next slide, and the others look on
    *   past it. AN ORDER OWNS ONE TRADE: one that a trade was left to is out of
@@ -954,8 +1090,10 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     if (mine.fit === "other") return "unlikely";
     if (mine.fit === "unknown") return "unclear";
     let others: OrderRecord[];
+    let own: Map<string, string | null>;
     try {
       others = await othersOf(order);
+      own = await ownAmong(others);
     } catch {
       return "unclear";
     }
@@ -965,8 +1103,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     let wait = false;
     let leftTo: Claim | null = null;
     for (const o of others) {
-      if (isNamedBy(o, met)) return "theirs";
-      if (o.fillReportedRef !== null) continue;
+      if (isNamedBy(o, met) || own.get(o.id) === met.ref) return "theirs";
+      if (o.fillReportedRef !== null || own.has(o.id)) continue;
       if (o.fillStartedAt === null || soFar.served.has(o.id) || elsewhere(o, met.wallet)) continue;
       if (met.madeAt < o.fillStartedAt - FILL_DISCOVER_SKEW_MS || met.madeAt > lastMoment(o)) continue;
       const theirs = fitOf(o, met.size, priceUsd);
@@ -1083,7 +1221,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   async function lookAfter(ended: readonly OrderRecord[], now: number, tally?: SweepResult, until = deps.now() + SETTLE_BUDGET_MS) {
     for (const o of ended.filter((e) => slideUnknown(e, now)).slice(0, SETTLES_PER_ACCOUNT)) {
       if (deps.now() >= until) return;
-      const found = await search(o, await priceNow(o), { ending: true, lastCall: true });
+      const found = await whatCameOf(o, await priceNow(o), { ending: true, lastCall: true });
       if (found.state === "confirmed") await finish(o, found, null, now, tally, until).catch(() => {});
     }
   }
@@ -1110,6 +1248,14 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    */
   async function settle(order: OrderRecord, priceUsd: number | null, now: number, tally?: SweepResult, until?: number) {
     if (order.status !== "filling" || order.fillStartedAt === null) return;
+    // Sigma's own trade is seen to by the hand that made it, which has its bytes
+    // and knows until when it can land. Here it is written down where it is
+    // proved, and nothing else is concluded.
+    if (deps.hand && isOwnClaim(order)) {
+      const r = order.fillReportedRef === null ? null : await evidence.check(asNamed(order), order.fillReportedRef);
+      if (r?.state === "confirmed") await finish(order, r, priceUsd, now, tally, until);
+      return;
+    }
     // How long that is. And past the longest, whatever has been said since:
     // `Infinity` is past them all.
     const waited = now - order.fillStartedAt > FILL_LONGEST_MS ? Number.POSITIVE_INFINITY : now - waitingSince(order);
@@ -1118,9 +1264,13 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     if (order.fillReportedRef) {
       const shown = await evidence.check(asNamed(order), order.fillReportedRef);
       const inItsTime = waited <= FILL_EVIDENCE_WINDOW_MS[order.assetKind];
+      // (A wallet's own screen can send a second time for one slide on Robinhood,
+      // and gives back the last one's name. That it failed is believed after one
+      // look for the one before it. On Solana what is sent again is the same one.)
+      const other = shown.state === "rejected" && !shown.traded && order.chain === "robinhood" && order.assetKind === "launch";
       // (Where a search is due and this look has no time left for one, it has
       // not been looked at, and is not marked so: it goes first in the next.)
-      if (shown.state === "not-found" && !inItsTime && deps.now() >= (until ?? Number.POSITIVE_INFINITY)) {
+      if (((shown.state === "not-found" && !inItsTime) || other) && deps.now() >= (until ?? Number.POSITIVE_INFINITY)) {
         if (tally) tally.deferred += 1;
         return;
       }
@@ -1132,9 +1282,9 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       // Let go on the first word alone, the order was changed for another one,
       // and that one bought a second time.)
       if (shown.state === "not-found" && inItsTime) return;
-      const r = shown.state === "not-found" ? await search(order, priceUsd) : shown;
+      const r = shown.state === "not-found" ? await whatCameOf(order, priceUsd) : shown;
       if (r.state === "confirmed") {
-        if (soldTooLittle(order, r)) return release(order, null, "the reported trade sold too little to be this order's", now, tally, until);
+        if (soldTooLittle(order, r)) return release(order, "unconfirmed-attempt", "the reported trade sold too little to be this order's", now, tally, until);
         const did = await finish(order, r, priceUsd, now, tally, until);
         // Named, real, and already another order's fill: not this one's. What
         // this slide itself did is then not known.
@@ -1150,12 +1300,22 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       // chain, or it is another trade): ready again. Where a trade DID go
       // through and only its wallet is not on the owner's record, the order is
       // marked, and looked into once more before a second slide.
-      if (shown.state === "rejected") return release(order, shown.traded ? "unconfirmed-attempt" : null, shown.why, now, tally, until);
+      if (shown.state === "rejected") {
+        const by = (order.fillReportedAt ?? now) + FILL_OTHER_WITHIN_MS;
+        const met = other ? await search({ ...order, fillReportedRef: null }, priceUsd, { madeBy: by, reaches: shown.block }) : shown;
+        if (met.state === "confirmed" && (await finish(order, met, priceUsd, now, tally, until)) !== "used") return;
+        // (A node that has not got to that block is asked again, for a minute. After
+        // that none which calls itself up to date is short of it. A source that is
+        // down is not waited for here.)
+        if (met.state === "unavailable" && met.notReached && waited < FILL_SHOWN_WITHIN_MS) return;
+        const unsure = met.state === "unavailable" || (met.state === "rejected" && met.traded === true);
+        return release(order, unsure ? "unconfirmed-attempt" : null, shown.why, now, tally, until);
+      }
       return release(order, "unconfirmed-attempt", "the reported trade was never found", now, tally, until);
     }
 
     // ── No trade was named: the server searches for one that is this order's ──
-    const r = await search(order, priceUsd);
+    const r = await whatCameOf(order, priceUsd);
     await store.stampChecked([order.id], now, null).catch(() => {});
     if (r.state === "confirmed") {
       const did = await finish(order, r, priceUsd, now, tally, until);
@@ -1172,7 +1332,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       // One last look before that. A trade in hand is taken now, though an
       // older one never arrived or could never be read: an order does not end
       // as unconfirmed over a trade that proves it.
-      const last = await search(order, priceUsd, { lastCall: true });
+      const last = await whatCameOf(order, priceUsd, { lastCall: true });
       const did = last.state === "confirmed" ? await finish(order, last, priceUsd, now, tally, until) : "used";
       if (did === "used") await giveUp(order, now, tally);
       return;
@@ -1234,7 +1394,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         // other order may be its own partner. Then it ends: machine.ts
         // `endsWithSlide`.) A trade its own browser named for it is another's:
         // what this slide did is still not known.
-        const attention = named === null ? order.attention : "unconfirmed-attempt";
+        const attention = doubtAfter(order, named === null ? null : "unconfirmed-attempt");
         const out = await store
           .move(order.id, { type: "release", attention, endedAt: slideOver(order) }, now, { claimId })
           .catch(() => null);
@@ -1319,7 +1479,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    */
   async function lastLook(order: OrderRecord, priceUsd: number | null, now: number, until?: number): Promise<OrderRecord | "soon" | "unread" | null> {
     if (!unsettled(order, now)) return null;
-    const found = await search(order, priceUsd, { ending: true, lastCall: true });
+    const found = await whatCameOf(order, priceUsd, { ending: true, lastCall: true });
     if (found.state === "confirmed") return (await takeBack(order, null, found, now, until)) ?? store.get(order.id);
     if (found.state !== "unavailable") return null;
     if (found.why === SEARCHED_TOO_OFTEN) return "soon";
@@ -1335,9 +1495,15 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    *  browser may be about to name: whose it is, is known in minutes, and the look
    *  after that may be half an hour away.) */
   async function lookAgain(order: OrderRecord, priceUsd: number | null, now: number, tally: SweepResult, until: number) {
-    const found = await search(order, priceUsd);
+    const own = await ownLast(order);
+    const found = own === "nothing" ? NO_TRADE : (own ?? (await search(order, priceUsd)));
     if (found.state === "unavailable" && (found.why === SEARCHED_TOO_OFTEN || found.why === ANOTHERS_SLIDE)) return;
-    await store.stampSearched(order.id, now).catch(() => {});
+    // (The last of these looks says for good that there is none, where it does: that
+    // slide is explained then, and in the way of nothing that Sigma does by itself,
+    // `begin`. And so does the first one that asks for a trade by its name, once that
+    // can no longer turn up.)
+    const forGood = order.attention !== "earlier-attempt" && isNone(found) && (found === own ? !mayTurnUp(order, now) : now >= lastLookAt(order));
+    await store.stampSearched(order.id, now, forGood ? order.fillAttempts : undefined).catch(() => {});
     if (found.state === "confirmed" && (await takeBack(order, null, found, now, until))?.status === "filled") tally.filled += 1;
   }
 
@@ -1358,7 +1524,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   /**
    * Judge the waiting and ready orders of a set, one price read per asset.
    * `seen`: the fresh price read for each asset (null: none), for settling
-   * this look's slides against. `done`: false when the time was up first. The
+   * this look's slides against. `ready`: as `judge` gives them. `done`: false
+   * when the time was up first. The
    * assets longest unlooked are judged first, so what is left over is not the
    * same ones the next time; and there is always a little time for it, however
    * long the prices took, so that no look gets nowhere.
@@ -1370,7 +1537,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   async function judgeAll(
     orders: readonly OrderRecord[],
     tally: SweepResult,
-    until = Number.POSITIVE_INFINITY
+    until = Number.POSITIVE_INFINITY,
+    ready: HandJob[] = []
   ): Promise<{ seen: Map<string, PriceObservation | null>; done: boolean }> {
     const groups = new Map<string, OrderRecord[]>();
     for (const o of orders) {
@@ -1399,7 +1567,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     const stopAt = Math.max(until, now + JUDGE_LEAST_MS);
     for (const { key, group } of line) {
       try {
-        if (!(await judge(group, reads.get(key), now, tally, stopAt))) return { seen, done: false };
+        if (!(await judge(group, reads.get(key), now, tally, stopAt, ready))) return { seen, done: false };
       } catch (e) {
         troubled(tally, e);
       }
@@ -1507,7 +1675,20 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     if (live.some((o) => rows.get(o.id) !== o)) {
       for (const o of await part({ statuses: LIVE_STATUSES })) if (!rows.has(o.id)) rows.set(o.id, o);
     }
-    return [...rows.values()].sort((a, b) => b.createdAt - a.createdAt).map(toView);
+    return shown([...rows.values()].sort((a, b) => b.createdAt - a.createdAt));
+  }
+
+  /** As their owner's screen has them. (Of a pair neither fills by itself while a slide
+   *  on the other is not explained, or has been under way for longer than one takes, but
+   *  for one that is for everything.) */
+  function shown(orders: readonly OrderRecord[], among = orders): SpotOrderView[] {
+    const now = deps.now();
+    const inTheDark = (o: OrderRecord) => o.attention !== null || (o.status === "filling" && now - (o.fillStartedAt ?? now) > FILL_CLAIM_TTL_MS);
+    const doubted = new Set(among.flatMap((o) => (isLive(o.status) && o.linkId !== null && inTheDark(o) ? [o.linkId] : [])));
+    return orders.map((o) => {
+      const its = toView(o);
+      return o.linkId !== null && doubted.has(o.linkId) && !ofEverything(o) ? { ...its, fillsItself: false } : its;
+    });
   }
 
   /** Is that this order's level? As it is kept (eighteen places), or a very
@@ -1611,6 +1792,358 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     }
     await nudgesDone();
     return ended ? "ended" : unread ? "unread" : "held";
+  }
+
+  /**
+   * Take a ready order up for ONE trade: its owner's slide, or Sigma's own of an
+   * order that fills by itself. Everything that keeps an order from trading twice
+   * is in here, and there is no other way to take one up.
+   *   token    what the slide is to be known by; null: the server makes one
+   *   wallet   the one it is made from; "" where the browser did not say
+   *   own      of Sigma's own only: what is left for a buy's own exit to sell
+   *            (hand/ports.ts `OwnLeft`)
+   */
+  async function begin(
+    userId: string,
+    id: string,
+    { token, wallet, own = null }: { token: string | null; wallet: string; own?: OwnLeft | null }
+  ): Promise<Result<{ claimId: string; plan: FillPlan; began: number; order: OrderRecord }>> {
+    if (!deps.switches().placing) return no(refusal("ORDERS_DISABLED", { message: SLIDE_PAUSED }));
+    const now = deps.now();
+    const order = await store.get(id);
+    if (!order || order.userId !== userId) return no(refusal("NOT_FOUND"));
+
+    // THE SAME SLIDE, ASKED FOR AGAIN. The first answer was lost on the way
+    // back (a phone between two networks), so the browser never learned its
+    // claim. Asking again with the same token is answered with the same
+    // claim: the order is not held with nobody able to report on it, and no
+    // second slide is made of it.
+    if (token && order.status === "filling" && order.fillClaimId === token) {
+      return yes({ claimId: token, plan: planFill(order, order.triggeredPriceUsd ?? order.levelUsd), began: order.fillStartedAt ?? now, order });
+    }
+    if (order.status !== "triggered") return no(stateRefusal(order));
+    // A trade from a wallet that is not on the account's record would prove
+    // nothing here: it would land, and the order would be offered again.
+    if (wallet && !(await evidence.knowsWallet(order, wallet))) return no(refusal("WALLET_NOT_LINKED"));
+    // And an order trades from the wallet it is for: the one that was looked
+    // into as it was placed, or, for a buy's own exit, the one that bought.
+    // From another one a sell would sell whatever that one holds of the
+    // token, end the pair, and leave what it was for with no stop.
+    if (wallet && order.wallet !== null && order.wallet !== wallet) return no(refusal("OTHER_WALLET"));
+
+    // ONE MORE LOOK FOR THE LAST SLIDE'S TRADE, BEFORE A NEW ONE IS MADE.
+    // The moment that can turn an unproved trade into two trades is this
+    // one. If an earlier slide of this order left no proved trade, the server
+    // searches for that trade now, held against that slide's own time (one of
+    // many hours ago aside). Found: the order is filled by it and there is
+    // no second slide. A trade that is there and cannot be judged yet (a
+    // stock buy still on its way, a sale the chain lists and cannot show,
+    // one that may be another slide's still in flight): the slide waits. And
+    // when the last slide left a warning and the search cannot be made at
+    // all, the slide waits: nothing is traded on top of a trade nobody could
+    // look for. (A market trade from the ticket is always there for an owner
+    // in a hurry; this only keeps THIS ORDER from being filled twice.) With
+    // no warning, a source that is down holds nobody up; but where it is
+    // only this account's own searches that are used up, the slide waits all
+    // the same: that is over within a minute. After a while a trade in hand
+    // is taken though an older one was never read (`lastCall`), and a SELL
+    // waits no more for what could not be told till then: it can sell nothing
+    // that is not there any more, and a stop must not be held up for hours.
+    // (One of Sigma's own that could sell only what the last one left is not held
+    // up at all.) A second BUY would be paid for, and waits for as long as there
+    // is anything to search. Nobody ever slides past a trade that another
+    // order's slide, still in flight, may be given: that slide is settled
+    // before long, and then it is known.
+    //
+    // AND A PAIR SELLS ONCE. The take profit and the stop of one pair sell
+    // the same position, and one that fills ends the other. So a slide on
+    // either waits for one in flight on the other, and looks for the trade of
+    // the other's last slide as it does for its own. As long as for its own,
+    // too: where the source has said nothing for half an hour of the one in
+    // flight, a last look is made for it, and the stop is no longer held up.
+    let warning: OrderAttention | null = order.attention;
+    let unread = false;
+    /** After this look nobody can say of one of the two what came of its last slide. */
+    let unexplained = false;
+    /** ... and when the trade of such a slide was last looked for. What there is of it had
+     *  been made by then. */
+    let lookedFor = 0;
+    const from = wallet || order.wallet;
+    /** Could this one sell only what an earlier one has left? So it is with one that is
+     *  for everything. (Beside a plan it is told how many of what is there are not the
+     *  plan's, below.) And with a buy's own exit, where that wallet never held others, or
+     *  holds just what the buy brought in: nothing has been sold of that. (Where there is
+     *  less, the buy's own may be what was sold, and the rest others of its owner's.)
+     *  Null: the wallet cannot be read. */
+    const ofWhatIsLeft = async (): Promise<boolean | null> => {
+      if (own?.alone) return true;
+      if (order.parentId === null || order.sizeTokens === null) return ofEverything(order);
+      const held = (await purses.read(userId, pricedAsset(order), from, "sell"))?.tokens ?? null;
+      return held === null ? null : Math.abs(held - order.sizeTokens) <= order.sizeTokens * SAME_TOKENS;
+    };
+    const pair =
+      order.linkId === null
+        ? []
+        : (await liveOn(order)).filter((o) => o.id !== id && o.linkId === order.linkId);
+    if (pair.some((o) => waitedFor(o, now))) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+    for (const one of [order, ...pair]) {
+      let o = one;
+      if (o.status === "filling") {
+        await settle(o, await priceNow(o), now).catch(() => {});
+        await nudgesDone();
+        const after = await store.get(id);
+        if (!after || !isLive(after.status)) return no(after ? stateRefusal(after) : refusal("NOT_FOUND"));
+        const is = await store.get(o.id);
+        if (is?.status !== "triggered" && is?.status !== "open") {
+          unexplained = true;
+          continue;
+        }
+        // (That look has let it go. Then it is looked into like any other.)
+        o = is;
+      }
+      const since = o.fillAttempts > 0 && o.fillStartedAt !== null ? now - o.fillStartedAt : null;
+      // (Sigma's own last trade of it: by its name, however long ago that was. What is
+      // known to have come to nothing explains nothing of a slide before it.)
+      //
+      // And a slide of its owner's that left no mark is known to have made nothing: its
+      // page said so and the look was clean, or its chain did. Sigma asks no more after
+      // that one. A search could only meet what they have sold by hand since: their take
+      // profit "filled" by that, and the stop went with it, just as its price had come.
+      // (They themselves may slide on a page that is wrong about it: that one looks.)
+      const its = await ownLast(o);
+      if (since === null || its === "nothing" || (its === null && (since > PRIOR_SLIDE_SEARCH_MS || (own && o.attention === null)))) {
+        unexplained ||= o.attention !== null;
+        // (A try of its own since then has written over when that slide was looked for. It
+        // was before this one was let go.)
+        if (own && o.attention !== null) lookedFor = Math.max(lookedFor, o.fillSearchedAt ?? 0);
+        continue;
+      }
+      const long = since > PRIOR_SLIDE_WAIT_MS;
+      const earlier = its ?? (await search(o, await priceNow(o), { lastCall: long }));
+      if (earlier.state === "confirmed") {
+        await takeBack(o, null, earlier, now);
+        await nudgesDone();
+        const after = await store.get(id);
+        return no(after && !isLive(after.status) ? stateRefusal(after) : refusal("BUSY", { message: SLIDE_CHECKING }));
+      }
+      if (earlier.state === "unavailable") {
+        const known = earlier.why === ANOTHERS_SLIDE || earlier.why === SEARCHED_TOO_OFTEN;
+        const cannotTell = earlier.maybe || o.attention !== null || earlier.why === SEARCHED_TOO_OFTEN;
+        const waits = known || ((!long || ORDER_SIDE[o.kind] === "buy") && !(own && (await ofWhatIsLeft())));
+        if (cannotTell && waits) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+      }
+      // The answer that settles a warning is "there is no such trade". A
+      // trade that is there and could not be told to be this order's leaves
+      // one, as it would have at that slide's own end; a look that could not
+      // be made leaves what was there. It stands through the slide that
+      // begins now. (And one about a slide before that is settled by no look.)
+      const seen = earlier.state === "unavailable" ? earlier.maybe === true : earlier.state === "rejected" && earlier.traded === true;
+      const left = seen ? doubtAfter(o, "unconfirmed-attempt") : earlier.state === "unavailable" || o.attention === "earlier-attempt" ? o.attention : null;
+      unexplained ||= left !== null;
+      if (left !== null && its === null) lookedFor = Math.max(lookedFor, o.fillSearchedAt ?? 0);
+      if (o.id !== id) continue;
+      unread = earlier.state === "unavailable";
+      warning = left;
+    }
+
+    // Asked after that look (rule 7), and no end where that look could not
+    // be made: the watcher ends the order after one that can.
+    if (order.expiresAt !== null && now >= order.expiresAt) {
+      if (unread && unsettled(order, now)) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+      await store.move(id, { type: "expire" }, now, { userId });
+      return no(refusal("CLOSED"));
+    }
+
+    // The level must be reached NOW, on the server's own fresh reading. The
+    // order was ready a moment ago; the price may have gone back since. (If
+    // the watcher has judged the order against a newer reading than this
+    // one, a node being behind, the newer one is the price.)
+    const read = (await prices.read([pricedAsset(order)], { fresh: true })).get(assetKey(order));
+    if (!read || !read.ok || !priceOf(read, deps.now())) return no(refusal("PRICE_UNAVAILABLE"));
+    // (A stock may have split since the last look.)
+    const same = await inTheSameShares(order, read.observation, deps.now());
+    if (!same) return no(refusal("BUSY"));
+    const { order: today, obs } = same;
+    const got = priceOf({ ok: true, observation: obs }, deps.now());
+    if (!got) return no(refusal("PRICE_UNAVAILABLE"));
+    const newer = today.lastPriceAt !== null && today.lastPriceUsd !== null && today.lastPriceAt > got.observedAt;
+    const fresh = newer ? { priceUsd: today.lastPriceUsd as number, observedAt: today.lastPriceAt as number } : got;
+    if (!levelReached(order.kind, fresh.priceUsd, today.levelUsd)) {
+      // Whether it goes back to waiting is the watcher's one rule, asked
+      // of the evaluator and not decided here a second way: past the band,
+      // and ready for at least a minute. (Sent back sooner, an order whose
+      // bell has just rung could be made ready again inside that bell's
+      // quiet minute, and ring nothing.) Otherwise it stays ready, and is
+      // told only that the price is not at its level right now.
+      let waiting = false;
+      const d = evaluateOrder({ ...today, status: order.status }, obs, deps.now());
+      if (d.type === "rearm") {
+        const back = await rearm(order, now, { userId });
+        waiting = back.ok;
+      }
+      return no(refusal("LEVEL_NOT_REACHED", { priceUsd: fresh.priceUsd, ...(waiting ? { message: LEVEL_LEFT_WAITING } : {}) }));
+    }
+
+    // ONE slide in flight. A second tab, a second device or a double tap
+    // loses this compare-and-set and is told a fill is in progress; a
+    // cancel that got there first wins and no trade is prepared. And a few to
+    // an account; one whose source has said nothing for half an hour has no
+    // place among them any more, or five trades made as a node went down
+    // would keep their owner from every other order until it is back.
+    // (Its own trades Sigma knows by their names, and searches for none of them.)
+    const flying = (await store.listForUser(userId, { scope: deps.scope, statuses: ["filling"], limit: LIST_LIMIT })).filter((o) => waitedFor(o, now));
+    if (!own && flying.filter((o) => !isOwnClaim(o)).length >= MAX_SLIDES_IN_FLIGHT) return no(refusal("BUSY", { message: SLIDE_TOO_MANY }));
+    if (order.linkId !== null && flying.some((o) => o.linkId === order.linkId)) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+
+    // EACH PLAN SELLS ONLY ITS OWN TOKENS. What a limit buy brought in is for
+    // the take profit and the stop it carried, for as long as one of them
+    // stands. So a sell that is no buy's own sells its share of the REST of
+    // what is in the wallet, counted here and now. It is handed to the slide
+    // as so many tokens and never as a share: what such a buy brings in
+    // between this count and the trade would be sold with it. (Where none
+    // stands there and none waits, the order's own size says it.)
+    //
+    // And it can only be counted where it is known what has traded. A slide
+    // under way on such a buy, or on an exit of one, is looked at first, and so
+    // is one that was let go before anybody learned what became of it. What it
+    // bought is not set aside before it is proved, and what it sold is set
+    // aside until it is. While nobody can say yet, it is waited for. Where
+    // nothing has gone out it is counted as it stands, and holds nobody up: an
+    // owner may have left it lying. (Another sell that is no buy's own was
+    // given its share of the same rest, and is waited for as well.)
+    //
+    // The wallet is read BEFORE those looks. A trade that lands after it is not
+    // in the reading, and need not be known. One that turns out to be no older
+    // than the reading is met below: the slide is asked to come again.
+    //
+    // And the other way round: a buy with such a plan waits for a sell that was
+    // handed its share of ALL there is, before there was any such buy. It would
+    // sell what this one brings in.
+    const beside = isBeside(order, from);
+    if (carriedExits(order).length > 0 && flying.some((o) => beside(o) && ofTheRest(o) && o.fillTokens === null)) {
+      return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+    }
+    let tokens: number | null = null;
+    if (ofTheRest(order)) {
+      const standing = async () => (await liveOn(order)).filter(beside);
+      const others = await standing();
+      if (others.some(planned)) {
+        const purse = await purses.read(userId, pricedAsset(order), from, "sell");
+        let out = false;
+        for (const o of others.filter((o) => o.status === "filling" || (planned(o) && unsettled(o, now)))) {
+          out ||= planned(o) ? await stillOut(o, others, now) : ofTheRest(o) && waitedFor(o, now);
+        }
+        await nudgesDone();
+        if (out) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+        const stand = await standing();
+        const aside = setAside(stand, from);
+        const held = purse?.tokens ?? null;
+        // (Beside a buy that only waits, a wallet that cannot be read holds
+        // nobody up: the order's own size says it, as if there were none.)
+        if (held === null && (aside > 0 || stand.some((o) => o.status === "filling" && planned(o)))) return no(refusal("BALANCE_UNAVAILABLE"));
+        if (purse !== null && held !== null) {
+          if (purse.at < lookedFor || (await tradedSince(purse, order))) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
+          tokens = shareOf(order, ownTokens(held, aside), fresh.priceUsd);
+          if (tokens === null) return no(refusal("NOTHING_TO_SELL", aside > 0 ? { message: FUNDS_COPY.allPlanned } : {}));
+        }
+      }
+    } else if (own && own.most !== null && order.sizeTokens !== null && own.most < order.sizeTokens) {
+      // What is left of what its buy brought in. (On the order, so that this trade is
+      // known again by its size.)
+      tokens = countOf(own.most);
+      if (tokens === null) return no(refusal("NOTHING_TO_SELL"));
+    }
+
+    // WHERE NOBODY SLIDES, NOBODY SAYS THAT A SECOND TRADE IS MEANT. An owner whose
+    // last slide could not be explained slides again if they want to. Sigma does not
+    // trade on top of it: the order is theirs from here. But for one that can sell only
+    // what the last one left.
+    if (own && unexplained) {
+      const left = await ofWhatIsLeft();
+      if (left === null) return no(refusal("BALANCE_UNAVAILABLE"));
+      // (A chain that has not said what else that wallet held is asked again, however long
+      // that takes and whatever its owner has been told: a stop is not given up over a
+      // node's silence.)
+      if (!left) return no(refusal(own.alone === null ? "BUSY" : "YOURS_TO_FILL"));
+    }
+
+    const claimId = token ?? deps.newToken();
+    // Its time is NOW, not when this request came in: what was looked up
+    // above can take seconds, and a trade the owner made by hand meanwhile
+    // must not fall inside the slide. But a launch's trade is dated by its
+    // chain, and a chain's clock may run behind this one: then "now" is what
+    // the newest reading of that chain says, or the slide's own trade would
+    // look as if it came before the slide.
+    const at = deps.now();
+    const began = order.assetKind === "launch" ? Math.min(at, fresh.observedAt) : at;
+    // And only on the order as it was read above: a slide made and let go
+    // since then (on another device) may have left a trade, and this one has
+    // not looked for it. A warning left since then is one it has not seen.
+    // (What stands of the last slide is of one before the last from now on.)
+    const earlier: OrderAttention | null = warning === null ? null : "earlier-attempt";
+    const out = await store.move(id, { type: "claim", claimId, attention: earlier, startedAt: began, wallet: wallet || order.wallet, tokens }, at, {
+      userId,
+      fillAttempts: order.fillAttempts,
+      attention: order.attention,
+    });
+    if (!out.ok) return no(out.current ? stateRefusal(out.current) : refusal("NOT_FOUND"));
+    return yes({ claimId, plan: planFill(out.order, fresh.priceUsd), began, order: out.order });
+  }
+
+  // ─────────────────────────── filling by itself ───────────────────────────
+
+  /** What a trade of it would pay if it were taken up now, for the hand to ask a price
+   *  of before it writes anything: a sell that is no buy's own counts out its share of
+   *  the rest (`begin`), and it is another price that a whole wallet is sold at. Null:
+   *  there is nothing there that is its own to sell. */
+  async function sizeNow(order: OrderRecord): Promise<FillSizing | null> {
+    const priceUsd = order.lastPriceUsd ?? order.levelUsd;
+    const asPlaced = planFill({ ...order, fillTokens: null }, priceUsd).sizing;
+    const others = ofTheRest(order) ? (await liveOn(order)).filter(isBeside(order, order.wallet)) : [];
+    if (!others.some(planned)) return asPlaced;
+    const held = (await purses.read(order.userId, pricedAsset(order), order.wallet, "sell"))?.tokens ?? null;
+    if (held === null) return asPlaced;
+    const tokens = shareOf(order, ownTokens(held, setAside(others, order.wallet)), priceUsd);
+    return tokens === null ? null : { tokens };
+  }
+
+  /** What the hand (hand/hand.ts) may do to an order. Each is the same guarded move
+   *  that a slide makes, and what it did is counted with the look's. */
+  function handCalls(tally: SweepResult, until: number): HandCalls {
+    return {
+      now: deps.now,
+      newToken: deps.newToken,
+      get: (id) => store.get(id),
+      sizeNow,
+      async begin(order, claimId, own) {
+        const r = await begin(order.userId, order.id, { token: claimId, wallet: order.wallet ?? "", own });
+        return r.ok ? { ok: true, order: r.value.order, plan: r.value.plan } : { ok: false, refusal: r.refusal };
+      },
+      async name(order, claimId, ref) {
+        const now = deps.now();
+        // In one write with what it depends on: it is this claim's still, it
+        // still fills by itself, and its end has not come (its owner may have
+        // turned that off, or put its buy away, meanwhile).
+        if (!(await store.keepReport(order.id, claimId, ref, now, true))) return null;
+        await store.note(order.id, "reported", null, now).catch(() => {});
+        return store.get(order.id);
+      },
+      check: (order, ref) => evidence.check(asNamed(order), ref),
+      fill: (order, proof, priceUsd) => finish(order, proof, priceUsd, deps.now(), tally, until),
+      letGo: (order, why, unsure) => release(order, unsure ? "unconfirmed-attempt" : null, why, deps.now(), tally, until),
+      giveUp: (order) => giveUp(order, deps.now(), tally),
+      async tell(order, to, why) {
+        const guard = { triggerCount: order.triggerCount, notifiedAt: order.lastNotifiedAt, executor: order.executor };
+        const out = await store.move(order.id, { type: "hand-back", executor: to, notify: !wasTold(order), why }, deps.now(), guard);
+        if (out.ok) nudge(out.order, out.notificationId);
+        return out.ok;
+      },
+      async putAway(exit) {
+        const now = deps.now();
+        const out = exit.parentId === null ? null : await store.putAway(exit.parentId, exit.userId, now);
+        if (out?.ok) await lookAfter(out.cancelledExits, now, tally, until);
+      },
+    };
   }
 
   // ─────────────────────────── the entry points ───────────────────────────
@@ -1847,7 +2380,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     async get(userId, id) {
       const o = await store.get(id);
       if (!o || o.userId !== userId) return no(refusal("NOT_FOUND"));
-      return yes(toView(o));
+      return yes(shown([o], o.linkId !== null && isLive(o.status) ? await liveOn(o) : [o])[0]);
     },
 
     // Cancelling is never switched off: an owner can always take an order
@@ -1887,7 +2420,15 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         if (found === "soon") return no(refusal("BUSY", { message: SLIDE_CHECKING }));
         if (found && found !== "unread" && (found.status === "filled" || found.status === "filling")) return no(stateRefusal(found));
       }
-      const out = await store.move(id, takeDown, now, { userId });
+      let out = await store.move(id, takeDown, now, { userId });
+      // Sigma's own trade is being made for it, and none has been sent: its owner's
+      // word comes first. (That trade is written down before it is sent, on the
+      // very claim that ends here: hand/hand.ts, rule 2.)
+      const made = out.ok ? null : out.current;
+      if (made && made.userId === userId && made.status === "filling" && isOwnClaim(made) && made.fillReportedRef === null) {
+        await release(made, null, "its owner took it down before anything was sent", now);
+        out = await store.move(id, takeDown, now, { userId });
+      }
       if (out.ok) return yes(toView(out.order));
       if (!out.current) return no(refusal("NOT_FOUND"));
       if (out.current.status === "cancelled") return already(out.current);
@@ -1940,259 +2481,16 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     },
 
     async beginFill(userId, id, body) {
-      if (!deps.switches().placing) return no(refusal("ORDERS_DISABLED", { message: SLIDE_PAUSED }));
-      const now = deps.now();
-      const order = await store.get(id);
-      if (!order || order.userId !== userId) return no(refusal("NOT_FOUND"));
-
       // The browser's own token for this slide, if it sent one. Only its
       // holder can report against the slide, so it has to be long enough that
       // nobody else can guess it; one that is not is ignored and the server
       // makes its own.
       const said = (body && typeof body === "object" ? body : {}) as { claimId?: unknown; wallet?: unknown };
       const token = typeof said.claimId === "string" && CLAIM_TOKEN.test(said.claimId) ? said.claimId : null;
-
-      // THE SAME SLIDE, ASKED FOR AGAIN. The first answer was lost on the way
-      // back (a phone between two networks), so the browser never learned its
-      // claim. Asking again with the same token is answered with the same
-      // claim: the order is not held with nobody able to report on it, and no
-      // second slide is made of it.
-      if (token && order.status === "filling" && order.fillClaimId === token) {
-        return yes({
-          claimId: token,
-          plan: planFill(order, order.triggeredPriceUsd ?? order.levelUsd),
-          claimExpiresAt: new Date((order.fillStartedAt ?? now) + FILL_CLAIM_TTL_MS).toISOString(),
-          order: toView(order),
-        });
-      }
-      if (order.status !== "triggered") return no(stateRefusal(order));
-      // A trade from a wallet that is not on the account's record would prove
-      // nothing here: it would land, and the order would be offered again.
-      const wallet = typeof said.wallet === "string" ? asRecorded(said.wallet.trim()) : "";
-      if (wallet && !(await evidence.knowsWallet(order, wallet))) return no(refusal("WALLET_NOT_LINKED"));
-      // And an order trades from the wallet it is for: the one that was looked
-      // into as it was placed, or, for a buy's own exit, the one that bought.
-      // From another one a sell would sell whatever that one holds of the
-      // token, end the pair, and leave what it was for with no stop.
-      if (wallet && order.wallet !== null && order.wallet !== wallet) return no(refusal("OTHER_WALLET"));
-
-      // ONE MORE LOOK FOR THE LAST SLIDE'S TRADE, BEFORE A NEW ONE IS MADE.
-      // The moment that can turn an unproved trade into two trades is this
-      // one. If an earlier slide of this order left no proved trade, the server
-      // searches for that trade now, held against that slide's own time (one of
-      // many hours ago aside). Found: the order is filled by it and there is
-      // no second slide. A trade that is there and cannot be judged yet (a
-      // stock buy still on its way, a sale the chain lists and cannot show,
-      // one that may be another slide's still in flight): the slide waits. And
-      // when the last slide left a warning and the search cannot be made at
-      // all, the slide waits: nothing is traded on top of a trade nobody could
-      // look for. (A market trade from the ticket is always there for an owner
-      // in a hurry; this only keeps THIS ORDER from being filled twice.) With
-      // no warning, a source that is down holds nobody up; but where it is
-      // only this account's own searches that are used up, the slide waits all
-      // the same: that is over within a minute. After a while a trade in hand
-      // is taken though an older one was never read (`lastCall`), and a SELL
-      // waits no more for what could not be told till then: it can sell nothing
-      // that is not there any more, and a stop must not be held up for hours. A
-      // second BUY would be paid for, and waits for as long as there is
-      // anything to search. Nobody ever slides past a trade that another
-      // order's slide, still in flight, may be given: that slide is settled
-      // before long, and then it is known.
-      //
-      // AND A PAIR SELLS ONCE. The take profit and the stop of one pair sell
-      // the same position, and one that fills ends the other. So a slide on
-      // either waits for one in flight on the other, and looks for the trade of
-      // the other's last slide as it does for its own. As long as for its own,
-      // too: where the source has said nothing for half an hour of the one in
-      // flight, a last look is made for it, and the stop is no longer held up.
-      let warning: OrderAttention | null = order.attention;
-      let unread = false;
-      const pair =
-        order.linkId === null
-          ? []
-          : (
-              await store.listForUser(userId, {
-                scope: deps.scope,
-                asset: { chain: order.chain, address: order.address },
-                statuses: LIVE_STATUSES,
-                limit: LIST_LIMIT,
-              })
-            ).filter((o) => o.id !== id && o.linkId === order.linkId);
-      if (pair.some((o) => waitedFor(o, now))) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-      for (const o of [order, ...pair]) {
-        if (o.status === "filling") {
-          await settle(o, await priceNow(o), now).catch(() => {});
-          await nudgesDone();
-          const after = await store.get(id);
-          if (!after || !isLive(after.status)) return no(after ? stateRefusal(after) : refusal("NOT_FOUND"));
-          continue;
-        }
-        const since = o.fillAttempts > 0 && o.fillStartedAt !== null ? now - o.fillStartedAt : null;
-        if (since === null || since > PRIOR_SLIDE_SEARCH_MS) continue;
-        const long = since > PRIOR_SLIDE_WAIT_MS;
-        const earlier = await search(o, await priceNow(o), { lastCall: long });
-        if (earlier.state === "confirmed") {
-          await takeBack(o, null, earlier, now);
-          await nudgesDone();
-          const after = await store.get(id);
-          return no(after && !isLive(after.status) ? stateRefusal(after) : refusal("BUSY", { message: SLIDE_CHECKING }));
-        }
-        if (earlier.state === "unavailable") {
-          const cannotTell = earlier.maybe || o.attention !== null || earlier.why === SEARCHED_TOO_OFTEN;
-          const waits = !long || ORDER_SIDE[o.kind] === "buy" || earlier.why === ANOTHERS_SLIDE || earlier.why === SEARCHED_TOO_OFTEN;
-          if (cannotTell && waits) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-        }
-        if (o.id !== id) continue;
-        unread = earlier.state === "unavailable";
-        // The answer that settles a warning is "there is no such trade". A
-        // trade that is there and could not be told to be this order's leaves
-        // one, as it would have at that slide's own end; a look that could not
-        // be made leaves what was there. It stands through the slide that
-        // begins now.
-        const seen = earlier.state === "unavailable" ? earlier.maybe === true : earlier.state === "rejected" && earlier.traded === true;
-        if (seen) warning = "unconfirmed-attempt";
-        else if (earlier.state !== "unavailable") warning = null;
-      }
-
-      // Asked after that look (rule 7), and no end where that look could not
-      // be made: the watcher ends the order after one that can.
-      if (order.expiresAt !== null && now >= order.expiresAt) {
-        if (unread && unsettled(order, now)) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-        await store.move(id, { type: "expire" }, now, { userId });
-        return no(refusal("CLOSED"));
-      }
-
-      // The level must be reached NOW, on the server's own fresh reading. The
-      // order was ready a moment ago; the price may have gone back since. (If
-      // the watcher has judged the order against a newer reading than this
-      // one, a node being behind, the newer one is the price.)
-      const read = (await prices.read([pricedAsset(order)], { fresh: true })).get(assetKey(order));
-      if (!read || !read.ok || !priceOf(read, deps.now())) return no(refusal("PRICE_UNAVAILABLE"));
-      // (A stock may have split since the last look.)
-      const same = await inTheSameShares(order, read.observation, deps.now());
-      if (!same) return no(refusal("BUSY"));
-      const { order: today, obs } = same;
-      const got = priceOf({ ok: true, observation: obs }, deps.now());
-      if (!got) return no(refusal("PRICE_UNAVAILABLE"));
-      const newer = today.lastPriceAt !== null && today.lastPriceUsd !== null && today.lastPriceAt > got.observedAt;
-      const fresh = newer ? { priceUsd: today.lastPriceUsd as number, observedAt: today.lastPriceAt as number } : got;
-      if (!levelReached(order.kind, fresh.priceUsd, today.levelUsd)) {
-        // Whether it goes back to waiting is the watcher's one rule, asked
-        // of the evaluator and not decided here a second way: past the band,
-        // and ready for at least a minute. (Sent back sooner, an order whose
-        // bell has just rung could be made ready again inside that bell's
-        // quiet minute, and ring nothing.) Otherwise it stays ready, and is
-        // told only that the price is not at its level right now.
-        let waiting = false;
-        const d = evaluateOrder({ ...today, status: order.status }, obs, deps.now());
-        if (d.type === "rearm") {
-          const back = await store.move(id, { type: "rearm" }, now, { userId, triggerCount: order.triggerCount });
-          waiting = back.ok;
-        }
-        return no(refusal("LEVEL_NOT_REACHED", { priceUsd: fresh.priceUsd, ...(waiting ? { message: LEVEL_LEFT_WAITING } : {}) }));
-      }
-
-      // ONE slide in flight. A second tab, a second device or a double tap
-      // loses this compare-and-set and is told a fill is in progress; a
-      // cancel that got there first wins and no trade is prepared. And a few to
-      // an account; one whose source has said nothing for half an hour has no
-      // place among them any more, or five trades made as a node went down
-      // would keep their owner from every other order until it is back.
-      const flying = (await store.listForUser(userId, { scope: deps.scope, statuses: ["filling"], limit: LIST_LIMIT })).filter((o) => waitedFor(o, now));
-      if (flying.length >= MAX_SLIDES_IN_FLIGHT) return no(refusal("BUSY", { message: SLIDE_TOO_MANY }));
-      if (order.linkId !== null && flying.some((o) => o.linkId === order.linkId)) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-
-      // EACH PLAN SELLS ONLY ITS OWN TOKENS. What a limit buy brought in is for
-      // the take profit and the stop it carried, for as long as one of them
-      // stands. So a sell that is no buy's own sells its share of the REST of
-      // what is in the wallet, counted here and now. It is handed to the slide
-      // as so many tokens and never as a share: what such a buy brings in
-      // between this count and the trade would be sold with it. (Where none
-      // stands there and none waits, the order's own size says it.)
-      //
-      // And it can only be counted where it is known what has traded. A slide
-      // under way on such a buy, or on an exit of one, is looked at first, and so
-      // is one that was let go before anybody learned what became of it. What it
-      // bought is not set aside before it is proved, and what it sold is set
-      // aside until it is. While nobody can say yet, it is waited for. Where
-      // nothing has gone out it is counted as it stands, and holds nobody up: an
-      // owner may have left it lying. (Another sell that is no buy's own was
-      // given its share of the same rest, and is waited for as well.)
-      //
-      // The wallet is read BEFORE those looks. A trade that lands after it is not
-      // in the reading, and need not be known. One that turns out to be no older
-      // than the reading is met below: the slide is asked to come again.
-      //
-      // And the other way round: a buy with such a plan waits for a sell that was
-      // handed its share of ALL there is, before there was any such buy. It would
-      // sell what this one brings in.
-      const from = wallet || order.wallet;
-      const beside = (o: OrderRecord) =>
-        o.id !== id && o.chain === order.chain && o.address === order.address && (from === null || o.wallet === null || o.wallet === from);
-      const planned = (o: OrderRecord) => o.parentId !== null || carriedExits(o).length > 0;
-      const ofTheRest = (o: OrderRecord) => ORDER_SIDE[o.kind] === "sell" && o.parentId === null;
-      if (carriedExits(order).length > 0 && flying.some((o) => beside(o) && ofTheRest(o) && o.fillTokens === null)) {
-        return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-      }
-      let tokens: number | null = null;
-      if (ofTheRest(order)) {
-        const standing = async () =>
-          (
-            await store.listForUser(userId, {
-              scope: deps.scope,
-              asset: { chain: order.chain, address: order.address },
-              statuses: LIVE_STATUSES,
-              limit: LIST_LIMIT,
-            })
-          ).filter(beside);
-        const others = await standing();
-        if (others.some(planned)) {
-          const purse = await purses.read(userId, pricedAsset(order), from, "sell");
-          let out = false;
-          for (const o of others.filter((o) => o.status === "filling" || (planned(o) && unsettled(o, now)))) {
-            out ||= planned(o) ? await stillOut(o, others, now) : ofTheRest(o) && waitedFor(o, now);
-          }
-          await nudgesDone();
-          if (out) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-          const stand = await standing();
-          const aside = setAside(stand, from);
-          const held = purse?.tokens ?? null;
-          // (Beside a buy that only waits, a wallet that cannot be read holds
-          // nobody up: the order's own size says it, as if there were none.)
-          if (held === null && (aside > 0 || stand.some((o) => o.status === "filling" && planned(o)))) return no(refusal("BALANCE_UNAVAILABLE"));
-          if (purse !== null && held !== null) {
-            if (await tradedSince(purse, order)) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
-            const own = ownTokens(held, aside);
-            tokens = countOf(order.sizeUsd !== null ? Math.min(own, order.sizeUsd / fresh.priceUsd) : (own * (order.sizePct ?? 100)) / 100);
-            if (tokens === null) return no(refusal("NOTHING_TO_SELL", aside > 0 ? { message: FUNDS_COPY.allPlanned } : {}));
-          }
-        }
-      }
-
-      const claimId = token ?? deps.newToken();
-      // Its time is NOW, not when this request came in: what was looked up
-      // above can take seconds, and a trade the owner made by hand meanwhile
-      // must not fall inside the slide. But a launch's trade is dated by its
-      // chain, and a chain's clock may run behind this one: then "now" is what
-      // the newest reading of that chain says, or the slide's own trade would
-      // look as if it came before the slide.
-      const at = deps.now();
-      const began = order.assetKind === "launch" ? Math.min(at, fresh.observedAt) : at;
-      // And only on the order as it was read above: a slide made and let go
-      // since then (on another device) may have left a trade, and this one has
-      // not looked for it. A warning left since then is one it has not seen.
-      const out = await store.move(id, { type: "claim", claimId, attention: warning, startedAt: began, wallet: wallet || order.wallet, tokens }, at, {
-        userId,
-        fillAttempts: order.fillAttempts,
-        attention: order.attention,
-      });
-      if (!out.ok) return no(out.current ? stateRefusal(out.current) : refusal("NOT_FOUND"));
-      return yes({
-        claimId,
-        plan: planFill(out.order, fresh.priceUsd),
-        claimExpiresAt: new Date(began + FILL_CLAIM_TTL_MS).toISOString(),
-        order: toView(out.order),
-      });
+      const r = await begin(userId, id, { token, wallet: typeof said.wallet === "string" ? asRecorded(said.wallet.trim()) : "" });
+      if (!r.ok) return r;
+      const { claimId, plan, began, order } = r.value;
+      return yes({ claimId, plan, claimExpiresAt: new Date(began + FILL_CLAIM_TTL_MS).toISOString(), order: toView(order) });
     },
 
     async reportFill(userId, id, body) {
@@ -2252,7 +2550,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         // landed since the slide, the slide did trade, and the order fills on
         // that proof instead of being offered for a second slide.
         const at = await priceNow(order);
-        const landed = await search(order, at, { sentNothing: true });
+        const landed = await whatCameOf(order, at, { sentNothing: true });
         if (landed.state === "confirmed") {
           const did = await finish(order, landed, at, now).catch(() => "moved" as const);
           if (did !== "used") {
@@ -2273,7 +2571,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         const out = await store.move(
           id,
           // A clean end of this slide settles nothing about the one before it.
-          { type: "release", attention: unsure ? "unconfirmed-attempt" : order.attention, endedAt: now },
+          { type: "release", attention: doubtAfter(order, unsure ? "unconfirmed-attempt" : null), endedAt: now },
           now,
           { userId, ...sawOf(order) }
         );
@@ -2343,6 +2641,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const within = Math.max(0, opts.withinMs ?? Number.POSITIVE_INFINITY);
       const judgeUntil = began + Math.min(JUDGE_BUDGET_MS, within / 2);
       const slides: OrderRecord[] = [];
+      const ready: HandJob[] = [];
       const seen = new Map<string, PriceObservation | null>();
       let after = opts.after ?? null;
       for (;;) {
@@ -2357,7 +2656,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         slides.push(...page.filter((o) => o.status === "filling" || unsettled(o, began)));
         let cut = false;
         if (watching) {
-          const look = await judgeAll(page, tally, judgeUntil);
+          const look = await judgeAll(page, tally, judgeUntil, ready);
           for (const [key, obs] of look.seen) seen.set(key, obs);
           cut = !look.done;
         }
@@ -2371,9 +2670,29 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         }
         if (!more) break;
       }
-      // Told first, settled second.
+      // Told first, and what fills by itself traded next: the price is there now.
+      // Settled last. (Of its own trades the hand sees to those that are under way
+      // too, whatever is switched off by then.)
       await nudgesDone();
-      await settleAll(slides, seen, tally, began + within - SETTLE_ROOM_MS);
+      const latest = began + within - SETTLE_ROOM_MS;
+      if (deps.hand) {
+        const flying = slides.filter((o) => o.status === "filling" && isOwnClaim(o));
+        const jobs = [...flying.map((order) => ({ order, priceUsd: priceFor(order, seen.get(assetKey(order))) })), ...ready];
+        const until = Math.min(deps.now() + HAND_BUDGET_MS, latest);
+        try {
+          const did = await runHand(deps.hand, handCalls(tally, until), jobs, until);
+          tally.sent += did.sent;
+          tally.handedBack += did.told;
+          tally.because ??= did.because;
+          tally.deferred += did.waited;
+          tally.errors += did.errors;
+          tally.trouble ??= did.trouble;
+        } catch (e) {
+          troubled(tally, e);
+        }
+        await nudgesDone();
+      }
+      await settleAll(deps.hand ? slides.filter((o) => o.status !== "filling" || !isOwnClaim(o)) : slides, seen, tally, latest);
       await nudgesDone();
       return tally;
     },

@@ -125,8 +125,8 @@ const CLOSE_REASONS: Record<CloseReason, true> = {
   expired: true,
   unconfirmed: true,
 };
-const ATTENTIONS: Record<OrderAttention, true> = { "unconfirmed-attempt": true };
-const EXECUTORS: Record<ExecutorId, true> = { notify: true };
+const ATTENTIONS: Record<OrderAttention, true> = { "unconfirmed-attempt": true, "earlier-attempt": true };
+const EXECUTORS: Record<ExecutorId, true> = { notify: true, signer: true, handed: true };
 
 /** hasOwnProperty, not `in`: a row that says "constructor" names nothing. */
 function known<T extends string>(table: Record<T, true>, value: string | null | undefined): T | null {
@@ -534,11 +534,13 @@ const PATCH_WRITERS: { [K in keyof OrderRecord]-?: (value: OrderRecord[K], row: 
   wallet: fixed("wallet"),
   placedPriceUsd: fixed("placed price"),
   sharesPerToken: fixed("shares"),
-  executor: fixed("executor"),
   createdAt: fixed("creation time"),
 
   status: (v, row) => {
     row.status = STATUS_TO_ROW[v];
+  },
+  executor: (v, row) => {
+    row.executor = v;
   },
   linkId: (v, row) => {
     row.linkId = v;
@@ -698,6 +700,8 @@ export function moveLine(input: MoveInput): { priceUsd: number | null; detail: s
     case "cancel":
     case "fail":
       return { priceUsd: null, detail: input.reason };
+    case "hand-back":
+      return { priceUsd: null, detail: `${input.executor}: ${input.why}` };
     case "rearm":
     case "claim":
     case "expire":
@@ -984,6 +988,8 @@ export function moveWhere(
       ? { fillAttempts: guard.fillAttempts ?? seen.fillAttempts }
       : {}),
     ...(guard.attention !== undefined ? { attention: guard.attention } : {}),
+    ...(guard.notifiedAt !== undefined ? { lastNotifiedAt: maybeTime(guard.notifiedAt) } : {}),
+    ...(guard.executor !== undefined ? { executor: guard.executor } : {}),
   };
 }
 

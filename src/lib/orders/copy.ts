@@ -113,6 +113,7 @@ const TABLE: Record<OrderRefusalCode, { status: number; message: string }> = {
   WALLET_NOT_LINKED: { status: 409, message: "This wallet isn't on your Sigma account yet, so nothing was traded. Try again in a moment." },
   OTHER_WALLET: { status: 409, message: "This order is for your other wallet, so nothing was traded. Switch to that wallet first." },
   LEVEL_NOT_REACHED: { status: 409, message: "The price isn't at your level right now. Slide when it is." },
+  YOURS_TO_FILL: { status: 409, message: "This order is ready. Slide to fill it." },
   FILL_IN_PROGRESS: { status: 409, message: "This order is being filled right now." },
   ALREADY_FILLED: { status: 409, message: "This order already filled." },
   CHANGED_SINCE: { status: 409, message: "Your order has changed since you set this. Check it and set it again." },

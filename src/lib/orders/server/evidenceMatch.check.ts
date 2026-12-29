@@ -1261,7 +1261,7 @@ async function searches(): Promise<void> {
     let reads = 0;
     const walk = (
       candidates: EvidenceResult[],
-      over: { accept?: AcceptTrade; limit?: number; atOnce?: number; partial?: boolean; failed?: boolean; behind?: boolean; outOfTime?: () => boolean } = {}
+      over: { accept?: AcceptTrade; limit?: number; atOnce?: number; partial?: boolean; failed?: boolean; behind?: boolean; notReached?: boolean; outOfTime?: () => boolean } = {}
     ) => {
       reads = 0;
       return firstTaken({ candidates, judge: async (r) => ((reads += 1), r), limit: 10, ...over });
@@ -1345,6 +1345,7 @@ async function searches(): Promise<void> {
     // said as one: an order at its end date waits for it, and one whose list
     // was merely too long to finish does not.
     const isDown = (r: EvidenceResult) => r.state === "unavailable" && r.unread === true;
+    const isShort = (r: EvidenceResult) => r.state === "unavailable" && r.notReached === true;
     const down: [string, EvidenceResult, (r: EvidenceResult) => boolean][] = [
       ["a source that would not give the list is down", await walk([], { ...fit, failed: true }), (r) => isDown(r) && plainly(r)],
       ["... though what it did give was all gone through", await walk([buyOf(20, "hand")], { ...fit, partial: true, failed: true }), (r) => isDown(r) && plainly(r)],
@@ -1358,6 +1359,10 @@ async function searches(): Promise<void> {
       ["... and so it is with a trade of another size on its list", await walk([buyOf(20, "hand")], { ...fit, behind: true }), (r) => isDown(r) && plainly(r)],
       ["... or one not provably the owner's", await walk([warned], { ...fit, behind: true }), isDown],
       ["... but one on it that could not be judged is there", await walk([NOT_RULED_OUT], { ...fit, behind: true }), (r) => maybe(r) && !isDown(r)],
+      ["one that is short of where it has to get to has not answered either, and says which it is", await walk([], { ...fit, notReached: true }), (r) => isShort(r) && isDown(r) && plainly(r)],
+      ["... whatever else it lists", await walk([buyOf(20, "hand"), warned], { ...fit, notReached: true }), isShort],
+      ["... but one on it that could not be judged is there", await walk([NOT_RULED_OUT], { ...fit, notReached: true }), (r) => maybe(r) && !isShort(r)],
+      ["... and one that is down or far behind is not said to be short", await walk([], { ...fit, notReached: true, behind: true }), (r) => isDown(r) && !isShort(r)],
     ];
     for (const [name, r, says] of down) check(`search: ${name}`, says(r), show(r));
     check("search: the reader's own answer is not written on", !("maybe" in slow) && !("maybe" in NOT_RULED_OUT), show([slow, NOT_RULED_OUT]));
@@ -1794,6 +1799,8 @@ async function readers(): Promise<void> {
   let moves: { n: number; block: bigint; from: string; to: string; value: bigint }[] = [];
   /** Trades the node lists and has no receipt for. */
   let unshown = new Set<number>();
+  /** ... and ones that failed: a receipt, and nothing in any list. */
+  let reverted = new Set<number>();
   let evmReads: string[] = [];
   const hashOf = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as `0x${string}`;
   const logOf = (t: EvmTrade) => ({
@@ -1835,6 +1842,7 @@ async function readers(): Promise<void> {
       if (down.receipts) throw new Error("https://node.invalid/a-key-that-is-not-for-an-order's-history");
       const t = evmTrades.find((x) => hashOf(x.n) === hash);
       if (!t || unshown.has(t.n)) throw new viem.TransactionReceiptNotFoundError({ hash });
+      if (reverted.has(t.n)) return { status: "reverted", transactionHash: hashOf(t.n), blockHash: hashOf(100_000 + t.n), blockNumber: t.block, logs: [] };
       return { status: "success", transactionHash: hashOf(t.n), blockHash: hashOf(100_000 + t.n), blockNumber: t.block, logs: [...movedOf(t), logOf(t)] };
     },
     getBlock: async (q: { blockHash?: string; blockNumber?: bigint; blockTag?: string }) => {
@@ -1872,7 +1880,7 @@ async function readers(): Promise<void> {
           .map((m) => ({ transactionHash: hashOf(m.n), args: { value: m.value } }));
       }
       return evmTrades
-        .filter((t) => logOf(t).address === q.address && q.args.trader?.includes(t.trader.toLowerCase()) && within(t.block))
+        .filter((t) => !reverted.has(t.n) && logOf(t).address === q.address && q.args.trader?.includes(t.trader.toLowerCase()) && within(t.block))
         .map((t) => ({ ...logOf(t), args: { isBuy: t.buy, quoteIn: t.buy } }));
     },
   };
@@ -1889,6 +1897,7 @@ async function readers(): Promise<void> {
   };
   stub("server-only", {});
   stub("@/lib/prisma", { prisma });
+  delete process.env.SOLANA_RPC_URL;
   stub("@/lib/solanaConfig", { ...solanaConfig, getConnection: () => solana });
   stub("./pricesSolana", { solRate: rate(200) });
   stub("./pricesEvm", { ethRate: rate(3_000) });
@@ -1922,6 +1931,7 @@ async function readers(): Promise<void> {
     logsShort = 0n;
     moves = [];
     unshown = new Set();
+    reverted = new Set();
     evmTrades = [];
     marketPool = ZERO_ADDRESS;
     poolByBlock = null;
@@ -2290,6 +2300,33 @@ async function readers(): Promise<void> {
   down.newest = true;
   isDown("reader, robinhood: a node that will not give its newest block cannot say what is not there", await evidence.discover(E_BUY));
   isDown("reader, robinhood: ... nor that a named trade is not", await evidence.check(E_BUY, `tx:${hashOf(9)}`));
+
+  // One that failed says in which block, and a search can be told to have got
+  // there. A node short of it calls itself up to date all the same.
+  reset();
+  evmTrade(5, 5_000);
+  reverted = new Set([5]);
+  const itFailed = await evidence.check(E_BUY, `tx:${hashOf(5)}`);
+  check("reader, robinhood: one that failed names its block", itFailed.state === "rejected" && itFailed.block === 1_005n && itFailed.traded !== true, show(itFailed));
+  // (One that a sponsor carried can have failed inside a transaction that did not.)
+  evmTrade(6, 6_000, { buy: false });
+  const noSuch = await evidence.check(E_BUY, `tx:${hashOf(6)}`);
+  check("reader, robinhood: ... and so does one that went through and holds no such trade", noSuch.state === "rejected" && noSuch.block === 1_006n, show(noSuch));
+  const upTo = evmOrder("buy", { reaches: 1_005n });
+  head = 1_004n;
+  const oneShort = await evidence.discover(upTo, worth(300));
+  isDown("reader, robinhood: a node one block short of where a search has to get to cannot say what is not there", oneShort);
+  check("reader, robinhood: ... and is said to be short of it", oneShort.state === "unavailable" && oneShort.notReached === true, show(oneShort));
+  evmBehind = 61;
+  const farBehind = await evidence.discover(upTo, worth(300));
+  check("reader, robinhood: ... unless it is more than a minute behind: that one is as good as down", farBehind.state === "unavailable" && farBehind.unread === true && farBehind.notReached === undefined, show(farBehind));
+  evmBehind = 0;
+  head = 1_005n;
+  is("reader, robinhood: ... and one that has got there can", await evidence.discover(upTo, worth(300)), "not-found");
+  evmTrade(4, 4_000);
+  answers("reader, robinhood: ... and shows the one from the block before", await evidence.discover(upTo, worth(300)), `tx:${hashOf(4)}`);
+  head = 1_004n;
+  answers("reader, robinhood: ... which the other shows as well", await evidence.discover(upTo, worth(300)), `tx:${hashOf(4)}`);
 
   reset();
   marketPool = MARKET_POOL;

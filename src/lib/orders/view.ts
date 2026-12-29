@@ -2,7 +2,8 @@
 // and client-safe. view.check.ts runs both mappings.
 
 import { CHECK_EVERY_SECONDS, WATCH_STALE_AFTER_MS } from "./constants";
-import { isHeld } from "./exits";
+import { isHeld, ofEverything } from "./exits";
+import { wasTold } from "./hand/decide";
 import type { OrderExecutor, OrderSwitches } from "./ports";
 import { ORDER_KINDS, ORDER_SIDE, isLive, type OrderKind, type OrderRecord, type OrderStatus, type OrderSystemView, type SpotOrderView } from "./types";
 
@@ -49,8 +50,9 @@ function filledAs(o: OrderRecord): { tokens: number | null; usd: number | null; 
 }
 
 /** An order as its owner's routes send it. Nothing of anyone else's order
- *  ever passes through here: every read is by account first. */
-export function toView(o: OrderRecord): SpotOrderView {
+ *  ever passes through here: every read is by account first. `fillsWhileAway`:
+ *  orders fill by themselves here just now, those whose owner has allowed it. */
+export function toView(o: OrderRecord, fillsWhileAway = false): SpotOrderView {
   const filled = filledAs(o);
   return {
     id: o.id,
@@ -89,6 +91,7 @@ export function toView(o: OrderRecord): SpotOrderView {
     },
     closed: { at: iso(o.closedAt), reason: o.closeReason },
     executor: o.executor,
+    fillsItself: fillsWhileAway && o.executor === "signer" && (o.attention === null || ofEverything(o)) && !(o.status === "triggered" && wasTold(o)),
   };
 }
 
@@ -96,7 +99,7 @@ export function systemView(switches: OrderSwitches, executor: Pick<OrderExecutor
   return {
     placing: switches.placing,
     watching: switches.watching,
-    executor: executor.id,
+    executor: executor.fillsWhileAway ? "signer" : executor.id,
     fillsWhileAway: executor.fillsWhileAway,
     checkEverySeconds: CHECK_EVERY_SECONDS,
   };
@@ -142,8 +145,9 @@ export interface HeldBuy {
   usd: number | null;
   entryUsd: number | null;
   /** The take profit and the stop it carried, those of them that still stand:
-   *  the orders a slide fills, and whether each is ready for one. */
-  exits: readonly { id: string; kind: OrderKind; status: OrderStatus }[];
+   *  the orders a slide fills, whether each is ready for one, and whether it
+   *  needs none (types.ts `fillsItself`). */
+  exits: readonly { id: string; kind: OrderKind; status: OrderStatus; fillsItself: boolean }[];
 }
 
 /**
@@ -237,7 +241,7 @@ export function chartOrders(views: readonly SpotOrderView[]): ChartOrder[] {
           tokens: num(v.fill.tokens),
           usd: num(v.fill.usd),
           entryUsd: num(v.fill.priceUsd),
-          exits: exits.map(({ id, kind, status }) => ({ id, kind, status })),
+          exits: exits.map(({ id, kind, status, fillsItself }) => ({ id, kind, status, fillsItself })),
         },
       };
     })
