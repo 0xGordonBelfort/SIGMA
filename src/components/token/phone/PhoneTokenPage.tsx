@@ -97,10 +97,11 @@
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
-//   the clock       (where nothing here is sent, see ORDERS_PREVIEW) beside the
-//                   back arrow, drawn as the top bar's own icons are. It opens
-//                   two rows to choose from (OrderMenu): a limit order, or
-//                   TP / SL. The expanded chart has a button for each.
+//   the clock       (where nothing here is sent, see ORDERS_PREVIEW) left of
+//                   Open / Closed on the Holders tab, drawn as the top bar's own
+//                   icons are. It opens two rows to choose from (OrderMenu): a
+//                   limit order, or TP / SL. The expanded chart has a button for
+//                   each.
 //     a limit order one per chart, a buy under today's price or a sell over
 //                   it, read as a price or a market cap and set by a bar, a
 //                   buy with its own take profit and stop. Its bolt is the
@@ -122,9 +123,10 @@
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
 //                   market square, Skip).
-//   the money sign  left of Open / Closed on the Holders tab: a thesis
-//                   market on this token, with its chart on screen
-//                   (HoldersParts has the founder's words, SeedMarket the drawer).
+//   the money sign  beside the back arrow: a thesis market on this token, with
+//                   its chart on screen (MarketSign has the founder's words,
+//                   SeedMarket the drawer). It and the clock changed places on
+//                   2026-12-29 (OrderMenu).
 //   an open tab, tapped again
 //                   how the theses are ordered, or which trades are shown (the
 //                   small mark beside Thesis and Activity).
@@ -186,6 +188,7 @@ import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
 import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
+import { OpenMarket } from "./MarketSign";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "./OrderDrawers";
 import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "./OrderMenu";
 import { OrderFilled } from "./OrderFilled";
@@ -1001,12 +1004,11 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     if (priceNow == null) toast("No price for this token yet");
     else setOrderSheet(which);
   };
-  // THE CHART'S ORDERS (OrderMenu). The clock's place is the founder's,
-  // 2026-12-23: "put in the top left next to the back arrow, and ... reconfigure
-  // the look of that icon to match the icons on that eyeline to the left of the
-  // maxx AI orb" (an ALARM clock, by their word once the plain one stood there;
-  // it also keeps it apart from the tools' own clock face, Activity). For where
-  // it stands today: ORDERS_PREVIEW.
+  // THE CHART'S ORDERS (OrderMenu). The clock's look is the founder's, 2026-12-23:
+  // "reconfigure the look of that icon to match the icons on that eyeline to the
+  // left of the maxx AI orb" (an ALARM clock, by their word once the plain one
+  // stood there; it also keeps it apart from the tools' own clock face, Activity).
+  // For where it stands today: ORDERS_PREVIEW.
   const ordersSet = { limit: limitOrders.length > 0, tpsl: takeProfit !== null || stopLoss !== null };
   const candleButton = <CandleButton size={candleSize} onOpen={() => setSheet("candles")} />;
   // The token page's range row: the candle button, the four windows, the chart
@@ -1110,6 +1112,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     practice: madeUp,
     quick,
     cash: trade.availableUsd,
+    clock: ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null,
     marketOrders: ORDERS_PREVIEW,
     onHolder: (who) => {
       setHolderShow(null);
@@ -1442,7 +1445,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
                 <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                   <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
+                <OpenMarket onOpen={tokenTabs.openMarket} />
               </div>
               <div className={s.barRight}>
                 <div className={s.tools}>
@@ -1472,7 +1475,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
               <div className={s.titleRow}>
                 <span className={s.title}>{title}</span>
                 {d.isSigma ? <SigmaMark size={18} /> : null}
-                {inRoom && ordersOn ? <OrderClock small set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
+                {inRoom ? <OpenMarket small onOpen={tokenTabs.openMarket} /> : null}
               </div>
               <div className={s.subRow}>
                 <span className={s.sub}>{launch.name}</span>

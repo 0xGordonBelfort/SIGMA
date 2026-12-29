@@ -8,7 +8,7 @@
 //   on any thesis      the dark money sign, or "Seed a market" in its "..."
 //                      (TokenTabs). Founder, 2026-12-07: "Anyone can click a
 //                      blue add-market icon on any thesis later".
-//   on the token       the grey money sign beside Open / Closed (HoldersParts),
+//   on the token       the grey money sign in its page's top row (MarketSign),
 //                      while its chart is on screen (2026-12-24: "create a
 //                      market straight from looking at said chart").
 // It is the one drawer, by the founder's design of 2026-12-23: ThesisDrawer.tsx

@@ -101,7 +101,7 @@
 
 .back,
 .tools,
-.headTool,
+.orderClock,
 .expTool {
   background: #090a09;
   border: 1px solid rgba(255, 255, 255, 0.11);
@@ -126,16 +126,14 @@
   border-radius: 18px;
 }
 
-/* The back arrow, then the alarm clock of the chart's orders: one of the tools'
-   icons (their size, their weight, white) in the tools' ground and border, round
-   as the back arrow is, with the gap the tools keep from the orb. */
+/* The back arrow, then the money sign (MarketSign's OpenMarket), with the gap
+   the tools keep from the orb. */
 .barLeft {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.headTool,
 .expTool {
   display: grid;
   place-items: center;
@@ -145,24 +143,32 @@
   color: #fff;
 }
 
-/* An order is kept for this chart: a limit order, a take profit or a stop. */
-.headToolOn {
-  color: #4de6fb;
-}
-
-/* Beside a ticker, no taller than the row its marks stand in. */
-.headToolSmall {
+/* The alarm clock of the chart's orders, left of Open / Closed and that toggle's
+   height: one of the tools' icons, white, in the tools' ground and border, round
+   as the back arrow is. */
+.orderClock {
   position: relative;
+  display: grid;
   flex: none;
-  width: 30px;
-  height: 30px;
-  margin: -4px 0 -4px 2px;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-right: 8px;
+  margin-left: auto;
+  border-radius: 14px;
+  color: #fff;
 }
 
-.headToolSmall::after {
+/* A thumb's width of it, up to the toggle and no further. */
+.orderClock::after {
   position: absolute;
-  inset: -7px;
+  inset: -8px;
   content: "";
+}
+
+/* An order is kept for this chart: a limit order, a take profit or a stop. */
+.orderSet {
+  color: #4de6fb;
 }
 
 /* The tools, then the Max AI orb in the corner. The tools stand where they

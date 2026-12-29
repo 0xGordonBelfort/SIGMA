@@ -18,7 +18,7 @@
 //                                app's own buy screen with Yes and No on it
 //   the dark money sign          the drawer that posts a market (SeedMarket),
 //                                its seed screen, and the screen after
-//   the grey one, beside Open / Closed
+//   the grey one, in the page's top row
 //                                the same drawer, for a market on the token
 //                                itself; its thesis is then first in the list
 //   the search in that drawer    another token's page, or a perp's, with the
@@ -110,7 +110,9 @@ export interface TabBodies {
   trades: TradeFilter;
   theses: TokenTheses;
   on: ThesisActions;
-  /** The money sign beside Open / Closed. */
+  /** The page's alarm clock, beside Open / Closed. */
+  clock: ReactNode;
+  /** A thesis market on the token itself. */
   onMarket: () => void;
 }
 
@@ -121,6 +123,9 @@ export interface TokenTabsView {
    *  nothing to set. */
   filterOn: (tab: TokenTab) => boolean | undefined;
   openFilter: (tab: TokenTab) => void;
+  /** Opens the drawer that posts a market on the token itself: the money sign in
+   *  the page's top row. */
+  openMarket: () => void;
   /** What is open over the page. */
   sheets: ReactNode;
 }
@@ -148,6 +153,7 @@ export function useTokenTabs({
   practice,
   quick,
   cash,
+  clock,
   marketOrders,
   onHolder,
   onTheses,
@@ -181,6 +187,8 @@ export function useTokenTabs({
   /** Quick Buy, and the dollars there are to spend: the page's own. */
   quick: QuickBuyState;
   cash: number | null;
+  /** The page's OrderClock, where the chart takes orders. */
+  clock: ReactNode;
   /** Show the market page's two order buttons, which open nothing yet. */
   marketOrders: boolean;
   /** A holder's row was tapped. */
@@ -319,6 +327,7 @@ export function useTokenTabs({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [back, alone, onClose]);
 
+  const openMarket = () => setSeeding(seedOnAsset(asset));
   const own = tab === "thesis" ? undefined : bodies?.({
     now,
     opened,
@@ -330,7 +339,8 @@ export function useTokenTabs({
     trades,
     theses,
     on,
-    onMarket: () => setSeeding(seedOnAsset(asset)),
+    clock,
+    onMarket: openMarket,
   })[tab];
   const body =
     own !== undefined ? (
@@ -352,7 +362,7 @@ export function useTokenTabs({
         theses={theses}
         on={on}
         onOpen={onHolder}
-        onMarket={() => setSeeding(seedOnAsset(asset))}
+        clock={clock}
       />
     ) : tab === "thesis" ? (
       <ThesisTab theses={theses} order={order} now={now} priceUsd={priceNow} capUsd={capNow} on={on} />
@@ -406,6 +416,7 @@ export function useTokenTabs({
     body,
     filterOn: (which) => (which === "thesis" ? order !== "newest" : which === "activity" ? trades !== "all" : undefined),
     openFilter: (which) => setSmall(which === "thesis" ? { kind: "order" } : which === "activity" ? { kind: "trades" } : null),
+    openMarket,
     sheets: (
       <>
         {thesis && market ? (

@@ -9,15 +9,32 @@
 // blue glow outline we had", and of where it stands: "at the right end, bottom.
 // Like we have elsewhere but with the new icon design". One look for every place
 // on the phone that has it (tokenTabs.module.css .signIdle): the cards, the
-// chart page's own beside Open / Closed (HoldersParts) and the thesis drawer.
+// chart page's own in its top row (OpenMarket) and the thesis drawer.
 //
 // Dark, it is a button: the way to seed one. Green, the row it stands in is the
 // button, and it is a mark.
+//
+// THE CHART PAGE'S OWN opens a thesis market on the token from its chart (founder,
+// 2026-12-24: "the thesis market button that pulls up the drawer while looking at
+// the chart page"), and the look is from that day too: "a thesis symbol greyed out
+// ... Square rounded corner boarder with the money symbol inside. With a very low
+// blue glow under the greyed out icon." It stood left of Open / Closed until
+// 2026-12-29, when it changed places with the alarm clock (OrderMenu has the
+// founder's words). A market's own page has none.
 
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import { MARKET_SIGN } from "@/components/thesis/ThesisBubble";
 import { cn } from "@/lib/utils";
 import x from "./tokenTabs.module.css";
+
+/** A market on the token itself, from the top row, right of the back arrow. */
+export function OpenMarket({ onOpen, small = false }: { onOpen: () => void; /** Beside a ticker: a chart linked to a live room. */ small?: boolean }) {
+  return (
+    <button type="button" className={cn(x.marketSign, small && x.marketSignSmall)} aria-haspopup="dialog" aria-label="Post a thesis market" onClick={onOpen}>
+      <HollowDollarIcon size={small ? 20 : 24} />
+    </button>
+  );
+}
 
 /** The room its glow needs past the card's edge (FitWidth `bleed`). */
 export const SIGN_GLOW = 10;
