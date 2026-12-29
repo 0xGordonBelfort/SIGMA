@@ -228,6 +228,35 @@ export async function lockExists(
   return !!row && row.status === "POSTED";
 }
 
+/**
+ * Close an order that has just been written down when another one already stands
+ * for the very same bytes. True: it was, and nobody may sign it.
+ *
+ * An order is found on chain by its bytes, so one transaction would close both:
+ * one purchase, paid for twice. What Sigma builds is made unique as it is built
+ * (jupiter.ts). An order Jupiter pays for is Jupiter's to the last byte, and
+ * nothing says that two of them for the same amount in the same moment differ.
+ *
+ * Asked once the row exists. Of two written at once at least one then finds the
+ * other, which a look beforehand would not promise.
+ */
+export async function closeIfShared(
+  order: { id: string; userId: string; builtMessageHash: string | null },
+  db: Db = sharedPrisma
+): Promise<boolean> {
+  if (!order.builtMessageHash) return false;
+  const other = await db.crossChainIntent.findFirst({
+    where: { userId: order.userId, builtMessageHash: order.builtMessageHash, id: { not: order.id } },
+    select: { id: true },
+  });
+  if (!other) return false;
+  await db.crossChainIntent.updateMany({
+    where: { id: order.id, state: "SIGNING" },
+    data: { state: "FAILED", failureCode: "SAME_BYTES_AS_ANOTHER", terminalAt: new Date() },
+  });
+  return true;
+}
+
 /* ─────────────────────────────── release ───────────────────────────────── */
 
 export type ResolveOutcome =

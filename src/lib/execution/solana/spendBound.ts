@@ -19,7 +19,8 @@
 //     else's hands: a CPI Approve, SetAuthority or Assign moves nothing now and
 //     drains everything later;
 //   • their SOL falls by no more than a small fixed ceiling, which has to cover
-//     the network's fees and every account the route opens.
+//     the network's fees and every account the route opens. When somebody else
+//     pays for both (jupiterPaid.ts), it may not fall at all.
 // A run that fails is refused too: those bytes would fail on chain as well.
 //
 // ── SOL IS ONE POT ──
@@ -62,8 +63,10 @@ const COMPUTE_BUDGET_PROGRAM = "ComputeBudget111111111111111111111111111111";
 const LAMPORTS_PER_SIGNATURE = 5_000n;
 
 export type SpendOrder = {
-  /** The wallet that signs and pays. */
+  /** The wallet whose order it is, and which signs. It pays the network too. */
   owner: string;
+  /** Unless this one does. */
+  paidBy?: string;
   /** What leaves it, at most. */
   sell: { token: string; raw: bigint };
   /** A swap: what has to be there afterwards, at least. Null for a bridge
@@ -103,7 +106,13 @@ const TOO_LITTLE_OUT = 6001;
  * the same bare 0x1 (measured 2026-12-29). A venue's own error comes out under
  * the same number as one of Jupiter's too, so the first to fail is looked at.
  */
-function whyItFailed(err: unknown, logs: readonly string[], tx: VersionedTransaction): RouteWouldFailError {
+function whyItFailed(
+  err: unknown,
+  logs: readonly string[],
+  tx: VersionedTransaction,
+  /** Their SOL is what runs out. */
+  ownerPays: boolean
+): RouteWouldFailError {
   const said = JSON.stringify(err) ?? "no reason";
   const short = logs.find((l) => /insufficient lamports/i.test(l));
   const first = logs.find((l) => / failed: /.test(l));
@@ -114,7 +123,7 @@ function whyItFailed(err: unknown, logs: readonly string[], tx: VersionedTransac
 
   let why: RouteWouldFailError["why"] = "other";
   if (short || /InsufficientFundsForFee|"InsufficientFundsForRent":\{"account_index":0\}|AccountNotFound/.test(said)) {
-    why = "sol";
+    why = ownerPays ? "sol" : "other";
   } else if (
     Number(own?.[2]) === TOO_LITTLE_OUT &&
     by === JUPITER_V6_PROGRAM &&
@@ -329,7 +338,7 @@ export async function assertSpendBounded(
       })
     )
   );
-  if (sim.value.err) throw whyItFailed(sim.value.err, sim.value.logs ?? [], tx);
+  if (sim.value.err) throw whyItFailed(sim.value.err, sim.value.logs ?? [], tx, !order.paidBy);
   const answered = sim.value.accounts;
   if (!answered || answered.length !== watched.length) {
     throw new UnsafeRouteError("the simulation did not say what became of the user's accounts");
@@ -344,8 +353,8 @@ export async function assertSpendBounded(
   );
 
   // ── THE WALLET ──
-  // The fee payer cannot cease to exist inside its own transaction, and an
-  // unanswered question is not one to sign past.
+  // One with nothing in it is still reported, as holding nothing (measured
+  // 2026-12-29), and an unanswered question is not one to sign past.
   const walletAfter = after.get(order.owner);
   if (!walletAfter) throw new UnsafeRouteError("the simulation did not report the wallet's SOL");
   if (walletAfter.program !== SystemProgram.programId.toBase58() || walletAfter.data.length > 0) {
@@ -411,7 +420,7 @@ export async function assertSpendBounded(
 
   // ── THE POT ──
   const solSpent = solBefore - solAfter;
-  const mayCost = MAX_WALLET_LAMPORTS_SPENT + (sellsSol ? order.sell.raw : 0n);
+  const mayCost = (order.paidBy ? 0n : MAX_WALLET_LAMPORTS_SPENT) + (sellsSol ? order.sell.raw : 0n);
   if (solSpent > mayCost) {
     throw new UnsafeRouteError(
       `it would take ${solSpent} lamports from the user, more than ` +
@@ -421,14 +430,16 @@ export async function assertSpendBounded(
   if (buysSol) {
     // More SOL comes in than goes out, so the ceiling above says nothing here:
     // half of what was bought could go to the network and still look like a gain.
-    const costs = networkFee(tx) + setAside;
+    const costs = order.paidBy ? 0n : networkFee(tx) + setAside;
     if (costs > MAX_WALLET_LAMPORTS_SPENT) {
       throw new UnsafeRouteError(
         `it would pay ${costs} lamports in fees and new accounts, more than ${MAX_WALLET_LAMPORTS_SPENT}`
       );
     }
-    const received = costs - solSpent;
-    if (received < order.buy!.raw) {
+    // More in the pot, and more in the wallet itself: left wrapped, it would pay
+    // for nothing there.
+    for (const received of [costs - solSpent, costs + walletAfter.lamports - (wallet?.lamports ?? 0n)]) {
+      if (received >= order.buy!.raw) continue;
       throw new UnsafeRouteError(
         `it delivers ${received} lamports, below the order's floor of ${order.buy!.raw}`
       );

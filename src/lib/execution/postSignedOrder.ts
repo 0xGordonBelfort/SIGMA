@@ -9,7 +9,7 @@ import { onChainAlready, refusedByNode } from "@/lib/solana/landSigned";
  *  earlier try that could have got through: the order is nowhere. */
 export class NotBroadcast extends Error {}
 
-/** What /submit answers from its own checks, all of them ahead of the broadcast. */
+/** What /submit answers ahead of the broadcast. */
 const NEVER_BROADCAST = new Set([
   "UNAUTHENTICATED",
   "INVALID_BODY",
@@ -21,6 +21,8 @@ const NEVER_BROADCAST = new Set([
   "TX_DOES_NOT_MATCH_INTENT",
   "TX_NOT_SIGNED",
   "SIGNER_NOT_A_LINKED_WALLET",
+  // Not one of its own: Jupiter's, for an order Jupiter lands.
+  "RAIL_REFUSED",
 ]);
 
 /** Longer than a quote lives (90 s): past that the server refuses the order

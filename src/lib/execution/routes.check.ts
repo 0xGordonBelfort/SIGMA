@@ -15,8 +15,10 @@ import { ImitationDb } from "@/lib/ledger/imitation";
 import { amountOf, KEEP, RENT, walletAccount, type Account, type World } from "@/lib/execution/solana/imitation";
 import {
   accountOf,
+  asked,
   chain,
   COIN,
+  desk,
   fresh,
   having,
   held,
@@ -212,6 +214,7 @@ const frozen = (a: Account): Account => {
 /** An order signed, sent and closed. The transaction it went by. */
 async function through(asks: Said): Promise<string> {
   const { intentId, payload } = asks.body;
+  if (!payload) throw new Error(`there is nothing to sign: ${text(asks)}`);
   const sent = await submit(intentId, signed(payload));
   await call("status", { id: intentId });
   return sent.body.txId;
@@ -340,8 +343,10 @@ async function main() {
   await no(() => buy(stock), "a stock is called by its name", 409, "PRICE_MOVED", /^The price of NVDA/, () => { chain.delivers = (n) => n / 2n; });
   await no(buy, "the way takes something on the side", 502, "ROUTE_REFUSED", /^The route for this coin/, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; });
   await no(buy, "it is frozen", 422, "WOULD_FAIL", /^This coin can't be bought right now\. The trade was tried out first/, () => { chain.fails = { err: { InstructionError: [4, { Custom: 17 }] }, logs: ["Program log: Error: Account is frozen"] }; });
-  await no(buy, "too little SOL to receive it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs at least 0\.001094 SOL .* This wallet holds 0\.000900 SOL\. Nothing has been charged/, undefined, having([OWNER, walletAccount(900_000n)]));
-  await no(buy, "too little SOL for what the way opens", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs a little more SOL/, () => {
+  const nobodyPays = () => { desk.takes = null; };
+  await no(buy, "too little SOL to receive it, and nobody pays for it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs at least 0\.001094 SOL .* This wallet holds 0\.000900 SOL\. Nothing has been charged/, nobodyPays, having([OWNER, walletAccount(900_000n)]));
+  await no(buy, "too little SOL for what the way opens, and nobody pays for that", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs a little more SOL/, () => {
+    nobodyPays();
     jupiter.tamper = (a) => {
       a.setupInstructions.push(open(WSOL));
       a.swapInstruction.accounts.push(meta(accountOf(WSOL), "w"));
@@ -520,7 +525,7 @@ async function main() {
   await no(sell, "worth less than a cent", 400, "AMOUNT_TOO_SMALL", /less than a cent/, undefined, having([accountOf(COIN), held(COIN, 4_000_000n)]));
   await no(() => sell({ shareBps: 1 }), "a share that rounds to nothing", 400, "AMOUNT_TOO_SMALL", /rounds to nothing/, undefined, having([accountOf(COIN), held(COIN, 9_000n)]));
   await no(sell, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved .*Nothing was sold\. Try again\.$/, () => { chain.delivers = (n) => n / 2n; }, coins);
-  await no(sell, "no SOL for the network", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Selling this coin needs a little more SOL .*Nothing was sold\.$/, undefined, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null], [OWNER, walletAccount(600_000n)]));
+  await no(sell, "no SOL for the network, and nobody pays it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Selling this coin needs a little more SOL .*Nothing was sold\.$/, nobodyPays, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null], [OWNER, walletAccount(600_000n)]));
   await no(sell, "some of it went elsewhere meanwhile", 409, "HOLDING_CHANGED", /^You have less of this coin than a moment ago\. Nothing was sold\. Try again\.$/, () => {
     jupiter.tamper = () => { chain.world = having([accountOf(COIN), held(COIN, 9_000_000_000n)]); };
   }, coins);
@@ -541,6 +546,91 @@ async function main() {
     await no(() => sell(more), `an order that makes no sense: ${what}`, 400, "INVALID_BODY", /malformed.*Nothing was sold\.$/, undefined, coins);
   }
 
+  /* ───────────── somebody with dollars and no SOL ───────────── */
+  out("\nsomebody with dollars and no SOL");
+  /** Nothing in the wallet that could pay the network. */
+  const broke = (...more: Array<[PublicKey, Account | null]>) => having([OWNER, null], ...more);
+  const some: [PublicKey, Account] = [accountOf(COIN), held(COIN, 10_000_000_000n)];
+  const sols = () => chain.world.get(OWNER.toBase58())?.lamports ?? 0n;
+  const buySol = () => buy({ targetToken: WSOL.toBase58() });
+  for (const [what, ask, w, mint, first] of [
+    ["a coin", buy, broke(), COIN],
+    ["more of a coin they have", buy, broke(some), COIN],
+    ["a stock", () => buy({ ...stock, amountIsTotal: true }), broke(), STOCK],
+    ["a coin whose way leads over SOL", buy, broke(), COIN, () => { desk.overSol = true; }],
+    ["a coin with a little SOL, too little", buy, having([OWNER, walletAccount(900_000n)]), COIN],
+    ["a coin with SOL enough, but not for what the way opens", buy, having([OWNER, walletAccount(1_200_000n)]), COIN, () => {
+      jupiter.tamper = (a) => {
+        a.setupInstructions.push(open(WSOL));
+        a.swapInstruction.accounts.push(meta(accountOf(WSOL), "w"));
+      };
+    }],
+    ["SOL itself", buySol, broke(), WSOL],
+  ] as Array<[string, () => Promise<Said>, World, PublicKey, (() => void)?]>) {
+    await start(100, w);
+    first?.();
+    const [had, sol] = [holds(mint), sols()];
+    const asks = await ask();
+    const { txId } = (await submit(asks.body.intentId, signed(asks.body.payload))).body;
+    const closed = await call("status", { id: asks.body.intentId });
+    const [row] = orders();
+    const came = mint.equals(WSOL) ? sols() - sol : holds(mint) - had;
+    const b = books();
+    say(
+      txId === chain.landed![0].signature && asked.execute.length === 1 && closed.body.phase === "filled" && row.state === "FILLED" && row.buyFilledRaw === came && came >= row.buyMinRaw,
+      `they buy ${what}`,
+      { asks, closed, row }
+    );
+    say(
+      b.available === usd(75) && b.locked === 0n && b.fees === 173_783n && b.faults.length === 0 && holds(USDC) === usd(100) - row.sellRaw && (mint.equals(WSOL) || sols() === sol),
+      "for $25, all in, and it took no SOL",
+      { b, sols: sols(), sol }
+    );
+  }
+  for (const [what, w, ask] of [
+    ["a coin", broke(some), sell],
+    ["a coin, and never had a dollar", broke(some, [accountOf(USDC), null]), sell],
+    ["a stock", broke([accountOf(STOCK), held(STOCK, 10_000_000n)]), sellStock],
+  ] as const) {
+    await start(0, w);
+    const had = holds(USDC);
+    const asks = await ask();
+    await through(asks);
+    chain.landed!.forEach((l) => (l.final = true));
+    const over = await call("status", { id: asks.body.intentId });
+    const [row] = orders();
+    const b = books();
+    say(
+      over.body.phase === "filled" && over.body.proceeds.spendable && b.available + row.feeMicroUsd === row.buyFilledRaw && row.buyFilledRaw === holds(USDC) - had && b.faults.length === 0 && sols() === 0n,
+      `they sell ${what}`,
+      { asks, over, b, row }
+    );
+  }
+  await start(100, broke());
+  {
+    const r = await buy({ dryRun: true });
+    say(r.status === 200 && r.body.blockers.length === 0 && orders().length === 0 && untouched(), "a preview finds nothing in their way", r);
+  }
+  await no(buy, "Jupiter would let it fill worse than the order allows", 402, "INSUFFICIENT_SOL_FOR_RENT", /needs at least/, () => { jupiter.slippage = 2_001; }, broke());
+  await no(buy, "what it wrote takes SOL they do not have", 502, "ROUTE_REFUSED", /^The route for this coin/, () => { desk.tamper = (a) => { a.otherInstructions.push(send(STRANGER, 1n)); }; }, broke());
+  for (const [what, ask, w, balance] of [["purchase", buy, broke(), 100], ["sale", sell, broke(some), 0]] as const) {
+    // Jupiter writes the same transaction twice, and one transaction must never
+    // stand for two orders.
+    await start(balance, w);
+    const once = await ask();
+    const twice = await ask();
+    const reserved = books().locked;
+    say(once.status === 200 && twice.status === 409 && twice.body.error === "QUOTE_STALE_RETRY" && orders().map((o) => o.state).join() === "SIGNING,FAILED", `a second ${what} of the very same bytes is not handed out`, twice);
+    await submit(once.body.intentId, signed(once.body.payload));
+    await call("status", { id: once.body.intentId });
+    say(reserved === (balance ? usd(25) : 0n) && orders()[0].state === "FILLED" && orders()[1].state === "FAILED" && chain.landed!.length === 1, "and the first one is not disturbed", { orders: orders(), reserved });
+    await start(balance, w);
+    const key = { idempotencyKey: "one-and-the-same" };
+    const tap = what === "sale" ? () => sell(key) : () => buy(key);
+    const [a, b] = [await tap(), await tap()];
+    say(b.status === 200 && b.body.replayed && b.body.payload === a.body.payload && orders().length === 1, "a second tap is the first one's", b);
+  }
+
   /* ───────────── what is on record of it ───────────── */
   const like = (got: unknown, want: unknown): boolean =>
     typeof want === "number" && typeof got === "number"
@@ -549,15 +639,17 @@ async function main() {
         ? got !== null && typeof got === "object" && (!Array.isArray(want) || want.length === (got as unknown[]).length) && Object.entries(want).every(([k, v]) => like((got as Record<string, unknown>)[k], v))
         : got === want;
   const same = (what: string, got: unknown, want: unknown) => say(like(got, want), what, { got, want });
-  for (const [what, token, unit, now, on] of [
-    ["a coin", COIN, 1e6, 0.0025, { assetClass: "MEME", name: "It", ticker: "IT" }],
-    ["a stock", STOCK, 1e8 / SHARES, 147 / SHARES, { assetClass: "STOCK", ticker: "NVDAX" }],
+  const meme = { assetClass: "MEME", name: "It", ticker: "IT" } as const;
+  for (const [what, token, unit, now, on, w] of [
+    ["a coin", COIN, 1e6, 0.0025, meme, START],
+    ["a coin, without any SOL,", COIN, 1e6, 0.0025, meme, broke()],
+    ["a stock", STOCK, 1e8 / SHARES, 147 / SHARES, { assetClass: "STOCK", ticker: "NVDAX" }, START],
   ] as const) {
     out(`\n${what} for $25, and what every list says of it`);
     const address = token.toBase58();
     const row = { on: { ...on, chain: "solana", marketMint: `solana:${address}` } };
     const who = { key: ME, handle: "me", owner: null };
-    await start();
+    await start(100, w);
     const bought = await through(await buy({ targetToken: address }));
     const tokens = Number(holds(token)) / unit;
     const paid = 25 / tokens;
@@ -671,6 +763,86 @@ async function main() {
     say(orders()[0].state === "FILLED" && b.available + b.locked === usd(100) + 12_485_000n - 87_395n && b.faults.length === 0, `a sale nobody followed is booked at their next ${what}`, { b, order: orders()[0] });
   }
 
+  out("\nit was signed, and Jupiter lands it");
+  const refusedBy = (code: number, status = 200) => ({ status, body: { status: "Failed", code, error: "Order not found, it might have expired" } });
+  for (const [what, ask, w, balance] of [["a purchase", buy, broke(), 100], ["a sale", sell, broke(some), 0]] as const) {
+    /** An order, what becomes of it at Jupiter, and what the phone hears. */
+    const goes = async (lands: typeof desk.lands, first: () => void = () => {}) => {
+      await start(balance, w);
+      const asks = await ask();
+      const tx = signed(asks.body.payload);
+      desk.lands = lands;
+      first();
+      return { id: asks.body.intentId as string, tx, sent: await submit(asks.body.intentId, tx) };
+    };
+    const over = async (id: string) => (await call("status", { id })).body.phase;
+    const settled = () => orders()[0].state === "FILLED" && books().locked === 0n && books().faults.length === 0;
+
+    let r = await goes("unheard");
+    say(r.sent.status === 200 && r.sent.body.txId === chain.landed![0].signature && (await over(r.id)) === "filled" && settled(), `${what} whose answer was lost is found on chain`, r.sent);
+
+    r = await goes("unheard", () => { chain.down = "getEpochInfo"; });
+    const [deaf, state] = [r.sent, orders()[0].state];
+    chain.down = null;
+    desk.lands = "yes";
+    const again = await submit(r.id, r.tx);
+    say(deaf.status === 502 && deaf.body.error === "BROADCAST_REJECTED" && state === "SIGNING", "the chain could not be asked either: nobody says how it ended", deaf);
+    say(again.status === 200 && chain.landed!.length === 1 && (await over(r.id)) === "filled" && settled(), "sent again, it is the same order", again);
+    const third = await submit(r.id, r.tx);
+    say(third.status === 200 && third.body.txId === again.body.txId && asked.execute.length === 2, "and again: the same answer, and Jupiter is left alone", { third, n: asked.execute.length });
+
+    r = await goes("lost");
+    say(r.sent.status === 502 && r.sent.body.error === "BROADCAST_REJECTED" && chain.landed!.length === 0 && orders()[0].state === "SIGNING", `${what} that never got there`, r.sent);
+    chain.height += DAYS;
+    const late = await call("cancel", { id: r.id });
+    say(late.body.cancelled === true && untouched(balance), "is over a minute later", { late, books: books() });
+
+    for (const [code, status] of [[-1, 200], [-1002, 200], [undefined, 401]] as const) {
+      r = await goes(refusedBy(code as number, status));
+      const early = await call("cancel", { id: r.id });
+      const holding = books().locked;
+      chain.height += DAYS;
+      const then = await call("cancel", { id: r.id });
+      say(
+        r.sent.status === 502 && r.sent.body.error === "RAIL_REFUSED" && early.body.pending === true && holding === (balance ? usd(25) : 0n) && then.body.cancelled === true && untouched(balance),
+        `Jupiter turns it down (${code ?? `HTTP ${status}`}): said so, and given back once it can no longer land`,
+        { sent: r.sent, early, then }
+      );
+    }
+
+    r = await goes({ status: 200, body: { status: "Success", code: 0, signature: "5".repeat(87) } });
+    say(r.sent.status === 502 && r.sent.body.error === "BROADCAST_REJECTED" && orders()[0].sourceTxId === null, "an id that is not this transaction's is never written down", { sent: r.sent, row: orders()[0] });
+
+    r = await goes("yes", () => { chain.delivers = (n) => n / 2n; });
+    say(r.sent.status === 200 && (await over(r.id)) === "failed" && untouched(balance) && sols() === 0n, `${what} that failed on chain costs nothing`, { r: r.sent, books: books() });
+
+    // Signed and landed, and the page was closed before anybody heard.
+    r = await goes("yes");
+    Object.assign(orders()[0], { state: "SIGNING", sourceTxId: null });
+    chain.landed!.forEach((l) => (l.final = true));
+    chain.height += DAYS;
+    await buy();
+    say(orders()[0].state === "FILLED" && books().faults.length === 0, `${what} nobody followed is closed at their next one`, orders()[0]);
+
+    // A bridge has numbers of its own, and its orders go to the network.
+    await start(100, what === "a sale" ? coins : START);
+    const theirs = await ask();
+    Object.assign(orders()[0], { provider: "RELAY", providerOrderId: "0xabc" });
+    const went = await submit(theirs.body.intentId, signed(theirs.body.payload));
+    say(went.status === 200 && chain.landed!.length === 1 && asked.execute.length === 0, `${what} with a bridge's number is no order of Jupiter's`, went);
+
+    await start(balance, w);
+    const asks = await ask();
+    const bare = VersionedTransaction.deserialize(Buffer.from(asks.body.payload.slice(2), "hex"));
+    const unsigned = await submit(asks.body.intentId, bare);
+    bare.signatures[0] = new Uint8Array(64).fill(7);
+    const others = await submit(asks.body.intentId, bare);
+    say([unsigned, others].every((s) => s.status === 400 && s.body.error === "TX_NOT_SIGNED") && asked.execute.length === 0, `${what} the user has not signed goes nowhere, whoever else has`, { unsigned, others });
+    gone();
+    const foreign = await submit(asks.body.intentId, signed(asks.body.payload));
+    say(foreign.status === 403 && foreign.body.error === "SIGNER_NOT_A_LINKED_WALLET" && asked.execute.length === 0, "nor one from a wallet that is not theirs", foreign);
+  }
+
   /* ───────────── what is there ───────────── */
   out("\nwhat a wallet has of a coin");
   const has = async (mint: string, w: World = coins) => {
@@ -701,6 +873,7 @@ async function main() {
   await whose(COIN, coins, null, 1, "nobody can say whose: what is held is still told", () => { launches.known = "down"; });
   await whose(STOCK, shares, null, SHARES, "a stock, and the shares a token of it is");
 
+  say(asked.strays.length === 0, "nobody was asked whom the app must never ask", asked.strays);
   out(`\n${passed} passed, ${failed.length} failed`);
   for (const f of failed) out(`  FAILED: ${f}`);
   process.exit(failed.length > 0 ? 1 : 0);

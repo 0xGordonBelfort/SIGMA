@@ -381,11 +381,12 @@ export type JupiterRouteV2Order = {
   /** The program pays SOL straight to the wallet instead of leaving wrapped SOL
    *  in `destination`. Must match the answer exactly, both ways. */
   nativeOut?: boolean;
-  /** Our own platform fee. Left out: any fee at all is refused. */
-  platformFee?: { bps: number; account: string };
-  /** Whoever pays the network fee when it is not the user. It signs the whole
-   *  transaction, so an instruction that names it could spend from it. */
-  feePayer?: string;
+  /** The platform fee that was agreed on. Left out: any fee at all is refused.
+   *  An account of null: whoever's it is. The floor is what is left after it. */
+  platformFee?: { bps: number; account: string | null };
+  /** Whoever pays the network when it is not the user. They sign the whole
+   *  transaction, so they are the one other signer a step may name. */
+  paidBy?: string;
   /** We read the bought coin's mint and it has no transfer-fee extension.
    *  Needed only when a Token-2022 coin comes through Jupiter's own account:
    *  the program checks its floor BEFORE that last transfer. */
@@ -435,7 +436,7 @@ export function assertJupiterRouteV2(
   if (r.positiveSlippageBps !== 0) refuse(`it takes ${r.positiveSlippageBps} bps of a better price`);
   const feeBps = order.platformFee?.bps ?? 0;
   if (r.platformFeeBps !== feeBps) refuse(`it takes a ${r.platformFeeBps} bps platform fee, not ${feeBps}`);
-  if (order.platformFee && feeBps > 0 && a.feeAccount !== order.platformFee.account) {
+  if (order.platformFee?.account && feeBps > 0 && a.feeAccount !== order.platformFee.account) {
     refuse("the platform fee goes to an account that is not ours");
   }
   // The steps' accounts begin with a venue's program, which nothing can write
@@ -452,10 +453,7 @@ export function assertJupiterRouteV2(
   if (a.authority !== order.owner) refuse("somebody else would authorise the spend");
   if (!ix.accounts.some((m) => m.pubkey === order.owner && m.isSigner)) refuse("the user does not sign it");
   for (const m of ix.accounts) {
-    if (m.isSigner && m.pubkey !== order.owner) refuse(`${m.pubkey} would sign too`);
-    if (order.feePayer && order.feePayer !== order.owner && m.pubkey === order.feePayer) {
-      refuse("it names the wallet that pays the network fee");
-    }
+    if (m.isSigner && m.pubkey !== order.owner && m.pubkey !== order.paidBy) refuse(`${m.pubkey} would sign too`);
   }
   if (a.source !== order.source) refuse("it spends from another account");
   if (a.sourceMint !== order.sourceMint) refuse("it sells another coin");
@@ -464,7 +462,10 @@ export function assertJupiterRouteV2(
   if (a.destinationTokenProgram !== order.destinationTokenProgram) {
     refuse("the bought coin's token program is wrong");
   }
-  if (a.eventAuthority !== JUPITER_EVENT_AUTHORITY || a.program !== JUPITER_V6_PROGRAM) {
+  // The shared form logs under its event authority, or under the authority it
+  // spends with: /build names the one, /order the other (2026-12-29).
+  const logs = a.eventAuthority === JUPITER_EVENT_AUTHORITY || (r.shared && a.eventAuthority === a.programAuthority);
+  if (!logs || a.program !== JUPITER_V6_PROGRAM) {
     refuse("Jupiter's own two accounts are not where they belong");
   }
 
@@ -478,8 +479,10 @@ export function assertJupiterRouteV2(
       refuse("a transfer fee on the bought coin could come off after the minimum is checked");
     }
     // Jupiter spends from its own accounts here; the user's have no business in
-    // a step, except the destination when the last step pays it straight.
-    if (steps.has(order.source) || (steps.has(order.destination) && !straight)) {
+    // a step, except one it names as its own: the source when the first step
+    // spends it straight, the destination when the last one pays it straight.
+    const spendsStraight = a.programSource === a.source;
+    if ((steps.has(order.source) && !spendsStraight) || (steps.has(order.destination) && !straight)) {
       refuse("a step names the user's own token account");
     }
   } else {

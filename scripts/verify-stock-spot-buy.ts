@@ -157,7 +157,7 @@ console.log("\n§4 No hand-typed token program ids in the rail");
     "relay.ts takes ATA / Token-2022 ids from @solana/spl-token");
   check(!src.includes("ATokenGPvbdGVxr1b6hRvQoHN5ndBkrzBSsqvR9pXpF4") && !src.includes("TokenzQdBNbLqP5VvEQ3cB8BnhGKVJLvqx7dZyzTyfK"),
     "neither mistyped id from da4ef431 is back");
-  for (const rel of ["src/lib/execution/jupiter.ts", "src/lib/execution/solana/mints.ts", "src/lib/execution/solana/spendBound.ts"]) {
+  for (const rel of ["jupiter.ts", "jupiterPaid.ts", "solana/jupiterChecks.ts", "solana/mints.ts", "solana/spendBound.ts"].map((f) => `src/lib/execution/${f}`)) {
     check(!/["']A?Token[1-9A-HJ-NP-Za-km-z]{30,}["']/.test(read(rel)), `${path.basename(rel)} types no token program id either`);
   }
 }

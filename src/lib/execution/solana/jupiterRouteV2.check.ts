@@ -203,6 +203,7 @@ const TAMPERS: Array<[what: string, make: (c: Of) => JupiterInstruction | null, 
   ["another token program for the sold coin", (c) => put(c, "sourceTokenProgram", STRANGER), /sold coin's token program/],
   ["another token program for the bought coin", (c) => put(c, "destinationTokenProgram", STRANGER), /bought coin's token program/],
   ["another event authority", (c) => put(c, "event", STRANGER), /Jupiter's own two accounts/],
+  ["the user in the event authority's place", (c) => put(c, "event", c.order.owner), /Jupiter's own two accounts/],
   ["another program in its slot", (c) => put(c, "program", STRANGER), /Jupiter's own two accounts/],
   ["another program altogether", (c) => ({ ...c.ix, programId: STRANGER }), /not a Jupiter v6 instruction/],
   ["no accounts for the steps", (c) => metas(c, (a) => a.slice(0, c.tail)), /too few accounts/],
@@ -247,6 +248,18 @@ for (const name of ["own", "shared"] as const) {
   refuses(paying, order, /70 bps platform fee, not 0/, `${name}: the same fee, not asked for`);
   refuses(paying, { ...order, platformFee: { ...fee, account: order.source } }, /goes to an account that is not ours/, `${name}: our fee paid elsewhere`);
   refuses(ix, { ...order, platformFee: fee }, /0 bps platform fee, not 70/, `${name}: our fee is missing`);
+  // or somebody else's, who pays the network for the user
+  passes(paying, { ...order, platformFee: { bps: 70, account: null } }, `${name}: a fee agreed on, whoever's account it goes to`);
+  refuses(paying, { ...order, platformFee: { bps: 69, account: null } }, /70 bps platform fee, not 69/, `${name}: the same, and more than was agreed`);
+
+  if (c.shared) {
+    // finished orders of this form log under the authority they spend with
+    passes(put(c, "event", ix.accounts[0].pubkey), order, `${name}: its own authority twice`);
+    // and some spend straight from the user's account
+    const straight = metas(c, (a) => { const theirs = a[c.slot.programSource].pubkey; for (const m of a) if (m.pubkey === theirs) m.pubkey = order.source; });
+    passes(straight, order, `${name}: the first step spends the user's own account`);
+    refuses(put({ ...c, ix: straight }, "programSource", strangers(order.sourceMint)), order, /a step names the user's own token account/, `${name}: the same, and Jupiter names another source`);
+  }
 
   // through a message and back, as it is signed
   const table = new AddressLookupTableAccount({
@@ -282,8 +295,11 @@ for (const name of ["own", "shared"] as const) {
   passes(wallet, { ...order, nativeOut: true }, "SOL to the wallet, agreed");
   refuses(ix, { ...order, nativeOut: true }, /does not pay SOL to the wallet/, "SOL to the wallet was agreed and does not come");
 
-  // a wallet of ours that pays the network fee must not be in reach of a step
-  refuses(metas(c, (a) => { a[a.length - 1].pubkey = STRANGER; }), { ...order, feePayer: STRANGER }, /pays the network fee/, "names the wallet that pays the fee");
+  // whoever pays the network signs as well, and nobody beside them
+  const signs = (pubkey: string) => metas(c, (a) => { a[a.length - 1] = { pubkey, isSigner: true, isWritable: true }; });
+  passes(signs(STRANGER), { ...order, paidBy: STRANGER }, "a step names the wallet that pays the network");
+  refuses(signs(OTHER_COIN), { ...order, paidBy: STRANGER }, /would sign too/, "and another one that signs");
+  refuses(put(c, "authority", STRANGER), { ...order, paidBy: STRANGER }, /somebody else would authorise/, "the wallet that pays authorises the spend");
 }
 {
   // Token-2022's transfer fee comes off after the program has checked its floor

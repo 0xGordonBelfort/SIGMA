@@ -24,6 +24,7 @@ import { orderSide } from "@/lib/execution/orderSide";
 import { priceCheck } from "@/lib/execution/priceCheck";
 import { noRoute, notBuilt, notOutside, type Ordered, type Refused } from "@/lib/execution/refusal";
 import { providerFor, routeIntent, type RouteDecision } from "@/lib/execution/router";
+import { closeIfShared } from "@/lib/execution/settlement";
 import { readHolding } from "@/lib/execution/solana/holding";
 import { marketOf } from "@/lib/execution/solana/outsideCoin";
 import {
@@ -67,6 +68,11 @@ const refuse = (status: number, error: string, detail: string): SaleAnswer => ({
   body: { error, detail },
 });
 const refused = (no: Refused): SaleAnswer => refuse(no.status, no.code, no.detail);
+const STALE = refuse(
+  409,
+  "QUOTE_STALE_RETRY",
+  "Prices moved while this was being prepared. Nothing was sold — try again."
+);
 
 export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   // Dollars that come in on a closed network could not be taken out again.
@@ -247,6 +253,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     if (!winner) throw e;
     return winner;
   }
+  if (built.providerOrderId && (await closeIfShared({ id, userId: asked.userId, builtMessageHash }))) return STALE;
 
   const least = rawToMicroUsd(built.minReceiveRaw, dollar.decimals);
   return {
@@ -288,11 +295,7 @@ async function alreadyQuoted(key: string): Promise<SaleAnswer | null> {
     row.quoteExpiresAt.getTime() < Date.now() ||
     orderSide(row) !== "sell"
   ) {
-    return refuse(
-      409,
-      "QUOTE_STALE_RETRY",
-      "Prices moved while this was being prepared. Nothing was sold — try again."
-    );
+    return STALE;
   }
   const quote = row.quote as { payload?: string; kind?: string } | null;
   return {

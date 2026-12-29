@@ -10,7 +10,7 @@
 // Run: npx tsx src/lib/execution/jupiter.check.ts
 
 import { spawnSync } from "node:child_process";
-import { type AddressLookupTableAccount, PublicKey, VersionedTransaction } from "@solana/web3.js";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import {
   amountOf,
@@ -29,6 +29,7 @@ import {
   chain,
   close,
   COIN,
+  desk,
   DEX,
   fresh,
   having,
@@ -52,6 +53,7 @@ import {
   STOCK,
   STRANGER,
   TABLE,
+  tables,
   tokenLaunch,
   u64,
   UNSEEN,
@@ -92,7 +94,6 @@ const say = (ok: boolean, what: string, got: unknown = "") => {
   else failed.push(what);
   console.log(`${ok ? "  ok  " : "  FAIL"} ${what}${ok ? "" : `: ${String(got)}`}`);
 };
-const tables = () => [{ key: TABLE, state: { addresses: IN_TABLE } } as unknown as AddressLookupTableAccount];
 const ceil = (n: bigint, d: bigint) => (n + d - 1n) / d;
 
 (globalThis as { prisma?: unknown }).prisma = { tokenLaunch };
@@ -265,7 +266,7 @@ async function main() {
     fresh(having([OWNER, walletAccount(first.need + 300_000n)]));
     jupiter.price = 1_000_000n;
     const e = await attempt(buyStock);
-    say(e === null, "a wallet that can pay for the order is not turned away by its trial run", e);
+    say(e === null && asked.desk.length === 0, "a wallet that can pay for the order is not turned away by its trial run, and nobody else is asked to pay", e);
   }
 
   console.log("\nwhat is read from the chain");
@@ -338,6 +339,13 @@ async function main() {
     const e = await attempt(o);
     say(e instanceof UnsafeRouteError && why.test(e.message), what, e === null ? "it was let through" : `${e.name}: ${e.message}`);
   }
+  const theirStock = having([accountOf(STOCK), held(STOCK, 17_000_000n)]);
+  for (const [what, o, w] of [["a stock", buyStock], ["SOL", buySol], ["dollars", order(STOCK, USDC, 17_000_000n), theirStock]] as Array<[string, TradeIntent, World?]>) {
+    fresh(w);
+    chain.delivers = (n) => [n, n / 100n];
+    const e = await attempt(o);
+    say(e instanceof UnsafeRouteError && /below the order's floor/.test(e.message), `its own minimum is met, and most of ${what} went elsewhere`, e);
+  }
   {
     fresh();
     const e = await attempt({ ...buyStock, recipient: STRANGER.toBase58() });
@@ -376,8 +384,8 @@ async function main() {
     say(r.why === "price" && r.times === 2, "twice is enough", JSON.stringify(r));
     r = await twice(() => { chain.fails = FROZEN; });
     say(r.why === "other" && r.times === 2, "a coin that is frozen is never called a price that moved", JSON.stringify(r));
-    r = await twice(() => { chain.world = having([OWNER, walletAccount(600_000n)]); });
-    say(r.why === "sol" && r.times === 1, "a wallet without the SOL for the account: said as such, and not asked twice", JSON.stringify(r));
+    r = await twice(() => { desk.takes = null; chain.world = having([OWNER, walletAccount(600_000n)]); });
+    say(r.why === "sol" && r.times === 1, "a wallet without the SOL for the account, and nobody pays for it: said as such, and not asked twice", JSON.stringify(r));
     r = await twice(() => { chain.fails = FROZEN; }, () => { well(); half(); });
     say(r.why === "other", "no better the second time: the first reason is told", JSON.stringify(r));
     for (const [says, what] of [[{ status: 400, body: { error: "No routes found" } }, "no other way"], [{ status: 429, body: {} }, "no answer the second time"]] as const) {
@@ -537,7 +545,7 @@ async function main() {
       if (!(e instanceof UnsafeRouteError)) throw new Error(`it was not refused: ${e}`);
       return notBuilt(e, o);
     };
-    says("no SOL for the network", await refusal(() => { chain.world = having([OWNER, walletAccount(600_000n)]); }),
+    says("no SOL for the network", await refusal(() => { desk.takes = null; chain.world = having([OWNER, walletAccount(600_000n)]); }),
       402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying NVDAX needs a little more SOL .*Nothing was charged\.$/, /price|moved/);
     says("the price moved", await refusal(() => { chain.delivers = (n) => n / 2n; }),
       409, "PRICE_MOVED", /^The price of NVDAX moved .*Nothing was charged\. Try again\.$/, /SOL/);
@@ -632,6 +640,7 @@ async function main() {
     say(orderWithin(0n, schedules[1][1]) === 0n, "nothing typed is nothing");
   }
 
+  say(asked.strays.length === 0, "nobody was asked whom the app must never ask", asked.strays);
   console.log(`\n${passed} passed, ${failed.length} failed`);
   for (const f of failed) console.log(`  FAILED: ${f}`);
   process.exit(failed.length > 0 ? 1 : 0);

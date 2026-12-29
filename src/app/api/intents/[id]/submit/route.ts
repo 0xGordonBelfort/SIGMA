@@ -5,6 +5,8 @@ import { Connection, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { landPaid } from "@/lib/execution/jupiterPaid";
+import { chainHead, findLandedByMessageHash } from "@/lib/execution/landedScan";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
 import { orderSide } from "@/lib/execution/orderSide";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
@@ -38,6 +40,9 @@ import { chainForCaip2 } from "@/lib/wallets/chains";
 //   3. the quote has not expired
 //   4. the signed bytes carry the SAME message the server built, and carry a
 //      real signature from the user's own recorded wallet
+
+/** Jupiter lands the orders it pays for itself, and answers once it knows. */
+export const maxDuration = 60;
 
 const BodySchema = z.union([
   /** User-pays path: we broadcast, so we verify the bytes first. */
@@ -108,10 +113,14 @@ export async function POST(
         detail:
           "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
+  /** Jupiter's own number for an order it pays the network for. It wrote that
+   *  transaction and signs it last, so what comes in here has no id yet. */
+  const paidFor = intent.provider === "SIGMA_SOLANA" ? intent.providerOrderId : null;
+
   // ── ASKED TWICE IS NOT AN ERROR ──
   // The first answer can be lost on its way back. The same transaction for the
   // same order is then the same request, and its answer is the same too.
-  if (intent.sourceTxId && intent.sourceTxId === transactionNamed(parsed)) {
+  if (intent.sourceTxId && (intent.sourceTxId === transactionNamed(parsed) || (paidFor && "signedTx" in parsed))) {
     return NextResponse.json({ txId: intent.sourceTxId });
   }
   if (intent.state !== "SIGNING") {
@@ -304,11 +313,13 @@ export async function POST(
   // (4b) A real signature must be present, from the account the transaction
   // itself designates as the required signer. deBridge builds these with
   // numRequiredSignatures = 1 and the user as both signer and fee payer, so
-  // this is the user's own signature over their own funds.
+  // this is the user's own signature over their own funds. Where Jupiter pays,
+  // it stands first and has not signed yet, and the user's is the last.
   const required = tx.message.header.numRequiredSignatures;
-  const signerKeys = tx.message.staticAccountKeys.slice(0, required);
+  const from = paidFor ? required - 1 : 0;
+  const signerKeys = tx.message.staticAccountKeys.slice(from, required);
   const signed = tx.signatures
-    .slice(0, required)
+    .slice(from, required)
     .every((sig) => sig.some((b) => b !== 0));
   if (!signed) {
     return NextResponse.json({ error: "TX_NOT_SIGNED",
@@ -356,10 +367,38 @@ export async function POST(
 
   let signature: string;
   try {
-    signature = await connection.sendRawTransaction(tx.serialize(), {
-      skipPreflight: false,
-      maxRetries: 3,
-    });
+    if (paidFor) {
+      const sent = await landPaid(tx, paidFor);
+      // No answer, or a no to a second try: it may have landed all the same, and
+      // then the wallet's own history has it.
+      const out =
+        sent && "signature" in sent
+          ? sent
+          : await chainHead(connection)
+              .then((head) => findLandedByMessageHash(connection, signerAddresses, intent, head))
+              .catch(() => null);
+      if (!out) {
+        // Its dollars stay reserved until these bytes can no longer land, like
+        // those of every order that was not sent.
+        const refused = sent && "refused" in sent ? sent.refused : null;
+        console.error(`[intents] ${id} was not landed by Jupiter: ${refused ?? "no answer"}`);
+        return NextResponse.json(
+          {
+            // The second is asked again with the same bytes (postSignedOrder.ts).
+            error: refused ? "RAIL_REFUSED" : "BROADCAST_REJECTED",
+            detail: refused ?? "The order was handed on and no answer came back.",
+            balanceReleased: false,
+          },
+          { status: 502 }
+        );
+      }
+      signature = out.signature;
+    } else {
+      signature = await connection.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        maxRetries: 3,
+      });
+    }
   } catch (e) {
     // LOG IT. The detail goes back in the response body, but a 502 in the
     // browser console shows only the status — so the one string that says WHY

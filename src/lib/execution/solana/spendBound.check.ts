@@ -119,6 +119,8 @@ const sellSol: SpendOrder = {
   buy: { token: USDC_MINT, raw: 23_000_000n, recipient: WALLET.toBase58() },
 };
 const bridge: SpendOrder = { ...buyStock, buy: null };
+/** The same, and somebody else pays the network. */
+const paidFor = (o: SpendOrder): SpendOrder => ({ ...o, paidBy: STRANGER.toBase58() });
 
 async function attempt(run: Run): Promise<Error | null> {
   const before = run.before ?? BEFORE;
@@ -210,6 +212,9 @@ const honest: Array<[string, Run]> = [
   ["SOL is bought by somebody who holds wrapped SOL", { before: holdingWrapped, order: buySol, changes: [paid, [wrapped, null], [WALLET, wallet(6_100_000_000n - FEE + RENT)]] }],
   ["SOL is sold", { order: sellSol, changes: [[dollars, token(USDC, 123_000_000n)], less(400_000_000n + FEE)] }],
   ["dollars go over a bridge", { order: bridge, changes: [paid, less(FEE)] }],
+  ["somebody else pays, and the wallet holds nothing before or after", { order: paidFor(buyStock), before: without(WALLET), changes: [paid, got, [WALLET, wallet(0n)]] }],
+  ["somebody else pays, and SOL is bought", { order: paidFor(buySol), before: without(WALLET), changes: [paid, [WALLET, wallet(100_000_000n)]] }],
+  ["somebody else pays, and an account opened on the way is closed again", { order: paidFor(buyStock), changes: [paid, got, [newOne, wallet(0n)]] }],
   ["the node it is run on needs a moment to catch up", { behind: 3, changes: [paid, got, less(FEE)] }],
 ];
 
@@ -232,12 +237,17 @@ const refused: Array<[string, new (...a: never[]) => Error, RegExp, Run]> = [
   ["it takes SOL", UnsafeRouteError, /lamports from the user/, { changes: [paid, got, less(10_000_001n)] }],
   ["the wallet itself is given to a program", UnsafeRouteError, /wallet itself/, { changes: [paid, got, [WALLET, wallet(999_995_000n, STRANGER)]] }],
   ["wrapped SOL goes to somebody else", UnsafeRouteError, /lamports from the user/, { before: holdingWrapped, changes: [paid, got, [wrapped, null], less(FEE)] }],
+  ["the bought SOL stays wrapped", UnsafeRouteError, /below the order's floor/, { order: buySol, changes: [paid, [wrapped, token(WSOL, 100_000_000n, { lamports: 100_000_000n + RENT })], less(FEE + RENT)] }],
+  ["wrapped SOL they had is all that arrives", UnsafeRouteError, /below the order's floor/, { before: holdingWrapped, order: buySol, changes: [paid, [wrapped, null], [WALLET, wallet(6_000_000_000n - FEE + RENT)]] }],
   ["less SOL arrives than the floor", UnsafeRouteError, /below the order's floor/, { order: buySol, changes: [paid, [WALLET, wallet(1_099_999_999n - FEE)]] }],
   ["half of the bought SOL goes to the network", UnsafeRouteError, /in fees/, { order: buySol, price: 250_000_000n, changes: [paid, [WALLET, wallet(1_050_000_000n - FEE)]] }],
   ["more SOL is sold than ordered", UnsafeRouteError, /the order plus/, { order: sellSol, changes: [[dollars, token(USDC, 123_000_000n)], less(410_000_001n)] }],
   ["the dollars for the SOL never came", UnsafeRouteError, /below the order's floor/, { order: sellSol, changes: [less(400_000_000n + FEE)] }],
   ["SOL is bought into another wallet", UnsafeRouteError, /into the wallet that pays/, { order: { ...buySol, buy: { ...buySol.buy!, recipient: STRANGER.toBase58() } }, changes: [paid] }],
   ["a bridge takes more than the order", UnsafeRouteError, /more than the order's/, { order: bridge, changes: [[dollars, token(USDC, 74_000_000n)], less(FEE)] }],
+  ["somebody else pays, and it takes a lamport all the same", UnsafeRouteError, /take 1 lamports from the user/, { order: paidFor(buyStock), changes: [paid, got, less(1n)] }],
+  ["somebody else pays, and it takes from the wrapped SOL", UnsafeRouteError, /take 1 lamports from the user/, { order: paidFor(buyStock), before: holdingWrapped, changes: [paid, got, [wrapped, token(WSOL, 4_999_999_999n, { lamports: 4_999_999_999n + RENT })]] }],
+  ["somebody else pays, so no fee explains a lamport less than the floor", UnsafeRouteError, /below the order's floor/, { order: paidFor(buySol), changes: [paid, [WALLET, wallet(1_099_999_999n)]] }],
   ["it would fail on chain", RouteWouldFailError, /6001/, { err: { InstructionError: [2, { Custom: 6001 }] }, changes: [] }],
   ["the run does not say what became of the accounts", UnsafeRouteError, /did not say/, { silent: true, changes: [paid, got, less(FEE)] }],
   ["the run does not report the wallet", UnsafeRouteError, /did not report/, { changes: [paid, got, [WALLET, null]] }],
@@ -296,6 +306,10 @@ async function main() {
   for (const [what, why, err, logs] of reasons) {
     const e = await attempt({ err, logs, changes: [] });
     say(e instanceof RouteWouldFailError && e.why === why, `${what}: "${why}"`, e instanceof RouteWouldFailError ? e.why : String(e));
+    // Where somebody else pays, it is never the user's SOL that is missing.
+    const theirs = await attempt({ err, logs, changes: [], order: paidFor(buyStock) });
+    const instead = why === "sol" ? "other" : why;
+    if (!(theirs instanceof RouteWouldFailError && theirs.why === instead)) say(false, `${what}, and somebody else pays: "${instead}"`, String(theirs));
   }
   const slow = await attempt({ behind: 3, changes: [paid, got, less(FEE)] });
   say(slow === null && runs === 4, "a node that is behind is asked again, and only until it has caught up", `${slow} after ${runs}`);

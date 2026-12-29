@@ -305,7 +305,7 @@ async function sameChainFill(intent: CrossChainIntent, landed: VersionedTransact
     return;
   }
 
-  const got = receivedByPayer(landed, intent.buyToken);
+  const got = receivedByOwner(landed, intent.buyToken);
   if (got.raw + got.setAside < intent.buyMinRaw) {
     // The guard at build time and the swap's own floor on chain both stand
     // between the user and this: one of them failed. Same treatment as a
@@ -325,28 +325,39 @@ async function sameChainFill(intent: CrossChainIntent, landed: VersionedTransact
 }
 
 /**
- * What a landed transaction left the wallet that paid for it with more of.
+ * Whose order a transaction of ours is, and where it names them: the last to
+ * sign. Mostly the only one. Where Jupiter pays the network for them, it stands
+ * first and they stand behind it (jupiterPaid.ts).
+ */
+function ownerOf({ transaction: { message } }: VersionedTransactionResponse) {
+  const at = message.header.numRequiredSignatures - 1;
+  return { at, owner: message.staticAccountKeys[at]?.toBase58() };
+}
+
+/**
+ * What a landed transaction left the wallet whose order it was with more of.
  *
  * Raw units, from the transaction's own balance diffs: Token-2022's scaled
  * display never touches them.
  *
  * SOL has no token balance. It arrives in the wallet itself, less the network
- * fee the same wallet paid, which is not a cost of the swap and is added back.
- * `setAside` is SOL the wallet put into accounts this transaction opened. It is
- * not part of what arrived, but it explains a figure below the swap's floor.
+ * fee when the same wallet paid that, which is not a cost of the swap and is
+ * added back. `setAside` is SOL the wallet put into accounts this transaction
+ * opened. It is not part of what arrived, but it explains a figure below the
+ * swap's floor.
  */
-export function receivedByPayer(
+function receivedByOwner(
   tx: VersionedTransactionResponse,
   mint: string
 ): { raw: bigint; setAside: bigint } {
   const meta = tx.meta;
-  const payer = tx.transaction.message.staticAccountKeys[0]?.toBase58();
-  if (!meta || !payer) return { raw: 0n, setAside: 0n };
+  const { at, owner } = ownerOf(tx);
+  if (!meta || !owner) return { raw: 0n, setAside: 0n };
 
   const held = (list: typeof meta.preTokenBalances): bigint =>
     (list ?? []).reduce(
       (sum, b) =>
-        b.mint === mint && b.owner === payer && /^[0-9]+$/.test(b.uiTokenAmount.amount)
+        b.mint === mint && b.owner === owner && /^[0-9]+$/.test(b.uiTokenAmount.amount)
           ? sum + BigInt(b.uiTokenAmount.amount)
           : sum,
       0n
@@ -354,13 +365,13 @@ export function receivedByPayer(
   const tokens = held(meta.postTokenBalances) - held(meta.preTokenBalances);
   if (mint !== WSOL_MINT) return { raw: tokens, setAside: 0n };
 
-  const lamports =
-    BigInt(meta.postBalances[0] ?? 0) - BigInt(meta.preBalances[0] ?? 0) + BigInt(meta.fee);
+  const lamports = BigInt(meta.postBalances[at] ?? 0) - BigInt(meta.preBalances[at] ?? 0);
+  if (at > 0) return { raw: tokens + lamports, setAside: 0n }; // somebody else paid for all of it
   const setAside = meta.postBalances.reduce(
     (sum, after, i) => (i > 0 && meta.preBalances[i] === 0 ? sum + BigInt(after) : sum),
     0n
   );
-  return { raw: tokens + lamports, setAside };
+  return { raw: tokens + lamports + BigInt(meta.fee), setAside };
 }
 
 /**
@@ -376,7 +387,7 @@ async function saleArrived(
   landed: VersionedTransactionResponse,
   signature: string
 ) {
-  const owner = landed.transaction.message.staticAccountKeys[0]?.toBase58();
+  const { owner } = ownerOf(landed);
   if (!owner) return;
   const { arrivals } = await creditSolanaArrivals(balancesOf(landed), {
     signature,
@@ -417,7 +428,7 @@ async function creditReturn(
   if (orderSide(intent) === "sell") return true; // it returned a coin, not dollars
   const paid = await landedTransaction(connection, intent.sourceTxId);
   if (!paid) return false;
-  const owner = paid === "not-ours" ? null : paid.transaction.message.staticAccountKeys[0]?.toBase58();
+  const owner = paid === "not-ours" ? null : ownerOf(paid).owner;
   if (!owner) return true;
   const ata = ledgerAccountOf(intent.sellToken, owner);
   const since = await connection.getSignaturesForAddress(new PublicKey(ata), {

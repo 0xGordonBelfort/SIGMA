@@ -18,7 +18,6 @@ import { orderWithin } from "@/lib/execution/allIn";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { priceCheck } from "@/lib/execution/priceCheck";
 import { noRoute, notBuilt, notOutside, type Ordered } from "@/lib/execution/refusal";
-import { solToReceive } from "@/lib/execution/solana/holding";
 import { marketOf, type CoinMarket } from "@/lib/execution/solana/outsideCoin";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import {
@@ -30,7 +29,7 @@ import {
 } from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { resolveWallet } from "@/lib/wallets/resolve";
-import { lockForIntent, lockExists } from "@/lib/execution/settlement";
+import { closeIfShared, lockForIntent, lockExists } from "@/lib/execution/settlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
 import { caip2For, CHAINS, MONEY_CHAINS, SIGMA_CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { Connection, PublicKey } from "@solana/web3.js";
@@ -701,20 +700,18 @@ export async function POST(req: Request) {
   // Relay:    ESTIMATED — transaction fee plus one rent-exempt account
   //           (0.00204 SOL) plus headroom. No Relay order has executed yet;
   //           re-measure from the first real one and tighten this.
-  // Jupiter:  ASKED — the least any such order needs in this wallet, which is
-  //           less for somebody who has the coin already (holding.ts). build()
-  //           runs the finished transaction against the wallet and has the last
-  //           word.
+  // Jupiter:  the rail has looked (`best.sol`). Null: nothing at all, Jupiter
+  //           pays the network for this wallet (jupiterPaid.ts). Otherwise the
+  //           least any such order takes there, which is less for somebody who
+  //           has the coin already (holding.ts). build() runs the finished
+  //           transaction against the wallet and has the last word.
   try {
-    if (sellChain !== "solana") throw new SkipRentCheck();
+    const { sol } = decision.best;
+    if (sellChain !== "solana" || sol === null) throw new SkipRentCheck();
     let senderLamports: bigint;
     let requiredLamports: bigint;
-    if (decision.best.provider === "SIGMA_SOLANA") {
-      ({ have: senderLamports, need: requiredLamports } = await solToReceive(
-        mainnet,
-        intent.buy.token,
-        sender.address
-      ));
+    if (sol) {
+      ({ have: senderLamports, need: requiredLamports } = sol);
     } else {
       requiredLamports = decision.best.provider === "DEBRIDGE_DLN" ? 21_000_000n : 5_000_000n;
       senderLamports = BigInt(
@@ -750,7 +747,8 @@ export async function POST(req: Request) {
     }
   } catch (e) {
     if (e instanceof SkipRentCheck) {
-      // Not a Solana source — nothing to check, and nothing to report.
+      // Not a Solana source, or not theirs to pay — nothing to check, and
+      // nothing to report.
     } else {
     // Could not ASK. That is not "they have no SOL" — refuse to guess in either
     // direction, and say which it is. Proceeding would risk the very
@@ -1009,6 +1007,11 @@ export async function POST(req: Request) {
   }).catch(replayOnKeyConflict);
   if ("conflict" in created) return created.conflict;
   const row = created;
+  if (built.providerOrderId && (await closeIfShared({ id: row.id, userId: user.id, builtMessageHash }))) {
+    return NextResponse.json({ error: "QUOTE_STALE_RETRY",
+        detail:
+          "Prices moved while this was being prepared. Nothing was charged — try again." }, { status: 409 });
+  }
 
   // ── RESERVE THE FUNDS BEFORE THE USER CAN SIGN ──
   // The balance check above is advisory: it is a read, and two concurrent

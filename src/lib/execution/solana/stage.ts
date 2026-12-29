@@ -4,9 +4,20 @@
 //
 // Used by checks only, never by the app.
 
+import { createPublicKey, randomUUID, verify } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
+import {
+  type AddressLookupTableAccount,
+  ComputeBudgetProgram,
+  Connection,
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  TransactionInstruction,
+  TransactionMessage,
+  VersionedTransaction,
+} from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
   getAssociatedTokenAddressSync,
@@ -14,9 +25,11 @@ import {
   TOKEN_PROGRAM_ID,
 } from "@solana/spl-token";
 import {
+  amountOf,
   askNode,
   type Account,
   type Chain,
+  land,
   mintAccount,
   RENT,
   tableAccount,
@@ -35,6 +48,9 @@ export const key = () => Keypair.generate().publicKey;
 export const SIGNER = Keypair.generate();
 export const OWNER = SIGNER.publicKey;
 export const STRANGER = key();
+/** Jupiter's wallet that pays the network for somebody without SOL. */
+const PAYER = Keypair.generate();
+export const GAS = PAYER.publicKey;
 const VENUE = key();
 export const VENUE_PROGRAM = key();
 export const TABLE = key();
@@ -54,7 +70,10 @@ for (const [name, id] of Object.entries(PROGRAMS)) {
 const programOf = (mint: PublicKey) => (mint.equals(STOCK) ? TOKEN_2022_PROGRAM_ID : TOKEN_PROGRAM_ID);
 export const accountOf = (mint: PublicKey, owner = OWNER) =>
   getAssociatedTokenAddressSync(mint, owner, true, programOf(mint));
-const poolOf = new Map([USDC, WSOL, STOCK, COIN, UNSEEN].map((m) => [m.toBase58(), key()]));
+const COINS = [USDC, WSOL, STOCK, COIN, UNSEEN];
+const poolOf = new Map(COINS.map((m) => [m.toBase58(), key()]));
+/** Where Jupiter keeps what it takes, in each of them. */
+const tillOf = new Map(COINS.map((m) => [m.toBase58(), key()]));
 
 /** What Jupiter has it for: millionths of a dollar for so many of a coin's
  *  smallest unit. */
@@ -85,6 +104,8 @@ const everywhere: Array<[PublicKey, Account]> = [
     pool,
     held(new PublicKey(m), 10n ** 15n, { owner: VENUE, lamports: m === WSOL_MINT ? 10n ** 15n + RENT : RENT }),
   ]),
+  ...[...tillOf].map(([m, till]): [PublicKey, Account] => [till, held(new PublicKey(m), 0n, { owner: GAS })]),
+  [GAS, walletAccount(31_000_000_000n)],
   [accountOf(USDC, STRANGER), held(USDC, 0n, { owner: STRANGER })],
   [accountOf(STOCK, STRANGER), held(STOCK, 0n, { owner: STRANGER })],
 ];
@@ -129,6 +150,9 @@ export async function raise(): Promise<void> {
 export const lookup = () =>
   new Connection(process.env.SOLANA_MAINNET_RPC_URL!, { commitment: "confirmed", disableRetryOnRateLimit: true });
 
+/** The lookup table, for whoever takes a transaction apart. */
+export const tables = () => [{ key: TABLE, state: { addresses: IN_TABLE } } as unknown as AddressLookupTableAccount];
+
 /** Launches the database knows of, and the table the app finds them in. */
 export const launches: { known: string[] | "down" } = { known: [] };
 export const tokenLaunch = {
@@ -171,8 +195,8 @@ export const u64 = (n: bigint) => {
   b.writeBigUInt64LE(n);
   return b;
 };
-export const open = (mint: PublicKey, owner = OWNER): Ix =>
-  ix(ASSOCIATED_TOKEN_PROGRAM_ID, [meta(OWNER, "sw"), meta(accountOf(mint, owner), "w"), meta(owner), meta(mint), meta(SystemProgram.programId), meta(programOf(mint))], [1]);
+export const open = (mint: PublicKey, owner = OWNER, payer = OWNER): Ix =>
+  ix(ASSOCIATED_TOKEN_PROGRAM_ID, [meta(payer, "sw"), meta(accountOf(mint, owner), "w"), meta(owner), meta(mint), meta(SystemProgram.programId), meta(programOf(mint))], [1]);
 export const send = (to: PublicKey, lamports: bigint): Ix =>
   ix(SystemProgram.programId, [meta(OWNER, "sw"), meta(to, "w")], Buffer.concat([Buffer.from([2, 0, 0, 0]), u64(lamports)]));
 export const close = (account: PublicKey, to = OWNER): Ix =>
@@ -196,25 +220,75 @@ type Said = { status: number; body: unknown };
 /** Relay does no stocks, and says so. */
 const unsupported = (): Said => ({ status: 400, body: { message: "Unsupported currency" } });
 export const relay: { says: () => Said } = { says: unsupported };
-export const asked: { jupiter: Array<{ q: Record<string, string>; key: string | null }>; relay: number } = { jupiter: [], relay: 0 };
 
-function swapFor(q: URLSearchParams): Answer {
+/** What Jupiter's order desk answers: a finished transaction. */
+export type Order = {
+  gasless: boolean;
+  /** base64 */
+  transaction: string;
+  requestId?: string;
+  lastValidBlockHeight?: string;
+  inAmount: string;
+  outAmount: string;
+  slippageBps: number;
+  feeBps: number;
+  priceImpactPct: string;
+  routePlan: Answer["routePlan"];
+};
+export type Desk = {
+  /** What it takes for paying the network, in bps. Null: it does not pay. */
+  takes: number | null;
+  /** The way leads over SOL, which needs an account for a moment. */
+  overSol: boolean;
+  /** What the order is turned into before it is put together, and the answer
+   *  before it goes out. */
+  tamper: (a: Answer, asked: number) => void;
+  retouch: (o: Order, asked: number) => void;
+  /** Instead of an answer. */
+  says: Pretend["says"];
+  /** What becomes of a signed one: on chain · on chain, and the answer is lost ·
+   *  never arrived · or what is said to it instead. */
+  lands: "yes" | "unheard" | "lost" | Said;
+};
+const open247 = (): Desk => ({ takes: 3, overSol: false, tamper: () => {}, retouch: () => {}, says: null, lands: "yes" });
+export const desk = open247();
+/** The orders it has written, by their number. */
+const written = new Map<string, Buffer>();
+
+type Question = { q: Record<string, string>; key: string | null };
+export const asked: { jupiter: Question[]; desk: Question[]; execute: Array<{ requestId: string; key: string | null }>; relay: number; strays: string[] } = {
+  jupiter: [],
+  desk: [],
+  execute: [],
+  relay: 0,
+  /** Whom the app must never ask, and did. */
+  strays: [],
+};
+
+/** The parts of a swap. `takes`: Jupiter pays for it, and keeps so much. */
+function swapFor(q: URLSearchParams, takes?: number): Answer {
   const sell = new PublicKey(q.get("inputMint")!);
   const buy = new PublicKey(q.get("outputMint")!);
   const n = BigInt(q.get("amount")!);
   const [inUsd, inRaw] = PRICE[sell.toBase58()];
   const [outUsd, outRaw] = PRICE[buy.toBase58()];
   const kept = BigInt(Math.round((1 - Number(jupiter.impact)) * 1_000_000));
-  const out = (n * inUsd * outRaw * kept) / (inRaw * outUsd * 1_000_000n);
+  const out = (n * inUsd * outRaw * kept * BigInt(10_000 - (takes ?? 0))) / (inRaw * outUsd * 10_000_000_000n);
   // route_v2: 100% of coin 0 into coin 1 over one step that has no settings.
+  const limits = Buffer.alloc(6); // slippage, platform fee, share of a better price
+  limits.writeUInt16LE((jupiter.slippage ?? 50) & 0xffff, 0);
+  limits.writeUInt16LE(takes ?? 0, 2);
   const data = Buffer.concat([
     Buffer.from("bb64facc31c4af14", "hex"),
     u64(n),
     u64(out),
-    Buffer.from([jupiter.slippage ?? 50, 0, 0, 0, 0, 0]),
+    limits,
     Buffer.from([1, 0, 0, 0, 0, 0x10, 0x27, 0, 1]),
   ]);
-  const sol = sell.equals(WSOL) || buy.equals(WSOL);
+  const paid = takes !== undefined;
+  const sol = sell.equals(WSOL) || buy.equals(WSOL) || (paid && desk.overSol);
+  /** They pay for that account too, and take it back once it is closed. */
+  const lends = paid && sol && !chain.world.has(accountOf(WSOL).toBase58());
   return {
     inAmount: n.toString(),
     outAmount: out.toString(),
@@ -224,7 +298,7 @@ function swapFor(q: URLSearchParams): Answer {
     computeBudgetInstructions: [unitPrice(jupiter.price)],
     setupInstructions: sell.equals(WSOL)
       ? [open(WSOL), send(accountOf(WSOL), n), ix(TOKEN_PROGRAM_ID, [meta(accountOf(WSOL), "w")], [17]), open(buy)]
-      : [open(buy)],
+      : [...(lends ? [open(WSOL, OWNER, GAS)] : []), ...(paid && buy.equals(WSOL) ? [] : [open(buy, OWNER, paid ? GAS : OWNER)])],
     swapInstruction: ix(
       JUPITER,
       [
@@ -238,20 +312,94 @@ function swapFor(q: URLSearchParams): Answer {
         meta(JUPITER),
         meta(EVENTS),
         meta(JUPITER),
+        ...(takes ? [meta(tillOf.get(buy.toBase58())!, "w")] : []),
         // the step: its venue, whom it takes from, whom it pays, its two pools
         meta(VENUE_PROGRAM),
         meta(accountOf(sell), "w"),
         meta(accountOf(buy), "w"),
         meta(poolOf.get(sell.toBase58())!, "w"),
         meta(poolOf.get(buy.toBase58())!, "w"),
+        ...(paid && desk.overSol ? [meta(accountOf(WSOL), "w")] : []),
       ],
       data
     ),
     cleanupInstruction: sol ? close(accountOf(WSOL)) : null,
-    otherInstructions: [],
+    otherInstructions: lends ? [send(GAS, RENT)] : [],
     tipInstruction: null,
     addressesByLookupTableAddress: { [TABLE.toBase58()]: [] },
   };
+}
+
+/** Below this a wallet is taken for one without SOL. */
+const POOR = 10_000_000n;
+
+/** An order as its desk writes it: finished, and signed by nobody yet. */
+function orderFor(q: URLSearchParams, n: number): Order {
+  const [sell, taker] = [new PublicKey(q.get("inputMint")!), q.get("taker")!];
+  const covers = desk.takes !== null && (chain.world.get(taker)?.lamports ?? 0n) < POOR;
+  const a = swapFor(q, covers ? desk.takes! : undefined);
+  desk.tamper(a, n);
+  const real = (i: Ix) =>
+    new TransactionInstruction({
+      programId: new PublicKey(i.programId),
+      keys: i.accounts.map((k) => ({ ...k, pubkey: new PublicKey(k.pubkey) })),
+      data: Buffer.from(i.data, "base64"),
+    });
+  const message = new TransactionMessage({
+    payerKey: covers ? GAS : OWNER,
+    recentBlockhash: chain.blockhash,
+    instructions: [
+      ComputeBudgetProgram.setComputeUnitLimit({ units: 180_000 }),
+      ...[...a.computeBudgetInstructions, ...a.setupInstructions, a.swapInstruction].map(real),
+      ...(a.cleanupInstruction ? [real(a.cleanupInstruction)] : []),
+      ...a.otherInstructions.map(real),
+    ],
+  }).compileToV0Message(tables());
+  const there = amountOf(chain.world.get(accountOf(sell).toBase58())) >= BigInt(a.inAmount);
+  const [inUsd, inRaw] = PRICE[sell.toBase58()];
+  const [outUsd, outRaw] = PRICE[q.get("outputMint")!];
+  const worth = (raw: string, usd: bigint, per: bigint) => (Number(raw) * Number(usd)) / Number(per);
+  const o: Order = {
+    gasless: covers,
+    transaction: there ? Buffer.from(new VersionedTransaction(message).serialize()).toString("base64") : "",
+    requestId: randomUUID(),
+    lastValidBlockHeight: String(chain.height + 149), // its node is a block behind ours
+    inAmount: a.inAmount,
+    outAmount: a.outAmount,
+    slippageBps: jupiter.slippage ?? 50,
+    feeBps: covers ? desk.takes! : 2,
+    // A loss is below zero here, and what it takes is part of it.
+    priceImpactPct: String(worth(a.outAmount, outUsd, outRaw) / worth(a.inAmount, inUsd, inRaw) - 1),
+    routePlan: a.routePlan,
+  };
+  written.set(o.requestId!, Buffer.from(message.serialize()));
+  desk.retouch(o, n);
+  return o;
+}
+
+const wasSigned = (message: Uint8Array, signature: Uint8Array, by: PublicKey) =>
+  verify(
+    null,
+    message,
+    createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: by.toBuffer().toString("base64url") }, format: "jwk" }),
+    signature
+  );
+
+/** The user has signed: Jupiter signs too, and lands it. It knows an order again
+ *  that it has landed. */
+function execute({ signedTransaction, requestId }: { signedTransaction: string; requestId: string }): Said {
+  if (typeof desk.lands === "object") return desk.lands;
+  if (desk.lands === "lost") throw new TypeError("fetch failed");
+  const no = (code: number, error: string): Said => ({ status: 200, body: { status: "Failed", code, error } });
+  const tx = VersionedTransaction.deserialize(Buffer.from(signedTransaction, "base64"));
+  const message = Buffer.from(tx.message.serialize());
+  if (!written.get(requestId)?.equals(message)) return no(-1, "Order not found, it might have expired");
+  if (!wasSigned(message, tx.signatures[1], OWNER)) return no(-1003, "Transaction not fully signed");
+  tx.sign([PAYER]);
+  const l =
+    chain.landed?.find((x) => Buffer.from(x.tx.signatures[0]).equals(Buffer.from(tx.signatures[0]))) ?? land(chain, tx);
+  if (desk.lands === "unheard") throw new TypeError("terminated");
+  return { status: 200, body: { status: l.err ? "Failed" : "Success", signature: l.signature, slot: String(l.height + 40), code: l.err ? 6001 : 0 } };
 }
 
 /* ───────────── a pretend market ───────────── */
@@ -302,21 +450,30 @@ const wire = globalThis.fetch;
 globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
   const url = new URL(String(input));
   if (url.hostname === "127.0.0.1") return wire(input, init); // the node above
-  if (url.host === "api.jup.ag" && url.pathname === "/swap/v2/build") {
-    const q = Object.fromEntries(url.searchParams);
-    asked.jupiter.push({ q, key: new Headers(init?.headers).get("x-api-key") });
-    if (jupiter.says === "nothing") throw new TypeError("fetch failed");
-    if (jupiter.says) return reply(jupiter.says);
+  const its = new Headers(init?.headers).get("x-api-key");
+  if (url.host === "api.jup.ag" && ["/swap/v2/build", "/swap/v2/order"].includes(url.pathname)) {
+    const builds = url.pathname.endsWith("build");
+    const [who, list] = builds ? [jupiter, asked.jupiter] : [desk, asked.desk];
+    list.push({ q: Object.fromEntries(url.searchParams), key: its });
+    if (who.says === "nothing") throw new TypeError("fetch failed");
+    if (who.says) return reply(who.says);
+    if (!builds) return reply({ status: 200, body: orderFor(url.searchParams, list.length) });
     const a = swapFor(url.searchParams);
-    jupiter.tamper(a, asked.jupiter.length);
+    jupiter.tamper(a, list.length);
     return reply({ status: 200, body: a });
+  }
+  if (url.host === "api.jup.ag" && url.pathname === "/swap/v2/execute" && init?.method === "POST") {
+    const signed = JSON.parse(String(init.body)) as Parameters<typeof execute>[0];
+    asked.execute.push({ requestId: signed.requestId, key: its });
+    return reply(execute(signed));
   }
   if (url.host === "api.relay.link" && url.pathname === "/quote") {
     asked.relay++;
     return reply(relay.says());
   }
   if (url.host === "api.relay.link" || url.pathname.startsWith("/swap/")) {
-    throw new Error(`the check asked ${url.host}${url.pathname}, which it must never do`);
+    asked.strays.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}`);
+    throw new Error("nobody the app should ask");
   }
   return reply(priceSaid(url));
 }) as typeof fetch;
@@ -324,10 +481,13 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
 /** Everything as it was, in this world. What the app itself keeps stays. */
 export function fresh(w: World = START) {
   Object.assign(jupiter, usual());
+  Object.assign(desk, open247());
   Object.assign(market, fair());
   relay.says = unsupported;
   launches.known = [];
   asked.jupiter = [];
+  asked.desk = [];
+  asked.execute = [];
   asked.relay = 0;
   chain.world = w;
   chain.landed = [];

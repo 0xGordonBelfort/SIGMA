@@ -101,6 +101,12 @@ export type RouteQuote = {
    * one, never from the order's own ceiling.
    */
   slippageBps?: number;
+  /**
+   * What the sender has in SOL, and the least it takes to go this way. Null: it
+   * takes none, the rail pays the network for this order. Left out by a rail that
+   * has not looked.
+   */
+  sol?: { have: bigint; need: bigint } | null;
   estLatencyMs: number;
   expiresAt: Date;
   /** Opaque provider payload carried to build(). Never interpreted elsewhere. */

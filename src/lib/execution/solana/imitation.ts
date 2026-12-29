@@ -10,6 +10,7 @@
 // same bare number, from the inside out. A friendlier sentence here would hide a
 // check that only understands the friendly one.
 
+import { createHash } from "node:crypto";
 import {
   type AddressLookupTableAccount,
   PublicKey,
@@ -104,18 +105,35 @@ export function tableAccount(addresses: PublicKey[]): Account {
 export const amountOf = (a: Account | undefined): bigint =>
   a && a.data.length >= 72 ? a.data.readBigUInt64LE(64) : 0n;
 
+/** What the network takes for these bytes: so much a signature, and what they
+ *  offer for being taken early, on all the units they ask for. */
+function feeOf({ message }: VersionedTransaction): bigint {
+  let limit = 200_000n;
+  let price = 0n;
+  for (const ix of message.compiledInstructions) {
+    if (message.staticAccountKeys[ix.programIdIndex].toBase58() !== BUDGET) continue;
+    const d = Buffer.from(ix.data);
+    if (d[0] === 2) limit = BigInt(d.readUInt32LE(1));
+    if (d[0] === 3) price = d.readBigUInt64LE(1);
+  }
+  return 5_000n * BigInt(message.header.numRequiredSignatures) + (price * limit + 999_999n) / 1_000_000n;
+}
+
 export type RunResult = { err: unknown; logs: string[]; units: number; after: World };
 
+/** What a swap brings when it is not what it quoted. Two numbers: what its own
+ *  program counts against its minimum, and what of that is there afterwards. */
+export type Delivers = (quoted: bigint) => bigint | readonly [counted: bigint, there: bigint];
+
 /**
- * Run a transaction. `delivers` is what a swap brings when it is not what it
- * quoted. A route pays the account its STEP names, as the real program does,
- * whatever its own list of fixed accounts says.
+ * Run a transaction. A route pays the account its STEP names, as the real program
+ * does, whatever its own list of fixed accounts says.
  */
 export function run(
   before: World,
   tx: VersionedTransaction,
   tables: AddressLookupTableAccount[],
-  delivers?: (quoted: bigint) => bigint
+  delivers?: Delivers
 ): RunResult {
   const w: World = new Map([...before].map(([k, a]) => [k, { ...a, data: Buffer.from(a.data) }]));
   const failed = (err: unknown, logs: string[] = []): RunResult => ({ err, logs, units: 1, after: before });
@@ -127,22 +145,19 @@ export function run(
     ]);
   const all = tx.message.getAccountKeys({ addressLookupTableAccounts: tables });
   const key = (i: number) => all.get(i)!.toBase58();
-  const payer = key(0);
+  /** Whoever is named is there, if only with nothing. */
+  const there = (k: string): Account => {
+    const a = w.get(k) ?? walletAccount(0n);
+    w.set(k, a);
+    return a;
+  };
 
-  // The network's fee is taken before anything runs, for all that is asked for.
-  let limit = 200_000n;
-  let price = 0n;
-  for (const ix of tx.message.compiledInstructions) {
-    if (key(ix.programIdIndex) !== BUDGET) continue;
-    const d = Buffer.from(ix.data);
-    if (d[0] === 2) limit = BigInt(d.readUInt32LE(1));
-    if (d[0] === 3) price = d.readBigUInt64LE(1);
-  }
-  const fee = 5_000n * BigInt(tx.message.header.numRequiredSignatures) + (price * limit + 999_999n) / 1_000_000n;
-  const wallet = w.get(payer);
-  if (!wallet) return failed("AccountNotFound");
-  if (wallet.lamports < fee) return failed("InsufficientFundsForFee");
-  wallet.lamports -= fee;
+  // The network's fee is taken from the first to sign, before anything runs.
+  const fee = feeOf(tx);
+  const payer = w.get(key(0));
+  if (!payer) return failed("AccountNotFound");
+  if (payer.lamports < fee) return failed("InsufficientFundsForFee");
+  payer.lamports -= fee;
 
   const move = (mint: string, from: string, to: string, n: bigint): boolean => {
     const a = w.get(from);
@@ -164,25 +179,23 @@ export function run(
     if (program === BUDGET) {
       continue;
     } else if (program === ATA) {
-      if (w.has(at(1))) continue;
-      const a = w.get(at(0))!;
+      if (w.get(at(1))?.data.length) continue;
+      const a = there(at(0));
       if (a.lamports < RENT) return gaveUp(n, 1, `Transfer: insufficient lamports ${a.lamports}, need ${RENT}`, SYSTEM, ATA);
       a.lamports -= RENT;
       w.set(at(1), tokenAccount(new PublicKey(at(3)), new PublicKey(at(2)), 0n, { program: new PublicKey(at(5)) }));
     } else if (program === SYSTEM) {
       const lamports = d.readBigUInt64LE(4);
-      const a = w.get(at(0))!;
+      const a = there(at(0));
       if (a.lamports < lamports) return gaveUp(n, 1, `Transfer: insufficient lamports ${a.lamports}, need ${lamports}`, SYSTEM);
       a.lamports -= lamports;
-      const b = w.get(at(1)) ?? walletAccount(0n);
-      b.lamports += lamports;
-      w.set(at(1), b);
+      there(at(1)).lamports += lamports;
     } else if (program === TOKEN || program === TOKEN_2022_PROGRAM_ID.toBase58()) {
       const a = w.get(at(0));
       if (!a) return failed({ InstructionError: [n, "InvalidAccountData"] });
       if (d[0] === 17) a.data.writeBigUInt64LE(a.lamports - RENT, 64);
       else if (d[0] === 9) {
-        w.get(at(1))!.lamports += a.lamports;
+        there(at(1)).lamports += a.lamports;
         w.delete(at(0));
       } else if (d[0] === 3) {
         if (!move("", at(0), at(1), d.readBigUInt64LE(1))) return gaveUp(n, 1, "Program log: Error: insufficient funds", program);
@@ -192,20 +205,36 @@ export function run(
         a.data.writeBigUInt64LE(d.readBigUInt64LE(1), 121);
       }
     } else if (program === JUPITER) {
-      // route_v2: in@8, quoted@16, slippage@24; ten accounts, then the step's:
-      // the venue, whom it takes from, whom it pays, its two pools.
+      // route_v2: in@8, quoted@16, slippage@24, platform fee@26. Ten accounts,
+      // whom that fee goes to if there is one, then the step's: the venue, whom it
+      // takes from, whom it pays, its two pools. What is quoted is after the fee.
+      const takes = BigInt(d.readUInt16LE(26));
+      const step = takes > 0n ? 11 : 10;
       const spends = d.readBigUInt64LE(8);
       const quoted = d.readBigUInt64LE(16);
       const floor = (quoted * BigInt(10_000 - d.readUInt16LE(24)) + 9_999n) / 10_000n;
       const brings = delivers ? delivers(quoted) : quoted;
-      if (brings < floor) return gaveUp(n, 6001, null, JUPITER); // it says no more than its number
-      if (!move(at(3), at(11), at(13), spends) || !move(at(4), at(14), at(12), brings)) {
+      const [counted, there] = typeof brings === "bigint" ? [brings, brings] : brings;
+      if (counted < floor) return gaveUp(n, 6001, null, JUPITER); // it says no more than its number
+      if (
+        !move(at(3), at(step + 1), at(step + 3), spends) ||
+        !move(at(4), at(step + 4), at(step + 2), there) ||
+        (takes > 0n && !move(at(4), at(step + 4), at(10), (counted * takes) / (10_000n - takes)))
+      ) {
         return gaveUp(n, 1, "Program log: Error: insufficient funds", TOKEN, JUPITER);
       }
     }
   }
 
-  if (wallet.lamports < KEEP) return failed({ InsufficientFundsForRent: { account_index: 0 } });
+  // An account holds what the network makes it keep, or nothing, and then it is
+  // gone. One that had less already may stay as it is.
+  for (let i = 0; i < all.length; i++) {
+    const a = w.get(key(i));
+    if (a?.lamports === 0n) w.delete(key(i));
+    else if (a && a.lamports < rentOf(a.data.length) && a.lamports !== before.get(key(i))?.lamports) {
+      return failed({ InsufficientFundsForRent: { account_index: i } });
+    }
+  }
   return { err: null, logs: [], units: 90_000 + 10_000 * tx.message.compiledInstructions.length, after: w };
 }
 
@@ -225,7 +254,7 @@ export type Chain = {
   world: World;
   blockhash: string;
   height: number;
-  delivers?: (quoted: bigint) => bigint;
+  delivers?: Delivers;
   /** What a run comes to, whatever the bytes say: a coin that is frozen, a venue
    *  that is paused. */
   fails?: { err: unknown; logs: string[] } | null;
@@ -262,7 +291,8 @@ const keysOf = (w: World, tx: VersionedTransaction): string[] => {
   return Array.from({ length: all.length }, (_, i) => all.get(i)!.toBase58());
 };
 
-/** The network takes a signed transaction into its next block. */
+/** The network takes a signed transaction into its next block, which has a hash
+ *  of its own. */
 export function land(state: Chain, tx: VersionedTransaction): Landed {
   const done = run(state.world, tx, tablesOf(state.world, tx), state.delivers);
   const { err } = state.fails ?? done;
@@ -277,6 +307,7 @@ export function land(state: Chain, tx: VersionedTransaction): Landed {
   };
   (state.landed ??= []).push(landed);
   state.world = landed.after;
+  state.blockhash = bs58.encode(createHash("sha256").update(state.blockhash).digest());
   return landed;
 }
 
@@ -303,7 +334,7 @@ function told({ signature, tx, before, after, err, height }: Landed) {
     version: 0,
     meta: {
       err,
-      fee: 5_000,
+      fee: Number(feeOf(tx)),
       innerInstructions: [],
       logMessages: [],
       preBalances: lamports(before),
@@ -374,6 +405,7 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
       return { epoch: 900, slotIndex: 1, slotsInEpoch: 432_000, absoluteSlot: slot, blockHeight: state.height, transactionCount: 1 };
     case "sendTransaction": {
       const tx = VersionedTransaction.deserialize(Buffer.from(params[0] as string, "base64"));
+      if (tx.signatures.some((s) => s.every((b) => b === 0))) throw new Error("Transaction signature verification failure");
       const { err } = state.fails ?? run(state.world, tx, tablesOf(state.world, tx), state.delivers);
       if (err) throw new Error(`Transaction simulation failed: ${JSON.stringify(err)}`);
       return land(state, tx).signature;
@@ -438,11 +470,16 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
       const tx = VersionedTransaction.deserialize(Buffer.from(params[0] as string, "base64"));
       const done = run(world, tx, tablesOf(world, tx), state.delivers);
       const { err, logs } = state.fails ?? done;
+      // Whoever the transaction names is told of, also with nothing left (read
+      // 2026-12-29). Anybody else who is not there is not.
+      const named = new Set(keysOf(world, tx));
       return value({
         err,
         logs,
         unitsConsumed: done.units,
-        accounts: err ? null : accounts.addresses.map((k) => asJson(done.after.get(k))),
+        accounts: accounts.addresses.map((k) =>
+          err ? null : asJson(done.after.get(k) ?? (named.has(k) ? walletAccount(0n) : undefined))
+        ),
       });
     }
     default:
