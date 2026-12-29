@@ -1,6 +1,6 @@
 # Spot orders: limit orders and take profit / stop loss
 
-2026-12-23, brought up to date 2026-12-25. Status: **built, not switched on, and one step short of what was asked: an order here tells its owner, it does not yet fill by itself** (sections 2 and 8). No database change has been applied, nothing is deployed, and no screen offers an order on a real token yet.
+2026-12-23, brought up to date 2026-12-29. Status: **built, not switched on.** With its two first switches on, an order tells its owner and one slide fills it. With the third on as well, it fills by itself (section 8). No database change has been applied, no signing key exists, nothing is deployed, and no screen offers an order on a real token yet.
 
 This note is the design of everything behind the two new buttons on the phone's chart (a clock for a limit order, TP/SL for take profit and stop loss). The screens themselves belong to the phone token page; this is the server, the watcher, and the browser module the screens call.
 
@@ -25,22 +25,25 @@ Before this work, nothing in the app could keep or fill such an order for a spot
 
 An order is **a level in dollars, kept on the account, for one asset named by its chain and its address.** Never by ticker: two tokens can share one.
 
-The server watches the asset's price. When the level is reached, the order becomes **ready**, the owner is told in the bell, and **one slide fills it**: a market trade through the same engine the ticket uses, for the order's size, with Sigma's slippage limit, signed in the owner's browser by the owner's wallet.
+The server watches the asset's price. When the level is reached, the order becomes **ready**, and it is filled by a market trade for the order's size. Who makes that trade depends on the order:
 
-Two things follow. The second is sent as a field with every list, placement and look (`system.fillsWhileAway`), so that a screen can say it; the first is for the screens' own words:
+1. **Sigma, by itself**, where orders fill by themselves on this deployment, the owner has agreed to it once, and the order is on the list that the owner's own browser signed (section 8). Nobody has to be there.
+2. **Its owner, with one slide**, everywhere else: the owner is told in the bell, and the trade goes through the same engine the ticket uses, with Sigma's slippage limit, signed in the owner's browser by the owner's wallet (section 7).
 
-1. **It is a watched price that prepares a trade, not a resting order at an exact price.** A bonding curve and a pool have no order book to rest an order in. The fill is at the market when the owner slides.
-2. **Nothing trades while the owner is away.** Nothing in this work holds a key that can sign for a user. Who signs when the owner is away is the founder's decision (section 8). Until it is made, a stop loss here tells the owner; it does not sell for a sleeping owner.
+Two things follow for the screens' words:
 
-**So this is everything but the last step of what was asked.** Keeping the orders, watching the price, deciding when a level is really reached, telling the owner, making sure one order is never two trades and proving a fill are the same whoever signs, and they are what is built. The step that is missing is the signature, and it is missing because it is a decision about custody, not a piece of code left out.
+- **It is a watched price that makes a trade, not a resting order at an exact price.** A bonding curve and a pool have no order book to rest an order in. The fill is at the market once the level is reached.
+- **Whether an order fills by itself is said for each order** (`fillsItself`), and whether any does on this deployment with every list, placement and look (`system.fillsWhileAway`). Where it is false, no screen may say that Sigma trades for the owner.
+
+Keeping the orders, watching the price, deciding when a level is really reached, making sure one order is never two trades and proving a fill are the same whoever makes the trade.
 
 What of the 2026-12-24 words is here and what is not:
 
 | Asked for | Here |
 |---|---|
-| The system makes the trade by itself | Not yet: section 8 |
+| The system makes the trade by itself | Yes, behind a switch of its own that is off: section 8 |
 | The trade is held | Yes, by count. An order is taken only where the wallet has the money for it and for the network fee, beside what its other orders wait to spend (section 5) |
-| Gas and slippage are set for the owner | Yes. Both are Sigma's to set, and no request can name either |
+| Gas and slippage are set for the owner | Yes. Both are Sigma's to set, and no request can name either (section 8 for a trade Sigma makes) |
 | A take profit and a stop loss inside a limit order | Yes. They begin the moment the buy's fill is written: see below |
 | An end date | Yes. A limit order that is given none lasts thirty days. A take profit and a stop loss last until they are cancelled |
 | One limit order per chart | Yes, a buy or a sell. It is one number on the server, to be raised if a desktop is to show more |
@@ -73,7 +76,7 @@ A limit buy of a launch can carry a take profit, a stop loss or both, each set a
 - **They stand beside the asset's own take profit and stop.** Neither pair takes the other's place, and clearing one leaves the other.
 - **No other order sells what is theirs.** Each plan sells its own tokens. So a limit sell, or the asset's own take profit or stop, sells its share of the rest: what the wallet holds less what limit buys brought in whose exits still stand. Where nothing is left over it sells nothing and says so, and a new limit sell, take profit or stop set where everything has a plan already is turned down as it is placed. A buy that carried no exits, or whose exits its owner has taken down, sets nothing aside: what it bought is part of the position, and the position's own stop covers it.
 - **The rest is counted as that slide begins, once it is known what has traded.** The wallet is read, with its chain's own time on the reading. Then every slide on a buy that carries its own, or on an exit of one, is looked at: one that is under way, and one that was let go before anybody learned what became of it. Where its trade is proved it is counted with. Where its trade has gone out and is not proved yet, the sell waits for that, half an hour at the most. Where the chain cannot be asked, or shows a buy of another size while the slide's own browser has said nothing, it waits until that slide's trade can no longer turn up, eight and a half minutes after the slide. Where nothing has gone out, as far as the chain shows, the sell goes on: nobody is held up by such a slide that was left lying. (A slide on another sell of the same rest is waited for as well, gone out or not: it was given its own share of that rest.) Where one of the owner's orders traded at the reading's own moment or later, the wallet is not as it was read, and the slide is told to come again.
-- **It is told a number of tokens** wherever such a buy waits or stands, and not a share, so that what one brings in a moment later is not sold with the rest. The other way round, a buy that carries its own waits for a sell that was handed a share of everything before there was such a buy. (Where the wallet cannot be read nothing is sold, but for a sell beside a buy that only waits: there the order's own size says it.)
+- **It is told a number of tokens** wherever such a buy waits or stands, and not a share, so that what one brings in a moment later is not sold with the rest. The other way round, a buy that carries its own waits for a sell that was handed a share of everything before there was such a buy. (Where the wallet cannot be read nothing is sold, but for a sell beside a buy that only waits: there the order's own size says it. A wallet read before the last look for a slide that nobody can explain is not counted either: the slide may have sold since.)
 - **They have no end date**, whatever date the buy had. If the price is already past one when it begins, it is simply reached, at the watcher's next two sightings.
 
 **A buy that has filled is held** until it is put away, and its two exits end with it. It is over when:
@@ -125,7 +128,7 @@ A limit buy carries a take profit and a stop loss of its own exactly where this 
    |          |  level reached, twice   |
    | price    v                         | cancel / end date
    | went   triggered ("ready") --------+-------> cancelled / expired
-   | back     |  the owner slides
+   | back     |  the owner slides, or Sigma takes it up
    +----------+
               v
            filling  -- proof found ----------------> filled
@@ -140,8 +143,8 @@ A limit buy carries a take profit and a stop loss of its own exactly where this 
 Every arrow is one **guarded move** (`src/lib/orders/machine.ts`): it happens only if the order is still where the move starts from. When two things race (a cancel and a slide, two runs of the watcher, two taps), one wins and the other is told the order moved. No route writes a status of its own; the gate pins that.
 
 - `open`: waiting; the watcher is looking at it.
-- `triggered`: the level was reached and confirmed. The owner has been told. If the price goes back past the level by 1% before the owner acts (and the order has been ready at least a minute), the order is `open` again and can become ready on the next crossing. The bell rings every time an order becomes ready: with nobody signing for the owner, the bell is the stop.
-- `filling`: the owner slid. One slide at a time: a second tab or a double tap is told a fill is in progress. A fill in flight cannot be cancelled, because the trade may already be on its way.
+- `triggered`: the level was reached and confirmed. The owner has been told, unless the order fills by itself (section 8). If the price goes back past the level by 1% before the owner acts (and the order has been ready at least a minute), the order is `open` again and can become ready on the next crossing. Where its owner is to fill it, the bell rings every time an order becomes ready: with nobody signing for them, the bell is the stop.
+- `filling`: the owner slid, or Sigma took it up. One at a time: a second tab or a double tap is told a fill is in progress. A slide in flight cannot be cancelled, because the trade may already be on its way. Sigma's own can be, until its trade has a name.
 - `filled`: the server found proof of the trade. Never the browser's word alone.
 - `failed`: the owner slid, and no trade could be proved for as long as it was worth waiting (section 7). The server looks one last time before it says so. The bell tells the owner that the order has ended; its partner is not cancelled.
 - `cancelled`: by the owner, by a replacement, or because its partner filled.
@@ -196,8 +199,8 @@ An order that changes another does not count the one whose place it takes. A buy
 
 **When it is checked again.** At the fill, and not in between.
 
-- *With the owner's slide, today.* The page's engine reads the wallet as it does for any market trade. Where the money is gone nothing is signed, and the order is ready again until its owner changes it, cancels it or its date comes. Where a sell finds none of the token that is its own to sell, the slide is turned down and says so.
-- *By itself, once section 8 is built.* The server reads the wallet before it signs, and turns the order's dollars into coins at the rate of that moment. Where the coin has lost value since, and the wallet is short by no more than that, it spends what is there, less the network fee where the wallet pays it. A buy that is short by more **ends**, and the bell says why in one line: it reached its price, and the wallet no longer had the money. It does not wait to try again: an order that rings each time the price passes and buys nothing is worse than none. A sell whose tokens are gone ends the same way.
+- *With the owner's slide.* The page's engine reads the wallet as it does for any market trade. Where the money is gone nothing is signed, and the order is ready again until its owner changes it, cancels it or its date comes. Where a sell finds none of the token that is its own to sell, the slide is turned down and says so.
+- *By itself* (section 8). The server reads the wallet before each trade. A buy that is short by next to nothing spends what is there; one that is short by more is its owner's to fill, and the bell says that it is ready. The exits of a buy whose tokens are gone end with it.
 
 **What is kept back for the network fee** is an operations setting, one for each chain (section 11), because who pays that fee follows the margin. Where it is not set it is what the ticket's own MAX leaves behind, and nothing on Robinhood while the app has its fees paid there.
 
@@ -259,7 +262,7 @@ Two things follow, and are accepted:
 
 ### How often
 
-A job runs every minute and looks every 15 seconds while it runs, give or take three by chance, so an order is looked at about four times a minute and the looks keep no fixed beat. Every live order is looked at in every look, a page at a time, for as long as a look may last. A look that runs out of time or reaches 20,000 orders says so loudly in the job's log and writes down where it stopped, and the next one goes on from there: past that size orders are looked at less often, and never the same ones left out. A page that is open on the asset asks the server to look every 10 seconds, so an owner watching the chart sees an order become ready within seconds. A run that finds the one before it still finishing waits for it inside its own minute.
+A job runs every minute and looks every 15 seconds while it runs, give or take three by chance, so an order is looked at about four times a minute and the looks keep no fixed beat. Every live order is looked at in every look, a page at a time, for as long as a look may last. A look that runs out of time says so loudly in the job's log and writes down where it stopped, and the next one goes on from there: when there are that many, orders are looked at less often, and never the same ones left out. A page that is open on the asset asks the server to look every 10 seconds, so an owner watching the chart sees an order become ready within seconds. A run that finds the one before it still finishing waits for it inside its own minute.
 
 Every order is judged before any slide's proof is looked for, and proofs get a fixed share of each look, a few to an account, the longest-waiting first: one owner's slides never make another owner's stop late. A run in which not one price could be read answers as a failure, not as "nothing to do".
 
@@ -271,9 +274,9 @@ Every order carries when it was last judged against a fresh price, and every lis
 
 ### What two sightings are enough for
 
-- A price that touches a level and is back within 10 seconds makes nothing ready. That is deliberate.
+- A price that only touches a level makes nothing ready. That is deliberate.
 - A price past the level at two looks does. With the owner filling by hand that is the right answer: they see the chart and decide.
-- **A fill with the owner away needs more than that**: a worst price written into the trade itself and, for a stop loss, a longer look at the level first. Both are in section 8, to be built with that executor and not after it.
+- A fill with the owner away stands on the same, and on a worst price written into the trade itself (section 8).
 
 ### What else an owner's fill meets
 
@@ -285,7 +288,7 @@ These are the venue's own rules, the same for a market trade from the ticket. An
 
 ## 7. Filling
 
-The owner slides on a ready order.
+The owner slides on a ready order. (Where Sigma makes the trade by itself, section 8 says what is different. The claim, the proof and everything under "One order is never two trades" are the same.)
 
 1. `POST /api/orders/{id}/fill`. The browser says which wallet it will trade from; one that is not on the account's record is refused here, because its trade could prove nothing, and so is any other than the one the order is for: the one it was placed for, or, for an exit that a buy carried, the one that bought. (A stock's order is for none: the account's balance pays.) For any other sell the server counts out what is its own to sell, where a buy with a plan of its own waits or stands beside it (section 2). The server reads the price again, afresh; the level must still be reached. If it is not, nothing is traded: the order goes back to waiting if it has been ready a minute and the price is 1% back, and otherwise stays ready. If it is, the order becomes `filling`, held by one random claim, and the answer is the **plan**: side, size (dollars, a share of the position, or so many tokens, for a buy's own exit and for a sell that had its own counted out), slippage.
 2. The browser hands the plan to the same engine a market trade uses: the curve or pool for a Solana launch, the Robinhood engine, the stock rail.
@@ -312,11 +315,11 @@ A slide is dated by the clock its trade will be dated by. Where a chain's clock 
 
 ### The server looks for the trade by itself
 
-About twice a minute it searches for the trade of a slide that nobody has named one for (the app's own trade records and the chain's list for the owner's account of the token, or the rail's record for a stock), so a slide whose report never arrives is still settled. A trade the browser NAMED needs no more than the proof above, and that a sale did not sell less than half of the tokens, or of the share, that its order is for while some was left. (A sale that is sized in dollars alone is not held to that. That another wallet than the slide's was emptied says nothing of what is left.) One the server finds by itself has to pass these rules too, because the owner also trades by hand:
+About twice a minute it searches for the trade of a slide that nobody has named one for (the app's own trade records, with the chain's list for the owner's account of the token on Solana and the chain's own log of trades on Robinhood, or the rail's record for a stock), so a slide whose report never arrives is still settled. A trade the browser NAMED needs no more than the proof above, and that a sale did not sell less than half of the tokens, or of the share, that its order is for while some was left. (A sale that is sized in dollars alone is not held to that. That another wallet than the slide's was emptied says nothing of what is left.) One the server finds by itself has to pass these rules too, because the owner also trades by hand:
 
 - **Its wallet.** The one the slide said it trades from, where it said one.
 - **Its time.** From 15 seconds before the slide (two clocks differ) to the last moment that slide's own trade can have landed: two and a half minutes after the slide was over for a launch, and 15 seconds for a stock buy, whose record is written before its owner signs.
-- **Its size.** A buy spent between 0.8 and 1.25 of the order's dollars. A dollar-sized sale brought in between a half and one and a half times them. A share of a position is within a quarter of the order's own share, and never more than fifteen points off. A buy's own exit, and any sell that was handed a number of tokens, sold between a half and one and a half times them. A sale sized in dollars or tokens that left nothing fits too, where there was less to sell. A trade of another size is passed over: it does not fill a take profit, does not cancel its stop, and does not hide the slide's own trade. Where nobody can read how large a trade was, nothing is concluded; that is not "no trade".
+- **Its size.** A buy spent between 0.8 and 1.25 of the order's dollars. A dollar-sized sale brought in between a half and one and a half times them. A share of a position is within a quarter of the order's own share, and never more than fifteen points off. A buy's own exit, and any sell that was handed a number of tokens, sold as many, give or take a tenth: its slide was told how many, and what its owner sells by hand a minute after a slide that they declined is another trade. A sale sized in dollars or tokens that left nothing fits too, where there was less to sell. A trade of another size is passed over: it does not fill a take profit, does not cancel its stop, and does not hide the slide's own trade. Where nobody can read how large a trade was, nothing is concluded; that is not "no trade".
 - **Whose it is.** Where a trade fits more than one of the owner's orders, nobody takes it while one of their browsers may still name its own. Then it goes to the order it fits best, by its size first and then by its time. (An order whose tokens the server counted out sells just as many, so two stops of about one size are told apart. A few tokens keep a cut of every transfer: of those it is what left the wallet that counts, and not the little less that reached the venue.) An order takes one trade and a trade fills one order, so two equal slides that both traded end with one each. An order that is being cancelled or replaced takes a trade only where no other fits it better: what its owner is ending must not use up the trade of what they are keeping.
 - **The oldest first.** An older trade that may be this order's and cannot be judged yet is waited for, not passed over for a newer one.
 
@@ -328,7 +331,7 @@ About twice a minute it searches for the trade of a slide that nobody has named 
 
 **A pair sells once.** A take profit and its stop sell the same position. A slide on either waits for one in flight on the other, and looks for the trade of the other's last slide as it does for its own. For half an hour, as for its own: where the source of the proof has said nothing in that time, one last look is made for the one in flight and the other can be slid. (The same half hour goes for the five slides an account can have in flight at once: one that has had no answer for longer has no place among them.)
 
-**No order ends over a slide nobody has settled.** Before such an order is cancelled, is replaced or reaches its end date, the server looks once more for that slide's trade. Found, the order is filled by it, even if it was ended or slid on again by another request while that look was being made. (Unless that slide has named its own trade by then: the one that was only found may be the owner's own, made by hand.) (One that a sale of everything ends, or the end of its buy, stands over nothing. It ends at once and is looked for right after: a trade that is found fills it as it is, and the bell tells its owner.) There, but on its way still, or possibly the trade of another of the owner's slides, or listed by a chain that cannot show it yet: the order is kept until that is known, which takes minutes, and its owner is told to try again in a moment. (Half an hour from the slide at most, however long the trade takes: an owner's own cancel is not held up for hours.) The same for the rest of a minute in which the account has used up its searches. Where the chain itself cannot be read, an end date waits for a look that can be made; a cancel and a change do not wait. While the order stands, waiting or ready, the watcher looks again at one, two, four, eight and sixteen minutes after the slide was over and every half hour from then on, for six hours, the last time two minutes before those are over: a trade is found within half an hour of its chain answering again. A look that was put off because others had the time is still due, and goes first in the next. One that met a trade which another slide's browser may still name is still due as well, and goes last: that slide has to be settled before it.
+**No order ends over a slide nobody has settled.** Before such an order is cancelled, is replaced or reaches its end date, the server looks once more for that slide's trade. Found, the order is filled by it, even if it was ended or slid on again by another request while that look was being made. (Unless that slide has named its own trade by then: the one that was only found may be the owner's own, made by hand.) (One that a sale of everything ends, or the end of its buy, stands over nothing. It ends at once and is looked for right after: a trade that is found fills it as it is, and the bell tells its owner.) There, but on its way still, or possibly the trade of another of the owner's slides, or listed by a chain that cannot show it yet: the order is kept until that is known, which takes minutes, and its owner is told to try again in a moment. (Half an hour from the slide at most, however long the trade takes: an owner's own cancel is not held up for hours.) The same for the rest of a minute in which the account has used up its searches. Where the chain itself cannot be read, an end date waits for a look that can be made; a cancel and a change do not wait. While the order stands, waiting or ready, the watcher looks again at one, two, four, eight and sixteen minutes after the slide was over and every half hour from then on, for six hours, the last time two minutes before those are over: a trade is found within half an hour of its chain answering again. (Where that last look says that there is no such trade, the slide is settled, and nothing is held against the order any more.) A look that was put off because others had the time is still due, and goes first in the next. One that met a trade which another slide's browser may still name is still due as well, and goes last: that slide has to be settled before it.
 
 ### What each failure leaves behind
 
@@ -339,7 +342,7 @@ About twice a minute it searches for the trade of a slide that nobody has named 
 | The engine refused and says that nothing went out (no funds, the owner declined in the wallet) | Ready again. The server first looks once for a landed trade, in case the engine was wrong; if it finds one the order is filled by it. If that look could not be made, or met a trade that nobody could judge: ready again, unsettled |
 | The engine refused and cannot say that nothing went out | Counted as sent, with no id: see that row below |
 | The slide's answer is lost on the way back to the browser | The browser asks again with the same token and is given the same slide. Never a second one. If no answer comes for half a minute it takes the slide back and trades nothing |
-| The trade failed on chain | Ready again |
+| The trade failed on chain | Ready again. On Robinhood after one look, since a wallet's own screen can send a second time for one slide and gives back the last one's name: if the other went through, the order is filled by it. That look has to get as far as the block in which the named one failed: a node that is not there yet is asked again, for a minute. If it still is not there then, or the look could not be made, or it met a trade that nobody could judge: ready again, unsettled |
 | The reported trade is real but is not this order's (another token, the other side, older than the slide), or is a sale of less than half of the tokens, or of the share, that the order is for, with some left | Ready again |
 | The trade went through from a wallet that is not on the owner's record | Ready again, unsettled. (The wallet is asked about before the slide is accepted, so this takes a wallet that was changed in between) |
 | A trade is reported against an order it does not belong to | That claim is thrown out when it is checked. The order it does belong to is proved by it as usual |
@@ -358,34 +361,44 @@ About twice a minute it searches for the trade of a slide that nobody has named 
 
 No path here can leave an order `filled` without a trade, or cancel a linked order off an unproved fill.
 
-## 8. Who signs when the owner is away (the founder's decision)
+## 8. Who fills an order when its owner is away
 
-This decides whether an order can ever fill by itself, which is what was asked for. What is built stays as it is, whatever the answer. Added to it would be an `OrderExecutor` that can fill (today's, in `src/lib/orders/ports.ts`, can only tell the owner), the small service that asks for the signature, one small table, the price rules below, and word to the server of every sale by hand.
+An order can fill in two ways, and both are built. In the first its owner is told and slides. In the second Sigma makes the trade by itself. The founder asked for the second on 2026-12-28, by the industry's standard. It is behind a switch of its own that is off, and turning it on takes a signing key, two small tables and a setting, each of which is the founder's to give (section 15).
 
-What is built is option A. The gate fails if the orders code ever names a keypair, a signing call or a secret, reads any setting but its two switches and its two network-fee amounts, wires its service to anything but the short list of modules it is wired to now, or registers an executor that fills while the owner is away.
+How others do it, as read on their pages that week: one confirmation as the order is placed, a keeper that makes the trade, no second confirmation, an end date on a limit order, a take profit and a stop that cancel each other and that begin when the limit order they came with has filled, and a stop that sells at the price there is, within a wide limit. That is what follows.
 
-### A. Nobody. The owner is told and fills it with one slide. *(built)*
+### A. Nobody signs for them. The owner is told and fills it with one slide. *(built)*
 
-- Cost: none. No key, no custody, no new trust.
-- Risk: it only works if the owner sees it. The only channel today is the in-app bell; there is no phone push. A stop loss here is a fast alert with the trade prepared, not protection while asleep.
-- It is not what was asked for. It is what stands in until one of the others is chosen, and it stays for whatever that one does not cover.
+- What it is: section 7. Every order works like this while B is off, and it is what an order goes back to wherever B cannot be sure.
+- Risk: none in custody. Its limit: with the owner away, a stop loss does not sell. If its price has gone back by the time they come, it waits for the next crossing.
 
-### B. The wallet provider signs, on the owner's permission. *(recommended; designed here, nothing of it built)*
+### B. The wallet's keeper signs, on the owner's permission. *(built, switched off)*
 
-**In plain words.** The slide that places an order also lets Sigma make that one trade. This token, a buy or a sell, a buy for no more than a set amount, until the order's end date. The owner's money stays in the owner's own wallet until the moment it trades. Privy, who run that wallet, hold Sigma to that: another token, another market or a transfer out they do not sign, whoever asks. The right price, and that it is made only once, are Sigma's to keep. Cancel the order and the permission is gone with it.
+**In plain words.** The slide that places an order also lets Sigma make that one trade. This token, a buy or a sell, a buy for no more than a set amount and for no fewer tokens than its price brings, until the order's end date. The owner's money stays in the owner's own wallet until the moment it trades. Privy, who run that wallet, hold Sigma to that: another token, another market or a transfer out they do not sign, whoever asks. The right moment, and that it is made only once, are Sigma's to keep. Cancel the order and the permission is gone with it.
 
 So there is one slide, when the order is placed, and none at the fill.
 
-It rests on something Privy offer for this purpose. A wallet can have a second [signer](https://docs.privy.io/wallets/using-wallets/signers/overview) beside its owner, with a list of rules ([a policy](https://docs.privy.io/controls/policies/overview)) saying what that signer may sign, and limit orders are one of the uses they [describe](https://docs.privy.io/recipes/wallets/session-signer-use-cases/limit-orders). What follows is read from their public pages and from the version of their kit that is installed here. **None of it has been tried yet.** What has to be proved is listed below.
+It rests on something Privy offer for this purpose. A wallet can have a second [signer](https://docs.privy.io/wallets/using-wallets/signers/overview) beside its owner, with a list of rules ([a policy](https://docs.privy.io/controls/policies/overview)) saying what that signer may sign, and limit orders are one of the uses they [describe](https://docs.privy.io/recipes/wallets/session-signer-use-cases/limit-orders).
 
-#### What it allows, and what it forbids
+The code: `src/lib/orders/permit` (the permission), `src/lib/orders/hand` (what is done with it), `server/signer.ts` (the one file that asks Privy for a signature), `server/tradeSolana.ts` and `server/tradeEvm.ts` (a trade built, signed, sent and followed).
 
-The list belongs to the owner. Sigma can read it and use it. The key Sigma trades with cannot add to it: each rule is put there by the owner's own browser as they slide, and [an owned list is changed with its owner's signature](https://docs.privy.io/controls/policies/update-a-policy).
+#### The list, and who writes it
+
+There is one list to a wallet and network, and Sigma's key is put on that wallet once, held to that list. The list belongs to the wallet's owner. Sigma can read it and use it. It cannot change it: [an owned list is changed with its owner's signature](https://docs.privy.io/controls/policies/update-a-policy), which is made in the owner's own browser.
+
+It is always written whole, so it holds what the orders that stand now need and nothing else:
+
+1. A page asks the server what there is to sign. The server answers with figures and addresses: this order, this token, this side, so much, until then.
+2. The page turns those into rules, signs the whole list and hands the signature back. Rules are made by one file that both sides have, so nothing can be put on a list but the few shapes in it.
+3. The server makes the same rules from what it kept, sends them on, and then **looks**: does the list say this now, and is the key on the wallet, held to this list?
+4. Only then do the orders on it fill by themselves. Until then, and whenever that look has not succeeded, they are their owner's to fill.
+
+An order is placed first and its permission follows within seconds. An order whose page was closed in between tells its owner, as in A, until they next open the app.
 
 | Allowed, for each order that stands | Forbidden, always |
 |---|---|
 | A buy or a sell of that order's token, on Sigma's own launch market or its pool | Sending coins or tokens to anyone |
-| The few small steps such a trade needs: opening the wallet's account for the token, setting the network fee, letting Sigma's own market take the tokens that are being sold, paying a launch's own early-sale tax where it has one | Any other program or contract, any other token |
+| The few small steps such a trade needs: opening the wallet's own account for the token, setting the network fee, and on Robinhood letting Sigma's own market take the tokens that are being sold | Any other program or contract, any other token |
 | | Signing a message, showing the wallet's key, or changing this list |
 
 There is no rule for the second column. [What no rule allows is refused](https://docs.privy.io/controls/policies/overview).
@@ -395,111 +408,97 @@ There is no rule for the second column. [What no rule allows is refused](https:/
 | Limit | Held by |
 |---|---|
 | This token, this side, Sigma's own markets only | Privy |
-| A buy: at most so many coins | Privy. A rule counts coins and not dollars, and the coin's own rate moves while an order waits. So the amount in the rule leaves room for that: it is more than the order is for |
-| A sell: at most so many tokens. For one sized as a share of the position, and for the exits of a buy that has not filled yet, nobody knows the number: only this token | Privy |
+| A buy: at most so many coins | Privy. A rule counts coins and not dollars, and the coin's own rate moves while an order waits, so the amount in the rule leaves room: half as much again as the order is for. The list is written again when that room runs short, as its owner opens the app |
+| A buy: at least so many tokens | Privy. As many as the order's own dollars bring at its own price, or at one five percent worse |
+| A sell: at most so many tokens. For one sized as a share of the position, for a stop in dollars and for the exits of a buy that has not filled yet, nobody knows the number: only this token | Privy |
 | Until the order's end date | Privy |
-| The order's own dollars, and the worst price it may have | Sigma, who write both into the trade; the market then holds to them |
+| The order's own dollars, and the worst price of a sell | Sigma, who write both into the trade; the market then holds to them |
 | The price has really been reached | Sigma. No wallet provider knows a price |
-| Once | Sigma. A rule cannot count. One claim to an order, and the trade's name written down before it is sent |
-| So much a day for one account, over all its orders | Sigma. On Robinhood Privy can count [a running total](https://docs.privy.io/controls/policies/stateful-policies) too. Their page does not say that it can be one wallet's, and requests at the same moment can all pass it: a second net at most |
+| Once | Sigma. One claim to an order, and the trade written down by name before it is sent |
 
-On Solana a rule can read the figures inside the trade by the program's own description, which Privy [now allow](https://docs.privy.io/controls/policies/example-policies/solana-idls). The version of their kit that is installed here (0.29.0) does not know that rule yet, so a newer one is needed, or a plain request to their service.
+A list has room for many orders, each on another coin: for eight limit buys that carry a take profit and a stop on Solana's launch market, for thirteen in its pool, for twenty-four and twenty-eight on Robinhood, and for more of anything smaller (twenty-nine stops alone on Solana's launch market). Where an owner has more than fits, what gets out comes first: stops, then take profits, then limit sells, then limit buys, and the older before the newer. The rest tell their owner.
 
 #### When it ends
 
-With the order. An owner who cancels one, or changes it, takes its rule off in the same tap. One that has filled, or that ended because its partner did, leaves its rule on the list until its owner next opens the app, which then takes it off, or until its end date: the list is the owner's to change and nobody else's. In between, what stops a second trade is Sigma's own record that the order is over.
+With the order. An owner who cancels one, or changes it, takes it off the list in the same visit. One that filled, or that ended because its partner did, comes off at its owner's next visit, or at its end date: the list is the owner's to change and nobody else's. In between, what stops a second trade is Sigma's own record that the order is over.
 
-A limit order that is given no end date has thirty days. A take profit and a stop loss have none of their own, and a permission without one is not wanted. So theirs runs for ninety days and is renewed, without a word, each time their owner opens the app. After ninety days away it is over, and the stop does what every order does today: it rings the bell and waits for its owner's slide. (The bell is in the app and the only word Sigma can send. There is no phone push.)
+A limit order that is given no end date has thirty days. A take profit and a stop loss have none of their own, and a permission without one is not wanted. So theirs runs for ninety days and is renewed, without a word, as their owner opens the app. After ninety days away it is over, and the stop does what every order does in A: it rings the bell and waits for its owner's slide. (The bell is in the app and the only word Sigma can send. There is no phone push.)
 
 #### How an owner takes it back
 
-- **Cancel the order.** Sigma's server stops at once, by its own record. The same tap takes the rule off the list.
-- **Turn it off altogether**, with one switch in the app ("Fill my orders by themselves"). Sigma stops at once, and the owner's browser then takes Sigma off the wallet. Only the wallet's owner can add a signer or remove one; the key Sigma trades with cannot. The orders stay, and go back to telling their owner.
-- Sigma can stop all of it for everyone: within minutes by its own setting, and at once by shutting the key. No order is lost by that.
+- **Cancel the order.** Sigma's server stops at once, by its own record, up to the moment the trade has its name. The page then takes it off the list.
+- **Turn it off altogether** (`permission.turnOff()`, section 13). Sigma stops at once, whatever becomes of the key, and the owner's browser then takes Sigma's key off the wallet. Only the wallet's owner can add a signer or remove one. The orders stay, and go back to telling their owner.
+- Sigma can stop all of it for everyone, by its own setting within minutes, and at Privy without waiting for a deployment. No order is lost by that.
 
-Privy's pages speak of no question of their own to the owner when a signer is added. So the words are Sigma's to write, and are drawn for the founder first. The first slide says once what it allows.
+Privy's pages speak of no question of their own to the owner when a signer is added, and the kit that is installed here opens no window for it. So the words are Sigma's to write, and are drawn for the founder first. The first slide says once what it allows. Nothing is asked of Privy and no key is put on any wallet before that yes.
 
 #### Where the key lives
 
-Sigma has one key for this. It is not a wallet's key: it opens no wallet and holds no money. It proves to Privy that a request comes from Sigma.
+Sigma has one key for this. It is not a wallet's key: it opens no wallet and holds no money. It proves to Privy that a request comes from Sigma, and Privy then hold it to each owner's list.
 
-- Its secret half is made inside a key-management service and cannot be taken out of it. It is never in the app, in the app's settings, in this repository, or on anybody's machine.
-- One small service, apart from the app, may ask for it to be used. That service signs nothing it is handed. It reads the order for itself, checks that it stands, is ready and is claimed, builds the trade for itself from the order, and only then asks.
-- Every use is written to a log which that service cannot change.
+It is kept apart from everything else, read in one file (`server/signer.ts`), and never given out: a log names the setting and never what is in it. Privy are asked once whether it is the key that its name stands for. Where it is another one nothing fills, every order tells its owner, and the watcher's log says why. All signatures are asked for through that one file, so where the key itself is kept can change without the rest noticing.
 
 #### The worst price a fill may have, with nobody watching
 
-A slide is made by somebody looking at the price, and has the app's usual slippage. A fill with nobody there needs a tighter rule. It is a figure Sigma sets, never the order.
+**A limit buy, a limit sell and a take profit are only ever made at their own price**, or better, within three percent: for the market's fee and for what the trade itself moves the price. It is counted on the whole trade and written into it, so the market refuses anything worse. Where the whole order cannot be had at that, it waits, and after five minutes of that its owner is told once that the price was reached. (A sell of what other plans have left is priced on its own size, and not on everything the wallet holds.) (An order that is large for its market waits for a price a little past its own. Filling one in parts is not planned: an order is one trade.)
 
-**A limit buy, a limit sell and a take profit are only ever made at their own price**, or better, within a small allowance: a few percent, for the market's fee and for what the trade itself moves the price. It is counted on the whole trade and written into it, so the market refuses anything worse. Where the whole order cannot be had at that, it waits. It follows that these three need no second look at the price. One that was there for a second is as good as any. (An order that is large for its market waits for a price a little past its own. Filling one in parts is not planned: an order is one trade.)
+**A stop loss gets out.** It sells for what the market gives at that moment, within a limit that widens from try to try up to a fixed one. In a crash it sells well under the stop, and that is what a stop loss is for.
 
-**A stop loss is the other way round.** It sells at a bad price on purpose. So it has to be sure, and the price must be past its level at every look for a set time: one large sale that is bought back at once should sell nobody out. Then it sells for what the market gives for the whole of it at that moment, less a few percent and no more. What it does when the price has fallen far past the stop between two looks is a choice, which is the founder's:
-
-| When the price has fallen far past the stop between two looks | In one line |
-|---|---|
-| **Sell at the price there is** *(suggested)*, counted as above | In a crash it sells well under the stop |
-| Hold out for a price near the stop, and tell the owner meanwhile | In a crash it does not sell |
-
-The first is what most people mean by a stop loss, and what was asked for.
+Both begin at the same sightings of the price as an order that its owner fills (section 6).
 
 #### One fill, from start to end
 
-1. The price is reached, as above. No bell rings: there is nothing for the owner to do.
-2. The server takes the order with the same claim a slide takes, for the wallet the order was placed for. Everything a slide has to pass, this has to pass too: its pair, its own tokens and what else is under way there, one more look for an earlier trade (sections 2 and 7). And one at a time for an account and a token, so that no two are counted off one wallet at once.
-3. It asks the market what the whole order would get now, and reads the wallet again. The money: see section 5.
-4. It builds the trade with its worst price in it, and a short life: about a minute on Solana, two on Robinhood. A trade that has not landed by then never will.
-5. Privy check it against the owner's list, and sign it. **The trade's own name is written down before it is sent**, so no lost answer can leave a trade that nobody can find.
-6. It is sent, again and again while it can still land.
-7. The same proof settles it as settles a slide. Made: the order has filled, its take profit and stop begin in the same write, and the bell says what was bought or sold and at what price. Not made: the order is ready again, and the next look tries again while the price allows it. After a few tries that came to nothing the order goes back to telling its owner, who can still slide. (So does one whose venue turns down the sale of a whole position: section 6.)
+1. The price is reached. No bell rings: there is nothing for the owner to do.
+2. The market is asked what the whole order would get now. A limit order or a take profit that cannot be had at its own price goes no further, and nothing is written.
+3. The server takes the order up with the same claim a slide takes, for the wallet the order was placed for. Everything a slide has to pass, this has to pass too: its pair, its own tokens and what else is under way there, and one more look for the trade of an earlier slide that nobody can explain (sections 2 and 7). One order of an account at a time, on each chain.
+4. It reads the wallet and the market again and builds the trade with its worst price in it, and a short life: about a minute on either chain. A trade that has not landed by then never will. It is tried out on a node first.
+5. Privy check it against the owner's list, and sign it. What comes back is compared with what was asked.
+6. **The trade is written down before it is sent**: its bytes, and then its name on the order, only if the order is still held by this claim. So a cancel that comes before that stops it, and no lost answer can leave a trade that nobody can find.
+7. It is sent, the very same one again and again while it can still land. A second trade is never made while the first one can land. What became of the last one is asked for by that trade's own name, so a sale that its owner makes by hand is never taken for it. And where a slide of its owner's may have traded for the order and nobody can say, the next one is theirs too, however many slides ago that was: Sigma does not trade on top of it. (But for an order that can sell only what the last one left: one that sells everything, and a buy's own exit whose wallet has held none but what that buy brought in. It does not wait for a record that is out either: a stop must not be held up by that.) A slide of theirs that is known to have made nothing, declined in the wallet or failed on its chain, is in the way of nothing, and what they sell by hand after it is not taken for it.
+8. The same proof settles it as settles a slide. Made: the order has filled, its take profit and stop begin in the same write, and the bell says that the order has filled. Not made: the order is ready again and is tried again, at once the first time and then at growing distances, a minute at the most.
 
-The network fee of such a fill is paid by the wallet, or by Sigma where Sigma has its fees paid. That is the operations setting of section 10.
+**What its owner hears.** Of a fill, that it has filled. Of tries that came to nothing, nothing. After five of them, or after five minutes in which nothing could be made, or in which its price was there and then could not be read any more, one bell: it is ready, and a slide fills it. (None of a price that has left its level while the trade was under way: that one rings when the price is back.) Sigma goes on beside them, and whichever is first fills it. After twenty, or where another try would end the same (the money is not there, the chain turns this trade down, a slide of their own may have traded already), it is left to them. (If the price leaves its level and comes back, Sigma is at it again.)
 
-**What an owner sells by hand has to be known first.** The server does not see a sale from the ticket today; a page is to tell it when what a limit buy brought in was sold (section 13). With an owner at the slide that is enough. With nobody there it is not: an order whose tokens were sold by hand would find others of the same token, bought since, and sell those. So before the first order fills by itself, the server has to learn of every sale by hand, from the page or from the account's own trades.
+**The money.** A buy turns its dollars into coins at the rate of that moment. Where the wallet is short of that by two percent or less it spends what is there, less the network fee. Where more is missing, its owner is told that it is ready, and it is theirs to fill once the money is there.
+
+**What an owner sells by hand has to be known first.** The exits of a limit buy sell what that buy brought in. So before each trade of theirs the wallet's own history since the buy is read, from the chain: they sell no more than the least it has held since then. (Where that history cannot be read in time, or is very long, they go by what the buy brought in, and by what is there. Where a slide of its owner's is not explained as well, nothing is sold before the history has been read: it is asked for again at every look, and after five minutes of that its owner is told. Where it is too long ever to be read, the order is its owner's.) Where there is none left, the plan is over and both end. Where there was none and there is some again, only its owner can say whether that is for the plan: they are told, and nothing is sold for them.
+
+**When very many are reached at once** several accounts are served at a time. What gets its owner out comes first in each account, and nobody's many orders stand in front of somebody else's one. An order that was not reached in one look is seen to in the next, seconds later.
 
 #### What the data needs
 
-Nothing more in the two tables that wait for a yes (section 12). An order says whose wallet it is for, who fills it, its level, its size and its end date, and what its fill brought in or sold and for how much. Its worst price is worked out as it trades: from the level and Sigma's own figure, and a stop's from what the market gives at that moment. A server's own fill uses the same claim fields as a slide's.
-
-The permission's own record is one small table beside them: which wallet, which order, Privy's names for the rule, until when, taken back when. It is left out of that SQL on purpose. Its columns follow from what the test networks show, and a table that nothing uses would be a guess.
-
-The order is written first and its rule second. An order without a rule (its page was closed in between, or Privy did not answer) tells its owner, as every order does today, until the rule is there.
-
-#### The wider form
-
-If a rule for each order turns out not to work, the same permission can be given once, for everything an account trades on Sigma, with one screen that says so. It is simpler to build and less to run. It is also a standing power over the wallet and not over one trade, so its limits have to do more: a cap on each trade and on each day, and an end date of its own. The narrow form is the one to try first.
-
-#### What has to be proved first, on the test networks
-
-Robinhood's before Solana's, with test money and a wallet made for it:
-
-1. That the app's wallets run where signers work. Privy call this [their TEE mode](https://docs.privy.io/recipes/tee-wallet-migration-guide). Which one this app is on can be seen in their dashboard. Moving to it cannot be undone, and a wallet moves when its owner next signs in: until then its orders keep the slide.
-2. That Privy sign, without sending, for Robinhood's own network, and whether they can pay the network fee of a trade that they sign and Sigma sends.
-3. That a trade inside its rule is signed, and that each of these is refused: another token, a larger amount, after the end date, a transfer, a trade with a second step hidden in it.
-4. That a list can belong to the wallet's owner, that the owner's own browser can add a rule and take one off, that Sigma's own credentials cannot, how soon a rule that was taken off stops counting, and what the owner is shown of all this.
-5. That a take profit and a stop placed with a limit buy sell what it brought in with nobody there, from start to end.
-6. How many orders one list can hold. On Solana each condition carries its own copy of the program's description, [32 KB at most, and 128 KB for a list](https://docs.privy.io/controls/policies/example-policies/solana-idls). An account can have fifty live orders here, and a list may hold fewer.
-7. How many signatures a minute Privy give when many orders are reached at once. What one costs is on [their pricing page](https://www.privy.io/pricing): fifty thousand a month are free, and past that it is a cent each and a base fee of $2,000 (as read on 2026-12-25).
-
-One thing is known already. A Robinhood launch gets its pool's address only when it leaves its curve, so an order placed before that names the curve alone. The owner's next visit adds the pool. Until then, such an order goes back to telling its owner.
+Two small tables beside the two of section 12: the permission (which wallet, Privy's names for the list and the key, what was seen to be on it, whether it was turned off) and the tries (one row to an order: how many, when the next may be, and the bytes of the trade that is out). The SQL is a file of its own, additive and not applied. While the switch is off they are read for three things only: a trade that was already out; what became of the last trade that Sigma made for an order, before anything is made on top of it; and an owner who takes Sigma's key off their wallet.
 
 #### What it does not cover
 
-- **A wallet from outside** (a linked Phantom signs its own trades). Its orders keep the slide.
-- **A stock.** The owner's wallet signs that too, but what it signs is a route through somebody else's bridge, in which the place the shares go to is one of the figures. It needs a list and a proof of its own, after launches work.
+These tell their owner, as in A:
+
+- **A wallet from outside** (a linked Phantom signs its own trades).
+- **A stock.** What the owner's wallet signs there is a route through somebody else's bridge. It needs a list and a proof of its own.
+- **A wallet that Privy keep on the owner's own device.** Signers work only where Privy run the wallet's key in [their TEE mode](https://docs.privy.io/recipes/tee-wallet-migration-guide). Moving there cannot be undone, and a wallet moves when its owner next signs in.
+- **A sale that owes a launch's own early-sale tax.** The tax is paid by its owner's hand.
+- **A buy on a launch that sells to a list of buyers**, while it does: the launch asks each buyer for a proof. Its sells are covered.
+- **A coin whose token calls a program that is not one of Sigma's own hooks for it**, and a market paired against another token.
+- **A Robinhood coin that left its launch market after the order was placed**, until its owner next opens the app. It gets its pool's address only then, and the list cannot name what does not exist yet.
+- **A trade that would be too long for one Solana transaction.** No coin of today's makes one.
+
+If Sigma one day pays the network fee on Robinhood, a wallet with no ETH at all still tells its owner until this is taught that way of paying.
+
+#### What was proved, and what only a test network can show
+
+On local chains, with the committed programs and contracts, throwaway wallets and an imitation of Privy's service that holds each request to its list as their pages describe it (`scripts/prove-orders-solana.ts`, `scripts/prove-orders-robinhood.ts`): a limit buy with a take profit and a stop, placed once and never touched again, on the launch market and in the pool; one whose coin graduates before its take profit is reached (on Robinhood its owner opens the app once in between); that trades outside the list are refused, nearly all of which the chain was shown to take otherwise; one trade only with two servers at it in the same moment; lost answers of Privy's and of the node's; a permission that is over, and one that was turned off; a cancel at the last moment; and a sale by hand before the stop.
+
+What is left is what an imitation cannot say. `scripts/spot-orders-privy-check.ts` asks Privy's own service, with throwaway keys and empty wallets and without sending anything to a chain: which mode a wallet is in, that each trade the app makes is signed, and that everything else is refused: a trade that is wrong in one thing, for each condition of each rule, the other ways to sign or to send that their kit offers, and what the app's own secret could ask for without the key. Its head says how to read what it prints. Its owner is a key and nobody with an account, so how a page signs is seen after it, in the first real orders on the test networks, Robinhood's before Solana's.
+
+What a signature costs is on [their pricing page](https://www.privy.io/pricing): fifty thousand a month are free, and past that it is a cent each and a base fee of $2,000 (as read on 2026-12-29).
 
 ### C. The order is held on chain: the funds or tokens sit in a program with the order's rule, and anyone may fill it when the rule is met.
 
-- Cost: new program work on Solana and a contract on Robinhood, their audits, and the gates that pin the fee split, Big Red and Gold. A dollar level needs an on-chain price for SOL and ETH.
-- Risk: lowest of the three for custody: no key of Sigma's can move a user's funds, and a filler can only fill at the owner's own rule. But the funds are locked while the order rests, tokens held in escrow are not in the owner's wallet (holder shares, the paper-hands rule and anything else that reads the wallet would see them gone), and it is the largest build.
-- Precedent in house: the thesis order book rests funded orders on chain with no new key.
+Not built. It is the only way to a fill with nobody there in which Sigma holds no key at all. It takes new program work on both chains with its audits, and an on-chain price for SOL and ETH. The funds are locked while the order rests, and tokens held in escrow are not in their owner's wallet, where holder shares and the paper-hands rule would see them gone.
 
 ### D. Sigma keeps a key for the user's wallet.
 
-That is custody. Not recommended and not designed here.
-
-### Recommendation
-
-**B, a rule for each order, proved on the test networks first; A until then, and for what B does not cover.** B is the only way to what was asked without new contracts and without a key of Sigma's to the whole wallet. It leaves the funds in the owner's own wallet, the slide the owner makes anyway is the permission, and it reaches little further than the order: the table above says where. It is still a key of Sigma's that can make a trade for somebody else, so it needs the founder's explicit yes. If Sigma is to hold no such key at all, C is the only way to a fill with nobody there, and should be scoped as its own contract project.
+That is custody. Not built and not planned.
 
 ## 9. Fees and diamonds
 
@@ -509,20 +508,28 @@ One thing a reader should know, which this work does not change: the points engi
 
 ## 10. Gas
 
-With the owner filling by hand, the fill's network fee is whatever a market trade's is today (the owner's wallet pays; sponsorship, where it is on, is an operations switch). Nothing new.
+The fill's network fee is whatever a market trade's is today (the owner's wallet pays; sponsorship, where it is on, is an operations switch). Nothing new. A trade that Sigma makes by itself is paid for by the owner's wallet on both chains.
 
 An order on a launch is taken only where that fee is there beside its own money (section 5). How much is kept back for it is an amount Sigma sets for each chain (section 11), to be set to `0` where Sigma pays.
 
-If fills ever happen unattended, who pays the fee is an operations setting that follows the margin. It must never be an argument of a contract.
+Who pays the fee of a trade that Sigma makes is an operations matter that follows the margin. It must never be an argument of a contract.
 
 ## 11. Switches, caps and limits
 
-Two switches, both **off unless set to `1`**:
+Three switches, each **off unless set to `1`**:
 
 | Setting | On means |
 |---|---|
 | `SPOT_ORDERS_ENABLED` | Ready orders can be filled, and new ones placed where the second is on too |
 | `SPOT_ORDERS_WATCH_ENABLED` | The watcher evaluates orders, and new ones are taken (needs the first one on too: an order is only kept where it can be watched) |
+| `SPOT_ORDERS_AUTOFILL_ENABLED` | Orders fill by themselves (section 8). It needs both of the above, the two settings below and the third SQL file; without all of them nothing changes. It counts on the live deployment, and never on a preview |
+
+The key Sigma asks Privy for signatures with, which counts only with the third switch:
+
+| Setting | What it is |
+|---|---|
+| `SPOT_ORDERS_SIGNER_ID` | Privy's name for the key (their "key quorum" id). Not a secret |
+| `SPOT_ORDERS_SIGNER_KEY` | The key itself. A secret |
 
 Two amounts, both of which can be left out:
 
@@ -531,11 +538,13 @@ Two amounts, both of which can be left out:
 | `SPOT_ORDERS_FEE_SOL` | What a wallet must keep on Solana for the network fee, in SOL, beside what an order costs |
 | `SPOT_ORDERS_FEE_ETH` | The same on Robinhood, in ETH |
 
-`0` where Sigma pays the fee. Left out, or not an amount from 0 to 1, it is what the ticket's own MAX leaves behind, and nothing on Robinhood while the app has its fees paid there. (On Solana it is kept until the setting says `0`.)
+`0` where Sigma pays the fee. Left out, or not an amount from 0 to 1, it is what the ticket's own MAX leaves behind, and nothing on Robinhood while the app has its fees paid there. (On Solana it is kept until the setting says `0`.) A trade that Sigma makes by itself is paid for by the wallet in every case, so what the ticket's own MAX leaves behind is kept back for it where Sigma pays for slides, and a limit order waits while Robinhood's fee is higher than that (or than the setting, where that says more). A stop does not wait for a cheaper moment.
 
-All four are a deployment's settings, so a change takes effect with the next deployment: a few minutes, not an instant.
+One more is the app's own: `SOLANA_RPC_URL`, the Solana node that the server asks. Without it the app's public one is asked, which will not do for a watcher on mainnet. It is asked once which network it is of, and one of another network is not used. (On Robinhood the app reads `ROBINHOOD_RPC_URL` already.)
 
-**A pause keeps every waiting and ready order exactly as it is and stops judging it.** Nothing is cancelled by a pause and nothing becomes ready during one. Cancelling always works. Listing always works: every live order and every buy that is held is always in the list, with the 200 that ended last, and every list says whether orders can be placed and whether they are really being watched. When the watcher comes back, each order is judged against the price then. The one thing a pause does not stop: a slide the owner already made is still proved or let go, so no pause leaves an order filling for ever.
+All seven are a deployment's settings, so a change takes effect with the next deployment: a few minutes, not an instant.
+
+**A pause keeps every waiting and ready order exactly as it is and stops judging it.** Nothing is cancelled by a pause and nothing becomes ready during one. Cancelling always works. Listing always works: every live order and every buy that is held is always in the list, with the 200 that ended last, and every list says whether orders can be placed and whether they are really being watched. When the watcher comes back, each order is judged against the price then. The one thing a pause does not stop: a slide the owner already made, or a trade Sigma has already sent, is still proved or let go, so no pause leaves an order filling for ever. With only the third switch off again, every order goes back to telling its owner.
 
 With both unset (the default), nothing can be placed or filled, every list says so, and the browser module reports the asset as not available, so no screen offers an order. Before the SQL is applied the routes answer "not available yet" instead.
 
@@ -545,16 +554,16 @@ Caps: $15,000 per dollar-sized order (the ticket's own ceiling), $1 smallest ($2
 
 Two new tables and three new enum types, plus one new value on the bell's type. **Not applied. Needs the founder's yes.** Additive only.
 
-- `prisma/sql/2026-12-23-spot-orders.sql`: `SpotOrder` (59 columns), `SpotOrderEvent` (7), their indexes and foreign keys, and by hand: one live take profit and one live stop loss per account per asset (the ones a limit buy carried are not counted); only a limit buy carries a gain and a loss, and only one that filled is put away; one trade proves one order; an order is `FILLED` only with its proof; an order is `FILLING` only while a slide holds it; the size fits the kind; a stock's order says how many shares its token stood for, and a launch's does not; the level and the placed price are over zero.
+- `prisma/sql/2026-12-23-spot-orders.sql`: `SpotOrder` (59 columns), `SpotOrderEvent` (7), their indexes and foreign keys, and by hand: one live take profit and one live stop loss per account per asset (the ones a limit buy carried are not counted); only a limit buy carries a gain and a loss, and only one that filled is put away; one trade proves one order; an order is `FILLED` only with its proof; an order is `FILLING` only while a slide holds it; the size fits the kind; a stock's order says how many shares its token stood for, and a launch's does not; the level and the placed price are over zero. And both have row-level security and no policy: nobody but the app's own logins reads or writes an order.
 - `prisma/sql/2026-12-23-spot-orders-notification-type.sql`: one statement, `SPOT_ORDER` on the bell's type, run after the first file.
 
-Section 8 needs no further column here, only a small table of its own: the wallet an order is for, how many tokens its fill brought in or sold, and for how many dollars, are among the 59.
+Orders that fill by themselves (section 8) need no further column here. They have a third file, `prisma/sql/2026-12-29-spot-order-permits.sql`: `SpotOrderPermit` and `SpotOrderTry`, one unique index, four checks and two foreign keys, closed in the same way. It is run after the other two, and only that part of the system waits for it.
 
-Neither file has run on a real PostgreSQL yet. What was checked is the SQL against the app's own schema, column by column (the gate does that on every run), and the store over a model of the database's locking.
+None of the files has run on a real PostgreSQL yet. What was checked is the SQL against the app's own schema, column by column (the gate does that on every run), and the store over a model of the database's locking.
 
 The `Notification` table gains no column: a bell row is tied to its order through the order's history line. So every existing read of the bell is untouched whether or not the SQL has been applied.
 
-Until **both** files are applied the feature stays dark: the routes answer "not available", the watcher's job says it has nothing to do, and the bell works as before. (Both, because with the tables and without the bell's type an order could be placed and could never ring.)
+Until **both** of the first files are applied the feature stays dark: the routes answer "not available", the watcher's job says it has nothing to do, and the bell works as before. (Both, because with the tables and without the bell's type an order could be placed and could never ring.)
 
 One caution for later. Once an order has written a bell row of the new type, an older build reading the same database does not know the type, and its database client is expected to refuse that owner's whole bell. So this build, or a later one, has to be running before the switches go on, and after that a roll-back goes no further back than this build.
 
@@ -577,7 +586,20 @@ One caution for later. Once an order has written a bell row of the new type, an 
 | `place(draft)`, `cancel(id)`, `clear(kind)` | Each waits for the server and can refuse, with a sentence to show. A draft on a launch names the `wallet` the page trades with, and one whose money is not there is refused (`NOT_ENOUGH_FUNDS`, with the figures unless only the network fee is short, or `NOTHING_TO_SELL`), as is a second limit order (`TOO_MANY_ON_ASSET`). Once one is answered the next `place` is a new order, so its button is disabled until the answer is back, and what it answers with is read for its `status`: it can have ended meanwhile. To CHANGE an order, `place` the new one whole with `replaces` set to the old one's id, and never cancel first: refused, it leaves the old one standing. For a limit order that is the id of whichever one stands there, a buy or a sell. (For a take profit or a stop the hook names what it shows by itself.) On a stock the draft carries what the chart showed as the level was set (`seenUsd`). `cancel` takes down an order that waits and never touches a buy that has filled, nor what has taken an order's place since (`CHANGED_SINCE`: show what stands now). `clear` never touches a buy's own exits |
 | `putAway(id)` | For a buy that has filled: it is held no longer, and its take profit and stop end with it. After a sale by hand of what it brought in, and for one that was still filling at that moment, once it has filled. It is asked until it is answered: a buy that nobody puts away keeps its place on the chart, until its owner sets another limit order there and its wallet is found empty (section 2). So where a new limit order is refused because a buy that filled is still open there, the screen offers to put that one away: its owner may have sold it by hand already |
 | `fill(id, trade)` | The one slide, through the page's own trade engine. The engine must be the one for this asset |
-| `system.fillsWhileAway` | Is false. While it is, no screen may say that Sigma trades for the owner |
+| `system.fillsWhileAway` | Whether orders fill by themselves on this deployment at all. While it is false, no screen may say that Sigma trades for the owner |
+| `fillsItself`, on every order and on each exit of a held buy | Whether THIS order will. True: nothing is asked of its owner, and a ready one shows "Buying…" or "Selling…" and no slide. False on a ready order: the slide is offered. It is false in the first seconds after an order was placed; while nobody knows what came of a slide on it, or on the other one of its pair (one that has been in flight for more than five minutes counts as such), but for one that sells everything; and on a ready order whose owner has been told, though Sigma goes on beside them: whichever is first fills it |
+| `permission` | The owner's yes to all this: `of(wallet)`, `allow()`, `turnOff()`, `busy`. See below |
+
+**The permission.** `permission.of(wallet)`, for the wallet the page trades with, is one of these, and `null` until the server has answered:
+
+| It is | What a screen does |
+|---|---|
+| `"none"` | Says nothing of it. Orders do not fill by themselves here, or not from this wallet |
+| `"new"` | Their owner has never been asked. Before the first order is placed the screen says once what the slide allows, and the slide that agrees calls `permission.allow()` and `place(draft)` together. An order is placed whatever becomes of `allow()`: until its permission has been seen it is its owner's to fill |
+| `"on"` | Nothing. Orders are placed as ever, and the rest happens behind the page |
+| `"off"` | They have turned it off. It may be offered again somewhere, and is not asked at every slide |
+
+`allow()` and `turnOff()` each wait for the server, and `busy` says that one is at work. The page's own side of the work (putting the key on the wallet, signing the list) is done by the hook: as the account signs in, after every order placed, changed or taken down, and once an hour on a page that stays open. As a page is opened it also looks whether the key is still where it was put. Where the screens with orders are not opened for days, the app sees to it once a day from whatever page its owner is on.
 
 **While nobody answers, they go on asking**: `place`, `cancel`, `putAway` and `clear` for two minutes, and the control goes on saying what it is doing. After that the result is `UNANSWERED` with `unsure` set, for the code and not for the owner to read. Trying again is safe: the same order placed again within ten minutes of being told so is the same request, and the server answers with the one it already made, if it did. A page that slept through all of that asks for nothing when it wakes: what was tapped this morning is not done this afternoon.
 
@@ -591,14 +613,14 @@ What `fill` resolves with. Only the first means that the order filled:
 | `working` | The server is looking for the trade. The control goes on saying "Buying…" or "Selling…" until the order moves, and it moves by itself |
 | `ready-again` | The slide came to nothing and the order is live again |
 | `confirm` | A stock's all-in total, shown before it is spent. The screen calls `confirm()` or `abandon()` |
-| `refused` | Nothing was traded, and the engine was never called. Its `code` says why: the server's own refusals (`WALLET_NOT_LINKED` and `OTHER_WALLET` among them), or `OTHER_ASSET`, `PRACTICE`, `NO_ENGINE` (it does not promise to ask before it signs), `UNTOLD` (what became of the last slide could not be told to the server yet) and `UNANSWERED` (the wallet has not answered the last slide yet) |
+| `refused` | Nothing was traded, and the engine was never called. Its `code` says why: the server's own refusals (`WALLET_NOT_LINKED` and `OTHER_WALLET` among them), `NETWORK` where nobody answered, or `OTHER_ASSET`, `PRACTICE`, `NO_ENGINE` (it does not promise to ask before it signs), `UNTOLD` (what became of the last slide could not be told to the server yet) and `UNANSWERED` (the wallet has not answered the last slide yet) |
 | `closed` | An order that ended some other way meanwhile |
 
 **What the page's engine owes:**
 
 1. **`mayHaveSent` on every refusal.** `false` is a promise that nothing went out (it was refused before anything was signed, or declined in the wallet), and the order is offered for another slide on that word. Anything else counts as sent: the control says "Buying…" and the server holds the order for some minutes while it looks.
 2. **`mayStillSign()`, the last thing it asks before the wallet**: after its last read and its last question to the owner, with the blockhash or the deadline already set, and once more for each signature. On false it signs nothing. `asksBeforeSigning: true` is its promise to do so.
-3. **`onSent(id)`**, called with the trade's signature or hash as soon as the network has it or may have it, before it is waited for, and not where the node turned it down.
+3. **`onSent(id)`**, called with the trade's signature or hash as soon as the network has it or may have it, before it is waited for, and not where the node turned it down. The one exception is Robinhood, where a second one may be out for the same slide (`another` in `evmTradeCore.ts`): then only once it is known which of them went through.
 4. **`wallet`**, the address it signs with. On a launch it has to be the one the order is for (section 7). It has to be on the account's record, where the app puts it in the background after sign-in. Until it is there no slide from it is accepted.
 5. **A sale of so many tokens** (`{ tokens }`), for a buy's own exits, and for any other sell in that wallet while a limit buy that carries its own waits, is ready or is being filled there, or an exit of one stands. It is counted against what is held as it trades: that many, or all there is (`tokensToSell` in `fill.ts`). Where the answer is all there is, it sells its raw balance, never that number turned back into base units, which can come out a hair over.
 6. **A trade of its own for each slide.** The phone's engine makes one trade a side at a time, and gives whoever comes meanwhile the answer to the one that is running. That is right for its own button. An order's slide has to be refused instead (`mayHaveSent: false`), and told that the last trade is still going through.
@@ -623,24 +645,30 @@ The phone's `useTokenOrders` is the one place to connect. The order's shape ther
 
 ## 14. What was audited, and what is open
 
-The system was audited, area by area, by agents who had not written it: the core rules, the routes and the watcher, the browser's side, the prices, the store and its SQL, and the proof of a fill. What was rebuilt afterwards was audited again, and what that round found was mended and run through its own scripts once more. What came of it is in the rules above and in the self-checks: eighteen of them, run by the gate, among them one that runs the server's own files as they are against stand-ins for the chains, the feeds and the database.
+The system was audited, area by area, by agents who had not written it: the core rules, the routes and the watcher, the browser's side, the prices, the store and its SQL, and the proof of a fill. What was rebuilt afterwards was audited again, and what that round found was mended and run through its own scripts once more. The part that fills orders by itself had an audit of its own, by five who had not written it: what an owner signs, the key and its one door, what decides on a trade, what makes it on each chain, and how it is all wired and switched. What was mended after that was read once more by three others, and what was mended then by a fourth. What came of all this is in the rules above and in the self-checks: twenty-six of them, run by the gate, among them one that runs the server's own files as they are against stand-ins for the chains, the feeds and the database, and one that tells thousands of random stories of an owner, a price and a trade, and counts what was bought and sold in each.
 
 What is open, and why:
 
-- **Fills while the owner is away** (section 8). A decision, not a gap in the code.
+- **Orders that fill by themselves have not met Privy's own service yet** (section 8). They were proved against an imitation of it. What only the real one can say is listed there, with the script that asks it.
 - **No real database, wallet, chain trade or phone has been through it.** Everything ran against stand-ins, and against real trades read back from the public chains. The first run on the test networks is the next step once the SQL is applied: through the address the app really uses, which is many nodes and some of them a little behind, and with a phone that loses its connection on the way.
+- **A stock's order is known to have filled only while the app's own settlement watcher runs** (section 7: its proof is the rail's record, and that watcher writes it).
 - **What an owner buys by hand the server does not know of.** A sale of everything out of one wallet ends the asset's own take profit and stop unless a limit buy is held in another. Tokens bought by hand into a second wallet do not count. The app trades each chain from one Sigma wallet, so this does not come up today.
-- **What an owner sells by hand it does not see either.** A limit buy whose tokens were sold that way is over once a page says so, or once the wallet is found to hold none of the token. Sold beside others of the same token and never told, it stays open until a page puts it away, and its two exits with it.
-- **A fill is not held to the order's level.** It meets the market with the usual slippage, as a market trade does. That is right for a slide the owner makes looking at the price. A fill nobody is watching has a tighter rule, which belongs to the work of section 8.
+- **What an owner sells by hand it does not see either.** A limit buy whose tokens were sold that way is over once a page says so, or once the wallet is found to hold none of the token. Sold beside others of the same token and never told, it stays open until a page puts it away, and its two exits with it. (Before Sigma sells for such an exit by itself, it reads the wallet's own history: section 8.)
+- **A fill is not held to the order's level.** It meets the market with the usual slippage, as a market trade does. That is right for a slide the owner makes looking at the price. A trade that nobody is watching has a tighter rule (section 8).
 - **The money is counted and not locked** (section 5). Two orders placed in the same instant, from two devices, can each be told that the same dollars are there. The fill looks again, so nothing is spent that is not there.
-- **A wallet can be ahead of its chain's list of trades.** A limit buy lands, its browser is closed before it could name the trade, and for some seconds the wallet shows the tokens while the list does not show the buy. A sell of the rest that is slid in those seconds counts them with the rest and sells them with it. It lasts for as long as that list is behind, a minute at the most: one that is further behind is not believed. Section 8 makes one trade at a time for an account and a token, so it cannot come up there.
+- **A wallet can be ahead of its chain's list of trades.** A limit buy lands, its browser is closed before it could name the trade, and for some seconds the wallet shows the tokens while the list does not show the buy. A sell of the rest that is slid in those seconds counts them with the rest and sells them with it. It lasts for as long as that list is behind, a minute at the most: one that is further behind is not believed. A trade that Sigma makes by itself has its name before it is sent, so it cannot come up there.
 - **A Solana trade whose log the network cut short cannot be proved.** Its order ends without a fill after an hour, though the trade was made, and the bell says that it ended. Trades of the size the app makes are not known to run into it.
 - **One look is one write after another.** The more orders are reached in the same moment, the longer the last of them takes to ring. The first thing to improve, when there are many, is to stamp a page of orders in one statement.
 
 ## 15. What waits on the founder
 
-1. **Who signs when the owner is away** (section 8): whether Sigma may make, by itself, the one trade that an owner's slide has asked for. Two smaller choices come with a yes: what a stop does in a crash, and how far from its own price a limit order may fill. Until then: option A.
-2. **The two SQL files** (section 12): a yes, then they are applied by hand.
-3. **The two switches** (section 11), when it is to go on.
-4. Whether the watcher's default pace (four looks a minute while orders are open) is the right spend.
-5. How long a limit order lasts when its owner sets no end date. Built as thirty days; the number is one line. A screen can send any date from a minute to a year ahead.
+1. **Orders that tell their owner:** the two SQL files of 2026-12-23 (section 12), applied by hand after a yes, and the first two switches (section 11).
+2. **Orders that fill by themselves**, on top of that:
+   - a look at Privy's dashboard: do the app's wallets run in the mode that signers need, and if not, a yes to moving them there, which cannot be undone;
+   - a signing key, made in that dashboard, and its two settings;
+   - the third SQL file, applied by hand after a yes;
+   - the words of the one moment in which an owner is told what their slide allows;
+   - one run of `scripts/spot-orders-privy-check.ts`, then the first orders on the test networks;
+   - the third switch.
+3. Whether the watcher's default pace (four looks a minute while orders are open) is the right spend.
+4. How long a limit order lasts when its owner sets no end date. Built as thirty days; the number is one line. A screen can send any date from a minute to a year ahead.
