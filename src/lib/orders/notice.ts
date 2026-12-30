@@ -7,8 +7,10 @@
 // settled (machine.ts `moveRings`). It is READ later, and by then the order may
 // have filled, been cancelled, or gone back to waiting. So the line is worded
 // from the order as it is WHEN THE ROW IS READ, never from the moment the row
-// was written: only an order that is still ready invites a slide. A desktop has it
-// as one line, a phone's alerts in parts.
+// was written: only an order that is still ready invites a slide. And only by the
+// order's NEWEST row: one that was ready three times and filled once has two rows
+// that its level was reached, and one that it filled. A desktop has it as one line,
+// a phone's alerts in parts.
 
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { fmtUsd } from "@/lib/thesis/math";
@@ -29,15 +31,22 @@ export interface OrderNotice {
   levelUsd: string;
   /** This row was written when the order's end date passed. */
   ended?: boolean;
+  /** The order has had news since, with a row of its own. This one says no more than that
+   *  its level was reached, or that its end date had passed. */
+  past?: boolean;
   /** It is a limit buy with a take profit or a stop of its own. */
   carried?: boolean;
   /** It was to fill by itself, and there was not enough of what was set aside for it as
    *  this row was written. */
   spent?: boolean;
-  /** Of one that has filled: the dollars that were traded, and at what price. */
+  /** Of one that has filled: the dollars that were traded, at what price, and when. */
   filledUsd?: number | null;
   filledPriceUsd?: number | null;
+  filledAt?: number | null;
 }
+
+/** How the order stands, as far as this row goes. */
+const stands = (n: OrderNotice): OrderStatus => (!n.past ? n.status : n.ended ? "expired" : "open");
 
 /**
  * A level in dollars as the token page's chart writes an order's level: the
@@ -68,17 +77,19 @@ export function orderLevelText(levelUsd: string | number): string | null {
  *                       "— your limit buy on DOGE at $0.12 has ended. Its end
  *                        date passed."
  *   anything else       "— your stop loss on DOGE reached $0.12."
- *                       (waiting again, being filled, cancelled, ended: the
- *                       level WAS reached, and there is nothing to slide)
+ *                       (waiting again, being filled, cancelled, ended, or told
+ *                       of since by a newer row: the level WAS reached, and
+ *                       there is nothing to slide)
  */
 export function orderNoticeLine(n: OrderNotice): string {
   const what = ORDER_KIND_WORDS[n.kind] ?? "order";
   const label = n.label.trim() || "this token";
-  if (n.status === "filled") return `— your ${what} on ${label} filled.`;
+  const status = stands(n);
+  if (status === "filled") return `— your ${what} on ${label} filled.`;
   const levelText = orderLevelText(n.levelUsd) ?? "its price";
-  if (n.status === "failed") return endedLine({ kind: n.kind, label, levelText, carried: n.carried });
-  if (n.ended && n.status === "expired") return endedLine({ kind: n.kind, label, levelText, date: true });
-  if (n.status === "triggered") return readyLine({ kind: n.kind, label, levelText, spent: n.spent });
+  if (status === "failed") return endedLine({ kind: n.kind, label, levelText, carried: n.carried });
+  if (n.ended && status === "expired") return endedLine({ kind: n.kind, label, levelText, date: true });
+  if (status === "triggered") return readyLine({ kind: n.kind, label, levelText, spent: n.spent });
   return `— your ${what} on ${label} reached ${levelText}.`;
 }
 
@@ -100,13 +111,20 @@ const FILLED_WORDS: Record<OrderKind, string> = {
  */
 export function orderNoticeParts(n: OrderNotice): { lead: string; says: string; under: string | null } {
   const label = n.label.trim() || "this token";
-  if (n.status === "filled") {
+  if (stands(n) === "filled") {
     const [usd, price] = [n.filledUsd, n.filledPriceUsd].map((x) => (typeof x === "number" ? orderLevelText(x) : null));
     return { lead: FILLED_WORDS[n.kind] ?? "Order filled", says: "", under: `${usd ? `${usd} of ` : ""}${label}${price ? ` at ${price}` : ""}` };
   }
   const lead = `— your ${ORDER_KIND_WORDS[n.kind] ?? "order"} on ${label}`;
   const [says, ...more] = orderNoticeLine(n).slice(lead.length + 1, -1).split(". ");
   return { lead: lead.replace("— y", "Y"), says, under: more.join(". ") || null };
+}
+
+/** When what the row says was news: as it was written, and a fill that came later when it
+ *  came. (One that was found hours after it was made is news as it is found, and its owner's
+ *  bell has rung just then.) */
+export function orderNoticeAt(n: OrderNotice, writtenAt: number): number {
+  return stands(n) === "filled" ? Math.max(n.filledAt ?? writtenAt, writtenAt) : writtenAt;
 }
 
 /**

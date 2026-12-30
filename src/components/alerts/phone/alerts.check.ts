@@ -70,10 +70,14 @@ const bought = order({});
 check("a limit buy that filled", words(bought) === "Limit order filled" && bought.under === "$100 of GOAT at $0.119" && bought.kind === "orders", bought);
 check("... stands under Orders with the coin's picture, nobody's name, and leads to the coin", bought.who === null && bought.on?.marketMint === "MINT" && bought.way.to === "page" && bought.way.href === "/trade-view-v2/MINT?order=o1", bought);
 check("one at its price, which its owner is to slide", words(order({ kind: "stop-loss", status: "triggered" })) === "Your stop loss on GOAT reached $0.12" && order({ kind: "stop-loss", status: "triggered" }).under === "Slide to fill it", order({ kind: "stop-loss", status: "triggered" }));
+// Ready on Monday, ready again on Tuesday, and filled on Wednesday: one row says that it filled, then.
+const [asked, filledAt] = [NOW - 180_000, NOW - 60_000];
+const twice = [order({ past: true, filledAt }), order({ filledAt }), order({ status: "triggered", filledAt })];
+check("only the newest row of an order says that it filled, and when it did", twice.map((r) => `${words(r)} ${r.at}`).join() === `Your limit buy on GOAT reached $0.12 ${asked},Limit order filled ${filledAt},Your limit buy on GOAT reached $0.12 ${asked}`, twice);
 check("one that has ended", words(order({ status: "expired", ended: true })) === "Your limit buy on GOAT at $0.12 has ended" && order({ status: "expired", ended: true }).under === "Its end date passed");
 const share = allSpotEquities()[0];
 const ofShare = order({ chain: "solana", address: share.mint, label: share.symbol });
-check("a stock has its company's picture, and its chart opens", ofShare.on?.assetClass === "STOCK" && ofShare.on.imageUrl !== null && ofShare.way.to === "chart" && ofShare.way.on.marketMint === `solana:${share.mint}`, ofShare);
+check("a stock has its company's name and picture, and its chart opens", ofShare.on?.assetClass === "STOCK" && ofShare.on.name === share.name && share.name !== share.symbol && ofShare.on.imageUrl !== null && ofShare.way.to === "chart" && ofShare.way.on.marketMint === `solana:${share.mint}`, ofShare);
 check("an order that is gone has no row", alertOf(note({ type: "SPOT_ORDER", order: null }), ME) === null);
 
 // ── money, markets, plans ──

@@ -7,7 +7,7 @@
 // every state and every way an order's ticker or level can be written.
 import { EVM_STOCK_TOKENS, allSpotEquities } from "@/lib/stocks/spotEquities";
 import { ORDER_KIND_WORDS } from "./copy";
-import { orderLevelText, orderNoticeHref, orderNoticeLine, orderNoticeParts, type OrderNotice } from "./notice";
+import { orderLevelText, orderNoticeAt, orderNoticeHref, orderNoticeLine, orderNoticeParts, type OrderNotice } from "./notice";
 import { ORDER_KINDS, ORDER_STATUSES, type OrderStatus } from "./types";
 
 let pass = 0;
@@ -76,6 +76,28 @@ const notice = (over: Partial<OrderNotice> = {}): OrderNotice => ({
   check("a level that cannot be read is not printed as one", !unread.includes("$") && unread.includes("on this token") && /has ended/.test(unread), unread);
 }
 
+// ─────────────────────────── an order that has had news since ───────────────────────────
+{
+  // Ready three times and filled once: one row says that it filled, the two before it that
+  // its level was reached. The same of one that is ready now, and of one that has ended.
+  const REACHED = "— your limit buy on DOGE reached $0.12.";
+  for (const status of ORDER_STATUSES) {
+    const older = notice({ kind: "limit-buy", status, past: true, carried: true, spent: true, filledUsd: 100, filledPriceUsd: 0.119, filledAt: 9_000 });
+    check(`an older row says only that the level was reached, whatever became of the order (${status})`, orderNoticeLine(older) === REACHED, orderNoticeLine(older));
+    const { lead, says, under } = orderNoticeParts(older);
+    check(`... in parts too (${status})`, lead === "Your limit buy on DOGE" && says === "reached $0.12" && under === null, [lead, says, under]);
+    check(`... and has the time it was written at (${status})`, orderNoticeAt(older, 5_000) === 5_000);
+    const itsEnd = orderNoticeLine(notice({ kind: "limit-buy", status, past: true, ended: true }));
+    check(`a row about its end date stays one, whatever came after it (${status})`, itsEnd === "— your limit buy on DOGE at $0.12 has ended. Its end date passed.", itsEnd);
+  }
+  // A fill may be days after the row that asked its owner to slide, and may be found long
+  // after it was made: the bell rings then.
+  check("the row that says it filled has the fill's own time", orderNoticeAt(notice({ status: "filled", filledAt: 9_000 }), 5_000) === 9_000);
+  check("... and where it was found later, that time: it was no news before", orderNoticeAt(notice({ status: "filled", filledAt: 3_000 }), 5_000) === 5_000);
+  check("... or its own, where that is not known", orderNoticeAt(notice({ status: "filled" }), 5_000) === 5_000 && orderNoticeAt(notice({ status: "filled", filledAt: null }), 5_000) === 5_000);
+  check("... as every other row has", ORDER_STATUSES.filter((s) => s !== "filled").every((status) => orderNoticeAt(notice({ status, filledAt: 9_000 }), 5_000) === 5_000));
+}
+
 // ─────────────────────────── the same in parts, for a phone ───────────────────────────
 {
   const parts = (over: Partial<OrderNotice>) => {
@@ -100,7 +122,7 @@ const notice = (over: Partial<OrderNotice> = {}): OrderNotice => ({
   const wrong: string[] = [];
   for (const kind of ORDER_KINDS)
     for (const status of ORDER_STATUSES.filter((s) => s !== "filled"))
-      for (const more of [{}, { ended: true }, { carried: true }, { spent: true }, { label: " St. Mark. Coin ", levelUsd: "1400" }, { label: "", levelUsd: "" }]) {
+      for (const more of [{}, { ended: true }, { past: true }, { carried: true }, { spent: true }, { label: " St. Mark. Coin ", levelUsd: "1400" }, { label: "", levelUsd: "" }]) {
         const n = notice({ kind, status, ...more });
         const { lead, says, under: last } = orderNoticeParts(n);
         if (`— ${lead.replace("Y", "y")} ${says}.${last ? ` ${last}.` : ""}` !== orderNoticeLine(n)) wrong.push(`${kind}/${status}/${JSON.stringify(more)}: ${lead} | ${says} | ${last}`);

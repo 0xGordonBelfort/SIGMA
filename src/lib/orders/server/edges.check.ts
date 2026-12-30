@@ -137,6 +137,7 @@ function fits(row: Row, where: Row): boolean {
     const have = row[column] ?? null;
     if (want === null || typeof want !== "object" || want instanceof Date) return eq(have, want);
     const { in: among, lt } = want as { in?: unknown[]; lt?: Date };
+    if ("not" in want) return !eq(have, (want as { not: unknown }).not);
     if (among) return among.includes(have);
     if (lt) return have instanceof Date && have.getTime() < lt.getTime();
     throw new Error(`the stand-in does not know what is asked of ${column}: ${show(want)}`);
@@ -145,7 +146,14 @@ function fits(row: Row, where: Row): boolean {
 const picked = (row: Row, select?: Row): Row =>
   select === undefined
     ? { ...row }
-    : Object.fromEntries(Object.entries(select).map(([k, want]) => [k, want !== true && row[k] ? picked(row[k] as Row, (want as { select: Row }).select) : (row[k] ?? null)]));
+    : Object.fromEntries(Object.entries(select).map(([k, want]) => [k, want !== true && row[k] ? within(row[k] as Row | Row[], want as { select: Row }) : (row[k] ?? null)]));
+/** What is read of another table with it: one row, or several, as they were asked for. */
+function within(its: Row | Row[], want: { select: Row; where?: Row; orderBy?: Record<string, "asc" | "desc">[]; take?: number }): unknown {
+  if (!Array.isArray(its)) return picked(its, want.select);
+  const by = (want.orderBy ?? []).flatMap((o) => Object.entries(o));
+  const order = (a: Row, b: Row) => by.reduce((so, [k, way]) => so || (Number(a[k]! > b[k]!) - Number(a[k]! < b[k]!)) * (way === "asc" ? 1 : -1), 0);
+  return its.filter((r) => fits(r, want.where ?? {})).sort(order).slice(0, want.take).map((r) => picked(r, want.select));
+}
 
 function table(name: string, rows: Row[], key: string) {
   const find = async (q: { where: Row; select?: Row }) => {
@@ -1682,9 +1690,10 @@ async function bellAndWiring(): Promise<void> {
   /* eslint-enable @typescript-eslint/no-require-imports */
   const order = (over: Row = {}): Row => ({
     id: "ord1", userId: "ann", kind: "STOP_LOSS", status: "TRIGGERED", chain: "solana", address: MINT, label: "MEME",
-    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, assetKind: "LAUNCH", sizeUsd: null, filledUsd: null, filledQuoteRaw: null, filledTokens: null, sharesPerToken: null, ...over,
+    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, assetKind: "LAUNCH", sizeUsd: null, filledUsd: null, filledQuoteRaw: null, filledTokens: null, sharesPerToken: null, filledAt: null, ...over,
   });
-  const event = (id: string, over: Row = {}, orderOver: Row = {}): Row => ({ id, notificationId: id, type: "triggered", notification: { recipientId: "ann" }, order: order(orderOver), ...over });
+  /** A line of an order's history: the last that rang, unless the order's own `events` say otherwise. */
+  const event = (id: string, over: Row = {}, orderOver: Row = {}): Row => ({ id, notificationId: id, type: "triggered", notification: { recipientId: "ann" }, order: order({ events: [{ id, notificationId: id, createdAt: new Date(1) }], ...orderOver }), ...over });
   events.push(
     event("n1"),
     event("n2", { type: "expired" }, { status: "EXPIRED" }),
@@ -1693,7 +1702,7 @@ async function bellAndWiring(): Promise<void> {
     event("n5", { order: null })
   );
   const got = await ordersForNotifications(["n1", "n2", "n3", "n4", "n5", "n6", "n1"]);
-  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, carried: false, spent: false, filledUsd: null, filledPriceUsd: null }), got.get("n1"));
+  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, past: false, carried: false, spent: false, filledUsd: null, filledPriceUsd: null, filledAt: null }), got.get("n1"));
   check("whether the row is about its end, and whether a buy had exits of its own", got.get("n2")?.ended === true && got.get("n2")?.status === "expired" && got.get("n3")?.carried === true && got.get("n3")?.kind === "limit-buy", [got.get("n2"), got.get("n3")]);
   check("an order that is somebody else's is not told of, nor one that is not there", eq([...got.keys()], ["n1", "n2", "n3"]), [...got.keys()]);
   const kinds = { LIMIT_BUY: "limit-buy", LIMIT_SELL: "limit-sell", TAKE_PROFIT: "take-profit", STOP_LOSS: "stop-loss" };
@@ -1725,6 +1734,15 @@ async function bellAndWiring(): Promise<void> {
   );
   const fillsOf = [...(await ordersForNotifications(["came", "a stock", "no dollars", "a sale", "not yet"])).values()].map((o) => [o.filledUsd, o.filledPriceUsd]);
   check("the dollars of one that has filled, and the price it filled at, where they are known", eq(fillsOf, [[99, 33], [100, 3.3], [100, 100 / 3], [null, null], [null, null]]), fillsOf);
+  // Ready three times, and filled once: only the newest of its rows speaks of how it stands.
+  const FILLED_AT = Date.UTC(2026, 11, 30, 9);
+  const said = (id: string, at: number, rang = true) => ({ id, notificationId: rang ? `row ${id}` : null, createdAt: new Date(at) });
+  const often = { kind: "LIMIT_BUY", status: "FILLED", filledAt: new Date(FILLED_AT), events: [said("b", 2_000), said("c", 3_000), said("a", 1_000), said("d", 3_000), said("e", 4_000, false)] };
+  const mixedUp = JSON.stringify(often.events);
+  events.push(...["a", "b", "c", "d"].map((id) => event(id, { notificationId: `row ${id}` }, often)));
+  const newest = await ordersForNotifications(["row a", "row b", "row c", "row d"]);
+  check("of an order's rows, all but the newest are of what has been; its fill has its own time", eq(["a", "b", "c", "d"].map((id) => newest.get(`row ${id}`)?.past), [true, true, true, false]) && [...newest.values()].every((o) => o.filledAt === FILLED_AT), [...newest.values()].map((o) => [o.past, o.filledAt]));
+  check("(the history is as it was)", JSON.stringify(often.events) === mixedUp);
   events.push(event("tp", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50) }), event("sl", {}, { kind: "LIMIT_BUY", slPct: new Prisma.Decimal(20) }), event("both", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50), slPct: new Prisma.Decimal(20) }), event("neither", {}, { kind: "LIMIT_BUY" }));
   const carried = await ordersForNotifications(["tp", "sl", "both", "neither"]);
   check("a buy with a take profit, a stop or both has exits of its own, and one with neither has none", eq([...carried.values()].map((o) => o.carried), [true, true, true, false]), [...carried.values()].map((o) => o.carried));

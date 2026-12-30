@@ -50,8 +50,9 @@ const MOST = 200;
 
 /**
  * The order behind each of these bell rows, keyed by the row's id, as it is
- * NOW (the line is worded from the order's present state, notice.ts). A row
- * with no order, or whose order could not be read, is simply not in the map.
+ * NOW (the line is worded from the order's present state, notice.ts), and
+ * whether that order has had news since, with a row of its own. A row with no
+ * order, or whose order could not be read, is simply not in the map.
  *
  * The caller passes ids of rows it has already read for its own viewer. An
  * order is still only returned where the row's recipient is the order's
@@ -72,7 +73,9 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         order: {
           select: {
             id: true, userId: true, kind: true, status: true, chain: true, address: true, label: true, levelUsd: true,
-            tpPct: true, slPct: true, assetKind: true, sizeUsd: true, filledUsd: true, filledQuoteRaw: true, filledTokens: true, sharesPerToken: true,
+            tpPct: true, slPct: true, assetKind: true, sizeUsd: true, filledUsd: true, filledQuoteRaw: true, filledTokens: true, sharesPerToken: true, filledAt: true,
+            // Its newest news.
+            events: { where: { notificationId: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { notificationId: true } },
           },
         },
       },
@@ -104,10 +107,12 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         // In full and never with an exponent: the level as it is kept.
         levelUsd: row.order.levelUsd.toFixed(),
         ended: row.type === MOVE_EVENT.expire,
+        past: row.order.events[0]?.notificationId !== row.notificationId,
         carried: row.order.tpPct !== null || row.order.slPct !== null,
         spent: row.type === MOVE_EVENT["hand-back"] && row.detail?.endsWith(MONEY_SPENT) === true,
         filledUsd: traded.usd,
         filledPriceUsd: traded.priceUsd,
+        filledAt: row.order.filledAt?.getTime() ?? null,
       });
     }
     return out;

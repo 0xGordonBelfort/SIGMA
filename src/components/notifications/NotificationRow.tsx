@@ -404,7 +404,8 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
       // PRICE_ALERT (actorId === recipientId: the owner), so the line opens
       // with a dash after the owner's own name. The wording is the order's
       // state WHEN THE ROW IS READ, not when it was written: only an order
-      // that is still ready invites a slide (orders/notice.ts).
+      // that is still ready invites a slide, and only by its newest row
+      // (orders/notice.ts).
       const o = n.order;
       if (!o) {
         // No order to name: the orders tables are not there yet, the lookup
