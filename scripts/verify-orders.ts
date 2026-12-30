@@ -64,7 +64,7 @@
  *      land while the server is looking for it. The app writes no form of
  *      transaction the proof cannot read.
  *   6. THE SQL. Additive only; one transaction; the two partial unique indexes
- *      and the nine CHECKs are there with their predicates; the bell's new
+ *      and the eleven CHECKs are there with their predicates; the bell's new
  *      type is one statement in its own file; the Notification table gains no
  *      column; the tables' columns are the schema's, name, type, size, default
  *      and all, and so are the indexes and what goes when an account goes.
@@ -81,6 +81,14 @@
  *      invites a slide only while one can be made; no string says that Sigma
  *      trades for the owner, in the words tried here; no refusal sentence
  *      names the plumbing.
+ *  10. IN DOLLARS. What a launch is paid with is made of its owner's dollars as an
+ *      order is placed, on their own page and by the app's own two functions, which
+ *      one file calls: before the order, never after it. A buy pays its dollars at
+ *      its moment's rate and never more of the coin than was set aside for it. What
+ *      an order leaves goes back into dollars, as far as it is free: never what
+ *      another order there is to pay with, and only at the word of the account that
+ *      it belongs to. A stock's order is ready only where the others that are asked
+ *      about its price bear it out.
  *
  * ── RUNNING ──
  *   npx tsx scripts/verify-orders.ts    # or: npm run verify:orders
@@ -90,10 +98,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 
+import { countCoin, goesBack, leftBy } from "../src/lib/orders/book";
 import { CAPABILITY_TABLE, assetRefusal } from "../src/lib/orders/capability";
 import {
   CONFIRM_AFTER_MS,
   CONFIRM_WITHIN_MS,
+  EACH_TRADE,
   FEE_KEPT_BACK,
   FILL_CLAIM_TTL_MS,
   FOUND_TRADE_ALL_OF_IT,
@@ -105,6 +115,7 @@ import {
   MAX_LIMIT_ORDERS_PER_ASSET,
   MAX_ORDER_USD,
   MAX_PRICE_AGE_MS,
+  MIN_ORDER_USD,
   ORDER_SLIPPAGE_BPS,
   PLACE_ANSWER_WITHIN_MS,
   PRIOR_SLIDE_SEARCH_MS,
@@ -118,10 +129,12 @@ import { REFUSAL_CODES, endedLine, readyLine, refusal } from "../src/lib/orders/
 import { evaluateOrder, inShares, splitInto, type WatchedOrder } from "../src/lib/orders/evaluate";
 import { orderExecutor } from "../src/lib/orders/executor";
 import { exitLevel } from "../src/lib/orders/exits";
+import { planFill } from "../src/lib/orders/fill";
+import { toSpend } from "../src/lib/orders/hand/decide";
 import { BEGIN_ASK_FOR_MS, CONFIRM_MARGIN_MS, SIGN_WITHIN_MS, SLIDE_GOOD_FOR_MS } from "../src/lib/orders/fillFlow";
 import { MOVES, canMove, movePatch, moveRings, type MoveName } from "../src/lib/orders/machine";
 import { orderNoticeHref, orderNoticeLine } from "../src/lib/orders/notice";
-import type { ResolvedAsset } from "../src/lib/orders/ports";
+import type { CoinSwap, ResolvedAsset } from "../src/lib/orders/ports";
 import { checkPlacement, sideProblem } from "../src/lib/orders/rules";
 import {
   ORDER_KINDS,
@@ -383,7 +396,7 @@ section("§1  Its owner signs, or a key held to its owner's own list");
   // each by itself. A signer kept in some other folder, and called from a helper
   // that the orders code already uses (the bell's, say), would pass every scan of
   // these two folders.
-  const HOOKS = ["useSpotOrders.ts", "useAccountOrders.ts", "usePermission.ts"].map((f) => join(LIB, f));
+  const HOOKS = ["useSpotOrders.ts", "useAccountOrders.ts", "usePermission.ts", "useDollars.ts"].map((f) => join(LIB, f));
   const PROVIDER = join(ROOT, "src/lib/privy/PrivyAppProvider.tsx");
   const KEY_PACKAGES = /^(@privy-io\/|@turnkey\/|@dynamic-labs|@fireblocks|@web3auth|@aws-sdk\/client-(kms|secrets)|@google-cloud\/(kms|secret)|viem\/accounts|ethers|tweetnacl|@noble\/|@scure\/|ed25519|bip39)/;
   for (const [side, start, stop, fewest, power, packages] of [
@@ -634,11 +647,19 @@ section("§2  The screen and the server agree");
   // so that what it offers is not refused by an order.
   const ticket = code(join(ROOT, "src/components/token/phone/usePhoneTrade.ts"));
   const left = (name: string) => Number(new RegExp(`const ${name} = ([\\d.]+);`).exec(ticket)?.[1]);
+  // (Dollars for everything, a branch of its own, says SOL's beside the app's own swaps,
+  // and the least trade in a file for it. Whichever comes in first, the figures are one.)
+  const beside = (path: string, figure: RegExp): number | null =>
+    existsSync(join(ROOT, path)) ? Number(figure.exec(code(join(ROOT, path)))?.[1].replace(/_/g, "")) : null;
+  const lamports = beside("src/lib/execution/silentSwap.ts", /export const SOL: OwnCoin = \{[^}]*\bkeep: ([\d_]+)n\b/);
+  const sol = lamports === null ? left("SOL_FEE_RESERVE") : lamports / 1e9;
   check(
-    left("SOL_FEE_RESERVE") === FEE_KEPT_BACK.solana && left("EVM_MAX_GAS_RESERVE_ETH") === FEE_KEPT_BACK.robinhood,
+    sol === FEE_KEPT_BACK.solana && left("EVM_MAX_GAS_RESERVE_ETH") === FEE_KEPT_BACK.robinhood,
     "what an order keeps back for the network fee is what the ticket's MAX leaves",
-    `${left("SOL_FEE_RESERVE")} SOL, ${left("EVM_MAX_GAS_RESERVE_ETH")} ETH`
+    `${sol} SOL, ${left("EVM_MAX_GAS_RESERVE_ETH")} ETH`
   );
+  const leastTrade = beside("src/lib/trading/minimum.ts", /export const TRADE_MIN_USD = ([\d_.]+);/);
+  check(leastTrade === null || leastTrade === MIN_ORDER_USD, "the least order is the app's least trade", `${leastTrade}`);
   // One limit order to a chart, a buy or a sell (founder, 2026-12-24).
   check(MAX_LIMIT_ORDERS_PER_ASSET === 1, "one limit order stands to a chart", String(MAX_LIMIT_ORDERS_PER_ASSET));
   const places = ORDER_KINDS.map((k) => `${k}=${placeOf(k)}`).join();
@@ -910,7 +931,7 @@ section("§4  The watcher's rules, and every self-check");
   // The self-checks, by name: one that was renamed, moved or deleted fails
   // here, it does not quietly stop being run.
   const NAMED = [
-    "capability", "evaluate", "exits", "fill", "fillFlow", "funds", "hooks", "machine", "notice", "rules", "service", "spot", "view",
+    "book", "capability", "dollars", "evaluate", "exits", "fill", "fillFlow", "funds", "hooks", "machine", "notice", "rules", "service", "spot", "view",
     "hand/hand", "permit/browser", "permit/rules", "permit/service",
     "server/edges", "server/evidenceMatch", "server/permitStore", "server/pricesDecide", "server/prismaStore", "server/routes",
     "server/signer", "server/tradeEvm", "server/tradeSolana",
@@ -977,7 +998,7 @@ section("§5  Who may write what");
   check(byName.length === 0, "and no file asks for a table by a name it puts together", byName.join(", "));
 
   // Routes: nothing but the service.
-  check(ownerRoutes.length === 6, "the six owner routes exist", ownerRoutes.map(rel).join(", "));
+  check(ownerRoutes.length === 7, "the seven owner routes exist", ownerRoutes.map(rel).join(", "));
   check(cronRoute.length === 1, "one watcher route", cronRoute.map(rel).join(", "));
   const dbRoutes = apiFiles.filter((p) => /\bprisma\b\s*\.|@\/lib\/prisma["']|\bspotOrder\b/.test(code(p))).map(rel);
   check(dbRoutes.length === 0, "no orders route touches the database itself", dbRoutes.join(", "));
@@ -1232,7 +1253,8 @@ section("§5  Who may write what");
       waitsForIt.test(cancelBody) &&
       first(cancelBody, 'if (found === "soon")', "await store.move(id, takeDown") &&
       /if \(found === "soon"\) soon = true;/.test(placeBody) &&
-      /askOnly: soon \|\| deps\.now\(\) - Math\.min\(now, p\.sentAt \?\? now\) > PLACE_ANSWER_WITHIN_MS,/.test(placeBody) &&
+      /const late = \(\) => deps\.now\(\) - Math\.min\(now, p\.sentAt \?\? now\) > PLACE_ANSWER_WITHIN_MS;/.test(placeBody) &&
+      /askOnly: soon \|\| late\(\),/.test(placeBody) &&
       /: out\.code === "BUSY" && soon\s*\? SLIDE_CHECKING/.test(placeBody) &&
       /if \(found === "soon" \|\| found === "unread"\) return void \(await store\.stampChecked\(/.test(bodyOf("endAfterLook")),
     "and not while that will be known in minutes: a trade is there that may be that slide's, or only the account's searches are used up; and its owner waits no longer than that"
@@ -1331,13 +1353,20 @@ section("§5  Who may write what");
       (svc.match(/await tradedSince\(purse, /g) ?? []).length === 2 &&
       // (The fourth is `begin`'s last, below: what an exit's wallet holds, beside what its
       // buy brought in, where one of them was slid on and nobody knows what came of it. And
-      // the fifth is `sizeNow`'s, for the size that a price is asked of.)
+      // the fifth is `sizeNow`'s, for the size that a price is asked of. What of a wallet's
+      // coin is free to go back is asked of the coin alone: §10.)
       (svc.match(/purses\.read\(/g) ?? []).length === 5 &&
+      (svc.match(/purses\.coin\(/g) ?? []).length === 1 &&
       (bodyOf("sizeNow").match(/purses\.read\(/g) ?? []).length === 1 &&
-      /const look = async \(\) => \{\s*const askedAt = Date\.now\(\);\s*const has = await \(solana \? onSolana : onRobinhood\)\(asset\.address, wallet, selling\);\s*return has\.seconds !== null && chainReadingTime\(askedAt, has\.seconds\)\.ok \? \{ \.\.\.has, at: has\.seconds \* 1000 \} : null;\s*\};/.test(purseCode) &&
+      /const askedAt = Date\.now\(\);\s*const has = await \(chain === "solana" \? onSolana : onRobinhood\)\(token, wallet\);\s*const when = chainReadingTime\(askedAt, has\.seconds\);\s*return when\.ok \? \{ \.\.\.has, at: when\.observedAt \} : null;/.test(purseCode) &&
       /getMultipleAccountsInfo\(\[owner, SYSVAR_CLOCK_PUBKEY, \.\.\.its\], "confirmed"\)/.test(purseCode) &&
-      /await Promise\.all\(\[\s*node\.getBalance\([^;]*?functionName: "getCurrentBlockTimestamp" \}\),\s*selling \? readTokenBalance\(/.test(purseCode) &&
-      (purseCode.match(/\bat: /g) ?? []).length === 3,
+      /await Promise\.all\(\[\s*node\.getBalance\([^;]*?functionName: "getCurrentBlockTimestamp" \}\),\s*token === null \? null : readTokenBalance\(/.test(purseCode) &&
+      // (Three readings of a chain go by that time, and a stock's balance, which is the
+      // app's own, by the clock before it was read. Nothing else says when.)
+      (purseCode.match(/\blook\(/g) ?? []).length === 4 &&
+      (purseCode.match(/\bat: has\.at\b/g) ?? []).length === 2 &&
+      /const at = Date\.now\(\);\s*return \{ at, coin: null, balance: /.test(purseCode) &&
+      (purseCode.match(/\bat: (?!has\.at\b|when\.observedAt\b|number\b)/g) ?? []).length === 0,
     "a wallet's reading carries its chain's own time, from the same call, and is none without it; and what an order of theirs traded at that moment or later is not taken to be in it"
   );
   // The page's own engine signs, and reads, asks and waits before it does. A
@@ -1394,9 +1423,10 @@ section("§5  Who may write what");
       REQUEST_RUNS_MS === 60_000 &&
       ["route.ts", "[id]/route.ts", "[id]/fill/route.ts", "[id]/fill/report/route.ts"].every((f) => /export const maxDuration = 60;/.test(code(join(ROOT, "src/app/api/orders", f)))) &&
       /let unheard = lostAt !== null;/.test(clientCode) &&
-      /const early = !!late && !unseen && lostAt !== null && askedAt - lostAt < LATE_ASK_MS && !forEveryTry\(error\);/.test(clientCode) &&
+      // (One that names a swap is no last word: the order is asked for again after it.)
+      /const goesOn = error\.swap !== undefined \|\| error\.open !== undefined;\s*const early = !!late && !unseen && !goesOn && lostAt !== null && askedAt - lostAt < LATE_ASK_MS && !forEveryTry\(error\);/.test(clientCode) &&
       /const forEveryTry = \(\{ code \}: OrdersError\): boolean =>\s*code === "ALREADY_FILLED" \|\| code === "CHANGED_SINCE" \|\| \(code\.startsWith\("INVALID_"\) && code !== "INVALID_EXPIRY"\);/.test(clientCode) &&
-      /sendUntilAnswered\(\(\) => send\(asked\.key, asked\.over\?\.id \?\? asked\.shown, askedAt\), \{ from, late: \{ lostAt: asked\.lostAt \}, pause \}\)/.test(spotCode) &&
+      /sendUntilAnswered\(\(\) => send\(asked\.key, asked\.over\?\.id \?\? asked\.shown, askedAt, coin\), \{ from, late: \{ lostAt: asked\.lostAt \}, pause \}\)/.test(spotCode) &&
       PLACE_ANSWER_WITHIN_MS <= 30_000 &&
       /export const REQUEST_LIMIT_MS = \{[^}]*\bplace: PLACE_ANSWER_WITHIN_MS\b/.test(clientCode) &&
       /body: clockOffsetMs === null \? input : \{ \.\.\.input, sentAt: serverNow\(\) \},/.test(clientCode),
@@ -1404,10 +1434,10 @@ section("§5  Who may write what");
   );
   const onceBody = spotCode.slice(spotCode.indexOf("async function placeOnce("), spotCode.indexOf("const STILL_OPEN"));
   check(
-    /^async function placeOnce\([^{]*\{\s*const from = Date\.now\(\);\s*const anew = !stillWanted\(same\);\s*const askedAt = tapTime\(sort, same, ends\);\s*let before: Placed \| null = null;\s*for \(let other = underway\.get\(same\); other; other = underway\.get\(same\)\) \{/.test(onceBody) &&
+    /^async function placeOnce\([\s\S]*?\): Promise<Sent<PlacedOrderAnswer>> \{\s*const from = Date\.now\(\);\s*const anew = !stillWanted\(same\);\s*const askedAt = tapTime\(sort, same, ends\);\s*let before: Placed \| null = null;\s*for \(let other = underway\.get\(same\); other; other = underway\.get\(same\)\) \{/.test(onceBody) &&
       /finally \{\s*underway\.delete\(same\);\s*\}\s*\}\)\(\);\s*underway\.set\(same, \{ done, wake: \(\) => wake\(\) \}\);\s*return \(await done\)\.sent;\s*\}\s*$/.test(onceBody) &&
       (spotCode.match(/placeOrder\(/g) ?? []).length === 1 &&
-      /const ends = ONE_PER_ASSET\[draft\.kind\] \|\| !!draft\.replaces;\s*const sent = await placeOnce\(JSON\.stringify\(order\), rest, shown, sortOf\(own, draft\.kind\), ends, \(key, named, askedAt\) =>\s*placeOrder\(\{ \.\.\.order, \.\.\.chart, \.\.\.rest, \.\.\.\(named \? \{ replaces: named \} : \{\}\), \.\.\.\(askedAt === null \? \{\} : \{ askedAt \}\), idempotencyKey: key \}\)/.test(spotCode),
+      /const ends = ONE_PER_ASSET\[draft\.kind\] \|\| !!draft\.replaces;\s*const buys = ORDER_SIDE\[draft\.kind\] === "buy";\s*const sent = await placeOnce\(JSON\.stringify\(order\), rest, shown, sortOf\(own, draft\.kind\), ends, buys, \(key, named, askedAt, coin\) =>\s*placeOrder\(\{\s*\.\.\.order,\s*\.\.\.chart,\s*\.\.\.rest,\s*\.\.\.\(named \? \{ replaces: named \} : \{\}\),\s*\.\.\.\(askedAt === null \? \{\} : \{ askedAt \}\),\s*\.\.\.\(coin === null \? \{\} : \{ coin \}\),\s*idempotencyKey: key,\s*\}\)/.test(spotCode),
     "one call at a time places an order, from its first request to its last, whoever asks for it meanwhile"
   );
   // A request that was held up does not undo what its owner has asked for
@@ -1434,7 +1464,8 @@ section("§5  Who may write what");
   // The ten minutes in which the same again is the same placement: a phone that
   // slept on the first try had none of them left when its owner was told.
   check(
-    /if \(!sent\.ok\) \{\s*asked\.lostAt = sent\.lostAt;\s*asked\.at = Date\.now\(\);\s*\}/.test(onceBody) &&
+    /if \(!sent\.ok\) asked\.lostAt = sent\.lostAt;\s*return sent;\s*\};/.test(onceBody) &&
+      /if \(!sent\.ok\) asked\.at = Date\.now\(\);\s*return sent;\s*\};/.test(onceBody) &&
       /const \{ sent, asked \} = await other\.done;\s*if \(underway\.has\(same\)\) continue;/.test(onceBody),
     "a placement that nobody answered is the same one for ten minutes from when its owner is told, and of several taps the last one's terms stand"
   );
@@ -1517,20 +1548,30 @@ section("§5  Who may write what");
   );
   // Is the money there? Read beside the price, before anything is written, and
   // an order it is not there for is not kept.
-  const shortBody = bodyOf("shortOf");
+  const moneyBody = bodyOf("moneyFor");
   check(
     /purses\.read\(userId, priced, p\.wallet, ORDER_SIDE\[p\.kind\]\),/.test(placeBody) &&
-      /const short = await shortOf\(order, purse, olds, now\);/.test(placeBody) &&
-      /short: short !== null,/.test(placeBody) &&
-      /if \(out\.code === "BUSY" && !soon && short\) return no\(short\);/.test(placeBody) &&
-      /if \(!purse\) return refusal\("BALANCE_UNAVAILABLE"\);/.test(shortBody) &&
-      /if \(!buying\) \{\s*const why = cannotSell\(purse, o, setAside\(live, o\.wallet\)\);\s*if \(!why\) return null;/.test(shortBody) &&
-      /const soon = refusal\("BUSY", \{ message: SLIDE_CHECKING \}\);/.test(shortBody) &&
-      /const doubted = new Set\(live\.filter\(\(w\) => inDoubt\(w, live, now\)\)\.map\(\(w\) => w\.parentId\)\);\s*const without = live\.filter\(\(w\) => !doubted\.has\(w\.parentId\)\);\s*if \(!cannotSell\(purse, o, setAside\(without, o\.wallet\)\)\) return soon;\s*return \(await tradedSince\(purse, o\)\) \? soon : why;/.test(shortBody) &&
-      /const why = cannotPay\(purse, o, waiting\);\s*return why && !cannotPay\(purse, o, waiting\.filter\(\(w\) => !inDoubt\(w, live, now\)\)\) \? soon : why;/.test(shortBody) &&
-      /const inDoubt = \(o: OrderRecord, among: readonly OrderRecord\[\], now: number\): boolean =>\s*o\.status === "filling" \|\| \(unsettled\(o, now\) && \(mayTurnUp\(o, now\) \|\| besideASlide\(o, among\)\)\);/.test(svc) &&
-      (svc.match(/\bshort\b/g) ?? []).length === 5,
-    "an order is kept only where its owner's wallet has the money for it and for the fee, or something for it to sell, and not where that could not be read"
+      /const judge = \(\) => moneyFor\(asks, p\.idempotencyKey, purse, olds, now\);\s*let money = await judge\(\);/.test(placeBody) &&
+      /short: !money\.ok,\s*coin,/.test(placeBody) &&
+      (placeBody.match(/\bmoney = /g) ?? []).length === 2 &&
+      /if \(!out\.ok && out\.code === "BALANCE_UNAVAILABLE"\) \{\s*money = await judge\(\);\s*out = await write\(\);\s*\}/.test(placeBody) &&
+      /if \(out\.code === "BUSY" && !soon && !money\.ok\) return no\(p\.coin && !late\(\) \? await asksForCoin\(money, p\.idempotencyKey, p\.coin\.left\) : money\.refusal\);/.test(placeBody) &&
+      /const not = \(r: OrderRefusal\): Money => \(\{ ok: false, refusal: r \}\);/.test(moneyBody) &&
+      /if \(!purse\) return not\(refusal\("BALANCE_UNAVAILABLE"\)\);/.test(moneyBody) &&
+      /if \(!coin \|\| !place \|\| !book\) return not\(refusal\("BALANCE_UNAVAILABLE"\)\);/.test(moneyBody) &&
+      // (The book before the orders: one that is placed in between has moved its turn on.)
+      first(moneyBody, "await store.readBook(place, now)", "await store.listForUser(userId, ") &&
+      /const soon = refusal\("BUSY", \{ message: SLIDE_CHECKING \}\);\s*const doubted = \(w: OrderRecord\) => inDoubt\(w, live, now\);/.test(moneyBody) &&
+      /if \(!buying\) \{\s*const onIt = live\.filter\(\(w\) => w\.chain === chain && w\.address === o\.address\);\s*const why = cannotSell\(tokens \?\? 0, o, setAside\(onIt, wallet\)\);\s*if \(why\) \{\s*const theirs = new Set\(onIt\.filter\(doubted\)\.map\(\(w\) => w\.parentId\)\);\s*const without = onIt\.filter\(\(w\) => !theirs\.has\(w\.parentId\)\);\s*if \(!cannotSell\(tokens \?\? 0, o, setAside\(without, wallet\)\)\) return not\(soon\);\s*return not\(\(await tradedSince\(purse, o\)\) \? soon : why\);/.test(moneyBody) &&
+      /const why = cannotPay\(balance, o, waiting\);\s*return why \? not\(cannotPay\(balance, o, waiting\.filter\(\(w\) => !doubted\(w\)\)\) \? why : soon\) : fine;/.test(moneyBody) &&
+      /const fee = canPayFee\(coin, counted\);\s*return fee\.ok \? fine : lacks\(fee\);/.test(moneyBody) &&
+      /const paid = canPay\(coin, \{ chain, sizeUsd: o\.sizeUsd \?\? 0 \}, counted, swappedFor\(askKey, book, now\)\);\s*if \(!paid\.ok\) return lacks\(paid\);/.test(moneyBody) &&
+      (moneyBody.match(/\bfine\b/g) ?? []).length === 3 &&
+      (moneyBody.match(/\bok: true\b/g) ?? []).length === 2 &&
+      /return countCoin\(held, purses\.each\(place\.chain\), book, buys, over\.filter\(its\), \(o\) => inDoubt\(o, live, now\), now\);/.test(svc) &&
+      (svc.match(/\bcountCoin\(/g) ?? []).length === 1 &&
+      /const inDoubt = \(o: OrderRecord, among: readonly OrderRecord\[\], now: number\): boolean =>\s*o\.status === "filling" \|\| \(unsettled\(o, now\) && \(mayTurnUp\(o, now\) \|\| besideASlide\(o, among\)\)\);/.test(svc),
+    "an order is kept only where its owner's wallet has the money for it and for the fee, or something for it to sell, and not where that could not be read, or only as it was before the last that moved it"
   );
   check(
     /if \(p\.wallet !== null && !\(await evidence\.knowsWallet\(\{ userId, assetKind: resolved\.kind, chain: resolved\.chain \}, p\.wallet\)\)\) \{\s*return no\(refusal\("WALLET_NOT_LINKED"/.test(placeBody) &&
@@ -1616,10 +1657,11 @@ section("§5  Who may write what");
   // order's slide ends) by that order's own owner. Never by an id from a body.
   check(
     !/listForUser\s*\(\s*(?!userId\b|order\.userId\b|o\.userId\b)/.test(svc) &&
-      (svc.match(/listForUser\s*\(\s*o\.userId\b/g) ?? []).length === 3 &&
+      (svc.match(/listForUser\s*\(\s*o\.userId\b/g) ?? []).length === 2 &&
       /const liveOn = \(o: OrderRecord\): Promise<OrderRecord\[\]> =>\s*store\.listForUser\(o\.userId, /.test(svc) &&
-      /store\.listForUser\(o\.userId, /.test(shortBody) &&
-      (svc.match(/\bshortOf\(/g) ?? []).length === 2 &&
+      (moneyBody.match(/store\.listForUser\(userId, /g) ?? []).length === 2 &&
+      /const \{ userId, chain, wallet \} = o;/.test(moneyBody) &&
+      (svc.match(/\bmoneyFor\(/g) ?? []).length === 2 &&
       LAST_FILLS_ARE.test(svc) &&
       (svc.match(/\btradedSince\(/g) ?? []).length === 3,
     "every list is by the caller's own account, or an order's own owner"
@@ -1763,9 +1805,10 @@ section("§6  The SQL");
   );
   check(destructive.length === 0, "additive only: nothing is dropped, altered in place, renamed, deleted or written", destructive.map((s) => s.slice(0, 60)).join(" | "));
   const touched = [...sql.matchAll(/ALTER\s+TABLE\s+"(\w+)"/gi)].map((m) => m[1]);
-  check(touched.every((t) => t === "SpotOrder" || t === "SpotOrderEvent"), "every ALTER TABLE is on a new table", [...new Set(touched)].join(", "));
+  const TABLES = ["SpotOrder", "SpotOrderEvent", "SpotOrderCoin", "SpotOrderSwap"];
+  check(touched.every((t) => TABLES.includes(t)), "every ALTER TABLE is on a new table", [...new Set(touched)].join(", "));
   const created = [...sql.matchAll(/CREATE\s+TABLE\s+"(\w+)"/gi)].map((m) => m[1]).sort().join();
-  check(created === "SpotOrder,SpotOrderEvent", "it creates the two orders tables and no other", created);
+  check(created === [...TABLES].sort().join(), "it creates the four orders tables and no other", created);
   check(/^\s*BEGIN\s*$/m.test(sql.split(";")[0] ?? "") && statements[statements.length - 1].toUpperCase() === "COMMIT", "one transaction");
   check(/SET\s+LOCAL\s+lock_timeout\s*=\s*'3s'/i.test(sql), "which gives up after three seconds instead of queueing behind a long one");
 
@@ -1783,15 +1826,23 @@ section("§6  The SQL");
     "an order is FILLED only with the trade that proves it"
   );
   check(/CONSTRAINT "SpotOrder_placed_price_check" CHECK \("placedPriceUsd" > 0\)/.test(flat), "an order is kept only with the price it was placed at");
-  check((sql.match(/ADD CONSTRAINT "\w+"\s+CHECK/g) ?? []).length === 9, "nine CHECKs, as its head says");
+  check((sql.match(/ADD CONSTRAINT "\w+"\s+CHECK/g) ?? []).length === 11 && / 11 CHECKs, row-level$/m.test(sqlRaw), "eleven CHECKs, as its head says");
+  check(
+    /CONSTRAINT "SpotOrder_set_aside_check" CHECK \( \("payMostRaw" IS NULL OR \("kind" = 'LIMIT_BUY' AND "payMostRaw" > 0\)\) AND \("payMostRaw" IS NOT NULL OR "kind" <> 'LIMIT_BUY' OR "assetKind" <> 'LAUNCH'\) AND \("swappedRaw" IS NULL OR \("payMostRaw" IS NOT NULL AND "swappedRaw" > 0 AND "swappedRaw" <= "payMostRaw"\)\) \);/.test(flat),
+    "a launch's limit buy says how much of its chain's coin is set aside for it, nothing but a buy does, and no more of that than all of it was made of dollars"
+  );
+  check(
+    /CONSTRAINT "SpotOrderSwap_moved_check" CHECK \( "unitsRaw" > 0 AND \(\("endedAt" IS NULL\) = \("movedRaw" IS NULL\)\) AND \("movedRaw" IS NULL OR "movedRaw" >= 0\) \);/.test(flat),
+    "a swap is of some of the coin, and it is over exactly where it is known how much of it moved"
+  );
   // Only the app's own role, which owns them, reads or writes an order: no other
   // login of the database does, whatever it is granted, but one that passes such a
   // lock by its kind (Supabase's own service key).
   const closed = (table: string) => `ALTER TABLE "${table}" ENABLE ROW LEVEL SECURITY`;
   const isClosed = (s: string) => / ENABLE ROW LEVEL SECURITY$/.test(s);
   check(
-    statements.filter(isClosed).join() === ["SpotOrder", "SpotOrderEvent"].map(closed).join() && (sql.match(/ROW LEVEL SECURITY/g) ?? []).length === 2 && !/\bPOLICY\b|\bGRANT\b/.test(sql),
-    "both tables are closed to every login that no lock lets by (the app's own passes, and Supabase's service key)"
+    statements.filter(isClosed).join() === TABLES.map(closed).join() && (sql.match(/ROW LEVEL SECURITY/g) ?? []).length === 4 && !/\bPOLICY\b|\bGRANT\b/.test(sql),
+    "all four tables are closed to every login that no lock lets by (the app's own passes, and Supabase's service key)"
   );
   check(
     /CONSTRAINT "SpotOrder_shares_check" CHECK \( \("assetKind" = 'STOCK'\) = \("sharesPerToken" IS NOT NULL\) AND \("sharesPerToken" IS NULL OR "sharesPerToken" > 0\) \);/.test(flat),
@@ -1837,14 +1888,14 @@ section("§6  The SQL");
       .map((l) => l.trim())
       .filter((l) => l && !l.startsWith("//") && !l.startsWith("@@"))
       .map((l) => l.split(/\s+/))
-      .filter(([, type]) => !!type && !/^(User|SpotOrder|SpotOrderEvent|SpotOrderPermit|SpotOrderTry|Notification)(\?|\[\])?$/.test(type))
+      .filter(([, type]) => !!type && !/^(User|SpotOrder|SpotOrderEvent|SpotOrderCoin|SpotOrderSwap|SpotOrderPermit|SpotOrderTry|Notification)(\?|\[\])?$/.test(type))
       .map(([name]) => name)
       .sort();
   const sqlColumns = (table: string, from = sql) => {
     const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(from)?.[1] ?? "";
     return [...body.matchAll(/^\s*"(\w+)"\s/gm)].map((m) => m[1]).sort();
   };
-  for (const table of ["SpotOrder", "SpotOrderEvent"]) {
+  for (const table of TABLES) {
     const a = scalarFields(model(table)).join();
     const b = sqlColumns(table).join();
     check(a.length > 0 && a === b, `${table}: the SQL's columns are the schema's`, `schema ${a}\n        sql    ${b}`);
@@ -1876,7 +1927,7 @@ section("§6  The SQL");
     const body = new RegExp(`CREATE TABLE "${table}" \\(([\\s\\S]*?)\\n\\);`).exec(from)?.[1] ?? "";
     return body.split("\n").map((l) => l.trim().replace(/,$/, "")).filter((l) => l.startsWith('"'));
   };
-  for (const table of ["SpotOrder", "SpotOrderEvent"]) {
+  for (const table of TABLES) {
     const asSchema = fieldsOf(model(table)).map(columnFor).filter((c): c is string => c !== null);
     const asSql = columnsIn(table);
     const off = [...asSchema.filter((c) => !asSql.includes(c)).map((c) => `schema ${c}`), ...asSql.filter((c) => !asSchema.includes(c)).map((c) => `sql ${c}`)];
@@ -1887,10 +1938,11 @@ section("§6  The SQL");
   const SIZES: Record<string, string> = {
     levelUsd: "30,18", placedPriceUsd: "30,18", sharesPerToken: "30,18", pendingPriceUsd: "30,18", lastPriceUsd: "30,18", triggeredPriceUsd: "30,18", filledPriceUsd: "30,18", priceUsd: "30,18",
     sizeUsd: "20,6", sizePct: "5,2", sizeTokens: "40,18", fillTokens: "40,18", filledTokens: "40,18", filledUsd: "20,6", tpPct: "9,2", slPct: "5,2", filledTokensRaw: "78,0", filledQuoteRaw: "78,0",
+    payMostRaw: "78,0", swappedRaw: "78,0", restRaw: "78,0", unitsRaw: "78,0", needsRaw: "78,0", movedRaw: "78,0",
   };
   const sizes = Object.fromEntries([...sql.matchAll(/"(\w+)" DECIMAL\((\d+,\d+)\)/g)].map((m) => [m[1], m[2]]));
   const wrong = [...new Set([...Object.keys(SIZES), ...Object.keys(sizes)])].filter((n) => SIZES[n] !== sizes[n]);
-  check(wrong.length === 0 && Object.keys(sizes).length === 18, "the eighteen figures are kept at their own sizes", wrong.map((n) => `${n}: ${sizes[n] ?? "missing"}, not ${SIZES[n] ?? "known"}`).join(", "));
+  check(wrong.length === 0 && Object.keys(sizes).length === 24, "the twenty-four figures are kept at their own sizes", wrong.map((n) => `${n}: ${sizes[n] ?? "missing"}, not ${SIZES[n] ?? "known"}`).join(", "));
   for (const name of NEW_ENUMS) {
     const body = new RegExp(`\\nenum ${name} \\{([\\s\\S]*?)\\n\\}`).exec(schema)?.[1] ?? "";
     const a = body.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("//")).join();
@@ -1911,15 +1963,24 @@ section("§6  The SQL");
       .map((m) => `${m[1] ? "UNIQUE" : "INDEX"} ${m[2].replace(/["\s]/g, "")}`)
       .sort()
       .join(" | ");
-  check(["SpotOrder", "SpotOrderEvent"].every((t) => keyed(t).length > 0 && keyed(t) === made(t)), "the SQL's indexes are the schema's", ["SpotOrder", "SpotOrderEvent"].map((t) => `${t}: schema ${keyed(t)}; sql ${made(t)}`).join("\n        "));
+  check(
+    TABLES.every((t) => (keyed(t).length > 0 || t === "SpotOrderCoin") && keyed(t) === made(t)) &&
+      // (A wallet has one book, by its account, its chain, its network and itself.)
+      /@@id\(\[userId, chain, network, wallet\]\)/.test(model("SpotOrderCoin")) &&
+      /CONSTRAINT "SpotOrderCoin_pkey" PRIMARY KEY \("userId","chain","network","wallet"\)/.test(flat),
+    "the SQL's indexes are the schema's",
+    TABLES.map((t) => `${t}: schema ${keyed(t)}; sql ${made(t)}`).join("\n        ")
+  );
   // An account that is deleted takes its orders with it, and an order its
   // history. A bell row that is deleted leaves the history standing.
   const goes = [...flat.matchAll(/ALTER TABLE "(\w+)" ADD CONSTRAINT "\w+" FOREIGN KEY \("(\w+)"\) REFERENCES "(\w+)"\("id"\) ON DELETE (CASCADE|SET NULL|RESTRICT|NO ACTION|SET DEFAULT) ON UPDATE CASCADE;/g)].map((m) => `${m[1]}.${m[2]} ${m[3]} ${m[4]}`);
-  const said = ["SpotOrder", "SpotOrderEvent"].flatMap((t) =>
+  const said = TABLES.flatMap((t) =>
     [...model(t).matchAll(/^\s*\w+\s+(\w+)\??\s+@relation\(fields: \[(\w+)\], references: \[id\], onDelete: (\w+)\)/gm)].map((m) => `${t}.${m[2]} ${m[1]} ${{ Cascade: "CASCADE", SetNull: "SET NULL" }[m[3]] ?? m[3]}`)
   );
   check(
-    goes.join() === "SpotOrder.userId User CASCADE,SpotOrderEvent.orderId SpotOrder CASCADE,SpotOrderEvent.notificationId Notification SET NULL" && [...said].sort().join() === [...goes].sort().join(),
+    goes.join() ===
+      ["SpotOrder.userId User CASCADE", "SpotOrderCoin.userId User CASCADE", "SpotOrderSwap.userId User CASCADE", "SpotOrderEvent.orderId SpotOrder CASCADE", "SpotOrderEvent.notificationId Notification SET NULL"].join() &&
+      [...said].sort().join() === [...goes].sort().join(),
     "what goes with a deleted account, order or bell row is the same in both",
     `schema ${said.join(", ")}\n        sql    ${goes.join(", ")}`
   );
@@ -1933,14 +1994,14 @@ section("§6  The SQL");
   const inBase = existsSync(basePath) ? ofOrders(raw(basePath)) : [];
   const inFile = ofOrders(sqlRaw).filter((s) => !/ CHECK /.test(s) && !/_uq"/.test(s) && !isClosed(s));
   const apart = [...inBase.filter((s) => !inFile.includes(s)).map((s) => `baseline ${s.slice(0, 200)}`), ...inFile.filter((s) => !inBase.includes(s)).map((s) => `sql ${s.slice(0, 200)}`)];
-  check(inBase.length === 15 && apart.length === 0, "the schema's baseline holds the orders tables as the SQL makes them", apart.join("\n        "));
+  check(inBase.length === 20 && apart.length === 0, "the schema's baseline holds the orders tables as the SQL makes them", apart.join("\n        "));
   check(/\n  SPOT_ORDER\n\}/.test(schema), "the schema's bell types end with SPOT_ORDER");
   const applied = !/NOT YET APPLIED/.test(sqlRaw);
   // The foreign keys lock tables that exist, until COMMIT: nothing follows them.
-  const last = statements.slice(-4);
+  const last = statements.slice(-6);
   check(
-    (sql.match(/FOREIGN KEY/g) ?? []).length === 3 && last.slice(0, 3).every((s) => /^ALTER TABLE "SpotOrder(Event)?" ADD CONSTRAINT "\w+" FOREIGN KEY /.test(s)) && last[3] === "COMMIT",
-    "the three foreign keys, which lock tables that exist, are the file's last statements",
+    (sql.match(/FOREIGN KEY/g) ?? []).length === 5 && last.slice(0, 5).every((s) => /^ALTER TABLE "SpotOrder(Event|Coin|Swap)?" ADD CONSTRAINT "\w+" FOREIGN KEY /.test(s)) && last[5] === "COMMIT",
+    "the five foreign keys, four of which lock a table that exists, are the file's last statements",
     last.map((s) => s.slice(0, 70)).join(" | ")
   );
   check(applied === !/NOT YET APPLIED[\s\S]{0,200}2026-12-23-spot-orders\.sql/.test(schema), "the schema's banner and the SQL file agree on whether it has been applied");
@@ -2232,6 +2293,202 @@ section("§9  What the system says of itself");
   const nothingPlaced = REFUSAL_CODES.filter((c) => /Nothing was placed/.test(refusal(c).message));
   const beforeAnyWrite = new Set(["INVALID_BODY", "INVALID_KEY", "OUTSIDE_TOKEN", "PAIRED_MARKET", "ORDERS_DISABLED"]);
   check(nothingPlaced.every((c) => beforeAnyWrite.has(c)), '"Nothing was placed" is said only by refusals that come before any write', nothingPlaced.join(", "));
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+section("§10  In dollars");
+// ─────────────────────────────────────────────────────────────────────────
+{
+  // The swaps are the app's own, and move money: the orders code is handed them, on
+  // its owner's page, and what came of them, and calls each in one place.
+  const calls = runtimeFiles.flatMap((p) => [...code(p).matchAll(/\.\s*(before|after|movedBy)\s*\(/g)].map((m) => `${rel(p)}: ${m[1]}`)).sort();
+  check(calls.join() === ["after", "before", "movedBy"].map((f) => `src/lib/orders/dollars.ts: ${f}`).join(), "the app's two swaps, and what came of one, are asked for by one file, each in one place", calls.join(", "));
+  const desk = code(join(LIB, "dollars.ts"));
+  const stepsIn = (body: string, steps: readonly string[]) => {
+    const at = steps.map((x) => body.indexOf(x));
+    return { ok: at.every((n, i) => n > (at[i - 1] ?? -1)), at: at.join(", ") };
+  };
+  const making = desk.slice(desk.indexOf("async function make("), desk.indexOf("let placing = 0;"));
+  const made = stepsIn(making, [
+    "if (since(askedAt) > SWAP_BEGINS_WITHIN_MS) {",
+    "know(key, 0n);",
+    "run({ ...it, units: BigInt(it.units), by: askedAt + SWAP_BEGINS_WITHIN_MS })",
+    "if (moved !== null) know(key, moved);",
+  ]);
+  check(
+    made.ok && (making.match(/\brun\(/g) ?? []).length === 1 && (desk.match(/\bmake\(/g) ?? []).length === 3 && (desk.match(/\buntold\.set\(/g) ?? []).length === 1,
+    "a swap is made only as the server asked for it, under the name that it has in its book and of as much, and begun within half a minute of that; and one whose word is too old is never made, and is told to have come to nothing",
+    made.at
+  );
+  const placing = desk.slice(desk.indexOf("const place: "), desk.indexOf("let running = false;"));
+  const steps = stepsIn(placing, [
+    "if (!swaps) return ask(from, null);",
+    "return await withCoin(swaps, from, buys, ask);",
+    "let patience = buys ? SWAP_WAITED_FOR_MS : SWAP_SHOWN_WITHIN_MS;",
+    "for (;;) {",
+    "for (; hands > 0 && patience > 0; patience -= SWAP_LOOK_EVERY_MS) await deps.sleep(SWAP_LOOK_EVERY_MS);",
+    "const sent = await ask(",
+    "if (sent.ok || sent.unsure) return sent;",
+    "await findOut(swaps, first, SWAP_WAITED_FOR_MS);",
+    "const goesOn = swap && made < SWAPS_PER_ORDER && since(from) <= SWAP_FOR_MS;",
+    "const is = goesOn ? await make((s) => swaps.before(s), swaps, swap, askedAt) : null;",
+    "if (is && (!is.begun || (is.moved ?? 0n) > 0n)) continue;",
+  ]);
+  check(
+    steps.ok && (placing.match(/\bask\(/g) ?? []).length === 2,
+    "before an order: what came of an earlier one is found out first, then what is missing is swapped, and the order is asked for with it only once it is there",
+    steps.at
+  );
+  const going = desk.slice(desk.indexOf("async function next("));
+  const back = stepsIn(going, [
+    'if (!swaps) return "done";',
+    "const onlyLooks = placing > 0 || hands > 0;",
+    "const { swap, open, later } = await deps.askBack(told, onlyLooks);",
+    "if (placing > 0 || hands > 0) {",
+    "await make((s) => swaps.after(s), swaps, swap, askedAt);",
+    "if (moved > 0n) void deps.sleep(SHOWN_AFTER_MS + SWAP_LOOK_EVERY_MS).then(look);",
+  ]);
+  check(
+    back.ok && /if \(placing > 0 \|\| hands > 0\) \{\s*if \(swap\) know\(swap\.key, 0n\);\s*return "done";\s*\}/.test(going) && /const is = await next\(\)\.catch\(/.test(desk) && (desk.match(/\bnext\(/g) ?? []).length === 2 && /if \(!running\) void errand\(\);/.test(desk) && (desk.match(/\berrand\(/g) ?? []).length === 2,
+    "and what goes back is what the server says is free, one at a time, and never while an order is being placed or something is traded by hand: what is gone is only written down then",
+    back.at
+  );
+  const byHand = desk.slice(desk.indexOf("const byHand: "), desk.indexOf("const place: "));
+  const hand = stepsIn(byHand, [
+    "hands += 1;",
+    "hands -= 1;",
+    "look();",
+    "void deps.sleep(SWAP_WAITED_FOR_MS).then(over);",
+    "return await run();",
+    "void deps.sleep(SHOWN_AFTER_MS).then(over);",
+    "void deps.sleep(SWAP_SHOWN_WITHIN_MS).then(look);",
+  ]);
+  check(
+    hand.ok &&
+      /finally \{\s*look\(\);\s*void deps\.sleep\(SHOWN_AFTER_MS\)/.test(byHand) &&
+      (desk.match(/\bhands [+-]= 1;/g) ?? []).length === 2 &&
+      /export const \{ place: placeInDollars, byHand \} = desk;/.test(code(join(LIB, "useDollars.ts"))),
+    "a trade by hand has a page's coin to itself until the wallet shows what it took; the server looks at once, and then too, and one that hangs holds nothing up for good",
+    hand.at
+  );
+  const given = runtimeFiles.filter((p) => /\bDollarSwaps\b/.test(code(p))).map(rel).sort();
+  check(
+    given.join() === ["dollars.ts", "useAccountOrders.ts", "useDollars.ts", "useSpotOrders.ts"].map((f) => `src/lib/orders/${f}`).join() &&
+      !apiFiles.some((p) => /\/(?:dollars|useDollars)["']/.test(code(p))) &&
+      !libFiles.some((p) => p.includes("/server/") && !p.endsWith(".check.ts") && /\/(?:dollars|useDollars)["']/.test(code(p))),
+    "they are handed to the page alone: nothing on the server can ask for a swap",
+    given.join(", ")
+  );
+
+  // What a buy pays. Run.
+  const SOL = 1_000_000_000n;
+  const buy = { ...sampleOrder(), kind: "limit-buy" as const, sizeUsd: 100, sizePct: null, payMostRaw: SOL };
+  const pays = (coinUsd?: number) => {
+    const { sizing } = planFill(buy, 1, coinUsd);
+    return "usd" in sizing ? sizing.usd : null;
+  };
+  check(pays(100) === 100 && pays(125) === 100 && pays(90) === 90 && pays() === 100, "by its owner's slide a buy pays its dollars, and where its coin has fallen what was set aside for it", [pays(100), pays(125), pays(90), pays()].join(", "));
+  const traders = ["server/tradeSolana.ts", "server/tradeEvm.ts"].map((f) => code(join(LIB, f)));
+  check(
+    toSpend(100n, 100n, 1_000n, 10n) === 100n &&
+      toSpend(80n, 100n, 1_000n, 10n) === 80n &&
+      toSpend(125n, 100n, 1_000n, 10n) === 100n &&
+      toSpend(100n, 100n, 109n, 10n) === 99n &&
+      toSpend(100n, 100n, 60n, 10n) === null &&
+      traders.every((src) => /const spends = toSpend\(baseUnits\(sizing\.usd \/ m\.payUsd, (?:SOL|ETH)_DECIMALS\), order\.payMostRaw, m\.(?:lamports|wei), keeps\);/.test(src) && (src.match(/\btoSpend\(/g) ?? []).length === 1),
+    "and so does one that fills by itself, on both chains: never more of the coin than was set aside for it, nor what stays for the network fee"
+  );
+
+  // What goes back. Run.
+  const now = 10 * 86_400_000;
+  const over = { ...buy, id: "over", status: "expired" as const, closedAt: now - 3_600_000, swappedRaw: SOL };
+  const beside = { ...buy, id: "live", status: "open" as const };
+  const [fee, each] = [SOL / 100n, SOL / 200n];
+  const free = (units: bigint, live: OrderRecord[], swaps: CoinSwap[] = []) => {
+    const book = { turn: 1, rest: 0n, swaps };
+    return goesBack(countCoin({ units, at: now }, each, book, live, [over], () => false, now), { units, keep: fee, usd: 100 }, book, "solana", now).units;
+  };
+  const leaves: CoinSwap = { key: "s", back: true, units: SOL / 2n, needs: null, askKey: null, begunAt: now - 1_000, endedAt: null, moved: null };
+  const went = [free(SOL + fee, []), free(SOL + fee, [beside]), free(2n * SOL + each + fee, [beside]), free(2n * SOL + fee, [beside]), free(SOL / 2n + fee, []), free(9n * SOL, []), free(SOL + fee, [], [leaves])];
+  check(
+    leftBy(over, now) === SOL && went.join() === [SOL, 0n, SOL, SOL - each, SOL / 2n, SOL, SOL / 2n].join(),
+    "what was swapped for an order that is over goes back, as far as it is there, and never what another order in that wallet is to pay with, itself and for its trade, what is on its way already, or its owner's own",
+    [leftBy(over, now), ...went].join(" | ")
+  );
+  const lost = { ...over, status: "failed" as const };
+  const aDayOn = [leftBy(lost, now), leftBy(lost, now + 86_400_000), leftBy(over, now + 86_400_000)];
+  check(aDayOn.join() === [null, 0n, SOL].join(), "and of one that may have traded with nobody ever knowing nothing goes back: what lies there may be its owner's own", aDayOn.join(" | "));
+  // What their owner has spent of it. Run.
+  const waiting = { ...beside, swappedRaw: SOL };
+  const seen = (units: bigint, swaps: CoinSwap[] = []) => {
+    const c = countCoin({ units, at: now }, each, { turn: 1, rest: SOL / 4n, swaps }, [waiting], [], () => false, now);
+    return [c.rest, c.lowered.map((l) => l.swappedRaw).join(), c.unsure].join();
+  };
+  const spent = [seen(5n * (SOL / 4n)), seen(SOL), seen(SOL / 2n), seen(0n), seen(SOL / 2n, [{ ...leaves, units: SOL / 4n }])];
+  check(
+    spent.join(" | ") === [`${SOL / 4n},,false`, "0,,false", `0,${SOL / 2n},false`, "0,0,false", `${SOL / 4n},,true`].join(" | "),
+    "and what their owner has spent of it is written off by the first look that can tell, the rest before what an order has: so what they send there later stays their own",
+    spent.join(" | ")
+  );
+  const svc = code(join(LIB, "service.ts"));
+  const store = code(join(LIB, "server/prismaStore.ts"));
+  const bodyIn = (src: string, head: RegExp) => new RegExp(`${head.source}([\\s\\S]*?)\\n    \\},`).exec(src)?.[1] ?? "";
+  const backs = bodyIn(svc, /async back\(userId, came = \[\], onlyLooks = false\) \{/);
+  const ends = bodyIn(store, /async endSwaps\(userId, ends, now\) \{/);
+  check(
+    /await store\.endSwaps\(userId, came, now\);/.test(backs) &&
+      /store\.listUnbooked\(userId, deps\.scope, BOOKED_AT_ONCE\)/.test(backs) &&
+      /store\.listBooks\(userId, deps\.scope, now\)/.test(backs) &&
+      (svc.match(/store\.endSwaps\(/g) ?? []).length === 2 &&
+      (svc.match(/store\.endSwaps\(userId, /g) ?? []).length === 2 &&
+      /const begins = units > 0n && all\.swap === null && !onlyLooks \? /.test(backs) &&
+      /service\.back\(account, asked\.came, asked\.do === "look"\)/.test(code(join(API, "back/route.ts"))) &&
+      /if \(!swap \|\| swap\.userId !== userId\) continue;/.test(ends) &&
+      /where: \{ userId, \.\.\.booksWhere\(scope\) \}/.test(store),
+    "whose it is is asked of the session alone: an account hears of its own wallets, and its word on a swap is taken for its own; and where its page only looks, no swap is begun"
+  );
+  // One write for all of it, and none on a book that has changed since it was read.
+  const keeps = store.slice(store.indexOf("async function keepIn("), store.indexOf("export function createPrismaOrderStore("));
+  check(
+    /if \(change\.turn === 0\) \{\s*if \(await tx\.spotOrderCoin\.findUnique\(\{ where: bookAt\(place\) \}\)\) return false;/.test(keeps) &&
+      /updateMany\(\{ where: \{ \.\.\.placeRow\(place\), turn: change\.turn \}, data \}\);\s*if \(kept\.count === 0\) return false;/.test(keeps) &&
+      /const data = \{ turn: change\.turn \+ 1, /.test(keeps) &&
+      /userId: place\.userId, status: \{ notIn: LIVE_ROW_STATUSES \}, bookedAt: null \}/.test(keeps) &&
+      /for \(const \{ id, swappedRaw \} of change\.lowered \?\? \[\]\) \{\s*const has = \{ swappedRaw: swappedRaw > 0n \? exactRaw\(swappedRaw\) : null, updatedAt: timeOf\(now\) \};\s*await tx\.spotOrder\.updateMany\(\{ where: \{ id, userId: place\.userId \}, data: has \}\);\s*\}/.test(keeps) &&
+      (svc.match(/\blowered\b/g) ?? []).length === 5 &&
+      /await lockAccount\(tx, place\.userId\);\s*return keepIn\(tx, place, change, now\);/.test(store) &&
+      /if \(coin && \(await keepIn\(tx, coin\.place, coin\.change, now\)\) === false\) throw new PlacementRefused\("BALANCE_UNAVAILABLE"\);/.test(store) &&
+      (store.match(/\bkeepIn\(/g) ?? []).length === 3 &&
+      (store.match(/spotOrderCoin\.(?:create|update|updateMany|upsert)\(/g) ?? []).length === 3 &&
+      !/spotOrder(?:Coin|Swap)\.delete/.test(store),
+    "what a wallet's coin is for is written behind its account's lock, whole, and only where nothing was written since it was read: with an order that is placed, or not at all"
+  );
+  const asides = bodyIn(svc, /async aside\(userId, chain, wallet, but = null\) \{/);
+  check(
+    /const live = await store\.listForUser\(userId, \{ scope: deps\.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT \}\);/.test(asides) &&
+      /live\.filter\(\(o\) => toPay\(o\) && o\.assetKind === "launch" && o\.chain === chain && o\.wallet === wallet && o\.id !== but\);/.test(asides) &&
+      /\(o\.payMostRaw \?\? 0n\) \+ purses\.each\(chain\), book \? inPassing\(book, now\) : 0n/.test(asides),
+    "and what waits in a wallet for limit buys is told, with what their trades cost and what is on its way for one"
+  );
+  // What a trade costs beside that: set aside with each buy that waits.
+  const purse = code(join(LIB, "server/purse.ts"));
+  check(
+    (["solana", "robinhood"] as const).every((chain) => EACH_TRADE[chain] > 0 && 2 * EACH_TRADE[chain] <= FEE_KEPT_BACK[chain]) &&
+      /const each = \(chain: string\): bigint => \(feeBesideOrders\(chainOf\(chain\)\) > 0 \? inCoin\(EACH_TRADE\[chainOf\(chain\)\], chain\) : 0n\);/.test(purse) &&
+      /const least = \[each\(chain\), chain === "solana" \? BigInt\(WALLET_KEEPS\) : 0n\];/.test(purse) &&
+      /export const feeBesideOrders = \(chain: keyof typeof FEE_KEPT_BACK\): number => feeKeptBack\(chain\) \|\| \(autofillSwitch\(\)\.on \? FEE_KEPT_BACK\[chain\] : 0\);/.test(code(join(LIB, "server/switches.ts"))) &&
+      traders.every((src, i) => new RegExp(`const keeps = (?:lamports|wei)Of\\(buying \\? EACH_TRADE\\.${["solana", "robinhood"][i]} : feeBesideOrders\\("${["solana", "robinhood"][i]}"\\) \\* SELL_FEE_PART\\);`).test(src)),
+    "each of them has what its own trade costs set aside beside its dollars, where such a fee is counted at all"
+  );
+
+  // A stock's price, by others than the one feed.
+  check(
+    /case "trigger": \{\s*if \(!\(await borneOut\(order\)\)\) \{\s*see\(order\.id, d\.priceUsd\);\s*break;\s*\}\s*const effects = executor\.onTrigger\(order, now\);/.test(svc) &&
+      /if \(o\.assetKind !== "stock" \|\| !deps\.witness \|\| !told\) return true;/.test(svc) &&
+      /deps\.witness\.agrees\(pricedAsset\(o\), side, told\.priceUsd\)\.then\(\(yes\) => yes === true, \(\) => false\);/.test(svc) &&
+      (svc.match(/type: "trigger"/g) ?? []).length === 1,
+    "where others are asked about a stock's price, no order on it is ready before they bear it out"
+  );
 }
 
 }

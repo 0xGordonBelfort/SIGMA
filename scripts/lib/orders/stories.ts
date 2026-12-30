@@ -5,11 +5,14 @@
 // Whoever is in a story has an account and wallets of their own, so what is on the
 // chain in their name is what the story made, and nothing else.
 
-import { SOLD_BY_HAND_AFTER_MS } from "../../../src/lib/orders/constants";
+import { BACK_AGAIN_MS, EACH_TRADE, FEE_KEPT_BACK, SELL_FEE_PART, SOLD_BY_HAND_AFTER_MS, SWAPPED_WAITS_MS } from "../../../src/lib/orders/constants";
+import { MONEY_SPENT } from "../../../src/lib/orders/copy";
+import type { DollarSwaps } from "../../../src/lib/orders/dollars";
 import type { PermitPage } from "../../../src/lib/orders/permit/browser";
 import type { Said } from "../../../src/lib/orders/permit/ports";
 import type { PricedAsset } from "../../../src/lib/orders/ports";
 import type { OrderKind, OrderRecord, SpotOrderView } from "../../../src/lib/orders/types";
+import { baseUnits, coinDecimals } from "../../../src/lib/orders/units";
 import type { Call } from "./privy";
 import { check, sleep, story, type Person, type Server, type Stage } from "./stage";
 
@@ -54,6 +57,10 @@ export interface LocalChain {
   usd: number;
   address(who: Person): string;
   fund(who: Person, coins: number): Promise<void>;
+  /** So many units of the chain's coin more in their wallet, or fewer. (`takes`: with
+   *  the name of what they signed for that, where they had to.) */
+  gives(who: Person, units: bigint): Promise<void>;
+  takes(who: Person, units: bigint | "all"): Promise<string | null>;
   /** What is in their wallet: the chain's coin, and this one. */
   has(who: Person): Promise<number>;
   holds(who: Person, coin: Coin): Promise<number>;
@@ -98,14 +105,17 @@ export async function tellAll(stage: Stage, c: LocalChain): Promise<void> {
 
   async function newcomer(coins = 5): Promise<{ who: Person; page: PermitPage }> {
     const who = stage.signUp();
-    await c.fund(who, coins);
+    if (coins > 0) await c.fund(who, coins);
     return { who, page: await stage.page(who, one) };
   }
   let keys = 0;
-  async function place(who: Person, coin: Coin, kind: OrderKind, levelUsd: number, over: Record<string, unknown> = {}): Promise<SpotOrderView> {
+  const newKey = () => `proof-key-${String((keys += 1)).padStart(8, "0")}`;
+  function ask(who: Person, coin: Coin, kind: OrderKind, levelUsd: number, over: Record<string, unknown>) {
     const { chain, address } = coin.asset;
-    const body = { asset: { chain, address }, kind, levelUsd, wallet: c.address(who), idempotencyKey: `proof-key-${String((keys += 1)).padStart(8, "0")}`, ...over };
-    const said = await one.orders.place(who.id, body);
+    return one.orders.place(who.id, { asset: { chain, address }, kind, levelUsd, wallet: c.address(who), idempotencyKey: newKey(), ...over });
+  }
+  async function place(who: Person, coin: Coin, kind: OrderKind, levelUsd: number, over: Record<string, unknown> = {}): Promise<SpotOrderView> {
+    const said = await ask(who, coin, kind, levelUsd, over);
     if (!said.ok) throw new Error(`a ${kind} was refused: ${said.refusal.code} ${said.refusal.message}`);
     return said.value.order;
   }
@@ -210,6 +220,248 @@ export async function tellAll(stage: Stage, c: LocalChain): Promise<void> {
     }
     privy.listsAheadMs = 0;
     check("nothing of all that is on the chain", (await c.trades(who)).length === trades && (await c.has(who)) === has);
+  }
+
+  // ═══════════════════════════ dollars ═══════════════════════════
+
+  const decimals = coinDecimals(c.chain);
+  const inUsd = (units: bigint) => (Number(units) / 10 ** decimals) * c.usd * stage.rate;
+
+  /** Their page, as far as their dollars go: the app's own (dollars.ts), whose two swaps
+   *  are made here by somebody who asks nothing for them. */
+  async function dollarsOf(who: Person) {
+    const { createSwapDesk } = await import("../../../src/lib/orders/dollars");
+    const { OrdersError } = await import("../../../src/lib/orders/client");
+    const { networkScope } = await import("../../../src/lib/orders/server/assets");
+    const moved = new Map<string, bigint>();
+    /** Every swap: so many units in, or (less than none) out. */
+    const did: bigint[] = [];
+    const signed: (string | null)[] = [];
+    const swaps: DollarSwaps = {
+      async before({ key, units }) {
+        if (!moved.has(key)) {
+          await c.gives(who, units);
+          moved.set(key, units);
+          did.push(units);
+        }
+        return { ok: true, units: moved.get(key)! };
+      },
+      async after({ key, units }) {
+        if (!moved.has(key)) {
+          signed.push(await c.takes(who, units));
+          moved.set(key, units);
+          did.push(-units);
+        }
+        return { ok: true, units: moved.get(key)! };
+      },
+      movedBy: async (key) => moved.get(key) ?? "never",
+    };
+    let open = true;
+    const desk = createSwapDesk({
+      swaps: () => (open ? swaps : null),
+      askBack: (came, onlyLooks) => one.orders.back(who.id, came.map(({ key, units }) => ({ key, units: BigInt(units) })), onlyLooks),
+      now: Date.now,
+      sleep,
+    });
+    return {
+      did,
+      look: desk.look,
+      /** They close the page. (An open one sees to what an order leaves by itself.) */
+      leaves: () => void (open = false),
+      /** So many swaps, and the app knows what came of each. */
+      async swapped(times: number): Promise<boolean> {
+        const books = await stage.store.listBooks(who.id, networkScope(), Date.now());
+        return did.length === times && books.every(({ book }) => book.swaps.every((x) => x.moved !== null));
+      },
+      /** What they traded: every trade of theirs but the swaps. */
+      trades: async () => (await c.trades(who)).filter(({ ref }) => !signed.includes(ref)),
+      async places(coin: Coin, kind: OrderKind, levelUsd: number, over: Record<string, unknown> = {}): Promise<SpotOrderView> {
+        const key = newKey();
+        const sent = await desk.place<SpotOrderView>(Date.now(), kind === "limit-buy", async (askedAt, said) => {
+          const is = await ask(who, coin, kind, levelUsd, { ...over, ...(said ? { coin: said } : {}), askedAt, idempotencyKey: key });
+          return is.ok ? { ok: true, value: is.value.order } : { ok: false, error: new OrdersError(is.refusal), unsure: false, lostAt: null };
+        });
+        if (!sent.ok) throw new Error(`a ${kind} was refused: ${sent.error.code} ${sent.error.message}`);
+        return sent.value;
+      },
+    };
+  }
+  /** What no order has goes back once it has waited for one, and a page looks at that
+   *  every so often. */
+  const BACK_WITHIN_MS = SWAPPED_WAITS_MS + BACK_AGAIN_MS + 60_000;
+
+  /** From dollars to dollars: whoever is here never has any of the chain's coin but what
+   *  their page swaps for them. */
+  async function fromDollarsToDollars(coins: readonly Coin[]) {
+    story("People who have dollars, and whose page swaps them: orders placed, changed, taken down, filled and sold.");
+    const each = <T>(run: (coin: Coin, other: Coin) => Promise<T>) => Promise.all(coins.map((x, i) => run(x, coins[(i + 1) % coins.length])));
+    const all = <T>(them: readonly T[], is: (one: T) => boolean) => them.length === coins.length && them.every(is);
+    const about = (units: bigint | null | undefined, usd: number) => typeof units === "bigint" && Math.abs(inUsd(units) - usd) < 0.1;
+    const fee = FEE_KEPT_BACK[c.chain] * c.usd;
+    /** (What is set aside for the trade of each, beside its dollars.) */
+    const itsTrade = EACH_TRADE[c.chain] * c.usd;
+    const haveSwapped = async (people: readonly { theirs: Awaited<ReturnType<typeof dollarsOf>> }[], times: number) => all(await Promise.all(people.map(({ theirs }) => theirs.swapped(times))), Boolean);
+    /** All that is left there is what network fees are paid with. */
+    const onlyFees = async (people: readonly { who: Person }[]) => all(await Promise.all(people.map(({ who }) => c.has(who))), (coins) => coins * c.usd <= fee && coins * c.usd > fee * 0.7);
+
+    const them = await each(async (coin, other) => {
+      const { who, page } = await newcomer(0);
+      const theirs = await dollarsOf(who);
+      const [price, others] = await Promise.all([one.priceOf(coin.asset), one.priceOf(other.asset)]);
+      const first = await theirs.places(coin, "limit-buy", price * 0.9, { sizeUsd: 40, tpPct: 25 });
+      const changed = await theirs.places(coin, "limit-buy", price * 0.9, { sizeUsd: 55, tpPct: 25, replaces: first.id });
+      const second = await theirs.places(other, "limit-buy", others * 0.6, { sizeUsd: 25 });
+      return { who, page, theirs, coin, price, first: first.id, id: changed.id, second: second.id };
+    });
+    check("a first order: its forty dollars are swapped, and a network fee", all(them, ({ theirs }) => about(theirs.did[0], 40 + fee)), them.map(({ theirs }) => theirs.did));
+    check(
+      "made fifteen dollars bigger: fifteen more are, and all of that is the new one's",
+      all(them, ({ theirs: { did }, first, id }) => about(did[1], 15) && now(first).status === "cancelled" && now(first).bookedAt !== null && about(now(id).swappedRaw, 55)),
+      them.map(({ first, id }) => [now(first), now(id)])
+    );
+    check("another one, for twenty-five: so many are, and what a trade costs, for the first one's money is its own", all(them, ({ theirs: { did } }) => did.length === 3 && about(did[2], 25 + itsTrade)), them.map(({ theirs }) => theirs.did));
+    for (const { who, theirs, second } of them) {
+      await one.orders.cancel(who.id, second);
+      theirs.look();
+    }
+    // (But for what the first one's trade costs: that much stays beside it now.)
+    check("that one is taken down: its dollars are dollars again", (await waitFor(() => haveSwapped(them, 4), BACK_WITHIN_MS)) && all(them, ({ theirs: { did } }) => about(did[2] + did[3], itsTrade)), them.map(({ theirs }) => theirs.did));
+    const waits = await Promise.all(them.map(({ who }) => Promise.all([c.has(who), one.orders.aside(who.id, c.chain, c.address(who))])));
+    check("and the first one's are where they were", all(waits, ([has, aside]) => about(aside, 55 + itsTrade) && Math.abs(has * c.usd - 55 - itsTrade - fee) < 0.2), waits);
+
+    check("they say yes, and are gone", (await Promise.all(them.map(({ who, page }) => allows(who, page)))).every(Boolean));
+    for (const { page } of them) page.stop();
+    await Promise.all(them.map(({ coin, price }) => c.to(coin, price * 0.84)));
+    check("the price falls to it, and it is bought", await until(() => all(them, ({ id }) => now(id).status === "filled")), them.map(({ id }) => now(id)));
+    const exits = them.map(({ id }) => exitsOf(id)[0]);
+    await Promise.all(them.map(({ coin }, i) => c.to(coin, exits[i].levelUsd * 1.1)));
+    check("it rises by a quarter, and that is sold", await until(() => exits.every(({ id }) => now(id).status === "filled")), exits.map(({ id }) => now(id)));
+    for (const { theirs } of them) theirs.look();
+    check(
+      "they open a page: all that it was sold for is dollars again",
+      (await waitFor(() => haveSwapped(them, 5), BACK_WITHIN_MS)) && them.every(({ theirs }, i) => Math.abs(inUsd(-theirs.did[4]) - inUsd(now(exits[i].id).filledQuoteRaw ?? 0n)) < fee),
+      them.map(({ theirs }, i) => [theirs.did, now(exits[i].id).filledQuoteRaw])
+    );
+    const [spent, made] = [them.map(({ theirs }) => theirs.did.reduce((sum, units) => sum + inUsd(units), 0)), await Promise.all(them.map(({ theirs }) => theirs.trades()))];
+    check("which is more than they had put in", all(spent, (usd) => usd < -5), spent);
+    check("and what is still in their wallet is what network fees are paid with, and no more", await onlyFees(them));
+    check("with one trade to buy it, and one to sell it", all(made, (its) => its.length === 2 && its.every((t) => t.ok)), made);
+
+    // What they hold they have from elsewhere, and there is none of the coin at all.
+    const holders = await each(async (coin) => {
+      const { who, page } = await newcomer(0);
+      const theirs = await dollarsOf(who);
+      await c.fund(who, 60 / c.usd);
+      await c.buysByHand(who, coin, 30);
+      await c.takes(who, "all");
+      const price = await one.priceOf(coin.asset);
+      const { id } = await theirs.places(coin, "stop-loss", price * 0.8);
+      return { who, page, theirs, coin, id, price };
+    });
+    check("a stop on what they hold, with nothing there to pay the network with: that much is swapped", all(holders, ({ theirs: { did }, id }) => did.length === 1 && near(inUsd(did[0]), fee * SELL_FEE_PART, 0.05) && now(id).swappedRaw === null), holders.map(({ theirs }) => theirs.did));
+    check("they say yes, and are gone", (await Promise.all(holders.map(({ who, page }) => allows(who, page)))).every(Boolean));
+    for (const { page } of holders) page.stop();
+    await Promise.all(holders.map(({ coin, price }) => c.to(coin, price * 0.7)));
+    check("the price falls through it, and all of it is sold", (await until(() => all(holders, ({ id }) => now(id).status === "filled"))) && (await Promise.all(holders.map(({ who, coin }) => c.holds(who, coin)))).every((n) => n === 0), holders.map(({ id }) => now(id)));
+    for (const { theirs } of holders) theirs.look();
+    check(
+      "and what it was sold for is dollars again, but for a network fee, which there was none of",
+      (await waitFor(() => haveSwapped(holders, 2), BACK_WITHIN_MS)) && all(holders, ({ theirs, id }) => Math.abs(inUsd(-theirs.did[1]) - (inUsd(now(id).filledQuoteRaw ?? 0n) - fee)) < fee * 0.3) && (await onlyFees(holders)),
+      holders.map(({ theirs, id }) => [theirs.did, now(id).filledQuoteRaw])
+    );
+  }
+
+  /** Its dollars are counted out in the chain's coin as an order is placed. That is what
+   *  it may spend; it pays them at the rate there is as it buys; and what it leaves of
+   *  what was swapped for it goes back into dollars. */
+  async function inDollars(coins: readonly Coin[]) {
+    story("Orders of people who have dollars and none of the chain's coin, which is worth less, or more, by the time that they buy.");
+    const size = 40;
+    async function buys(coin: Coin, under: number) {
+      const { who, page } = await newcomer(0);
+      const theirs = await dollarsOf(who);
+      const price = await one.priceOf(coin.asset);
+      const { id } = await theirs.places(coin, "limit-buy", price * under, { sizeUsd: size });
+      if (!(await allows(who, page))) check("their order fills by itself", false, now(id));
+      page.stop();
+      theirs.leaves();
+      return { who, coin, id, price, swapped: theirs.did[0], most: now(id).payMostRaw ?? 0n };
+    }
+    type Buyer = Awaited<ReturnType<typeof buys>>;
+    const each = <T>(run: (coin: Coin, i: number) => Promise<T>) => Promise.all(coins.map(run));
+    const paid = ({ id }: Buyer) => now(id).filledQuoteRaw ?? 0n;
+    /** What is set aside for the trade of one, beside what it pays. */
+    const itsTrade = baseUnits(EACH_TRADE[c.chain], decimals, true);
+    const part = (a: bigint, b: bigint) => Number(a) / Number(b);
+    const allAre = (them: readonly Buyer[], status: OrderRecord["status"]) => them.every((b) => now(b.id).status === status);
+    /** So much of what it was at first; and the app has heard of it. */
+    async function coinIsWorth(rate: number) {
+      const then = ((await one.priceOf(coins[0].asset)) / stage.rate) * rate;
+      stage.rate = rate;
+      check(`(the coin is worth ${rate} of what it was)`, await waitFor(async () => near(await one.priceOf(coins[0].asset), then, 0.02), 90_000));
+    }
+    const asideFor = ({ who }: Buyer) => one.orders.aside(who.id, c.chain, c.address(who));
+    /** What their page is asked to make dollars again, once nothing there is waited for.
+     *  Null: nothing. */
+    async function goesBack({ who }: Buyer): Promise<{ key: string; units: bigint } | null> {
+      for (const from = Date.now(); ; await sleep(1_000)) {
+        const { swap, open, later } = await one.orders.back(who.id);
+        if (swap) return { key: swap.key, units: BigInt(swap.units) };
+        if (!later && open.length === 0) return null;
+        if (Date.now() - from > BACK_WITHIN_MS) throw new Error("nobody can say what goes back");
+      }
+    }
+    const signed: (string | null)[] = [];
+    /** Their page has done that, and says so. */
+    const isBack = (them: readonly Buyer[], what: readonly ({ key: string; units: bigint } | null)[]) =>
+      Promise.all(
+        them.map(async ({ who }, i) => {
+          const it = what[i];
+          if (it) signed.push(await c.takes(who, it.units));
+          return one.orders.back(who.id, it ? [it] : []);
+        })
+      );
+
+    const [down, less] = await Promise.all([each((x) => buys(x, 0.9)), each((x) => buys(x, 0.9))]);
+    const aside = await Promise.all(down.map(asideFor));
+    check(
+      "what is missing is swapped, and the order stands: with its dollars' worth set aside, and that much more for the network's fee",
+      down.every((b, i) => near(part(b.most, 1n) / 10 ** decimals, size / c.usd, 0.001) && near(part(b.swapped - b.most, 1n) / 10 ** decimals, FEE_KEPT_BACK[c.chain], 0.001) && aside[i] === b.swapped + itsTrade),
+      down.map((b, i) => [b.swapped, b.most, aside[i]])
+    );
+    for (const b of down) await one.orders.cancel(b.who.id, b.id);
+    const all = await Promise.all(down.map(goesBack));
+    check("one is taken down: all that was set aside for it goes back", all.every((is, i) => is !== null && near(part(is.units, down[i].most), 1, 0.001)), all);
+    await isBack(down, all);
+    check("... after which nothing there is for any order", (await Promise.all(down.map(asideFor))).every((units) => units === 0n));
+
+    await coinIsWorth(0.88);
+    check("the coin falls by an eighth, which alone brings the token to its price: it is bought", await until(() => allAre(less, "filled")), less.map((b) => now(b.id)));
+    check("with all that was set aside, and no more", less.every((b) => paid(b) <= b.most && part(paid(b), b.most) > 0.98), less.map((b) => [paid(b), b.most]));
+    check("which leaves nothing to bring back", (await Promise.all(less.map(goesBack))).every((is) => is === null));
+
+    const [more, spent] = await Promise.all([each((x) => buys(x, 0.9)), each((x) => buys(x, 0.9))]);
+    // (One's owner buys something else with it, in another app.)
+    for (const [i, b] of spent.entries()) await c.buysByHand(b.who, coins[(i + 1) % coins.length], 25);
+    await coinIsWorth(1.1);
+    await each((x, i) => c.to(x, (more[i].price * 0.84) / stage.rate));
+    check("the coin is worth a quarter more as the token comes to its price: it is bought", await until(() => allAre(more, "filled")), more.map((b) => now(b.id)));
+    check("for the same dollars, which are a fifth less of the coin", more.every((b) => near(part(paid(b), b.most), 0.8, 0.02)), more.map((b) => [paid(b), b.most]));
+    const rest = await Promise.all(more.map(goesBack));
+    check("and that fifth goes back, less what the network was paid", rest.every((is, i) => is !== null && Math.abs(inUsd(is.units) - inUsd(more[i].most - paid(more[i]))) < (FEE_KEPT_BACK[c.chain] * c.usd) / 2), [rest, more.map((b) => [b.most, paid(b)])]);
+    await isBack(more, rest);
+    check("once", (await Promise.all(more.map(goesBack))).every((is) => is === null));
+    check("one whose money was spent meanwhile is not bought: its owner is told that, once", (await until(() => allAre(spent, "triggered") && spent.every((b) => told(b.who, b.id) === 1))) && spent.every((b) => stage.store.events.some((e) => e.orderId === b.id && e.notificationId !== null && e.detail?.endsWith(MONEY_SPENT))), spent.map((b) => now(b.id)));
+
+    const fell = await each((x) => buys(x, 0.7));
+    await coinIsWorth(0.66);
+    check("the coin falls by two fifths, and the token with it: it is bought", await until(() => allAre(fell, "filled")), fell.map((b) => now(b.id)));
+    check("with what was set aside, which is worth that much less than its dollars were", fell.every((b) => paid(b) <= b.most && part(paid(b), b.most) > 0.98 && near(now(b.id).filledUsd ?? 0, size * 0.6, 0.03)), fell.map((b) => [paid(b), b.most, now(b.id).filledUsd]));
+    const made = await Promise.all([...down, ...spent, ...less, ...more, ...fell].map(async (b) => (await c.trades(b.who)).filter(({ ref }) => !signed.includes(ref))));
+    check("each that was bought has one trade; the one that was taken down has none, and the one whose money was spent its owner's own", made.map((t) => t.length).join() === [down.map(() => 0), [...spent, ...less, ...more, ...fell].map(() => 1)].flat().join(), made);
+    check("and for that one its money is still counted", (await Promise.all(spent.map(asideFor))).every((units, i) => units === spent[i].most + itsTrade));
+    await clear(...spent.map((b) => b.who));
+    await coinIsWorth(1);
   }
 
   // ═══════════════════════════ two servers ═══════════════════════════
@@ -429,6 +681,8 @@ export async function tellAll(stage: Stage, c: LocalChain): Promise<void> {
   await whatItCannotDo(second, c.market);
   await graduatesBetween(c.older);
   await goldenHour();
+  await fromDollarsToDollars([c.market, c.pool]);
+  await inDollars([c.market, c.pool]);
   await twoServers(c.market);
   await lostOnTheWay(c.market);
   await lastMoment(c.pool);

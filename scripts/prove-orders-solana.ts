@@ -309,6 +309,13 @@ async function main() {
     usd: SOL_USD,
     address: (who) => who.address.solana,
     fund: async (who, sol) => void (await airdrop(walletOf(who), sol)),
+    // (Each of those is a little less.)
+    gives: async (who, units) => void (await airdrop(walletOf(who), Number(units + 100_000n) / LAMPORTS_PER_SOL)),
+    async takes(who, units) {
+      // (What signing it costs is taken before.)
+      const lamports = units === "all" ? (await connection.getBalance(walletOf(who), "confirmed")) - 5_000 : units;
+      return `sig:${await send([SystemProgram.transfer({ fromPubkey: walletOf(who), toPubkey: other.publicKey, lamports })], [who.byHand.solana])}`;
+    },
     has: async (who) => (await connection.getBalance(walletOf(who), "confirmed")) / LAMPORTS_PER_SOL,
     holds: async (who, coin) => Number(await held(walletOf(who), coin)) / 1e6,
 

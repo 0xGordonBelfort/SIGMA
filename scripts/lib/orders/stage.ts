@@ -12,6 +12,8 @@
 //                  that are only read
 //   Privy          their service, imitated (privy.ts), at their own address
 //   the dollar     one rate, answered where the app asks for it
+//   the swaps      of dollars into a chain's coin, and back: that much of it is simply
+//                  there, or gone
 // NOTHING LEAVES THE MACHINE, and every key is made here and is gone when it ends.
 
 import { answerWith, nobody, onlyThisMachine, turnedAway } from "./offline";
@@ -62,6 +64,9 @@ export interface Stage {
   signUp(): Person;
   /** Their page, talking to this server. */
   page(who: Person, at: Server): Promise<PermitPage>;
+  /** What the chains' coins are worth by now, as a part of what they were at first. (The
+   *  app hears of it within a minute.) */
+  rate: number;
   /** What befalls the calls to come. Null: nothing. */
   nodeFate: ((method: string, params: readonly unknown[]) => Promise<NodeFate>) | null;
   /** What this person was told in the bell, by order. */
@@ -95,6 +100,7 @@ export async function setStage(usd: { sol: number; eth: number }): Promise<Stage
     server,
     signUp,
     page,
+    rate: 1,
     nodeFate: null,
     bells: (who) => it.store.notifications.filter((b) => b.userId === who.id).map((b) => b.orderId),
     of: (who) => it.store.all().filter((o) => o.userId === who.id),
@@ -119,7 +125,7 @@ export async function setStage(usd: { sol: number; eth: number }): Promise<Stage
     // Always moving by a hair, as it does: one that stands still for minutes is not
     // believed. And two sources say it, for the one is held against the other
     // (server/pricesDecide.ts `createRateCheck`).
-    const now = 1 + Math.random() / 5_000;
+    const now = it.rate * (1 + Math.random() / 5_000);
     if (url.startsWith(RATES)) return Response.json({ solana: { usd: usd.sol * now }, ethereum: { usd: usd.eth * now } });
     if (url.startsWith(POOLS)) {
       const [chain, address] = url.slice(POOLS.length).split("/");

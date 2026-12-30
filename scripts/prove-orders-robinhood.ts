@@ -174,7 +174,17 @@ async function main() {
   /** The app's own screens' code for a trade by hand. */
   type Hand = { address: Address; send: (tx: Tx) => Promise<Hex> };
   const gasFor = (account: Address, tx: Tx) => core.estimateTradeGas(client, account, { value: 0n, data: "0x", ...tx }, "curve");
-  const theOther: Hand = { address: other, send: async (tx) => node.sendTransaction({ account: other, chain: null, ...tx, gas: await gasFor(other, tx) }) };
+  // (One after the other: the node numbers them, and two that come together could get the
+  // same number. Then only one of them is made.)
+  let lastSent: Promise<unknown> = Promise.resolve();
+  const theOther: Hand = {
+    address: other,
+    send: (tx) => {
+      const sent = lastSent.then(async () => node.sendTransaction({ account: other, chain: null, ...tx, gas: await gasFor(other, tx) }));
+      lastSent = sent.catch(() => null);
+      return sent;
+    },
+  };
   const handOf = (account: LocalAccount): Hand => {
     const wallet = createWalletClient({ account, transport: http(url) });
     return { address: account.address, send: async (tx) => wallet.sendTransaction({ chain: null, ...tx, gas: await gasFor(account.address, tx) }) };
@@ -273,6 +283,11 @@ async function main() {
     usd: ETH_USD,
     address: (who) => who.address.robinhood,
     fund: (who, eth) => chain.setBalance({ address: walletOf(who), value: parseEther(String(eth)) }),
+    gives: async (who, units) => chain.setBalance({ address: walletOf(who), value: (await client.getBalance({ address: walletOf(who) })) + units }),
+    async takes(who, units) {
+      await chain.setBalance({ address: walletOf(who), value: units === "all" ? 0n : (await client.getBalance({ address: walletOf(who) })) - units });
+      return null;
+    },
     has: async (who) => Number(await client.getBalance({ address: walletOf(who) })) / 1e18,
     holds: async (who, coin) => Number(await held(walletOf(who), coin)) / 1e18,
 
