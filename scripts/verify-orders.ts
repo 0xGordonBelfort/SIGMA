@@ -121,7 +121,12 @@ import {
   PRIOR_SLIDE_SEARCH_MS,
   REARM_BAND_FRACTION,
   REQUEST_RUNS_MS,
+  NUDGES_AT_ONCE,
+  NUDGE_FOR_MS,
+  STOCKS_ASKED_FOR_MS,
+  STOCK_ASKED_FOR_MS,
   STOCK_CONFIRM_AFTER_MS,
+  SWEEP_EVERY_MS,
   SAME_COUNT_STEP,
   SAME_FIT_STEP,
 } from "../src/lib/orders/constants";
@@ -1145,20 +1150,53 @@ section("§5  Who may write what");
   // What became of a stock's buy is for the rail to say, and it says it when it is
   // asked. Somebody who slides and closes the app asks nobody, so the order does.
   {
-    const RAIL = /\b(?:bringUpToDate|catchUp|advanceIntent|sweepIntent|settleIntent|abandonIntent|refundIntent|strandIntent)\b/;
-    const askers = runtimeFiles.filter((p) => RAIL.test(code(p).replace(/from\s+["'][^"']+["']/g, ""))).map(rel).join();
+    const RAIL = /\b(?:bringUpToDate|catchUp|advanceIntent|sweepIntent|settleIntent|abandonIntent|refundIntent|strandIntent)\b/g;
+    const asks = (p: string) => (code(p).replace(/from\s+["'][^"']+["']/g, "").match(RAIL) ?? []).join();
+    const askers = runtimeFiles.filter((p) => asks(p) !== "").map(rel).join();
     const stock = code(join(LIB, "server/evidenceStock.ts"));
     const stockRail = code(join(LIB, "server/stockRail.ts"));
     check(
       askers === "src/lib/orders/server/stockRail.ts" &&
-        (stockRail.match(RAIL) ?? []).length === 1 &&
-        /bringUpToDate\(buy, chain\)/.test(stockRail) &&
-        !/\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\(|\$(?:transaction|executeRaw|queryRaw)/.test(stockRail + stock) &&
+        // (Named once as they are brought in, and once as they are asked.)
+        asks(join(LIB, "server/stockRail.ts")) === "bringUpToDate,catchUp,bringUpToDate,catchUp" &&
+        /settleWithin\(\(\) => letEnd\(bringUpToDate\(buy, chain\)\), UNWAITED_FOR_MS\)/.test(stockRail) &&
+        !/\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\(|\$(?:transaction|executeRaw|queryRaw)/.test((stockRail + stock).replace("going.delete(buy.id)", "")) &&
         /if \(buys\) await settleStockBuys\(buys\);\s*let intent: /.test(stock) &&
         /await settleStockBuys\(buys\);\s*intents = await prisma\.crossChainIntent\.findMany\(\{\s*where: buys,/.test(stock) &&
         (stock.match(/settleStockBuys\(/g) ?? []).length === 2,
       "a stock's buy that is still on its way is settled by the rail itself, asked by each of its two readers right before it reads, and by nothing else here",
       askers
+    );
+    // (A function that has answered can be stopped in the middle of what it writes.)
+    check(
+      /function letEnd<T>\(work: Promise<T>\): Promise<T> \{\s*try \{\s*after\(work\.catch\(\(\) => \{\}\)\);\s*\} catch \{\s*\}\s*return work;\s*\}/.test(stockRail) &&
+        (stockRail.match(/\bletEnd\((?:bringUpToDate|catchUp)\(/g) ?? []).length === 2,
+      "and what the rail has begun is waited for by the function that asked it, though whoever waits for the answer has it by then"
+    );
+    const purse = code(join(LIB, "server/purse.ts"));
+    const lasts = (text: string, name: string) => Number((new RegExp(`\\bconst ${name} = ([\\d_]+);`).exec(text)?.[1] ?? "").replace(/_/g, "") || NaN);
+    check(
+      /export async function freeDollars\(userId: string\): Promise<void> \{\s*await settleWithin\(\(\) => letEnd\(catchUp\(userId, railsNode\(\)\)\), SETTLED_WITHIN_MS\);\s*\}/.test(stockRail) &&
+        // (Read once more after that, in what is left of the time.)
+        /await freeDollars\(userId\);\s*return inDollars\(userId\);\s*\}, WAIT_MS\);/.test(purse) &&
+        lasts(purse, "WAIT_MS") >= 2 * lasts(stockRail, "SETTLED_WITHIN_MS") &&
+        runtimeFiles.filter((p) => /\bfreeDollars\(/.test(code(p))).length === 2 &&
+        // (It takes seconds: what stands beside it is read again after it.)
+        /if \(!cannotPay\(balance, o, waits\(live\)\)\) return fine;\s*const has = \(await purses\.freed\(userId\)\) \?\? balance;\s*const stand = await standing\(\);/.test(bodyOf("moneyFor")) &&
+        (svc.match(/purses\.freed\(/g) ?? []).length === 1,
+      "and nobody is told that they have too few dollars for a stock before the rail has looked for what their earlier trades have left"
+    );
+    // Everybody's slides are looked into one after another.
+    check(
+      /const is = await settled;\s*if \(!is\.ok && is\.why === "late"\) waitedFrom = Date\.now\(\) \+ UNWAITED_FOR_MS;/.test(stockRail) &&
+        /if \(Date\.now\(\) < waitedFrom\) return;/.test(stockRail) &&
+        /if \(!going\.has\(buy\.id\) && going\.size < GOING_AT_ONCE\) \{\s*going\.set\(buy\.id, settleWithin\(\(\) => letEnd\(bringUpToDate\(buy, chain\)\), UNWAITED_FOR_MS\)\.finally\(\(\) => going\.delete\(buy\.id\)\)\);\s*\}\s*return going\.get\(buy\.id\);/.test(stockRail) &&
+        (stockRail.match(/new Connection\(/g) ?? []).length === 1 &&
+        // (A slow one has longer for each question than anybody waits: it settles the buy.)
+        /fetch: \(input, init\) => fetch\(input, \{ \.\.\.init, signal: AbortSignal\.timeout\(ANSWERED_WITHIN_MS\) \}\),/.test(stockRail) &&
+        lasts(stockRail, "ANSWERED_WITHIN_MS") > lasts(stockRail, "SETTLED_WITHIN_MS") &&
+        lasts(stockRail, "ANSWERED_WITHIN_MS") < lasts(stockRail, "UNWAITED_FOR_MS"),
+      "a rail that takes too long is waited for once in half a minute, and asked about so many buys at a time: one that does not answer uses up nobody else's look"
     );
   }
   // A report that comes late never takes a WAITING order out of the
@@ -1355,7 +1393,7 @@ section("§5  Who may write what");
   );
   const outBody = bodyOf("stillOut");
   check(
-    /if \(others\.some\(planned\)\) \{\s*const purse = await purses\.read\(userId, pricedAsset\(order\), from, "sell"\);\s*let out = false;\s*for \(const o of others\.filter\(\(o\) => o\.status === "filling" \|\| \(planned\(o\) && unsettled\(o, now\)\)\)\) \{\s*out \|\|= planned\(o\) \? await stillOut\(o, others, now\) : ofTheRest\(o\) && waitedFor\(o, now\);\s*\}\s*await nudgesDone\(\);\s*if \(out\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*const stand = await standing\(\);/.test(beginBody) &&
+    /if \(others\.some\(planned\)\) \{\s*const purse = await purses\.read\(userId, pricedAsset\(order\), from, "sell"\);\s*let out = false;\s*for \(const o of others\.filter\(\(o\) => o\.status === "filling" \|\| \(planned\(o\) && unsettled\(o, now\)\)\)\) \{\s*out \|\|= planned\(o\) \? await stillOut\(o, others, now\) : ofTheRest\(o\) && waitedFor\(o, now\);\s*\}\s*await nudgesDone\(userId\);\s*if \(out\) return no\(refusal\("BUSY", \{ message: SLIDE_CHECKING \}\)\);\s*const stand = await standing\(\);/.test(beginBody) &&
       /if \(flying && order\.fillReportedAt !== null\) await settle\(order, priceUsd, now\)\.catch\(\(\) => \{\}\);\s*else \{\s*const found = await whatCameOf\(order, priceUsd, \{ lastCall: !waits \}\);/.test(outBody) &&
       /if \(found\.state !== "unavailable"\) \{\s*return flying && ORDER_SIDE\[order\.kind\] === "buy" && mayTurnUp\(order, now\) && found\.state === "rejected" && found\.traded === true;\s*\}\s*return mayTurnUp\(order, now\) \|\| \(waits && \(found\.maybe === true \|\| found\.why === SEARCHED_TOO_OFTEN \|\| besideASlide\(order, others\)\)\);/.test(outBody) &&
       /if \(!flying\) await takeBack\(order, null, found, now\)\.catch\(\(\) => null\);\s*else if \(\(await finish\(order, found, priceUsd, now\)\.catch\(\(\) => null\)\) === "used"\) return false;\s*\}\s*return waits && \(await store\.get\(order\.id\)\)\?\.status === "filling";/.test(outBody),
@@ -1579,13 +1617,14 @@ section("§5  Who may write what");
       /if \(!purse\) return not\(refusal\("BALANCE_UNAVAILABLE"\)\);/.test(moneyBody) &&
       /if \(!coin \|\| !place \|\| !book\) return not\(refusal\("BALANCE_UNAVAILABLE"\)\);/.test(moneyBody) &&
       // (The book before the orders: one that is placed in between has moved its turn on.)
-      first(moneyBody, "await store.readBook(place, now)", "await store.listForUser(userId, ") &&
+      first(moneyBody, "await store.readBook(place, now)", "const live = await standing();") &&
+      /const standing = \(\) => store\.listForUser\(userId, \{ scope: deps\.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT \}\);/.test(moneyBody) &&
       /const soon = refusal\("BUSY", \{ message: SLIDE_CHECKING \}\);\s*const doubted = \(w: OrderRecord\) => inDoubt\(w, live, now\);/.test(moneyBody) &&
       /if \(!buying\) \{\s*const onIt = live\.filter\(\(w\) => w\.chain === chain && w\.address === o\.address\);\s*const why = cannotSell\(tokens \?\? 0, o, setAside\(onIt, wallet\)\);\s*if \(why\) \{\s*const theirs = new Set\(onIt\.filter\(doubted\)\.map\(\(w\) => w\.parentId\)\);\s*const without = onIt\.filter\(\(w\) => !theirs\.has\(w\.parentId\)\);\s*if \(!cannotSell\(tokens \?\? 0, o, setAside\(without, wallet\)\)\) return not\(soon\);\s*return not\(\(await tradedSince\(purse, o\)\) \? soon : why\);/.test(moneyBody) &&
-      /const why = cannotPay\(balance, o, waiting\);\s*return why \? not\(cannotPay\(balance, o, waiting\.filter\(\(w\) => !doubted\(w\)\)\) \? why : soon\) : fine;/.test(moneyBody) &&
+      /const why = cannotPay\(has, o, waits\(stand\)\);\s*return why \? not\(cannotPay\(has, o, waits\(stand\)\.filter\(\(w\) => !inDoubt\(w, stand, now\)\)\) \? why : soon\) : fine;/.test(moneyBody) &&
       /const fee = canPayFee\(coin, counted\);\s*return fee\.ok \? fine : lacks\(fee\);/.test(moneyBody) &&
       /const paid = canPay\(coin, \{ chain, sizeUsd: o\.sizeUsd \?\? 0 \}, counted, swappedFor\(askKey, book, now\)\);\s*if \(!paid\.ok\) return lacks\(paid\);/.test(moneyBody) &&
-      (moneyBody.match(/\bfine\b/g) ?? []).length === 3 &&
+      (moneyBody.match(/\bfine\b/g) ?? []).length === 4 &&
       (moneyBody.match(/\bok: true\b/g) ?? []).length === 2 &&
       /return countCoin\(held, purses\.each\(place\.chain\), book, buys, over\.filter\(its\), \(o\) => inDoubt\(o, live, now\), now\);/.test(svc) &&
       (svc.match(/\bcountCoin\(/g) ?? []).length === 1 &&
@@ -2236,6 +2275,11 @@ section("§9  What the system says of itself");
     ORDER_STATUSES.every((s) => /Slide to fill it/.test(lineFor(s)) === (s === "triggered")),
     "and invites a slide only while the order is ready"
   );
+  // (The desktop's page goes by when a row was written, as it does for every other kind.)
+  check(
+    code(join(ROOT, "src/components/alerts/phone/alerts.ts")).includes("orderNoticeAt(n.order, Date.parse(n.createdAt))"),
+    "the phone's page, whose rows stand by their time, gives a fill its own"
+  );
   check(/[?&]order=o1\b/.test(orderNoticeHref({ id: "o1", kind: "stop-loss", status: "triggered", chain: "solana", address: "Mint1", label: "DOGE", levelUsd: "0.12" })), "the bell's row leads to the order it is about");
   // Nothing a person reads may have Sigma trading for them, or a stop
   // protecting them: every string of the orders code is held to it. No list of
@@ -2529,21 +2573,67 @@ section("§10  In dollars");
   );
 
   // A stock's price, by others than the one feed.
+  const bodyOf = (name: string) => new RegExp(`async function ${name}\\s*\\([\\s\\S]*?\\n  \\}\\n`).exec(svc)?.[0] ?? "";
+  const bears = bodyOf("borneOut");
   check(
-    /case "trigger": \{\s*if \(!\(await borneOut\(order\)\)\) \{\s*see\(order\.id, d\.priceUsd\);\s*break;\s*\}\s*const effects = executor\.onTrigger\(order, now\);/.test(svc) &&
-      /if \(o\.assetKind !== "stock" \|\| !deps\.witness \|\| !told\) return true;/.test(svc) &&
-      /deps\.witness\.agrees\(pricedAsset\(o\), side, told\.priceUsd\)\.then\(\(yes\) => yes === true, \(\) => false\);/.test(svc) &&
-      (svc.match(/type: "trigger"/g) ?? []).length === 1,
+    /case "trigger": \{\s*if \(order\.assetKind === "stock" && deps\.witness\) \{\s*sighted\.push\(\{ order, priceUsd: d\.priceUsd \}\);\s*break;\s*\}\s*const is = await reached\(order, d\.priceUsd, now, tally\);/.test(svc) &&
+      /const ask = \(\) => borneOut\(its, side, \{ priceUsd: told\.priceUsd, observedAt: fresh\.observedAt \}, now, tally, asking, Math\.min\(asking\.until - STOCK_ASKED_FOR_MS, now \+ STOCKS_ASKED_FOR_MS\)\);\s*asking\.add\(ask, \{ since: unlooked\(its\.map\(\(\{ order \}\) => order\)\) \}\);/.test(svc) &&
+      /const asking = askingUntil\(began \+ within - NUDGE_FOR_MS\);/.test(svc) &&
+      STOCKS_ASKED_FOR_MS + STOCK_ASKED_FOR_MS <= SWEEP_EVERY_MS - 2_000 &&
+      // (Asked once in a look, and what they said goes for whatever asks the same.)
+      /const question = `\$\{assetKey\(its\[0\]\.order\)\} \$\{side\} \$\{read\.priceUsd\}`;/.test(bears) &&
+      /asking\.said\.set\(question, deps\.witness!\.agrees\(pricedAsset\(its\[0\]\.order\), side, read\.priceUsd\)\.then\(\(yes\) => yes === true, \(\) => false\)\);/.test(bears) &&
+      /const is = await asking\.said\.get\(question\);/.test(bears) &&
+      (svc.match(/\.said\b/g) ?? []).length === 3 &&
+      /if \(is\) await reached\(order, priceUsd, now, tally\);/.test(bears) &&
+      (svc.match(/\breached\(/g) ?? []).length === 3 &&
+      (svc.match(/\bborneOut\(/g) ?? []).length === 2 &&
+      (svc.match(/type: "trigger"/g) ?? []).length === 1 &&
+      /type: "trigger"/.test(bodyOf("reached")),
     "where others are asked about a stock's price, no order on it is ready before they bear it out"
   );
   const witness = code(join(LIB, "server/witness.ts"));
   check(
     /witness: stockWitness,/.test(code(join(LIB, "server/runtime.ts"))) &&
       /if \(!stock\) return false;/.test(witness) &&
-      /const is = await checkStockPrice\(\{ chain: stock\.chain, address: stock\.address, side, routePerShareUsd: priceUsd \}\);/.test(witness) &&
-      /return is\.ok && is\.against\.worseBps >= -OWN_PRICE_WITHIN_BPS;/.test(witness) &&
+      /const said = await settleWithin\(\(\) => checkStockPrice\(\{ chain: stock\.chain, address: stock\.address, side, routePerShareUsd: priceUsd \}\), STOCK_ASKED_FOR_MS\);/.test(witness) &&
+      /return said\.ok && said\.value\.ok && said\.value\.against\.worseBps >= -OWN_PRICE_WITHIN_BPS;/.test(witness) &&
       (witness.match(/\breturn\b/g) ?? []).length === 2,
     "they are asked, by the check that every purchase of a stock is held to, and a price that is far better than theirs is not borne out either"
+  );
+  // Nobody else's order waits for them, nor for somebody's bell: only the end of a look does.
+  const sweeps = svc.slice(svc.indexOf("async sweep("));
+  const [trades, lastly] = ["await runHand(deps.hand, ", "await settleAll(deps.hand ? "].map((text) => sweeps.indexOf(text));
+  check(
+    (svc.match(/asking\.done\(\)/g) ?? []).length === 2 &&
+      /await settleAll\(live, seen, tally\);\s*await asking\.done\(\);\s*await nudgesDone\(userId\);/.test(svc) &&
+      /await settleAll\([^;]+\);\s*\} finally \{\s*await asking\.done\(\);\s*const until = Math\.min\(Math\.max\(deps\.now\(\) \+ NUDGE_FOR_MS, began \+ SWEEP_EVERY_MS\), began \+ within\);\s*await bells\.done\(\(\) => deps\.now\(\) < until\);\s*\}/.test(sweeps) &&
+      trades > 0 &&
+      lastly > trades &&
+      !/nudgesDone\(|bells\./.test(sweeps.slice(0, lastly)),
+    "and what they are asked, and every bell, goes on beside the look: Sigma's own trades and everybody's proofs wait for neither"
+  );
+  check(
+    (svc.match(/\bbells\.done\(/g) ?? []).length === 1 &&
+      /const nudgesDone = bells\.doneFor;/.test(svc) &&
+      // (What fails gives its place to the next.)
+      /const one: Promise<void> = work\(\)\s*\.catch\(\(\) => \{\}\)\s*\.finally\(\(\) => \{\s*going\.delete\(one\);\s*next\(\);\s*\}\);/.test(svc) &&
+      // (Of a hundred that take all of their time, each is rung within the look.)
+      NUDGES_AT_ONCE * Math.floor(SWEEP_EVERY_MS / NUDGE_FOR_MS) >= 100 &&
+      NUDGES_AT_ONCE <= 50 &&
+      (svc.match(/\bnudgesDone\(/g) ?? []).length === (svc.match(/await nudgesDone\((?:userId|buy\.userId)\);/g) ?? []).length &&
+      /await Promise\.race\(\[deps\.announce\(order\.userId, notificationId\), late\]\);/.test(code(join(LIB, "executor.ts"))),
+    "and nobody who asks for something waits for anybody's bell but their own, nor for one that never rings"
+  );
+
+  // What a node is asked at can carry the key that the deployment pays for.
+  const speak = runtimeFiles.filter((p) => /\bconsole\b/.test(code(p))).map(rel).sort();
+  const nodes = code(join(LIB, "server/solanaNode.ts"));
+  check(
+    speak.join() === ["src/app/api/orders/_lib.ts", "src/app/api/orders/cron/sweep/route.ts", "src/lib/orders/server/signer.ts", "src/lib/orders/server/solanaNode.ts"].join() &&
+      (nodes.match(/\bconsole\b/g) ?? []).length === (nodes.match(/\bconsole\.error\("[^"\\]*"\)/g) ?? []).length,
+    "nothing that reads a node or trades writes to the log, but for a few fixed sentences",
+    speak.join(", ")
   );
 }
 

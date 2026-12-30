@@ -115,10 +115,11 @@ export interface TradeLikeDone {
   diamonds: number | null;
 }
 
-/** The phone page's `TradeOutcome`, with two fields more on a refusal. */
+/** The phone page's `TradeOutcome`, and one answer more: "priced". */
 export type TradeLikeOutcome =
   | { status: "done"; done: TradeLikeDone }
-  /** A stock's first slide: the all-in total to confirm. Nothing is locked. */
+  /** From an engine that shows a stock's all-in total first and wants a yes to it.
+   *  Nothing is locked. (The phone's does not: its one slide buys what was typed.) */
   | { status: "priced"; totalMicro: bigint }
   /** Sent, and not filled yet (a stock order still working). */
   | { status: "pending"; message: string }
@@ -168,6 +169,9 @@ export interface TradeOpts {
  * every option here is no `TradeLike`.
  */
 export interface TradeLike {
+  /** `usd`: ALL that the buy takes. A stock's has Sigma's fee in it (useStockBuy.ts
+   *  `amountIsTotal`): put on top, it would ask for more than the order says, and than
+   *  its owner's balance was found to have. */
   buy: (usd: number, opts: TradeOpts & { confirmTotalMicro?: bigint }) => Promise<TradeLikeOutcome>;
   /** `tokens`: so many whole tokens, what one buy brought in. The engine reads
    *  what is held AS IT TRADES and sells that many of them, or all there is
