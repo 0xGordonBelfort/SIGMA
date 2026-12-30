@@ -759,7 +759,7 @@ const isReport = (req: Req) => req.path.endsWith("/fill/report");
 const isBegin = (req: Req) => req.path.endsWith("/fill");
 const reportsIn = (from = 0) => log.slice(from).filter(isReport);
 const SIGNED_OUT: Res = { status: 401, json: { error: "UNAUTHORIZED" } };
-const NOT_READY: Res = { status: 503, json: { error: "ORDERS_NOT_READY", message: "Orders aren't available yet." } };
+const NOT_READY: Res = { status: 503, json: { error: "ORDERS_NOT_READY", message: "Orders aren't available right now." } };
 const PAUSED: Res = { status: 503, json: { error: "ORDERS_DISABLED", message: "Orders are paused right now. Nothing was placed." } };
 const aStop = (over: Partial<View> = {}) => mkOrder({ kind: "stop-loss", side: "sell", sizeUsd: null, sizePct: 100, levelUsd: "0.05", ...over });
 const sold = () => ({ status: "done", done: { side: "sell", usd: 40, id: SIG, diamonds: 3 } });
@@ -814,7 +814,7 @@ async function main() {
   // ── S2/S3: not on offer ──
   for (const [name, res] of [
     ["signed out", { status: 401, json: { error: "UNAUTHORIZED" } }],
-    ["tables not there", { status: 503, json: { error: "ORDERS_NOT_READY", message: "Orders aren't available yet." } }],
+    ["tables not there", { status: 503, json: { error: "ORDERS_NOT_READY", message: "Orders aren't available right now." } }],
     ["switched off", { status: 503, json: { error: "ORDERS_DISABLED", message: "Orders are paused right now. Nothing was placed." } }],
     ["no such route in this build", { status: 404, text: "<!DOCTYPE html><html>404</html>" }],
     ["an asset the server takes no order for", { status: 400, json: { error: "INVALID_ASSET", message: "That isn't a token Sigma can place an order on." } }],
@@ -2059,7 +2059,7 @@ async function main() {
     await flush();
     check("S21 not enabled: nothing asked, not available, not loading", log.length === 0 && !h.out.current.available && !h.out.current.loading);
     const r = await doing(() => h.out.current.place({ kind: "limit-buy", priceUsd: 1, usd: 5, pct: null, wallet: W }));
-    check("S21 placing with no asset is refused here, and nothing is sent", r.ok === false && log.length === 0 && !r.ok && r.message === "Orders aren't available yet.", r);
+    check("S21 placing with no asset is refused here, and nothing is sent", r.ok === false && log.length === 0 && !r.ok && r.message === "Orders aren't available right now.", r);
     await h.set({ opts: { enabled: true } });
     await flush();
     check("S21 enabled: asked", log.length === 1 && h.out.current.available);

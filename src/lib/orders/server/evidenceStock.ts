@@ -3,17 +3,19 @@
 //
 // ── THE PROOF IS THE BUY'S OWN RECORD ON THE RAIL ──
 // A stock is bought through the intent rail (CrossChainIntent): the server
-// prices and builds the buy, the owner signs it, and the settlement watcher
-// (scripts/intent-watcher.ts) decides what became of it. That watcher is the
+// prices and builds the buy, the owner signs it, and the rail's settlement
+// (src/lib/execution/advanceIntent.ts) decides what became of it. That is the
 // only thing that marks a buy FILLED, after it has matched the transaction
 // that landed to the one the server built and measured what was delivered.
 // So a stock's fill is proved by the row, for this account and this stock,
 // made after the slide and marked FILLED; nothing a browser sends can make
-// one. Only buys exist: Sigma cannot sell a stock.
+// one. (A stock that is sold by hand has a row too. No order sells one.)
 //
-// WHAT THIS DEPENDS ON: that watcher running. While it is not, a buy that
-// landed stays "on its way" in its row and the order waits on it; it is never
-// called a fill early, and never called "no such trade" either.
+// WHAT THIS DEPENDS ON: somebody asking for that settlement. The page that made
+// the buy asks until it is over, the account's next trade does, and the watcher
+// does (scripts/intent-watcher.ts). While none of them has, a buy that landed
+// stays "on its way" in its row and the order waits on it; it is never called a
+// fill early, and never called "no such trade" either.
 //
 // ── ONE BUY, SEVERAL NAMES ──
 // A browser names a buy by its transaction; the server, finding it by

@@ -24,6 +24,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import bs58 from "bs58";
+import { orderWithin } from "@/lib/execution/allIn";
+import { BPS_DENOMINATOR, FEE_TIERS, computeCrossChainFeeMicroUsd } from "@/lib/launchpad/fees";
 import {
   FILL_DISCOVER_SKEW_MS,
   FILL_EVIDENCE_SKEW_MS,
@@ -32,6 +34,8 @@ import {
   FOUND_BUY_MIN_RATIO,
   FOUND_TRADE_SHARE_PART,
   FOUND_TRADE_SHARE_POINTS,
+  MAX_ORDER_USD,
+  MIN_ORDER_USD,
   TRANSFER_CUT_MOST,
 } from "../constants";
 import type { EvidenceOrder, EvidenceResult, MetTrade, TradeVerdict } from "../ports";
@@ -1140,11 +1144,25 @@ is("stock: no record of a buy is not found (yet)", stock(null), "not-found");
   check("stock: a settled buy was MADE when it was begun, whenever it settled: that is what tells whose slide it was", r.state === "confirmed" && r.madeAt === SLID + 2_000 && noEnd.state === "confirmed" && noEnd.madeAt === SLID + 2_000, show([r, noEnd]));
   const unmeasured = stock(intent({ buyFilledRaw: null }));
   check("stock: what was delivered is left empty when the rail did not record it", unmeasured.state === "confirmed" && unmeasured.tokensRaw === null, show(unmeasured));
-  sized("stock size: the dollars the buy was for, without the charge on top; the tokens by the rail's own decimals", r, { usd: 25, tokens: 0.12345678, shareSold: null });
+  sized("stock size: the dollars that went into the stock, without Sigma's charge; the tokens by the rail's own decimals", r, { usd: 25, tokens: 0.12345678, shareSold: null });
   sized("stock size: another number of decimals", stock(intent({ buyDecimals: 18, buyFilledRaw: 1_500_000_000_000_000_000n })), { usd: 25, tokens: 1.5, shareSold: null });
   sized("stock size: with nothing measured the dollars still stand", unmeasured, { usd: 25, tokens: null, shareSold: null });
-  // The dearest small buy the rail takes: two dollars, and ten cents on it.
-  check("stock size: with the charge or without it, the smallest buy fits its own order", fitsUsd(2)({ usd: 2, tokens: null, shareSold: null }) && fitsUsd(2)({ usd: 2.1, tokens: null, shareSold: null }));
+  // An order's dollars are all that its buy takes: what goes into the stock is that much
+  // less Sigma's fee, by the rail's two schedules (the intents' route, `feeOn`).
+  const schedules: Record<string, (order: bigint) => bigint> = {
+    "on Solana": (order) => (order * BigInt(FEE_TIERS.nonplatform_solana.totalBps)) / BigInt(BPS_DENOMINATOR),
+    "on another chain": (order) => computeCrossChainFeeMicroUsd(order),
+  };
+  const sizes = [MIN_ORDER_USD, 2.5, 4.99, 5, 5.1, 20, 47.5, 48.45, 50, 190, 191, 1_000, MAX_ORDER_USD];
+  const least: number[] = [];
+  for (const [on, feeOn] of Object.entries(schedules)) {
+    const goesIn = sizes.map((usd) => Number(orderWithin(BigInt(Math.round(usd * 1e6)), feeOn)) / 1e6);
+    least.push(...goesIn.map((usd, i) => usd / sizes[i]));
+    const apart = sizes.filter((usd, i) => !(goesIn[i] < usd) || !fitsUsd(usd)({ usd: goesIn[i], tokens: null, shareSold: null }));
+    check(`stock size: with Sigma's fee taken out of its dollars, every order's own buy fits it (${on})`, apart.length === 0, show(apart));
+  }
+  check("... and a twentieth is the most that is taken out", Math.min(...least) >= 0.95 && Math.min(...least) < 0.96, show(Math.min(...least)));
+  check("... a page that puts the fee on top has bought for the order's dollars", fitsUsd(2)({ usd: 2, tokens: null, shareSold: null }));
   is("stock: a buy made exactly as early as the skew allows is still the slide's", stock(intent({ createdAt: new Date(EARLIEST) })), "confirmed");
   is(
     "stock: an EVM stock's address is the same address in any case",

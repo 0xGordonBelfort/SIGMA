@@ -5,10 +5,9 @@
 //             a sell the tokens too. Its dollars are at the rate every price
 //             here is worked out with (pricesDecide.ts `createRateCheck`), so
 //             one source of it that does not answer turns nobody's order down.
-//   a stock   the account's balance, which the buy is paid from (the ledger),
-//             with Sigma's fee on top as the ticket's own MAX counts it
-//             (src/lib/stocks/stockBuyCopy.ts `maxStockNotionalUsdFor`), so
-//             that what the ticket offers is never refused here.
+//   a stock   the account's balance, which the buy is paid from (the ledger).
+//             An order's dollars are all that its buy takes of it (useStockBuy.ts
+//             `amountIsTotal`), so the ticket's own MAX is never refused here.
 //
 // Nothing here throws, and nothing falls back to an older figure: what could not
 // be read in time is null, and the order is not placed on it. Each reading comes
@@ -22,7 +21,6 @@ import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync 
 import { PublicKey, SYSVAR_CLOCK_PUBKEY } from "@solana/web3.js";
 import { multicall3Abi } from "viem";
 import { readTokenBalance } from "@/lib/evm/evmTradeCore";
-import { BPS_DENOMINATOR, FEE_TIERS, computeCrossChainFeeMicroUsd } from "@/lib/launchpad/fees";
 import { availableBalance } from "@/lib/ledger/accounts";
 import { LAUNCH_TOKEN_DECIMALS } from "@/lib/solana/programs";
 import { EACH_TRADE, SELL_FEE_PART } from "../constants";
@@ -113,21 +111,13 @@ function kept(chain: string, buying = true): bigint {
   return buying ? least.reduce((most, units) => (units > most ? units : most), fee) : fee;
 }
 
-/** What a stock's buy of so many dollars takes from the balance, by the chain
- *  that the stock is on. */
-function stockCost(usd: number, chain: string): number {
-  const micro = BigInt(Math.round(usd * MICRO));
-  const fee = chain === "solana" ? (micro * BigInt(FEE_TIERS.nonplatform_solana.totalBps)) / BigInt(BPS_DENOMINATOR) : computeCrossChainFeeMicroUsd(micro);
-  return Number(micro + fee) / MICRO;
-}
-
 export function createPurseReader(): PurseReader {
   return {
     async read(userId, asset, wallet, side) {
       const r = await settleWithin(async () => {
         if (asset.assetKind === "stock") {
           const at = Date.now();
-          return { at, coin: null, balance: { usd: Number(await availableBalance(userId)) / MICRO, cost: stockCost }, tokens: null };
+          return { at, coin: null, balance: { usd: Number(await availableBalance(userId)) / MICRO }, tokens: null };
         }
         if (wallet === null) return null;
         const { chain } = asset;

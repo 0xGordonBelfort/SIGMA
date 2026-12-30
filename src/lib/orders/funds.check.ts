@@ -7,7 +7,7 @@ import type { Counted, SwappedFor } from "./book";
 import { MONEY_SLACK, SWAPPED_SLACK } from "./constants";
 import { FUNDS_COPY, refusal } from "./copy";
 import { canPay, canPayFee, cannotPay, cannotSell, ownTokens, type Paid } from "./funds";
-import type { CoinHeld, Purse } from "./ports";
+import type { CoinHeld } from "./ports";
 import type { OrderRefusal } from "./types";
 import { coinDecimals, inWhole } from "./units";
 
@@ -178,25 +178,14 @@ const lacks = (is: Paid): [number, number] | null => (is.ok ? null : [usdOf(is.m
 
 // ─────────────────────────── a buy, out of a balance ───────────────────────────
 {
-  /** A balance, and a fee on top of what is bought: 1%, and 2% on Base. */
-  const balance = (usd: number): NonNullable<Purse["balance"]> => ({ usd, cost: (n, chain) => n * (chain === "base" ? 1.02 : 1.01) });
-  const stock = (sizeUsd: number, chain = "solana") => ({ chain, sizeUsd });
-  check("a stock takes its fee too, to the cent", cannotPay(balance(50.5), stock(50), []) === null && cannotPay(balance(50.49), stock(50), []) !== null);
-  check("... said as one figure", says(cannotPay(balance(50.49), stock(50), []), "NOT_ENOUGH_FUNDS", "You need $50.50 for this order with its fee, and you have $50.49."));
-  check("... and so are the ones that wait", cannotPay(balance(101), stock(50), [stock(50)]) === null && says(cannotPay(balance(100.99), stock(50), [stock(50)]), "NOT_ENOUGH_FUNDS", "Your other limit orders have $50.50 set aside. This one needs $50.50, and you have $100.99."));
-  check(
-    "each at the fee of its own chain, whichever this one is on",
-    cannotPay(balance(101.5), stock(50), [stock(50, "base")]) === null &&
-      cannotPay(balance(101.49), stock(50), [stock(50, "base")]) !== null &&
-      cannotPay(balance(101.5), stock(50, "base"), [stock(50)]) === null &&
-      cannotPay(balance(101.49), stock(50, "base"), [stock(50)]) !== null
-  );
+  const stock = (sizeUsd: number) => ({ sizeUsd });
+  check("an order's dollars are all that a stock takes: a balance pays for one of all of it", cannotPay({ usd: 50 }, stock(50), []) === null && cannotPay({ usd: 49.99 }, stock(50), []) !== null);
+  check("... said as one figure", says(cannotPay({ usd: 49.99 }, stock(50), []), "NOT_ENOUGH_FUNDS", "You need $50.00 for this order with its fee, and you have $49.99."));
+  check("... and so are the ones that wait", cannotPay({ usd: 100 }, stock(50), [stock(50)]) === null && says(cannotPay({ usd: 99.99 }, stock(50), [stock(50)]), "NOT_ENOUGH_FUNDS", "Your other limit orders have $50.00 set aside. This one needs $50.00, and you have $99.99."));
+  check("all of them, each with its own", cannotPay({ usd: 87.5 }, stock(50), [stock(25), stock(12.5)]) === null && cannotPay({ usd: 87.49 }, stock(50), [stock(25), stock(12.5)]) !== null);
   // (Sums of dollars in binary are a hair off what they are in cents.)
   const cents: number[] = [];
-  for (let n = 100; n < 10_000; n += 7) {
-    const usd = n / 100;
-    if (cannotPay({ usd: (n + 333) / 100, cost: (x) => x + 3.33 }, stock(usd), []) !== null) cents.push(usd);
-  }
+  for (let n = 100; n < 10_000; n += 7) if (cannotPay({ usd: (n + 333) / 100 }, stock(n / 100), [stock(3.33)]) !== null) cents.push(n / 100);
   check("what is there to the cent is there", cents.length === 0, cents.slice(0, 5));
 }
 

@@ -46,6 +46,7 @@ import { keyChecked, privyDoor } from "./signer";
 import { autofillSwitch, orderSwitches } from "./switches";
 import { createRobinhoodTrader } from "./tradeEvm";
 import { createSolanaTrader } from "./tradeSolana";
+import { stockWitness } from "./witness";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -104,7 +105,7 @@ function services(): Services {
     purses: createPurseReader(),
     evidence: createFillEvidence(),
     executor: orderExecutor({ announce: broadcastNotification, away: fillsHere }),
-    // (`witness`, others to ask about a stock's price: there are none yet.)
+    witness: stockWitness,
     // Handed over with the switch off as well: a trade that is out by then is seen
     // to its end, and one that came to nothing is known by its name. None is begun.
     // (Where its table is not there, none ever was.)

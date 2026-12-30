@@ -493,7 +493,7 @@ function answers(): void {
   const poor = [{ swap }, { open }, {}].map((of) => refusalBody(refusal("NOT_ENOUGH_FUNDS", { message: "m", ...of })));
   const said = { error: "NOT_ENOUGH_FUNDS", message: "m" };
   check("a refusal about money says what its page is to swap, or to find out first, where there is such a thing", same(poor, [{ ...said, swap }, { ...said, open }, said]), poor);
-  check("a truer sentence than the table's is passed on as it is", refusalBody(refusal("STOCK_SELL_NOT_AVAILABLE", { message: "Selling NVDAX isn't available from Sigma yet." })).message === "Selling NVDAX isn't available from Sigma yet.");
+  check("a truer sentence than the table's is passed on as it is", refusalBody(refusal("STOCK_SELL_NOT_AVAILABLE", { message: "A sell order can't be placed on NVDAX." })).message === "A sell order can't be placed on NVDAX.");
   check("the HTTP answer is the refusal's own, and is not repeated in the body", !("status" in refusalBody(refusal("NOT_FOUND"))) && refusal("NOT_FOUND").status === 404);
   check(
     "no such order is one answer, whoever's the order is and whatever was wrong with the id",

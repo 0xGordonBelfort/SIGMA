@@ -20,6 +20,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import type { PublicKey as Key } from "@solana/web3.js";
+import type { StockSource } from "@/lib/stocks/stockCheck";
 import { MONEY_SPENT } from "../copy";
 import type { EvidenceOrder, PricedAsset, Purse } from "../ports";
 import type { OrderSystemView, PriceRead } from "../types";
@@ -525,6 +526,17 @@ const { CURVE_TRADE_ABI, POOL_TRADE_ABI } = require("@/lib/evm/tradeAbi") as typ
 const { EVM_LAUNCHPAD_CHAIN_ID } = require("@/lib/evm/launchpadConfig") as typeof import("@/lib/evm/launchpadConfig");
 const equities = require("@/lib/stocks/spotEquities") as typeof import("@/lib/stocks/spotEquities");
 const { assetKey } = require("../types") as typeof import("../types");
+/** Who else knows what a stock costs. What they say is made up here; the app's own judge
+ *  decides over it, on a working day. */
+const stockCheck = require("@/lib/stocks/stockCheck") as typeof import("@/lib/stocks/stockCheck");
+const others = { say: [] as StockSource[], asked: [] as unknown[] };
+stub("@/lib/stocks/stockCheck", {
+  ...stockCheck,
+  checkStockPrice: async (q: Parameters<typeof stockCheck.checkStockPrice>[0]) => {
+    others.asked.push(q);
+    return stockCheck.judgeStockPrice({ side: q.side, routePerShareUsd: q.routePerShareUsd, sources: others.say, now: Date.parse("2026-12-30T15:00:00Z") });
+  },
+});
 
 const PRICE_FILES = ["./prices", "./pricesSolana", "./pricesEvm", "./pricesStock", "./pricesShares", "@/lib/stocks/stockPrices", "@/lib/stocks/stockShares", "@/lib/launchpad/solUsdOracle", "@/lib/evm/evmTradeCore"];
 /** The price readers as a process that has just started has them. */
@@ -1027,6 +1039,38 @@ async function stockPrices(): Promise<void> {
 
 /** What a token says of its own shares: pricesShares.ts, which goes by nothing
  *  that this process remembers. */
+/** A stock's price, by others than the pools it was read from (witness.ts). */
+async function othersOnAStock(): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { stockWitness } = require("./witness") as typeof import("./witness");
+  const say = (...of: [string, StockSource["kind"], number][]) => void (others.say = of.map(([name, kind, perShareUsd]) => ({ name, kind, perShareUsd, ageMs: 0 })));
+  const all = () => say(["Hyperliquid", "venue", 200], ["Company", "company", 200], ["Pools", "pool", 200]);
+  const is = (priceUsd: number, side: "buy" | "sell" = "buy") => stockWitness.agrees(stockAsset("solana", onSolana.mint), side, priceUsd);
+  const are = async (...prices: [number, "buy" | "sell"][]) => {
+    const out: boolean[] = [];
+    for (const [priceUsd, side] of prices) out.push(await is(priceUsd, side));
+    return out;
+  };
+  all();
+  check("a stock's price that others have too is borne out, for who buys and for who sells", eq(await are([200, "buy"], [200, "sell"]), [true, true]));
+  check("... up to five percent worse than theirs", eq(await are([209.9, "buy"], [210.1, "buy"], [190.1, "sell"], [189.9, "sell"]), [true, false, true, false]));
+  check("... and to three percent better, no more: its trade comes a moment later, at the market", eq(await are([194.1, "buy"], [193.9, "buy"], [205.9, "sell"], [206.1, "sell"]), [true, false, true, false]));
+  say(["Hyperliquid", "venue", 200], ["Company", "company", 230], ["Pools", "pool", 200]);
+  check("not where they contradict each other", eq(await are([200, "buy"], [230, "buy"], [215, "buy"]), [false, false, false]));
+  say(["Hyperliquid", "venue", 200], ["Pools", "pool", 200]);
+  check("one alone is heard where those pools do not contradict it", eq(await are([200, "buy"], [207, "buy"]), [true, false]));
+  say(["Pools", "pool", 200]);
+  check("the pools do not bear themselves out", !(await is(200)));
+  others.say = [];
+  check("nor does nobody's word", !(await is(200)));
+  all();
+  others.asked = [];
+  await stockWitness.agrees(stockAsset("base", onBase.address), "sell", 200);
+  check("they are asked for one share of it, by the registry's own spelling", eq(others.asked, [{ chain: "base", address: onBase.address, side: "sell", routePerShareUsd: 200 }]), others.asked);
+  others.asked = [];
+  check("an address that is no stock of Sigma's is not borne out, and nobody is asked", !(await stockWitness.agrees(stockAsset("base", evm(0xbad)), "buy", 200)) && others.asked.length === 0);
+}
+
 async function sharesSaid(): Promise<void> {
   const sol = stockAsset("solana", onSolana.mint);
   const baseStock = stockAsset("base", onBase.address);
@@ -1421,9 +1465,7 @@ async function whatIsThere(): Promise<void> {
   check("next to nothing is said: no less stays beside a buy than its trade costs", eq(little, [1, 0.4, 0.04, 0.004]), little);
   for (const name of ["SPOT_ORDERS_FEE_SOL", "SPOT_ORDERS_FEE_ETH"]) delete process.env[name];
 
-  // A stock is paid from the account's balance, with Sigma's fee on top as the ticket's own MAX counts it.
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  const { maxStockNotionalUsdFor } = require("@/lib/stocks/stockBuyCopy") as typeof import("@/lib/stocks/stockBuyCopy");
+  // A stock is paid from the account's balance.
   balances.push(balanceOf("ann", 250), balanceOf("ann", 9_999, "USER_PENDING"), balanceOf("bob", 7_777));
   const nodesAsked = solanaNode.asked.length + robinhoodNode.requests;
   const refused: string[] = [];
@@ -1432,14 +1474,10 @@ async function whatIsThere(): Promise<void> {
     for (const usd of [250, 3, 47.5, 48.45, 1_234.56, 0.02]) {
       balances[0].balanceMicroUsd = BigInt(Math.round(usd * 1e6));
       const purse = await read.read("ann", stock, null, "buy");
-      const most = maxStockNotionalUsdFor(chain, balances[0].balanceMicroUsd as bigint);
-      if (most === 0) continue;
-      const has = purse?.balance;
-      if (!has || Math.abs(has.usd - usd) > 1e-9 || purse.coin !== null || purse.tokens !== null) refused.push(`${chain} ${usd}: ${show(purse)}`);
-      else if (has.cost(most, chain) > usd + 1e-9 || has.cost(most + 0.02, chain) <= usd) refused.push(`${chain} ${usd}: ${most} costs ${has.cost(most, chain)}`);
+      if (!purse?.balance || Math.abs(purse.balance.usd - usd) > 1e-9 || purse.coin !== null || purse.tokens !== null) refused.push(`${chain} ${usd}: ${show(purse)}`);
     }
   }
-  check("a stock: the account's balance to spend, its own and no other's, and what the ticket offers as the most is what it can pay for", refused.length === 0, refused);
+  check("a stock: the account's balance to spend, its own and no other's", refused.length === 0, refused);
   check("... and no node is asked", solanaNode.asked.length + robinhoodNode.requests === nodesAsked);
   const poor = await read.read("nobody", stockAsset("solana", made(36)), null, "buy");
   check("an account with no balance has none", poor?.balance?.usd === 0, poor);
@@ -1644,7 +1682,7 @@ async function bellAndWiring(): Promise<void> {
   /* eslint-enable @typescript-eslint/no-require-imports */
   const order = (over: Row = {}): Row => ({
     id: "ord1", userId: "ann", kind: "STOP_LOSS", status: "TRIGGERED", chain: "solana", address: MINT, label: "MEME",
-    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, sizeUsd: null, filledUsd: null, filledTokens: null, sharesPerToken: null, ...over,
+    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, assetKind: "LAUNCH", sizeUsd: null, filledUsd: null, filledQuoteRaw: null, filledTokens: null, sharesPerToken: null, ...over,
   });
   const event = (id: string, over: Row = {}, orderOver: Row = {}): Row => ({ id, notificationId: id, type: "triggered", notification: { recipientId: "ann" }, order: order(orderOver), ...over });
   events.push(
@@ -1677,10 +1715,16 @@ async function bellAndWiring(): Promise<void> {
   check("a buy whose money had left the wallet says so, and only as it was handed back for that", eq(["gone", "else", "none", "another"].map((e) => spent.get(e)?.spent), [true, false, false, false]), [...spent.values()].map((o) => o.spent));
   // What a fill came to is what its owner's list says of it (view.ts): of a stock by the share.
   const d = (n: number) => new Prisma.Decimal(n);
-  const came = { kind: "LIMIT_BUY", status: "FILLED", sizeUsd: d(100), filledUsd: d(99), filledTokens: d(3), sharesPerToken: d(10) };
-  events.push(event("came", {}, came), event("no dollars", {}, { ...came, filledUsd: null, sharesPerToken: null }), event("a sale", {}, { ...came, kind: "TAKE_PROFIT", filledUsd: null }), event("not yet", {}, { ...came, status: "OPEN" }));
-  const fillsOf = [...(await ordersForNotifications(["came", "no dollars", "a sale", "not yet"])).values()].map((o) => [o.filledUsd, o.filledPriceUsd]);
-  check("the dollars of one that has filled, and the price it filled at, where they are known", eq(fillsOf, [[99, 3.3], [100, 100 / 3], [null, null], [null, null]]), fillsOf);
+  const came = { kind: "LIMIT_BUY", status: "FILLED", sizeUsd: d(100), filledUsd: d(99), filledTokens: d(3) };
+  events.push(
+    event("came", {}, came),
+    event("a stock", {}, { ...came, assetKind: "STOCK", filledQuoteRaw: d(100_000_000), sharesPerToken: d(10) }),
+    event("no dollars", {}, { ...came, filledUsd: null }),
+    event("a sale", {}, { ...came, kind: "TAKE_PROFIT", filledUsd: null }),
+    event("not yet", {}, { ...came, status: "OPEN" })
+  );
+  const fillsOf = [...(await ordersForNotifications(["came", "a stock", "no dollars", "a sale", "not yet"])).values()].map((o) => [o.filledUsd, o.filledPriceUsd]);
+  check("the dollars of one that has filled, and the price it filled at, where they are known", eq(fillsOf, [[99, 33], [100, 3.3], [100, 100 / 3], [null, null], [null, null]]), fillsOf);
   events.push(event("tp", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50) }), event("sl", {}, { kind: "LIMIT_BUY", slPct: new Prisma.Decimal(20) }), event("both", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50), slPct: new Prisma.Decimal(20) }), event("neither", {}, { kind: "LIMIT_BUY" }));
   const carried = await ordersForNotifications(["tp", "sl", "both", "neither"]);
   check("a buy with a take profit, a stop or both has exits of its own, and one with neither has none", eq([...carried.values()].map((o) => o.carried), [true, true, true, false]), [...carried.values()].map((o) => o.carried));
@@ -1779,6 +1823,30 @@ async function bellAndWiring(): Promise<void> {
   const slides = [await service.beginFill("ann", orders[0].id, { wallet: made(60) }), await service.beginFill("ann", orders[1].id, { wallet: made(60) })];
   const claims = slides.map((s) => (s.ok ? s.value.claimId : "refused"));
   check("... and gives each slide a name of its own that nobody can guess", claims.every((c) => /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(c)) && claims[0] !== claims[1], slides);
+
+  // A stock, for all of the balance. Its pools' price is not enough: others are asked.
+  const share = { chain: "solana", address: onSolana.mint };
+  const costs = (usd: number, says: number) => {
+    feed.pairs = [...COIN_POOLS, { chain: "solana", token: onSolana.mint, quote: USDC, priceUsd: String(usd), liquidity: 2e6 }];
+    others.say = [["Hyperliquid", "venue"] as const, ["Company", "company"] as const].map(([name, kind]) => ({ name, kind, perShareUsd: says, ageMs: 0 }));
+  };
+  const looks = async (times: number) => {
+    for (let i = 0; i < times; i += 1) {
+      ahead += MIN + SEC;
+      await service.check("ann", share);
+    }
+    return kept.all().find((o) => o.assetKind === "stock")?.status;
+  };
+  balances[0].balanceMicroUsd = 25_000_000n;
+  costs(150, 150);
+  const all = await service.place("ann", { asset: share, kind: "limit-buy", levelUsd: 140, sizeUsd: 25, idempotencyKey: "wired-stock-buy-0001" });
+  check("the wired service takes a limit buy of a stock for all of the balance: Sigma's fee is in its dollars", all.ok, all);
+  others.asked = [];
+  costs(139, 150);
+  const alone = await looks(5);
+  check("... which is not ready by a price that only the stock's own pools have", alone === "open" && others.asked.length > 1 && eq(others.asked[0], { chain: "solana", address: onSolana.mint, side: "buy", routePerShareUsd: 139 }), [alone, others.asked]);
+  costs(139, 139.5);
+  check("... and is ready once others have it too", (await looks(2)) === "triggered", kept.all().map((o) => [o.assetKind, o.status]));
 }
 
 // ═════════════════════════════ H. the owner's routes ═════════════════════════════
@@ -2170,6 +2238,7 @@ async function main(): Promise<void> {
     await robinhoodPrices();
     await dollarRates();
     await stockPrices();
+    await othersOnAStock();
     await sharesSaid();
     await threeAsOne();
     await assetsAndWallets();

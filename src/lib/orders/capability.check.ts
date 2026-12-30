@@ -111,13 +111,13 @@ const code = (asset: ResolvedAsset, kind: OrderKind): OrderRefusalCode | null =>
         if (ORDER_SIDE[kind] === "sell") {
           // An armed stop that cannot sell is the worst thing this could show:
           // refused on every chain, and by the stock's own name.
-          check(`a ${kind} on a stock ${on} is refused: a stock cannot be sold from here`, r?.code === "STOCK_SELL_NOT_AVAILABLE" && r.status === 422, show(r));
-          check(`... and the sentence names the stock (${kind}, ${on})`, !!r && r.message === "Selling NVDAX isn't available from Sigma yet, so a sell order can't be placed.", r?.message);
+          check(`a ${kind} on a stock ${on} is refused: no order sells one`, r?.code === "STOCK_SELL_NOT_AVAILABLE" && r.status === 422, show(r));
+          check(`... and the sentence names the stock (${kind}, ${on})`, r?.message === "A sell order can't be placed on NVDAX.", r?.message);
         } else if (mayBuy) {
           check(`a limit buy on a stock ${on} can be placed`, r === null, show(r));
         } else {
           check(`a limit buy on a stock ${on} is refused`, r?.code === "STOCK_BUY_NOT_AVAILABLE" && r.status === 422, show(r));
-          check("... and the sentence names the stock", !!r && r.message === "Buying NVDAX isn't available from Sigma right now, so an order can't be placed.", r?.message);
+          check("... and the sentence names the stock", r?.message === "An order can't be placed on NVDAX right now.", r?.message);
         }
       }
     }
@@ -255,7 +255,7 @@ const code = (asset: ResolvedAsset, kind: OrderKind): OrderRefusalCode | null =>
   check("on an open launch it may", exitsRefusal(launch()) === null);
   check("on a paired one it may not, and is told why", exitsRefusal(launch({ paired: true }))?.code === "PAIRED_MARKET");
   const said = exitsRefusal(stock("solana"));
-  check("on a stock it may not, and the words name the stock", said?.code === "STOCK_SELL_NOT_AVAILABLE" && said.status === 422 && /^Selling NVDAX isn't available .* its buy can't carry a take profit or a stop loss\.$/.test(said.message), show(said));
+  check("on a stock it may not, and the words name the stock", said?.code === "STOCK_SELL_NOT_AVAILABLE" && said.status === 422 && said.message === "A limit buy on NVDAX can't carry a take profit or a stop loss.", show(said));
   check("though the stock's buy itself is taken", assetRefusal(stock("solana"), "limit-buy") === null);
 }
 

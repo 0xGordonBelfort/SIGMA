@@ -297,7 +297,8 @@ export interface OrderRecord {
    *  view.ts.) */
   filledTokens: number | null;
   /** From the proof, in dollars, where it gives them: what a buy spent, or what
-   *  a sell brought in. */
+   *  a sell brought in. (What went into a stock itself: Sigma's fee on it is in
+   *  `filledQuoteRaw` as well.) */
   filledUsd: number | null;
   /** The owner's wallet that made the trade, from the proof. Null where it has
    *  none to name (a stock), or more than one. */
@@ -376,8 +377,8 @@ export interface SpotOrderView {
    *  filled), and `tokens` how many it bought or sold, where its proof said
    *  (on a stock, how many SHARES: what a wallet counts, and what a price is
    *  of). `usd` is what it spent or brought in, and `priceUsd` the one over the
-   *  other: what it filled AT, per token or per share. Null where its proof
-   *  could not say.
+   *  other: what it filled AT, per token or per share. (On a stock Sigma's fee is
+   *  in the first and not in the second.) Null where its proof could not say.
    *  `reported`: the browser said of the slide in flight that a trade went
    *  out. (What the server could not settle yet about an earlier slide stays
    *  on its own record, `attention`: finding it out is the server's work, and

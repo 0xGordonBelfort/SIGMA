@@ -117,8 +117,8 @@ export function boughtTokens(
 }
 
 /** Is this a limit buy that has filled, of something that can be sold again
- *  here? A stock's is over once it has filled: Sigma has no way to sell one, so
- *  a card that stayed up to offer it would offer nothing, for ever. */
+ *  here? A stock's is over once it has filled: no order sells one, so a card
+ *  that stayed up to offer it would offer nothing, for ever. */
 export function wasBought(o: Pick<OrderRecord, "assetKind" | "kind" | "status">): boolean {
   return o.kind === "limit-buy" && o.assetKind === "launch" && o.status === "filled";
 }

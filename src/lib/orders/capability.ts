@@ -20,12 +20,14 @@
 //                                           Sigma can deliver it: on a chain
 //                                           this deployment moves money on (not
 //                                           a Robinhood stock while the app is
-//                                           on Robinhood's test network). Sigma
-//                                           has no way to sell a stock yet, so
-//                                           a limit sell, a take profit and a
-//                                           stop loss are refused: an armed
-//                                           stop that cannot sell is the
-//                                           worst thing this could show.
+//                                           on Robinhood's test network). An
+//                                           order cannot sell one: what a wallet
+//                                           holds of a stock is not read here,
+//                                           and nothing proves its sale. So a
+//                                           limit sell, a take profit and a stop
+//                                           loss are refused: an armed stop that
+//                                           cannot sell is the worst thing this
+//                                           could show.
 //   a token launched outside Sigma          none: nothing trades one from
 //                                           Sigma, either way.
 //
@@ -45,12 +47,12 @@ export function assetRefusal(asset: ResolvedAsset, kind: OrderKind): OrderRefusa
     case "stock": {
       if (ORDER_SIDE[kind] === "sell") {
         return refusal("STOCK_SELL_NOT_AVAILABLE", {
-          message: `Selling ${asset.label} isn't available from Sigma yet, so a sell order can't be placed.`,
+          message: `A sell order can't be placed on ${asset.label}.`,
         });
       }
       if (!asset.mayBuy) {
         return refusal("STOCK_BUY_NOT_AVAILABLE", {
-          message: `Buying ${asset.label} isn't available from Sigma right now, so an order can't be placed.`,
+          message: `An order can't be placed on ${asset.label} right now.`,
         });
       }
       return null;

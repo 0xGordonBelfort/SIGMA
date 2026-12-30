@@ -536,9 +536,8 @@ export interface Purse {
   at: number;
   /** A launch is paid for out of its owner's wallet, in its chain's own coin. */
   coin: CoinHeld | null;
-  /** A stock out of the account's balance, in dollars. `cost`: what a buy of so many on
-   *  this chain takes of it, with Sigma's fee on top. */
-  balance: { usd: number; cost(usd: number, chain: string): number } | null;
+  /** A stock out of the account's balance, in dollars. */
+  balance: { usd: number } | null;
   /** Whole tokens of the asset that the wallet holds. Null where the trade is a
    *  buy: then nobody asked. */
   tokens: number | null;

@@ -25,7 +25,7 @@ import { MOVE_EVENT } from "../machine";
 import type { OrderNotice } from "../notice";
 import type { OrderKind, OrderStatus } from "../types";
 import { filledAs } from "../view";
-import { numberOf } from "./prismaRows";
+import { ASSET_KIND_FROM_ROW, numberOf, rawOf } from "./prismaRows";
 
 // The database's spellings, as the contract's. Typed by the database's own
 // enums, so a kind or a status added there does not build until it is here.
@@ -72,7 +72,7 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         order: {
           select: {
             id: true, userId: true, kind: true, status: true, chain: true, address: true, label: true, levelUsd: true,
-            tpPct: true, slPct: true, sizeUsd: true, filledUsd: true, filledTokens: true, sharesPerToken: true,
+            tpPct: true, slPct: true, assetKind: true, sizeUsd: true, filledUsd: true, filledQuoteRaw: true, filledTokens: true, sharesPerToken: true,
           },
         },
       },
@@ -83,8 +83,17 @@ export async function ordersForNotifications(notificationIds: readonly string[])
       const kind = KIND[row.order.kind];
       const status = STATUS[row.order.status];
       if (!kind || !status) continue;
-      const { sizeUsd, filledUsd, filledTokens, sharesPerToken } = row.order;
-      const traded = filledAs({ kind, status, sizeUsd: numberOf(sizeUsd), filledUsd: numberOf(filledUsd), filledTokens: numberOf(filledTokens), sharesPerToken: numberOf(sharesPerToken) });
+      const { assetKind, sizeUsd, filledUsd, filledQuoteRaw, filledTokens, sharesPerToken } = row.order;
+      const traded = filledAs({
+        kind,
+        status,
+        assetKind: ASSET_KIND_FROM_ROW[assetKind],
+        sizeUsd: numberOf(sizeUsd),
+        filledUsd: numberOf(filledUsd),
+        filledQuoteRaw: rawOf(filledQuoteRaw),
+        filledTokens: numberOf(filledTokens),
+        sharesPerToken: numberOf(sharesPerToken),
+      });
       out.set(row.notificationId, {
         id: row.order.id,
         kind,

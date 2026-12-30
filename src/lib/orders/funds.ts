@@ -115,15 +115,15 @@ export function canPayFee(held: CoinHeld, c: Counted): { ok: true } | Short {
 
 // ── In dollars ──
 
-/** Why the account's balance does not pay for this stock, or null. `waiting`: the other
- *  buys that it is to pay for. */
+/** Why the account's balance does not pay for this stock, or null. An order's dollars are
+ *  all that its buy takes, with Sigma's fee among them. `waiting`: the other buys that it
+ *  is to pay for. */
 export function cannotPay(
-  balance: NonNullable<Purse["balance"]>,
-  order: Pick<OrderRecord, "chain" | "sizeUsd">,
-  waiting: readonly Pick<OrderRecord, "chain" | "sizeUsd">[]
+  { usd }: NonNullable<Purse["balance"]>,
+  order: Pick<OrderRecord, "sizeUsd">,
+  waiting: readonly Pick<OrderRecord, "sizeUsd">[]
 ): OrderRefusal | null {
-  const { usd } = balance;
-  const [needs, ...others] = [order, ...waiting].map((o) => balance.cost(o.sizeUsd ?? 0, o.chain));
+  const [needs, ...others] = [order, ...waiting].map((o) => o.sizeUsd ?? 0);
   const aside = others.reduce((sum, n) => sum + n, 0);
   if (usd - aside + SAME >= needs) return null;
   return refusal("NOT_ENOUGH_FUNDS", { message: usd + SAME >= needs ? FUNDS_COPY.beside(aside, needs, usd) : FUNDS_COPY.short(needs, usd) });

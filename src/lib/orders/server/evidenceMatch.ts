@@ -963,10 +963,10 @@ export interface StockIntentJudgeArgs {
 /**
  * What each state of a buy means for the order waiting on it.
  *
- *   fill      FILLED. The settlement watcher (scripts/intent-watcher.ts) is
- *             the only thing that writes it, after it has bound the landed
- *             transaction to the one the server built and measured what was
- *             delivered. Nothing a browser sends can set it.
+ *   fill      FILLED. Only the rail's own settlement writes it
+ *             (src/lib/execution/advanceIntent.ts), after it has bound the
+ *             landed transaction to the one the server built and measured what
+ *             was delivered. Nothing a browser sends can set it.
  *   dead      It ended with no stock delivered and nothing left in flight:
  *             the order is ready again.
  *   unsent    Priced, and nobody has been asked to sign it: nothing has left
@@ -975,7 +975,7 @@ export interface StockIntentJudgeArgs {
  *             owner was asked to sign, some wallets send by themselves, and
  *             the rail is told only afterwards; a browser that lost that
  *             answer says "nothing was sent" of a buy that is landing. It WILL
- *             end as a fill or as one of the others, and only the watcher can
+ *             end as a fill or as one of the others, and only the rail can
  *             say which (a buy nobody signed is closed within minutes, and one
  *             the owner turned down at once). This is not "no such trade":
  *             letting the order go here would offer a second slide while the
@@ -1036,7 +1036,8 @@ export function judgeStockIntent(args: StockIntentJudgeArgs): EvidenceResult {
   if (!args.buyCaip2) return unavailable("no stock can be bought on this order's chain here");
 
   if (!intent) return NOT_FOUND;
-  // Sigma has no way to sell a stock, so no record on the rail can be a sale.
+  // No order sells one. (A stock that is sold by hand has a record on the rail too, with
+  // the dollar as what is bought: it is no buy of this stock, below.)
   if (order.side !== "buy") return rejected("a stock can only be bought, and this order sells");
   if (intent.userId !== order.userId) return rejected("the buy belongs to another account");
 
@@ -1051,13 +1052,13 @@ export function judgeStockIntent(args: StockIntentJudgeArgs): EvidenceResult {
   if (madeAt < earliest) return rejected("the buy is older than the slide");
   if (madeAt > latestFor(order)) return rejected("the buy is later than the slide");
 
-  // What the buy was FOR, without what Sigma charged on it. The order's own
-  // dollars are handed to the rail as exactly this figure (useStockBuy.ts
-  // `bodyFor`), so a slide's buy comes out at one times its order. With the
-  // charge added it would come out a little over that at every size the rail
-  // takes, so either figure sits well inside what the service lets a buy be
-  // off by. It is known from the start, so a buy that has not settled can
-  // already be told from this order's by its size.
+  // What went into the stock itself, without what Sigma charged on it. An order's
+  // dollars are all that its buy takes (useStockBuy.ts `amountIsTotal`), so this
+  // comes out under them by that charge: by a twentieth at the most, where the
+  // buy is the smallest there may be. (Where a page puts the charge on top it is the
+  // order's dollars.) Either is well inside what the service lets a buy be off
+  // by. It is known from the start, so a buy that has not settled can already be
+  // told from this order's by its size.
   const usd = inWhole(intent.notionalMicroUsd, MICRO_USD_DECIMALS);
   // What a browser may have called it: another slide's own buy is told by the
   // name its browser gave, and that is never this record's.

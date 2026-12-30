@@ -72,19 +72,10 @@ const TABLE: Record<OrderRefusalCode, { status: number; message: string }> = {
   BALANCE_UNAVAILABLE: { status: 503, message: "Your balance couldn't be read. Try again in a moment." },
 
   UNKNOWN_ASSET: { status: 404, message: "That isn't a token Sigma can place an order on." },
-  OUTSIDE_TOKEN: {
-    status: 422,
-    message: "Orders for tokens launched outside Sigma aren't live yet. Nothing was placed.",
-  },
-  STOCK_SELL_NOT_AVAILABLE: {
-    status: 422,
-    message: "Selling a stock isn't available from Sigma yet, so a sell order can't be placed.",
-  },
-  STOCK_BUY_NOT_AVAILABLE: {
-    status: 422,
-    message: "Buying this stock isn't available from Sigma right now, so an order can't be placed.",
-  },
-  PAIRED_MARKET: { status: 422, message: "Orders on paired markets aren't live yet. Nothing was placed." },
+  OUTSIDE_TOKEN: { status: 422, message: "An order can't be placed on this token." },
+  STOCK_SELL_NOT_AVAILABLE: { status: 422, message: "A sell order can't be placed on a stock." },
+  STOCK_BUY_NOT_AVAILABLE: { status: 422, message: "An order can't be placed on this stock right now." },
+  PAIRED_MARKET: { status: 422, message: "An order can't be placed on this market." },
   MARKET_NOT_OPEN: { status: 422, message: "This market isn't open for trading, so an order can't be placed." },
   PRESALE: { status: 422, message: "Orders open when the presale ends and trading starts." },
   BUYERS_LIST: {
@@ -94,7 +85,7 @@ const TABLE: Record<OrderRefusalCode, { status: number; message: string }> = {
   WRONG_NETWORK: { status: 422, message: "This token isn't on this network." },
 
   ORDERS_DISABLED: { status: 503, message: "Orders are paused right now. Nothing was placed." },
-  ORDERS_NOT_READY: { status: 503, message: "Orders aren't available yet." },
+  ORDERS_NOT_READY: { status: 503, message: "Orders aren't available right now." },
   PRICE_UNAVAILABLE: { status: 503, message: "Live price unavailable. Try again in a moment." },
   TOO_MANY_ORDERS: {
     status: 409,
@@ -181,8 +172,7 @@ export const EXIT_COPY = {
   buysOnly: "Only a limit buy carries its own take profit and stop loss.",
   badTakeProfit: "A take profit is a gain on the price you buy at.",
   badStopLoss: "A stop loss is a loss on the price you buy at, of less than all of it.",
-  notOnStock: (label: string) =>
-    `Selling ${label} isn't available from Sigma yet, so its buy can't carry a take profit or a stop loss.`,
+  notOnStock: (label: string) => `A limit buy on ${label} can't carry a take profit or a stop loss.`,
 } as const;
 
 /** What the bell says of an order that is over and was not filled: its end

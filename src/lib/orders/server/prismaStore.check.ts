@@ -4391,7 +4391,7 @@ async function oneToAChart(): Promise<void> {
   await move(w, "(it slides)", stock.n, aClaim("claim-stock"), { userId: U1 });
   await move(w, "(it fills)", stock.n, { ...proof("order:stock", w), usd: 100 } as MoveInput, { claimId: "claim-stock" });
   const again = await place(w, "and one once it has filled", newOrder(U1, NVDA, "limit-buy"), { caps: ONE });
-  check("one while it waits, and none once it has filled: Sigma cannot sell it", more.out.code === "TOO_MANY_ON_ASSET" && again.out.ok === true, [more.out, again.out]);
+  check("one while it waits, and none once it has filled: no order sells it", more.out.code === "TOO_MANY_ON_ASSET" && again.out.ok === true, [more.out, again.out]);
   await reckon(w, "one limit order to a chart");
 }
 

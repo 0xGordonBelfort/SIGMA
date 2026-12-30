@@ -425,6 +425,10 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
     check("... and where its proof had no dollars, no figure is made up, whatever it was to sell", eq(was({ filledTokens: 400 }), ["400", null, null]) && eq(was({ kind: "limit-sell", sizeUsd: 80, sizePct: null, filledTokens: 400 }), ["400", null, null]));
     check("tokens that nobody counted, or none at all: no price", eq(was({ ...aBuy, filledUsd: 49 }), [null, "49", null]) && eq(was({ ...aBuy, filledUsd: 49, filledTokens: 0 }), ["0", "49", null]));
     check("a stock's price is a SHARE's, as its chart is", eq(was({ ...aBuy, assetKind: "stock", sizeUsd: 350, filledUsd: 350, filledTokens: 0.25, sharesPerToken: 8 }), ["2", "350", "175"]));
+    const aShare = { ...aBuy, assetKind: "stock" as const, filledUsd: 49.65, filledTokens: 0.25, sharesPerToken: 1 };
+    check("... and its dollars are all that it took, as they were typed: the price is without Sigma's fee", eq(was({ ...aShare, filledQuoteRaw: 50_000_000n }), ["0.25", "50", "198.6"]), show(was({ ...aShare, filledQuoteRaw: 50_000_000n })));
+    check("... or what went into it, where its proof gave no more", eq(was({ ...aShare, filledQuoteRaw: null }), ["0.25", "49.65", "198.6"]));
+    check("what a launch was paid with is counted in its chain's coin, and is no dollars", eq(was({ ...aBuy, filledTokens: 1_000, filledUsd: 49, filledQuoteRaw: 50_000_000n }), ["1000", "49", "0.049"]));
     for (const status of ORDER_STATUSES.filter((x) => x !== "filled")) {
       check(`an order that is ${status} has come to nothing`, eq(was({ ...aBuy, status, filledTokens: 1, filledUsd: 1 }), [null, null, null]));
     }
@@ -602,7 +606,7 @@ function record(over: Partial<OrderRecord> = {}): OrderRecord {
     const own = toView(record({ id: "own", kind: "stop-loss", levelUsd: 0.3, sizePct: 100, createdAt: T + 5 }));
     check("the asset's own stop is drawn beside them, by itself", eq(chartOrders([own, filled, slOf]).map((o) => o.id), ["c", "own"]));
     const stock = toView(record({ ...carrying, tpPct: null, slPct: null, assetKind: "stock", status: "filled", fillRef: "intent:abcdefgh", filledAt: T + 200 }));
-    check("a stock's buy that has filled is over: Sigma cannot sell one, so nothing would ever take it down", chartOrders([stock]).length === 0);
+    check("a stock's buy that has filled is over: no order sells one, so nothing would ever take it down", chartOrders([stock]).length === 0);
 
     // ── news of one order, against the list a screen has ──
     // A buy and its exits are written together, and drawn as one.

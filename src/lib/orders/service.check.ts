@@ -586,7 +586,7 @@ function world(opts: WorldOptions = {}) {
       }
       if (purse.down) return null;
       const [stock, usd] = [asset.assetKind === "stock", purse.usd];
-      const is = { at: purse.asOf ?? clock.now, coin: stock ? null : coinOf(asset.chain, wallet), balance: stock ? { usd, cost: (n: number) => n } : null, tokens: side === "sell" ? inWallet(asset, wallet) : null };
+      const is = { at: purse.asOf ?? clock.now, coin: stock ? null : coinOf(asset.chain, wallet), balance: stock ? { usd } : null, tokens: side === "sell" ? inWallet(asset, wallet) : null };
       await purse.after?.();
       return is;
     },
@@ -10136,7 +10136,7 @@ async function carried() {
 
   await scene("exits: who may have them", async () => {
     const w = world();
-    refusedWith("a stock's buy carries none: Sigma cannot sell one", await w.svc.place("ann", body(STOCK, "limit-buy", 90, { tpPct: 50 })), "STOCK_SELL_NOT_AVAILABLE", EXIT_COPY.notOnStock("NVDAX"));
+    refusedWith("a stock's buy carries none: no order sells one", await w.svc.place("ann", body(STOCK, "limit-buy", 90, { tpPct: 50 })), "STOCK_SELL_NOT_AVAILABLE", EXIT_COPY.notOnStock("NVDAX"));
     refusedWith("... nor a stop", await w.svc.place("ann", body(STOCK, "limit-buy", 90, { slPct: -20 })), "STOCK_SELL_NOT_AVAILABLE", EXIT_COPY.notOnStock("NVDAX"));
     check("... and is taken without them", codeOf(await w.svc.place("ann", body(STOCK, "limit-buy", 90, { tpPct: null, slPct: null }))) === "ok");
     refusedWith("a sell carries none", await w.svc.place("ann", body(MEME, "limit-sell", 110, { slPct: -20 })), "INVALID_EXITS", EXIT_COPY.buysOnly);
@@ -10591,7 +10591,7 @@ async function oneToAChart() {
     await fills(x, "ann", MEME, b.tp.id, soldTokens(0.28, 100));
     check("its own take profit sold it: there is room", (await x.svc.place("ann", body(MEME, "limit-buy", 80))).ok);
 
-    // A stock's is over with its fill: Sigma cannot sell one.
+    // A stock's is over with its fill: no order sells one.
     const y = world({ limitsPerAsset: null });
     const id = await ready(y, "ann", STOCK, "limit-buy");
     refusedWith("a stock's limit buy has its place while it waits", await y.svc.place("ann", body(STOCK, "limit-buy", 70)), "TOO_MANY_ON_ASSET", ONE_HERE);
@@ -14069,7 +14069,21 @@ async function seededRun(seed: number, steps: number, reached: Reached, ofCoin =
         const other = () => (chance(0.5) ? { levelUsd: Number(again?.sent.levelUsd) * 1.07 } : { slPct: again?.sent.slPct === -33 ? -34 : -33 });
         const sent = !again ? fresh : changed ? { ...again.sent, ...other() } : again.sent;
         what = `${actor} places a ${String(sent.kind)} at ${String(sent.levelUsd)} on ${(sent.asset as OrderAsset).chain}${again ? ` with ${again.userId}'s old key${changed ? ", on another order" : ""}` : ""}${named ? ` in the place of ${named.id}, ${named.status}` : ""}`;
-        const gone = before.filter((o) => o.userId === actor && maybeSold(o)).map((o) => o.id);
+        /** It is asked for. A held buy whose tokens are gone gives its place up: that is no
+         *  owner's word, and no sale that anybody proved. (Also where the store failed right
+         *  after that.) */
+        const place = async (order: Record<string, unknown>) => {
+          const gone = isLimit(order.kind as OrderKind) ? w.store.all().filter((o) => o.userId === actor && maybeSold(o)) : [];
+          try {
+            return await w.svc.place(actor as string, order);
+          } finally {
+            for (const { id } of gone) {
+              if (peek(w, id).putAwayAt === null || away.has(id)) continue;
+              away.add(id);
+              reached.foundSold += 1;
+            }
+          }
+        };
         places = true;
         /** It was taken: is it there, and was there room for it? */
         const taken = (is: PlacedOrder, said: Record<string, unknown>): string | null => {
@@ -14088,18 +14102,10 @@ async function seededRun(seed: number, steps: number, reached: Reached, ofCoin =
           if (!(w.switches.placing && w.switches.watching)) return `placed with placing ${w.switches.placing}, watching ${w.switches.watching}`;
           return null;
         };
-        const r = await w.svc.place(actor, sent);
+        const r = await place(sent);
         reached.answers.add(`place ${codeOf(r)}`);
         const cash = injected ? null : await moneyAmiss(actor, sent, r, books, before);
         if (cash) return `${at}: ${what}: answered ${codeOf(r)}${r.ok ? "" : ` "${r.refusal.message}"`}: ${cash}`;
-        // A held buy whose tokens are gone gives its place up: that is no
-        // owner's word, and no sale that anybody proved.
-        for (const id of gone) {
-          if (peek(w, id).putAwayAt === null || away.has(id)) continue;
-          if (!isLimit(sent.kind as OrderKind)) return `${at}: ${what}: put ${id} away, for a ${String(sent.kind)}`;
-          away.add(id);
-          reached.foundSold += 1;
-        }
         const older = wishAmiss({ userId: actor, asset: sent.asset as OrderAsset, kind: sent.kind as OrderKind, askedAt: Number(sent.askedAt ?? w.clock.now) }, before.find((o) => o.id === sent.replaces) ?? null, r, before, w.store.all());
         if (older) return `${at}: ${what}: ${older}`;
         if (codeOf(r) === "CHANGED_SINCE") reached.olderWishes += 1;
@@ -14158,7 +14164,7 @@ async function seededRun(seed: number, steps: number, reached: Reached, ofCoin =
           asks = { ...asks, coin: { came: [...came, ...also], left: [...left, ...not] } };
           if (coin() < 0.5) w.advance(SHOWN_AFTER_MS + SEC);
           const [then, stand] = [await booksOf(w, users), w.store.all()];
-          answer = await w.svc.place(actor, asks);
+          answer = await place(asks);
           const so = `${what}, ${swap ? `and with ${swap.units} of the coin swapped for it` : `once it is said what came of ${show(open)}`}: answered ${codeOf(answer)}${answer.ok ? "" : ` "${answer.refusal.message}"`}`;
           const wrong = (answer.ok ? taken(answer.value, asks) : null) ?? (await moneyAmiss(actor, asks, answer, then, stand));
           if (wrong) return `${at}: ${so}: ${wrong}`;

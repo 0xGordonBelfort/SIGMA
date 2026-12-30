@@ -5,6 +5,7 @@ import { CHECK_EVERY_SECONDS, WATCH_STALE_AFTER_MS } from "./constants";
 import { isHeld, ofEverything } from "./exits";
 import { wasTold } from "./hand/decide";
 import type { OrderExecutor, OrderSwitches } from "./ports";
+import { inWhole } from "./units";
 import { ORDER_KINDS, ORDER_SIDE, isLive, type OrderKind, type OrderRecord, type OrderStatus, type OrderSystemView, type SpotOrderView } from "./types";
 
 /**
@@ -34,21 +35,26 @@ export function decimalText(n: number): string {
 const iso = (ms: number | null): string | null => (ms === null ? null : new Date(ms).toISOString());
 const dec = (n: number | null): string | null => (n === null ? null : decimalText(n));
 const num = (text: string | null): number | null => (text === null ? null : Number(text));
+/** A stock's proof counts in millionths of a dollar (types.ts `filledQuoteRaw`). */
+const MICRO_USD_DECIMALS = 6;
 
 /**
  * What a fill came to, for its owner: how much was traded, for how many
  * dollars, and so at what price. Of a stock in SHARES, where one token can be
- * several. A buy whose proof could not give its dollars (the coin's rate was
- * not to be had) spent what it was for: that is what its slide was told to.
+ * several; its dollars are all that left the balance, as they were typed, and
+ * its price is without Sigma's fee, which its proof gives apart. A buy whose proof
+ * could not give its dollars (the coin's rate was not to be had) spent what it was
+ * for: that is what its slide was told to.
  */
 export function filledAs(
-  o: Pick<OrderRecord, "kind" | "status" | "sizeUsd" | "filledUsd" | "filledTokens" | "sharesPerToken">
+  o: Pick<OrderRecord, "kind" | "assetKind" | "status" | "sizeUsd" | "filledUsd" | "filledQuoteRaw" | "filledTokens" | "sharesPerToken">
 ): { tokens: number | null; usd: number | null; priceUsd: number | null } {
   if (o.status !== "filled") return { tokens: null, usd: null, priceUsd: null };
   const tokens = o.filledTokens === null ? null : o.filledTokens * (o.sharesPerToken ?? 1);
   const usd = o.filledUsd ?? (ORDER_SIDE[o.kind] === "buy" ? o.sizeUsd : null);
   const at = tokens === null || usd === null ? NaN : usd / tokens;
-  return { tokens, usd, priceUsd: Number.isFinite(at) && at > 0 ? at : null };
+  const inAll = o.assetKind === "stock" && o.filledQuoteRaw !== null ? inWhole(o.filledQuoteRaw, MICRO_USD_DECIMALS) : usd;
+  return { tokens, usd: inAll, priceUsd: Number.isFinite(at) && at > 0 ? at : null };
 }
 
 /** An order as its owner's routes send it. Nothing of anyone else's order
