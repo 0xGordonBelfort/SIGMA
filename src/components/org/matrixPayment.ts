@@ -1,34 +1,23 @@
-// A payment for the $18 plan that has left the wallet and is not on the account
-// yet, kept on the phone it was made on. A page closed on it (a locked phone, a
-// swipe away) would otherwise forget the one thing the plan is claimed with.
-// Light on purpose: a page asks here before it loads anything that signs.
+// Is a payment for the $18 plan still waiting to be put on the account? Light on purpose:
+// the dashboard asks here before it loads anything that signs. The payment itself is kept
+// where every other one is (lib/payments/keptPayment.ts).
 
-const KEY = "sigma:matrix-payment";
+import { anyKept, keep, keyOf } from "@/lib/payments/keptPayment";
 
-export interface KeptPayment {
-  signature: string;
-  wallet: string;
-  /** The last block it can still land in. */
-  lastBlock: number;
-}
+export const MATRIX = "matrix";
 
-/** The one kept here; with a wallet, only if that wallet made it. */
-export function keptPayment(wallet?: string): KeptPayment | null {
+/** Where one was kept until 2026-12-30, and lost when its owner signed out. */
+const OLD = "sigma:matrix-payment";
+
+/** Whoever's: only the wallet that made it can finish it. */
+export function keptPayment(): boolean {
   try {
-    const kept = JSON.parse(window.localStorage.getItem(KEY) ?? "null") as KeptPayment | null;
-    if (!kept || typeof kept.signature !== "string" || typeof kept.lastBlock !== "number") return null;
-    return wallet === undefined || kept.wallet === wallet ? kept : null;
+    const old = JSON.parse(window.localStorage.getItem(OLD) ?? "null") as { signature: string; wallet: string; lastBlock: number } | null;
+    // It was signed 150 blocks before its last, and a slot's number is never below its block's.
+    const moved = old?.signature && old.wallet && keep(keyOf(MATRIX, old.wallet), { ...old, slot: old.lastBlock - 150, bought: { referral: null, quote: null } });
+    if (moved || !old?.signature) window.localStorage.removeItem(OLD);
   } catch {
-    // Storage is off, or holds something else: nothing is kept.
-    return null;
+    // Storage is off, or holds something else: nothing is kept there.
   }
-}
-
-export function keepPayment(kept: KeptPayment | null): void {
-  try {
-    if (kept) window.localStorage.setItem(KEY, JSON.stringify(kept));
-    else window.localStorage.removeItem(KEY);
-  } catch {
-    // Storage is off: the page it was paid on still follows it to its end.
-  }
+  return anyKept(MATRIX);
 }

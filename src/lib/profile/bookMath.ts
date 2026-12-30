@@ -3,7 +3,9 @@
 // and sell. Pure: no database, no network, no clock. bookMath.check.ts runs it;
 // book.ts reads the records and hands them in.
 //
-// IN DOLLARS, BY THE NEWEST TRADE. A launch's trades are kept in SOL or ETH, and
+// BOUGHT AND SOLD FOR DOLLARS, a stock and a coin from outside: the dollars it was.
+//
+// A LAUNCH'S BY THE NEWEST TRADE. Its trades are kept in SOL or ETH, and
 // nothing says what one was worth as each of them landed (portfolio/
 // positionEntry.ts has the case). What is known is the launch's price in dollars
 // now and what its newest trade paid for a token, so one is turned into the
@@ -59,10 +61,16 @@ export interface LaunchNow {
  *  be read, and then their own trades say it. `whole` is false for a tape that
  *  was cut short: a part of one has trades to list, and no average and no closed
  *  position to work out. */
-export function launchRows(now: LaunchNow, fills: readonly TapeFill[], held: number | null, whole = true): Rows {
+export const launchRows = (now: LaunchNow, fills: readonly TapeFill[], held: number | null, whole = true): Rows =>
+  tokenRows(now, now.priceUsd !== null && now.newestRate !== null ? now.priceUsd / now.newestRate : null, fills, held, whole);
+
+/** One stock, or one coin from outside: the same, on a tape kept in dollars. */
+export const orderRows = (now: Omit<LaunchNow, "newestRate">, fills: readonly TapeFill[], held: number | null, whole = true): Rows =>
+  tokenRows({ ...now, newestRate: now.priceUsd }, 1, fills, held, whole);
+
+/** `per`: dollars for one of the coin the tape is kept in. */
+function tokenRows(now: LaunchNow, per: number | null, fills: readonly TapeFill[], held: number | null, whole: boolean): Rows {
   const { on, priceUsd, capUsd, newestRate } = now;
-  // Dollars for one of the coin the tape is kept in.
-  const per = priceUsd !== null && newestRate !== null ? priceUsd / newestRate : null;
   const usd = (quote: number) => (per === null ? null : quote * per);
   const costed = whole ? fills : [];
   const entry = averageEntry(costed);
@@ -78,13 +86,13 @@ export function launchRows(now: LaunchNow, fills: readonly TapeFill[], held: num
         on,
         side: f.side,
         usd: usd(f.quote),
-        capUsd: capUsd === null || newestRate === null ? null : (capUsd * (f.quote / f.tokens)) / newestRate,
+        capUsd: capUsd === null || !newestRate ? null : (capUsd * (f.quote / f.tokens)) / newestRate,
         at: Math.floor(f.at),
       })),
   };
   const tokens = held ?? entry.tokens;
   if (tokens >= SHOWN) {
-    const at = holderPosition(priceUsd === null ? null : tokens * priceUsd, entry.avg !== null && newestRate !== null ? entry.avg / newestRate : null, null);
+    const at = holderPosition(priceUsd === null ? null : tokens * priceUsd, entry.avg !== null && newestRate ? entry.avg / newestRate : null, null);
     out.open.push({ key: `${idOf(on)}:open`, on, amount: `${tokensCompact(tokens)} ${on.ticker}`, valueUsd: at.valueUsd, gainUsd: at.gainUsd, gainPct: at.gainPct, at: Math.floor(openedAt ?? 0) });
   }
   closed.forEach((t, i) => {
@@ -101,31 +109,6 @@ export function launchRows(now: LaunchNow, fills: readonly TapeFill[], held: num
     });
     out.holds.push(t.closedAt - t.openedAt);
   });
-  return out;
-}
-
-/** One stock: what the chain says they have of it, and the buys made here, which
- *  were in dollars. Nothing records a stock's sale, so none is closed. */
-export function stockRows(on: Held, fills: readonly TapeFill[], held: { shares: number; valueUsd: number | null; priceUsd: number | null } | null): Rows {
-  const entry = averageEntry(fills);
-  const out: Rows = {
-    open: [],
-    closed: [],
-    holds: [],
-    trades: fills.filter((f) => f.quote > 0 && f.tokens > 0).map((f) => ({ key: f.key, on, side: f.side, usd: f.quote, capUsd: null, at: Math.floor(f.at) })),
-  };
-  if (held && held.shares >= SHOWN) {
-    const at = holderPosition(held.valueUsd, entry.avg !== null && held.priceUsd !== null && held.priceUsd > 0 ? entry.avg / held.priceUsd : null, null);
-    out.open.push({
-      key: `${idOf(on)}:open`,
-      on,
-      amount: `${tokensCompact(held.shares)} ${on.ticker}`,
-      valueUsd: at.valueUsd,
-      gainUsd: at.gainUsd,
-      gainPct: at.gainPct,
-      at: Math.floor(roundTrips(fills).openedAt ?? 0),
-    });
-  }
   return out;
 }
 

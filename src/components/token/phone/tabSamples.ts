@@ -176,7 +176,7 @@ const LISTED = [
   "Nobody is watching this one yet. That changes when it clears the range.",
   "The last two runs stopped at the same place. Third time it goes through.",
   "Small position for me, sized for the idea being wrong.",
-  "The same wallets keep adding on every dip.",
+  "The same wallets keep adding every time $BTC dips.",
   "I would rather be early here than chase it later.",
   "Late to it, and still think there is room.",
   "Give it a week of closes above this level.",

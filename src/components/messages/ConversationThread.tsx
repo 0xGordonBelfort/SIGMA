@@ -4,6 +4,7 @@
 // for new messages, renders + composer.
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import {
   ArrowLeft,
   Loader2,
@@ -624,7 +625,7 @@ export function ConversationThread({
         method: "DELETE",
       });
       if (!res.ok) throw new Error(String(res.status));
-      window.location.assign("/messages");
+      window.location.assign(phoneLayoutNow() ? "/notifications?tab=messages" : "/messages");
     } catch {
       setLeaving(false);
       alert("Couldn't leave the group. Try again.");
@@ -665,8 +666,9 @@ export function ConversationThread({
     <div className="flex flex-col h-full">
       {/* Thread header */}
       <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-ink-800 bg-ink-900/85 px-3 backdrop-blur-md">
+        {/* Under lg only: the phone's list stands in its alerts (alerts/phone/Messages). */}
         <Link
-          href="/messages"
+          href="/notifications?tab=messages"
           className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-300 transition hover:bg-white/10 hover:text-white"
           aria-label="Back"
         >

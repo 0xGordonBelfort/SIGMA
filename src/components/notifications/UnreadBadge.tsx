@@ -54,6 +54,9 @@ async function pollUnread(): Promise<void> {
   }
 }
 
+/** They have just been read (alerts/phone/AlertList): the bell says so now, not at its next tick. */
+export const refreshUnread = (): void => void pollUnread();
+
 function subscribeUnread(notify: (count: number) => void): () => void {
   subscribers.add(notify);
   // First subscriber starts the shared timer (and fetches immediately, so

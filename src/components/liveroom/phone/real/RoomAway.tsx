@@ -5,6 +5,7 @@
 // it has this over the bottom bar: the bubble the home page has of it (LiveBubble), which leads
 // back to it, and the way out beside that.
 
+import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import nav from "@/components/nav/bottomNav.module.css";
 import { cn } from "@/lib/utils";
@@ -13,6 +14,17 @@ import { LiveBubble } from "../LiveBubble";
 import { usePhoneRoom, useRoomShown } from "../openRoom";
 import { useDesk } from "../roomDesk";
 import s from "./roomAway.module.css";
+
+/** It has the place over the bar's plus: the search there stands higher for it
+ *  (nav/bottomNav.module.css .search). */
+function Here() {
+  useEffect(() => {
+    const { dataset } = document.documentElement;
+    dataset.roomAway = "";
+    return () => void delete dataset.roomAway;
+  }, []);
+  return null;
+}
 
 export function RoomAway({ onBack }: { onBack: () => void }) {
   const open = usePhoneRoom();
@@ -25,6 +37,7 @@ export function RoomAway({ onBack }: { onBack: () => void }) {
         <LiveBubble room={{ ...open.room, others: desk.seats.length + desk.more }} onOpen={onBack} />
       </div>
       <LeaveCross ends={open.mine} className={s.cross} />
+      <Here />
     </section>,
     document.body
   );

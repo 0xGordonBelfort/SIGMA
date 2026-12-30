@@ -9,15 +9,14 @@ import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { verifyUsdcPayment } from "@/lib/solana";
 import { affiliateCutCents, stripe } from "@/lib/stripe";
-import { bumpDiscountRedemption, isUserOrgWhitelisted } from "@/lib/org-billing";
+import { isUserOrgWhitelisted } from "@/lib/org-billing";
 import {
   resolveDiscountCode,
   computeDiscountCents,
-  recordDiscountRedemption,
-  findDiscountCodeIdByText,
-  isDiscountSchemaMissing,
   type DiscountKindKey,
 } from "@/lib/discounts";
+import { signTerms, termsField, termsPaid, walletsOnFile } from "@/lib/payments/claims";
+import { referralField } from "@/lib/payments/referral";
 import { resolveReferrer } from "@/lib/referral";
 import {
   getOrganizationReferrer,
@@ -38,6 +37,16 @@ const SEAT_USD = 9;
 const InitSchema = z.object({
   discountCode: z.string().min(1).max(40).nullable().optional(),
 });
+
+const SOLD = "sigma:org:v1";
+/** What a payment is asked for, and held to: a member who joined since, or a code that has
+ *  run out, can't turn down one that was made. */
+interface Terms {
+  org: string;
+  grossCents: number;
+  discountCents: number;
+  codeId: string | null;
+}
 
 export async function POST(
   req: Request,
@@ -113,8 +122,8 @@ export async function POST(
     amountOffCents: number | null;
   } | null = null;
   if (parsedBody.discountCode) {
-    // userId is passed so a per-user cap (maxPerUser) is enforced on the
-    // rail that actually consumes the redemption, not just on the preview.
+    // userId is passed so a per-user cap (maxPerUser) is enforced here too,
+    // not just on the preview.
     const resolved = await resolveDiscountCode(parsedBody.discountCode, {
       userId: user.id,
     });
@@ -131,28 +140,6 @@ export async function POST(
       percentOff: resolved.percentOff,
       amountOffCents: resolved.amountOffCents,
     };
-    // ── HONOUR THE ANSWER. THIS IS THE WHOLE POINT OF THE FUNCTION. ──
-    // bumpDiscountRedemption re-states the cap inside its UPDATE precisely
-    // because resolveDiscountCode only compared a snapshot of redemptionCount
-    // taken at validation time — so N concurrent checkouts of a
-    // maxRedemptions:1 code all pass that earlier gate. Its docblock says it
-    // "Returns false when the redemption was NOT consumed ... so a caller can
-    // decline to hand out the discount", and `.catch(() => {})` discarded
-    // exactly that. The race it was written to close was left wide open.
-    //
-    // Safe to refuse here: this is the init/quote phase, before any signature
-    // is claimed and before any USDC moves, so the user simply retries without
-    // the code rather than being charged wrongly.
-    const consumed = await bumpDiscountRedemption(resolved.id);
-    if (!consumed) {
-      return NextResponse.json(
-        {
-          error: "CODE_REDEMPTION_LIMIT",
-          detail: "That discount code has already been fully redeemed.",
-        },
-        { status: 400 }
-      );
-    }
   }
 
   const seats = Math.max(0, org._count.members);
@@ -160,60 +147,26 @@ export async function POST(
   const grossCents = grossUsd * 100;
   // computeDiscountCents is the single home of percent-vs-fixed math and
   // clamps to [0, subtotal], so a flat amount larger than the bill floors
-  // the quote at zero instead of inverting it. The confirm PATCH does NOT
-  // re-run it on the happy path: quotedDiscountCents reads these exact cents
-  // back off the ledger row written below and clamps them to the gross it
-  // recomputes, so the two can only diverge if the seat count moved between
-  // quote and confirm.
+  // the quote at zero instead of inverting it. These exact cents go out
+  // signed and come back with the payment (Terms below), so the confirm
+  // PATCH never works them out again.
   const discountCents = appliedDiscount
     ? computeDiscountCents(appliedDiscount, grossCents)
     : 0;
   const finalCents = grossCents - discountCents;
   const amountUsd = finalCents / 100;
 
-  if (appliedDiscount) {
-    // Ledger at quote time, alongside the redemptionCount bump above: this is
-    // the only point on the USDC rail that knows both the code's row id and
-    // the cents it took off, and it is the confirm PATCH's ONLY proof that
-    // this quote was ever issued (quotedDiscountCents below). That makes the
-    // row a precondition of the quote, not a reporting side effect.
-    //
-    // "unavailable" (table not provisioned) is fine: the confirm cannot read
-    // the ledger either, so it degrades to re-resolving the code under the
-    // full active/expiry/cap checks and this payer is not stranded.
-    // "failed" is NOT fine: the confirm WOULD read the ledger, find nothing,
-    // and verify at the gross — 402-ing USDC that had already moved. Refuse
-    // the quote instead. Nothing has been paid at this point, so this costs a
-    // retry, never the customer's money.
-    const ledger = await recordDiscountRedemption({
-      codeId: appliedDiscount.id,
-      userId: user.id,
-      orgSlug: slug,
-      amountOffCents: discountCents,
-      channel: "usdc",
-    }).catch(() => "failed" as const);
-    if (ledger === "failed") {
-      console.error(
-        `[orgs/checkout/usdc] discount ${appliedDiscount.code} was consumed ` +
-          `(redemptionCount already bumped) but its ledger row could not be ` +
-          `written for org ${slug} — quote refused. The redemption is burned ` +
-          `and may need a manual credit.`
-      );
-      return NextResponse.json(
-        {
-          error: "DISCOUNT_UNAVAILABLE",
-          detail:
-            "We couldn't apply that discount just now — please try again.",
-        },
-        { status: 503 }
-      );
-    }
-  }
-
   return NextResponse.json({
     orgId: org.id,
     destination,
     mint,
+    payFrom: walletsOnFile(user),
+    quote: signTerms(SOLD, user.id, {
+      org: org.id,
+      grossCents,
+      discountCents,
+      codeId: appliedDiscount?.id ?? null,
+    } satisfies Terms),
     amountUsd,
     // USDC has 6 decimals.
     amountAtomic: finalCents * 10_000,
@@ -233,115 +186,39 @@ export async function POST(
   });
 }
 
-// How long a ledgered quote stays honourable. The client's init->confirm gap
-// is seconds: OrgDashboard.payWithUsdc PATCHes from the same async function
-// that POSTed the init, immediately after signAndSendTransaction resolves, and
-// the signed transaction's blockhash expires within a couple of minutes. 24h
-// is slack for a user who stalls at the wallet prompt, and still nowhere near
-// the renewal a month later that this must not reach.
-const QUOTE_TTL_MS = 24 * 60 * 60 * 1000;
-
-/**
- * Cents off the gross that the confirm PATCH is allowed to honour for `code`.
- *
- * EVIDENCE FIRST. The init POST ledgers a DiscountRedemption row carrying the
- * exact cents it took off, and now refuses to quote a discount it could not
- * ledger — so that row is the only proof a quote was ever issued. A
- * `channel: "usdc"` row is written in exactly ONE place (the init POST above)
- * and only after resolveDiscountCode's active/expiry/global-cap/per-user-cap
- * checks AND the atomic bumpDiscountRedemption, so a row is unforgeable proof
- * of a fully validated quote. Reading its cents back also survives a code
- * whose config is edited during the minutes the on-chain leg takes.
- *
- * Two things this must NOT do, both of which it did:
- *  1. Honour a row from an EARLIER checkout. The row cannot be marked spent —
- *     there is no column for it — so it is bounded in time instead: only a row
- *     younger than QUOTE_TTL_MS counts. Unbounded, the where-clause
- *     (codeId, userId, orgSlug, channel) is stable across months, so the first
- *     discounted checkout an owner ever made kept paying out on every renewal
- *     PATCH afterwards, with no redemption bump and no expiry/cap re-check.
- *  2. Re-derive the discount when the ledger is READABLE and empty. That is
- *     the ledger stating no quote was issued — an owner who skipped the init
- *     POST — and re-resolving there handed out a discount with no
- *     redemptionCount bump, no per-user accounting (maxPerUser is counted FROM
- *     this very table, so an owner who never inits never accrues a count) and
- *     no ledger trace: an unlimited code whatever its caps said. Yield 0.
- *
- * The re-resolve fallback survives for exactly one state: the ledger table is
- * not provisioned (isDiscountSchemaMissing), where nobody can have a row and
- * "empty" means nothing. It runs the FULL active/expiry/global-cap checks
- * there; the per-user cap is unknowable in that state by construction, since
- * countUserRedemptions reads the same absent table and returns null. A genuine
- * DB failure still throws (a 500 the client can safely re-PATCH with the same
- * txHash).
- *
- * FAILURE DIRECTION: every unresolved case yields 0, i.e. verification at the
- * gross, and verifyUsdcPayment passes on delta >= expected — so an
- * over-estimate 402s a payment rather than under-charging one. The single way
- * that could strand an honest payer is a quote issued with no ledger row,
- * which is why the init POST now refuses to issue one.
- */
-async function quotedDiscountCents(args: {
-  code: string;
-  userId: string;
-  orgSlug: string;
-  grossCents: number;
-}): Promise<number> {
-  const code = args.code.trim();
-  if (!code) return 0;
-  // id-only read: safe against a not-yet-migrated column set.
-  const row = await findDiscountCodeIdByText(code);
-  if (!row) return 0;
-
-  let ledgerReadable = true;
-  let ledgered: { amountOffCents: number } | null = null;
+/** Counted once the payment made with the code is on the organization, not when one is
+ *  prepared: a try that nobody paid for used up a place. The row carries the payment's own id,
+ *  so each counts once. The month is paid for by now: whatever goes wrong here, a limit that
+ *  others have reached since included, doesn't stand in its way. */
+async function countRedemption(row: { txHash: string; codeId: string; userId: string; orgSlug: string; amountOffCents: number }) {
+  const { txHash, ...rest } = row;
   try {
-    ledgered = await prisma.discountRedemption.findFirst({
-      where: {
-        codeId: row.id,
-        userId: args.userId,
-        orgSlug: args.orgSlug,
-        channel: "usdc",
-        // The row carries no "spent" flag, so age is what stops last month's
-        // quote from paying for this month's renewal.
-        createdAt: { gte: new Date(Date.now() - QUOTE_TTL_MS) },
-      },
-      orderBy: { createdAt: "desc" },
-      select: { amountOffCents: true },
-    });
-  } catch (err) {
-    // Only a not-yet-provisioned ledger degrades to the re-resolve path. A
-    // genuine DB failure still throws (a 500 the client can safely re-PATCH
-    // with the same txHash) — guessing a discount off a broken connection is
-    // how you 402 real money.
-    if (!isDiscountSchemaMissing(err)) throw err;
-    ledgerReadable = false;
-  }
-
-  if (ledgerReadable) {
-    // Clamped rather than recomputed — the seat count may have moved since
-    // the quote, and a discount larger than the bill floors it at zero.
-    if (ledgered) {
-      return Math.min(Math.max(0, ledgered.amountOffCents), args.grossCents);
+    const [, code] = await prisma.$transaction([
+      prisma.discountRedemption.create({ data: { id: `usdc:${txHash}`, channel: "usdc", ...rest } }),
+      prisma.orgDiscountCode.update({
+        where: { id: row.codeId },
+        data: { redemptionCount: { increment: 1 } },
+        select: { code: true, redemptionCount: true, maxRedemptions: true },
+      }),
+    ]);
+    if (code.maxRedemptions !== null && code.redemptionCount > code.maxRedemptions) {
+      console.warn(`[orgs/checkout/usdc] ${code.code} has been used ${code.redemptionCount} times, over its limit of ${code.maxRedemptions}.`);
     }
-    // Readable and empty: no quote was issued for this (code, user, org) pair
-    // inside the window, so there is nothing to honour. Verify at the gross.
-    return 0;
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === "P2002") return;
+    console.error(`[orgs/checkout/usdc] ${txHash} is paid, but its discount code could not be counted:`, e);
   }
-
-  const resolved = await resolveDiscountCode(code);
-  if (!resolved || !resolved.ok) return 0;
-  return computeDiscountCents(resolved, args.grossCents);
 }
 
 const ConfirmSchema = z.object({
   txHash: z.string().min(20).max(200),
-  // The discount code the client applied at init time, if any — needed to
-  // recompute the exact amount the client was quoted (and paid) on-chain.
-  discountCode: z.string().min(1).max(40).nullable().optional(),
+  // The amount the client was quoted, and paid.
+  quote: termsField,
+  // The discount code it was quoted with, for a payment that comes without.
+  discountCode: z.string().min(1).max(40).nullish().catch(null),
   // Purchase-time referral entry (code or @handle) — distinct from the
   // discount code: never changes the price, credits the referrer.
-  referral: z.string().max(40).nullable().optional(),
+  referral: referralField,
 });
 
 // PATCH → confirm a USDC payment after the client signs and sends. We
@@ -368,10 +245,9 @@ export async function PATCH(
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const { txHash, discountCode, referral } = confirmBody;
+  const { txHash, quote, discountCode, referral } = confirmBody;
 
-  // ACTIVE-members-only count — must match the init POST above so the
-  // verified amount equals the quoted amount.
+  // ACTIVE-members-only count, like the init POST above.
   const org = await prisma.organization.findUnique({
     where: { slug },
     include: {
@@ -383,10 +259,15 @@ export async function PATCH(
     return NextResponse.json({ error: "FORBIDDEN" }, { status: 403 });
   }
 
-  // Recompute the gross monthly amount from the live seat count. Matches the
-  // server-side math in the init POST above.
-  const seats = Math.max(0, org._count.members);
-  const grossUsdCents = (BASE_USD + seats * SEAT_USD) * 100;
+  // What the client was quoted. Without a quote (an older client), what the
+  // init POST above would ask today, its code put to the full checks again.
+  let owed = await termsPaid<Terms>(SOLD, quote, user.id, txHash);
+  if (owed?.org !== org.id) {
+    const grossCents = (BASE_USD + Math.max(0, org._count.members) * SEAT_USD) * 100;
+    const code = await resolveDiscountCode(discountCode, { userId: user.id });
+    const discountCents = code?.ok ? computeDiscountCents(code, grossCents) : 0;
+    owed = { org: org.id, grossCents, discountCents, codeId: code?.ok ? code.id : null };
+  }
 
   // The client paid the DISCOUNTED quote from the init POST, so the NET is
   // both the on-chain verification bar AND the amount that goes in the
@@ -395,15 +276,7 @@ export async function PATCH(
   // treasury — a real hot-wallet payout against phantom income. The Stripe
   // rail ledgers invoice.amount_paid (post-coupon) for exactly that reason;
   // these two rails must agree.
-  const discountCents = discountCode
-    ? await quotedDiscountCents({
-        code: discountCode,
-        userId: user.id,
-        orgSlug: slug,
-        grossCents: grossUsdCents,
-      })
-    : 0;
-  const amountUsdCents = grossUsdCents - discountCents;
+  const amountUsdCents = owed.grossCents - owed.discountCents;
 
   // Idempotency — a signature that already produced a Payment row can't
   // activate again (same-surface retries stay honest no-ops)…
@@ -428,10 +301,7 @@ export async function PATCH(
   // from the embedded Sigma Wallet (the same wallet-resolution bug the
   // token gate had), and an account with no registered wallet gets a
   // clear 403 instead of an unexplainable 402.
-  const payerWallets = [
-    user.embeddedWalletAddress,
-    user.walletAddress,
-  ].filter((w): w is string => !!w);
+  const payerWallets = walletsOnFile(user);
   if (payerWallets.length === 0) {
     return NextResponse.json(
       { error: "WALLET_NOT_REGISTERED" },
@@ -627,6 +497,10 @@ export async function PATCH(
           },
         });
       }
+    }
+
+    if (owed.codeId) {
+      await countRedemption({ txHash, codeId: owed.codeId, userId: user.id, orgSlug: slug, amountOffCents: owed.discountCents });
     }
 
     return NextResponse.json({ ok: true });

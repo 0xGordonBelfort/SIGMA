@@ -17,6 +17,9 @@
 // falls back to the fake datasets so design preview environments still
 // render cards.
 
+import { redirect } from "next/navigation";
+import { phoneDexPage } from "@/components/nav/phoneDex";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
 import { prisma } from "@/lib/prisma";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
@@ -52,9 +55,12 @@ export const dynamic = "force-dynamic";
 export default async function LaunchpadPage({
   searchParams,
 }: {
-  searchParams: Promise<{ tab?: string; market?: string }>;
+  searchParams: Promise<{ tab?: string; market?: string; [name: string]: string | undefined }>;
 }) {
   const sp = await searchParams;
+  // A phone's DEX, Swap and pools are pages of their own: nothing here is read for them.
+  const phonesOwn = phoneDexPage({ get: (name) => sp[name] });
+  if (phonesOwn && (await likelyPhone())) redirect(phonesOwn);
   // Coerce the URL param to our tab union. The Sigma Terminal defaults
   // to the Trending board; recognised tabs deep-link straight in.
   // ⚠️ Every member of LaunchpadTab that the layout actually renders must be

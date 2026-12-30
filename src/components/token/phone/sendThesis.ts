@@ -43,7 +43,7 @@ function toFeedPost(raw: PostCardData): PostCardData {
 }
 
 /** `thesesFrom` is the token's own list; null for something that has none. */
-export async function sendThesis(body: CreateThesisBody, thesesFrom: string | null): Promise<SentThesis | { ok: false; message: string }> {
+export async function sendThesis(body: CreateThesisBody, thesesFrom: string | null): Promise<SentThesis | { ok: false; message: string; code?: string }> {
   const sentAt = Date.now();
   const res = await fetch("/api/theses", {
     method: "POST",
@@ -61,7 +61,7 @@ export async function sendThesis(body: CreateThesisBody, thesesFrom: string | nu
     return { ok: false, message: there === null ? NO_CONNECTION : POST_FAILED };
   }
   const data = (await res.json().catch(() => null)) as (ApiErrorBody & { post?: PostCardData | null; diamonds?: unknown }) | null;
-  if (!res.ok) return { ok: false, message: apiErrorMessage(data, ERROR_COPY, POST_FAILED) };
+  if (!res.ok) return { ok: false, message: apiErrorMessage(data, ERROR_COPY, POST_FAILED), code: typeof data?.error === "string" ? data.error : undefined };
   return {
     ok: true,
     id: data?.post?.id ?? null,

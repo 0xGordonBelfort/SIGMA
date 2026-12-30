@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { formatEther } from "viem";
 import { cn } from "@/lib/utils";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmChainForMintChain } from "@/lib/wallets/evmChains";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
@@ -138,11 +139,20 @@ export function EvmCollectionChainPanel({
         <>
           <p className="mt-2 text-[12.5px] leading-snug text-ink-300">
             {pending
-              ? "Your deploy landed but was not recorded yet. One click records it — nothing is signed again."
-              : `One signature from your Sigma wallet deploys this collection's contract on ${meta.label}: your price, supply and ${
+              ? "Your collection is created. One more click finishes it, and it costs nothing."
+              : `This creates the collection on ${meta.label}: your price, supply and ${
                   royaltyBps / 100
                 }% royalty are fixed in it for good, and Sigma keeps 1% of each mint. You pay the network fee.`}
           </p>
+          <SlideOnPhone
+            className="mt-3"
+            // One that landed already is only written down.
+            when={!pending}
+            label={busy === "deploy" ? "Creating…" : "Slide to create"}
+            ready={busy === null}
+            busy={busy === "deploy"}
+            onConfirm={() => void deploy()}
+          >
           <button
             type="button"
             disabled={busy !== null}
@@ -153,8 +163,9 @@ export function EvmCollectionChainPanel({
             )}
           >
             {busy === "deploy" ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />}
-            {pending ? "Record the deploy" : `Deploy on ${meta.label}`}
+            {pending ? "Finish" : `Deploy on ${meta.label}`}
           </button>
+          </SlideOnPhone>
         </>
       ) : (
         <>
@@ -178,6 +189,14 @@ export function EvmCollectionChainPanel({
                 Royalty received, not yet split: {formatEther(proceeds.unsplitRoyalty)} ETH — claiming splits it first.
               </p>
             ) : null}
+            <SlideOnPhone
+              className="mt-2"
+              when={busy === "claim" || (proceeds !== null && (proceeds.claimable > 0n || proceeds.unsplitRoyalty > 0n))}
+              label={busy === "claim" ? "Claiming…" : "Slide to claim"}
+              ready={busy === null}
+              busy={busy === "claim"}
+              onConfirm={() => void claim()}
+            >
             <button
               type="button"
               disabled={busy !== null || !proceeds || (proceeds.claimable === 0n && proceeds.unsplitRoyalty === 0n)}
@@ -190,6 +209,7 @@ export function EvmCollectionChainPanel({
               {busy === "claim" ? <Loader2 size={13} className="animate-spin" /> : null}
               Claim proceeds
             </button>
+            </SlideOnPhone>
           </div>
         </>
       )}

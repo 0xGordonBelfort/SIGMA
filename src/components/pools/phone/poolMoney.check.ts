@@ -176,10 +176,10 @@ async function main() {
     const hands = refusing(SIDES, 2);
     const plan = fromCash(120);
     const first = await ask(hands, plan, null);
-    assert.equal(first.message, "GOAT was bought, but it didn't go into the pool. It wasn't signed.");
+    assert.equal(first.message, "GOAT was bought, but it didn't go into the pool. Slide again to add it.");
     assert.ok(!first.ok && first.swapped && first.inHand && !first.inHand.swaps);
     const second = await ask(hands, plan, first.inHand);
-    assert.deepEqual(second, { ok: false, swapped: false, inHand: first.inHand, message: "Nothing was added. It wasn't signed." });
+    assert.deepEqual(second, { ok: false, swapped: false, inHand: first.inHand, message: "Nothing was added. Slide again to add it." });
     const third = await ask(hands, plan, second.inHand ?? null);
     assert.ok(third.ok, third.message);
     assert.equal(hands.swaps(), 1);
@@ -220,7 +220,7 @@ async function main() {
       if (ticker === "WIF") throw Object.assign(new Error("no"), { code: "SIGN_REJECTED" });
       return hands.record({ native: units(1, 9), coin: 0n });
     });
-    assert.deepEqual(end, { ok: false, swapped: true, inHand: null, message: "PONS was swapped for cash, but it didn't go into the pool. It wasn't signed." });
+    assert.deepEqual(end, { ok: false, swapped: true, inHand: null, message: "PONS was swapped for cash, but it didn't go into the pool. Try again in a moment." });
   });
 
   await check("what a swap moved can't be read: it goes on from no guess", async () => {

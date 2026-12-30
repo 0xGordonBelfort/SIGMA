@@ -106,10 +106,10 @@ export function BidModal({
     return () => window.clearInterval(id);
   }, [endsAt]);
   const busy = phase === "signing" || phase === "posting";
-  // Only the server write blocks dismissal. The wallet sign step awaits a
-  // promise that can hang forever (extension killed / bridge stuck), and
-  // gating close on it traps the modal on "Approve in your wallet…" with no
-  // way out short of a page reload.
+  // Only the server write blocks dismissal. The wallet's step awaits a
+  // promise that can take long (another wallet's extension killed, a bridge
+  // stuck), and gating close on it traps the modal with no way out short of a
+  // page reload.
   const blockClose = phase === "posting";
   // Track whether the viewer touched the input — quick-bumps and live
   // repricing keep it in sync until they type by hand.
@@ -330,15 +330,13 @@ export function BidModal({
 
   const cta = isOver
     ? "Auction ended"
-    : phase === "signing"
-      ? "Approve in your wallet…"
-      : phase === "posting"
-        ? "Placing bid…"
-        : phase === "leading"
-          ? "You're leading"
-          : isSol && solUsd == null
-            ? "Waiting for live price…"
-            : `Bid ${bidLabel(Number(amount) || minNext)}`;
+    : phase === "signing" || phase === "posting"
+      ? "Placing bid…"
+      : phase === "leading"
+        ? "You're leading"
+        : isSol && solUsd == null
+          ? "Waiting for live price…"
+          : `Bid ${bidLabel(Number(amount) || minNext)}`;
 
   return (
     <div className="fixed inset-0 z-[120] grid place-items-center px-4 py-6">

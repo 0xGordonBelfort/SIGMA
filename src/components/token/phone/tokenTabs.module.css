@@ -61,20 +61,26 @@ button.segShut {
   color: #fff;
 }
 
-/* The money sign left of Open / Closed (HoldersParts has the founder's words):
-   that toggle's height, corners and border, the mark as grey as its half that
-   is not picked, and a very low blue light under it. */
+/* The chart page's own money sign (MarketSign has the founder's words), as tall and
+   as round as the back arrow it stands beside: the mark grey, and a very low blue
+   light under it. */
 .marketSign {
   position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-right: 8px;
-  margin-left: auto;
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+}
+
+/* Beside a ticker, no taller than the row its marks stand in. */
+.marketSignSmall {
+  width: 30px;
+  height: 30px;
+  margin: -4px 0 -4px 2px;
+  border-radius: 15px;
 }
 
 /* And its look, which is every money sign's until a market is seeded
@@ -87,10 +93,9 @@ button.segShut {
   color: #6b6c76;
 }
 
-/* A thumb's width of it, up to the toggle and no further. */
-.marketSign::after {
+.marketSignSmall::after {
   position: absolute;
-  inset: -8px;
+  inset: -7px;
   content: "";
 }
 
@@ -182,6 +187,13 @@ div.closedWhen {
   color: #fff;
 }
 
+.tag {
+  padding: 0;
+  color: #4de6fb;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
 .postCard {
   margin-top: 11px;
 }
@@ -234,14 +246,17 @@ button.sign::after {
   inset: -4px -10px -10px -8px;
 }
 
-.odds {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 16px;
+/* A market is open: the side in the lead with its percent, in that side's own
+   button colours (.sideYes, .sideNo). One width for all of them, so the cards
+   under one another keep one edge. */
+.signOdds {
+  width: auto;
+  min-width: 110px;
+  padding: 0 12px;
+  font-size: 18px;
   font-weight: 800;
-  line-height: 20px;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .acts {
@@ -420,13 +435,20 @@ h1.askTiny {
   color: #fb7185;
 }
 
-/* Waiting for its second tap: filled, as an armed amount is. */
-.sideYes.sideArmed {
+/* Neither leads. */
+.sideLevel {
+  background: rgba(152, 153, 163, 0.14);
+  box-shadow: inset 0 0 0 1px rgba(152, 153, 163, 0.36);
+  color: #c4c6cf;
+}
+
+/* On its way: filled, as an amount in the drawer is. */
+.sideYes.sideOn {
   background: #3ea6ff;
   color: #04203a;
 }
 
-.sideNo.sideArmed {
+.sideNo.sideOn {
   background: #fb7185;
   color: #2b0a10;
 }

@@ -120,6 +120,29 @@ export interface ProfileSamples {
   posts: readonly ListedPost[];
 }
 
+interface SampleBook {
+  book: Book;
+  trades: readonly Trade[];
+  tokens: readonly SampleToken[];
+  now: number;
+}
+
+/** Made once a visit for each account, so that the leaderboard, somebody's drawer and
+ *  their profile all have the same one. */
+const books = new Map<string, SampleBook>();
+
+/** What somebody holds and has traded: all a list of many people needs of each. */
+export function sampleBookOf(person: Pick<SamplePerson, "id" | "username" | "portfolio">, board: readonly BoardToken[], perps: readonly UniverseMarket[]): SampleBook {
+  const was = books.get(person.id);
+  if (was) return was;
+  const now = Date.now();
+  const { spot, pairs } = sampleTokens(board, perps);
+  const book = sampleBook(person.username, person.portfolio?.investedUsd ?? 0, spot, pairs, now);
+  const all: SampleBook = { book, trades: sampleTrades(person.username, book, now), tokens: [...spot, ...pairs], now };
+  books.set(person.id, all);
+  return all;
+}
+
 /** Made once a visit for each profile, so a list is the same one each time its
  *  tab is opened. */
 const made = new Map<string, ProfileSamples>();
@@ -127,11 +150,8 @@ const made = new Map<string, ProfileSamples>();
 export function profileSamples(person: SamplePerson, board: readonly BoardToken[], perps: readonly UniverseMarket[]): ProfileSamples {
   const was = made.get(person.id);
   if (was) return was;
-  const now = Date.now();
-  const { spot, pairs } = sampleTokens(board, perps);
-  const book = sampleBook(person.username, person.portfolio?.investedUsd ?? 0, spot, pairs, now);
-  const trades = sampleTrades(person.username, book, now);
-  const all: ProfileSamples = { book, trades, theses: sampleThesisPosts(person, book, [...spot, ...pairs], now), posts: samplePosts(person, trades, now) };
+  const { book, trades, tokens, now } = sampleBookOf(person, board, perps);
+  const all: ProfileSamples = { book, trades, theses: sampleThesisPosts(person, book, tokens, now), posts: samplePosts(person, trades, now) };
   made.set(person.id, all);
   return all;
 }

@@ -25,17 +25,19 @@
 // WHAT IT COSTS, STATED PLAINLY
 // -----------------------------
 // deBridge builds the Solana transaction with the USER as sole signer and fee
-// payer (verified: numRequiredSignatures = 1, key[0] = the sender address).
-// So on Solana the user pays their own network fee — roughly 0.000005 SOL —
-// and an account with zero SOL cannot trade. That is a real gap against the
-// "never hold a gas token" goal, and it applies to SOLANA ONLY: the EVM path
-// below routes through a Privy smart wallet whose paymaster sponsors gas, so
-// Base / BNB / Robinhood remain genuinely gasless.
+// payer (verified: numRequiredSignatures = 1, key[0] = the sender address), and
+// so do our own orders there. The user pays the network, a small part of a cent.
 //
-// Closing the Solana gap later WITHOUT reintroducing blind signing means
-// either a validated allowlist co-signer (the design deliberately dropped
-// here) or Privy session signers, where the delegated key can only ever act on
-// the user's OWN wallet under a Privy policy — never on a platform hot wallet.
+// Somebody without any SOL can trade on Solana all the same, against their own
+// dollars: Jupiter pays the network for them and signs behind them
+// (jupiterPaid.ts). What still takes a little SOL is an order that leaves for
+// another network. The EVM path below routes through a Privy smart wallet whose
+// paymaster sponsors gas.
+//
+// Closing that last gap WITHOUT reintroducing blind signing means either a
+// validated allowlist co-signer (the design deliberately dropped here) or Privy
+// session signers, where the delegated key can only ever act on the user's OWN
+// wallet under a Privy policy — never on a platform hot wallet.
 
 // ── WHY THIS FILE IMPORTS NO PRIVY HOOKS ──
 // It used to call useSignTransaction / useSignAndSendTransaction / useWallets
@@ -141,18 +143,22 @@ export function bytesToHex(b: Uint8Array): string {
  * fails silently-but-expensively: the ledger locks, the wrong key signs, and
  * mainnet rejects the broadcast at preflight.
  *
- * deBridge builds these with numRequiredSignatures = 1, where the sole signer
- * IS the fee payer at staticAccountKeys[0]. Reading it from the transaction
+ * Mostly there is one, who pays the network too. Where Jupiter pays, its wallet
+ * is the first signer and the user the last. Reading it from the transaction
  * makes the client's choice provably the server's choice — the same field
  * /api/intents/:id/submit re-derives before it will broadcast — with no extra
  * API surface to drift.
  */
 export function requiredSignerOf(raw: Uint8Array): string {
-  const tx = VersionedTransaction.deserialize(raw);
-  const key = tx.message.staticAccountKeys[0];
+  const { staticAccountKeys, header } = VersionedTransaction.deserialize(raw).message;
+  const key = staticAccountKeys[header.numRequiredSignatures - 1];
   if (!key) throw new Error("BUILT_TX_HAS_NO_SIGNER");
   return key.toBase58();
 }
+
+/** Somebody else pays the network for these bytes, and still has to sign them. */
+const isPaidFor = (raw: Uint8Array): boolean =>
+  VersionedTransaction.deserialize(raw).message.header.numRequiredSignatures > 1;
 
 export function useSignAndSubmit() {
   const [state, setState] = useState<SubmitState>({ phase: "idle" });
@@ -174,9 +180,9 @@ export function useSignAndSubmit() {
     async (
       build: BuildResponse,
       // ── OPTIONAL: "DID A SIGNATURE EVER EXIST?" ──
-      // null answers both "the user closed the wallet prompt" (nothing was
-      // signed, so nothing can be on chain) and "signed bytes existed, then
-      // an answer was lost" (it may be on chain). Only this hook knows which.
+      // null answers both "the wallet didn't sign it" (so nothing can be on
+      // chain) and "signed bytes existed, then an answer was lost" (it may be
+      // on chain). Only this hook knows which.
       // A caller that must never tell a user "nothing was sent" about an
       // order that may be landing passes an object; `signed` is set the
       // moment a signature exists, or may, and `signature` is the order's own
@@ -195,11 +201,10 @@ export function useSignAndSubmit() {
         if (build.kind === "solana-tx") {
           // ── SOLANA: the user's Privy embedded wallet signs, here, locally ──
           //
-          // The blob arrived from deBridge via our server, which did NOT sign
-          // it and could not have: deBridge builds these with
-          // numRequiredSignatures = 1 where the sole required signer AND the
-          // fee payer are the user's own address (verified against a real
-          // create-tx response). Privy shows the user what they are approving.
+          // The blob arrived from a rail via our server, which did NOT sign it
+          // and could not have: it has no key. Nobody is shown it (founder,
+          // 2026-12-29: no wallet approval, ever), so what it may do was read and
+          // checked there before it came: the slide the person made is the only ask.
           //
           // Privy takes RAW BYTES here, not a VersionedTransaction, and returns
           // `{ signedTransaction }` — also raw bytes.
@@ -215,7 +220,7 @@ export function useSignAndSubmit() {
           // bytes — the message-hash binding therefore moves to AFTER the
           // fact, in the watcher, which re-fetches the landed transaction and
           // refuses to settle anything whose message is not the one we built.
-          if (solanaSponsorshipEnabled()) {
+          if (solanaSponsorshipEnabled() && !isPaidFor(raw)) {
             // ── A BROADCAST AND A RECORD ARE NOT THE SAME FAILURE ──
             // Both used to sit inside one try whose catch falls through to PATH
             // B — which re-signs the SAME `raw` and hands it to /submit to be
@@ -259,9 +264,9 @@ export function useSignAndSubmit() {
               if (report) report.signature = sponsoredTxId;
             } catch (e) {
               // Privy signs and sends in one step, so a failure here can be a
-              // send whose answer was lost. Only closing the prompt says that
-              // nothing was signed; after anything else the order may be out,
-              // whatever becomes of the second prompt below.
+              // send whose answer was lost. Only its "rejected" says that nothing
+              // was signed; after anything else the order may be out, whatever
+              // becomes of the signature below.
               const said = e instanceof Error ? e.message : String(e);
               sponsoredMayBeOut = !/exited the modal before submitting|rejected the request/i.test(said);
               if (report && sponsoredMayBeOut) report.signed = true;

@@ -12,7 +12,7 @@
 
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronDown, ChevronRight, Copy, Landmark, Loader2, QrCode, Search } from "lucide-react";
+import { Check, ChevronRight, Copy, Landmark, Loader2, QrCode, Search } from "lucide-react";
 import { useWorkspaceTokens, type BoardToken } from "@/components/feed/creators/useWorkspaceTokens";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
@@ -34,6 +34,7 @@ import l from "./lists.module.css";
 import { CoinbaseMark, InMark } from "./marks";
 import { Row, WaitRows } from "./Row";
 import { useDepositAddress } from "./useDepositAddress";
+import { Way } from "./Way";
 
 type Step = { at: "ways" } | { at: "networks"; from?: string } | { at: "address"; to: DepositNetwork; from?: string } | { at: "exchange" } | { at: "buy" };
 
@@ -61,25 +62,6 @@ export function ApplePay({ size }: { size: number }) {
       <AppleGlyph size={Math.round(size * 1.02)} className={f.apple} />
       Pay
     </span>
-  );
-}
-
-/** One way in or out of the cash balance: a row of its drawers. */
-export function Way({ mark, name, tag, under, open, onClick }: { mark: ReactNode; name: string; tag?: string; under?: string; /** Undefined for one that goes on to another screen. */ open?: boolean; onClick: () => void }) {
-  return (
-    <button type="button" className={f.way} aria-expanded={open} onClick={onClick}>
-      <span className={f.tile} aria-hidden="true">
-        {mark}
-      </span>
-      <span className={f.words}>
-        <span className={f.name}>
-          {name}
-          {tag ? <span className={f.tag}>{tag}</span> : null}
-        </span>
-        {under ? <span className={f.under}>{under}</span> : null}
-      </span>
-      {open ? <ChevronDown className={f.arrow} size={18} aria-hidden="true" /> : <ChevronRight className={f.arrow} size={18} aria-hidden="true" />}
-    </button>
   );
 }
 

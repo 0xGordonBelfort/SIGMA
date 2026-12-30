@@ -30,6 +30,7 @@ import { requireUser } from "@/lib/auth";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { fanoutMentions, fanoutNewPost } from "@/lib/notifications";
 import { POINTS } from "@/lib/points";
+import { PostMedia, isOwnMedia, mediaRows, postTypeOf } from "@/lib/postMedia";
 import { feedPostInclude, shapePosts } from "@/lib/posts";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited, SOCIAL_LIMITS } from "@/lib/rateLimit";
@@ -53,6 +54,8 @@ const Body = z.object({
   fill: z
     .object({ venue: z.literal("hl-testnet"), oid: z.number().int().positive() })
     .nullish(),
+  // Create Post's, where a position turned the post into a thesis.
+  media: PostMedia,
 });
 
 function fail(status: number, error: string, detail?: string) {
@@ -84,6 +87,7 @@ export async function POST(req: Request) {
     }
     body = parsed.data;
   }
+  if (!isOwnMedia(body.media)) return fail(400, "MEDIA_HOST_NOT_ALLOWED", "Those pictures couldn't be used. Add them again.");
 
   // The post route's own bucket: a thesis is a post.
   const gate = await rateLimit(`post:create:${user.id}`, SOCIAL_LIMITS.postCreate);
@@ -129,7 +133,7 @@ export async function POST(req: Request) {
   try {
     postId = await prisma.$transaction(async (tx) => {
       const post = await tx.post.create({
-        data: { authorId: user.id, body: body.text, type: "TEXT" },
+        data: { authorId: user.id, body: body.text, type: postTypeOf(body.media), media: { create: mediaRows(body.media) } },
         select: { id: true },
       });
       await tx.callout.create({

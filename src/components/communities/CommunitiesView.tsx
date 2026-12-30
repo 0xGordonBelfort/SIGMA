@@ -71,6 +71,7 @@ import { demoGrindProjects } from "@/lib/grind/demo";
 import type { GrindProjectVM } from "@/lib/grind/types";
 import { CommunitySpark } from "./CommunitySpark";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { phoneLayoutNow } from "@/components/feed/home/usePhoneLayout";
 import { CommunityMenu } from "./CommunityMenu";
 import type { HeartTapRects } from "./CommunityReactions";
 
@@ -583,6 +584,12 @@ export function CommunitiesView({
     preLaunch?: GrindProjectVM
   ) => {
     e.preventDefault();
+    // On a phone a coin has one page, whatever list it is opened from. A pre-launch card keeps
+    // the ticket: its airdrop board is in no other place.
+    if (!preLaunch && phoneLayoutNow()) {
+      openTokenV2Ref.current(c.mint);
+      return;
+    }
     // Already open for this card. A second click must still SHOW it: the
     // viewer may have retracted the dock (the orb), or narrowed the window
     // until the dock went away — either way the ticket is held but unseen.

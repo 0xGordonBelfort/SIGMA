@@ -25,6 +25,9 @@
 //   • React dock action (quote-post mode only): opens the Clip Studio in
 //     reaction mode over the quoted post — camera green-screen/PiP, the
 //     same system clips use — instead of a text quote.
+//   • Under 1024px it is a drawer (post/phone/PostDrawer): the same post,
+//     the same rules, the phone's look. There a position of the author's own
+//     can go in it, and then it is posted as a thesis (post/phone/sendHeld).
 //   • Fixed: quote-only submits (no text/media) were allowed by
 //     validation but blocked by the CTA's disabled rule.
 
@@ -43,8 +46,13 @@ import {
   X,
 } from "lucide-react";
 import { PostCard, PostCardData } from "@/components/post/PostCard";
+import { usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { PostDrawer } from "@/components/post/phone/PostDrawer";
+import { sendHeld, THESIS_MAX, type HeldPick } from "@/components/post/phone/sendHeld";
 import { ReactStudioLauncher } from "@/components/post/ReactStudioLauncher";
 import { QUOTE_BLOCKED_MESSAGE } from "@/components/post/repostFailure";
+import { practiceOn } from "@/components/token/phone/practice";
+import { handToFeed } from "@/components/token/phone/sendThesis";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { TimelineLaunchCard } from "@/components/cuecards/TimelineCueCards";
 import { reactionSourceFromPost } from "@/lib/reaction-sources";
@@ -247,8 +255,10 @@ export function CreatePostModal({
   initialBody,
   onDraftSaved,
 }: CreatePostModalProps) {
+  const phone = usePhoneLayout();
   const [body, setBody] = useState("");
   const [media, setMedia] = useState<PendingMedia[]>([]);
+  const [held, setHeld] = useState<HeldPick | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -342,14 +352,14 @@ export function CreatePostModal({
   const dirtyRef = useRef(false);
   const onCloseRef = useRef(onClose);
   useEffect(() => {
-    dirtyRef.current = body.trim().length > 0 || media.length > 0;
+    dirtyRef.current = body.trim().length > 0 || media.length > 0 || held !== null;
     onCloseRef.current = onClose;
   });
   // Advertise an unsaved post on <html> so the beta demo switch
   // (src/components/beta/DemoModeContext.tsx) never reloads over it: that
   // reload would trip the beforeunload guard below and, if the user stays,
   // be retried on every focus.
-  const hasUnsavedPost = open && (body.trim().length > 0 || media.length > 0);
+  const hasUnsavedPost = open && (body.trim().length > 0 || media.length > 0 || held !== null);
   useEffect(() => {
     const root = document.documentElement;
     root.toggleAttribute("data-unsaved-post", hasUnsavedPost);
@@ -425,6 +435,7 @@ export function CreatePostModal({
       // leaks its blobs (video attachments are the expensive case).
       mediaRef.current.forEach((m) => URL.revokeObjectURL(m.preview));
       setMedia([]);
+      setHeld(null);
       setError(null);
       setConfirmOpen(false);
       setDraftError(null);
@@ -446,10 +457,12 @@ export function CreatePostModal({
   const isQuote = !!(quotedPost || quotedLaunch);
   // True whenever the user has typed anything OR attached media. Drives
   // the close-confirmation flow — empty composers close cleanly.
-  const isDirty = body.trim().length > 0 || media.length > 0;
+  const words = body.trim();
+  const isDirty = words.length > 0 || media.length > 0 || held !== null;
   // Quote posts are content-bearing on their own — an empty comment is a
-  // valid submit for those (matches the server's content rule).
-  const canSubmit = isDirty || isQuote;
+  // valid submit for those (matches the server's content rule). A thesis is
+  // what its author has to say about what they hold.
+  const canSubmit = held ? words.length > 0 && words.length <= THESIS_MAX : isDirty || isQuote;
 
   /** Single entry point for every "close" gesture (Sigma button or
    *  backdrop click). Empty composer closes immediately; otherwise the
@@ -479,9 +492,11 @@ export function CreatePostModal({
     // media-only composer POSTed, got 400 EMPTY_DRAFT, and the UI showed
     // "Couldn't save the draft. Try again." forever: retrying could never
     // succeed. Say what's actually wrong instead of looping the user.
-    if (!body.trim() && !quotedPost && !quotedLaunch && media.length > 0) {
+    if (!body.trim() && !quotedPost && !quotedLaunch && (media.length > 0 || held)) {
       setDraftError(
-        "Drafts can't hold photos or video yet — add a caption to save this as a draft, or post it now."
+        held
+          ? "A draft keeps your words. Write something to save it."
+          : "Drafts can't hold photos or video yet — add a caption to save this as a draft, or post it now."
       );
       return;
     }
@@ -582,11 +597,17 @@ export function CreatePostModal({
     if (!canSubmit) {
       return setError("Add some text or media.");
     }
+    // A practice run on the phone writes nothing (token/phone/practice).
+    if (phone && practiceOn()) {
+      onClose();
+      toast("Posted");
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
       // 1. Upload any media to S3 via presigned URLs
-      const uploadedMedia: { url: string; kind: string }[] = [];
+      const uploadedMedia: { url: string; kind: PendingMedia["kind"] }[] = [];
       for (const m of media) {
         const form = new FormData();
         form.append("file", m.file);
@@ -602,6 +623,17 @@ export function CreatePostModal({
         }
         const { publicUrl } = await res.json();
         uploadedMedia.push({ url: publicUrl, kind: m.kind });
+      }
+
+      // 2. With a position in it, it is a thesis
+      if (held) {
+        const sent = await sendHeld(held, words, uploadedMedia);
+        if (!sent.ok) throw new Error(sent.message);
+        onCreated?.(sent.post);
+        onClose();
+        if (sent.post) handToFeed(sent.post);
+        toast("Posted");
+        return;
       }
 
       // 2. Create the post
@@ -669,6 +701,45 @@ export function CreatePostModal({
   const selectedAudience =
     AUDIENCE_OPTIONS.find((o) => o.id === audience) ?? AUDIENCE_OPTIONS[0];
   const SelectedAudienceIcon = selectedAudience.icon;
+
+  // Under 1024px: the phone's drawer, over the same post.
+  if (phone) {
+    return (
+      <PostDrawer
+        title={isQuote ? "Quote Post" : held ? "Create Thesis" : initialDraft ? "Edit Draft" : "Create Post"}
+        ask={isQuote ? "Add a comment" : held ? "What's your thesis?" : "What's happening on Sigma?"}
+        body={body}
+        most={held ? THESIS_MAX : BODY_MAX}
+        onBody={setBody}
+        media={media}
+        mostMedia={MEDIA_MAX}
+        onPick={handleFiles}
+        onDrop={removeMedia}
+        quoted={
+          quotedPost ? (
+            <PostCard post={quotedPost} embedded />
+          ) : quotedLaunch ? (
+            <TimelineLaunchCard launch={quotedLaunch} />
+          ) : undefined
+        }
+        held={held}
+        onHeld={isQuote ? undefined : setHeld}
+        reach={creatorSubsEnabled && !held ? (audience === "SUBSCRIBERS" ? "SUBSCRIBERS" : "EVERYONE") : null}
+        onReach={setAudience}
+        dirty={isDirty}
+        ready={canSubmit}
+        posting={submitting}
+        saving={savingDraft}
+        said={error ?? draftError}
+        onPost={() => void submit()}
+        asking={confirmOpen}
+        onKeep={() => setConfirmOpen(false)}
+        onDraft={() => void saveDraft()}
+        onDelete={discard}
+        onClose={attemptClose}
+      />
+    );
+  }
 
   return (
     <div

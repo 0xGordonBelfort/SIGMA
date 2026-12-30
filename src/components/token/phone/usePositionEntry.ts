@@ -2,9 +2,7 @@
 
 // The signed-in account's recorded position in one asset, for the phone token
 // page: GET /api/positions/entry (lib/portfolio/positionEntry.ts has the
-// case). Null until it answers, when nobody is signed in, and where the asset
-// has no trades on record to read (a demo token, a token that did not launch
-// on Sigma).
+// case). Null until it answers, when nobody is signed in, and for a demo token.
 //
 // `sig` names a trade the page has just made. The records are a few seconds
 // behind a fill, so while the answer does not include it the page asks again
@@ -22,11 +20,13 @@ const finite = (v: unknown): number | null => (typeof v === "number" && Number.i
 export function usePositionEntry(o: {
   chain: string | null;
   address: string;
+  /** It is traded for dollars, as a coin that did not launch here is. */
+  outside?: boolean;
   enabled: boolean;
   sig: string | null;
 }): RecordedEntry | null {
   const [entry, setEntry] = useState<RecordedEntry | null>(null);
-  const { chain, address, enabled, sig } = o;
+  const { chain, address, outside = false, enabled, sig } = o;
   useEffect(() => {
     if (!enabled || !chain || !address) {
       setEntry(null);
@@ -39,6 +39,7 @@ export function usePositionEntry(o: {
       tries += 1;
       try {
         const query = new URLSearchParams({ chain, address });
+        if (outside) query.set("outside", "1");
         if (sig) query.set("sig", sig);
         const res = await fetch(`/api/positions/entry?${query.toString()}`, { cache: "no-store" });
         if (!live || !res.ok) return;
@@ -62,6 +63,6 @@ export function usePositionEntry(o: {
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [chain, address, enabled, sig]);
+  }, [chain, address, outside, enabled, sig]);
   return entry;
 }

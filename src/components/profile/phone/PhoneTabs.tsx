@@ -10,9 +10,11 @@ import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
 import { EmptyList, ReadAgain } from "@/components/token/phone/TabParts";
 import { cn } from "@/lib/utils";
 import { ActivityList, type ActKind } from "./ActivityList";
-import type { Held, PublicBook } from "./book";
+import type { Held, PublicBook, Trade } from "./book";
 import { cardOf } from "./chartOf";
 import t from "./lists.module.css";
+import { openPosition } from "./openPerson";
+import { positionOf } from "./positionView";
 import { Positions } from "./Positions";
 import { OlderRows, WaitRows } from "./Row";
 import type { ProfilePerson } from "./types";
@@ -48,7 +50,7 @@ function RealTabs({ book, ...props }: PhoneTabsProps & OfBook) {
   return <Tabs {...props} lists={lists} onTab={(tab) => setOpened((was) => (was.includes(tab) ? was : [...was, tab]))} />;
 }
 
-function Tabs({ viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & { lists: Lists; onTab?: (tab: ProfileTab) => void }) {
+function Tabs({ person, viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & { lists: Lists; onTab?: (tab: ProfileTab) => void }) {
   const [tab, setTab] = useState<ProfileTab>(startOn.tab);
   const [kind, setKind] = useState<ActKind>(startOn.kind ?? "all");
   const [door, setDoor] = useState<DoorAsk | null>(null);
@@ -69,6 +71,12 @@ function Tabs({ viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & 
     setDoor(cardOf(on));
   }, []);
   const shut = useCallback(() => setDoor(null), []);
+  // A trade leads to the position it is part of, and where there is none of it to its chart.
+  const trade = (made: Trade) => {
+    const of = book.data && positionOf(made, book.data);
+    if (of) openPosition(person.username, of.position, of.open);
+    else open(made.on);
+  };
   const drop = useCallback((id: string) => setGone((was) => [...was, id]), []);
 
   return (
@@ -88,7 +96,7 @@ function Tabs({ viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & 
       </div>
       <div className={t.body} role="tabpanel">
         {tab === "positions" ? (
-          <Positions book={book.data} failed={book.failed} onAgain={book.again} onOpen={open} />
+          <Positions book={book.data} failed={book.failed} onAgain={book.again} onOpen={(p, isOpen) => openPosition(person.username, p, isOpen)} />
         ) : tab === "thesis" ? (
           closed ? (
             <EmptyList words={closed} />
@@ -111,7 +119,7 @@ function Tabs({ viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & 
             </div>
           )
         ) : (
-          <ActivityList acts={closed ? (acts.data?.filter((a) => a.kind !== "post") ?? null) : acts.data} failed={acts.failed} onAgain={acts.again} older={acts.older} onOpen={open} viewerUserId={viewerUserId} kind={kind} onKind={setKind} postsClosed={closed} />
+          <ActivityList acts={closed ? (acts.data?.filter((a) => a.kind !== "post") ?? null) : acts.data} failed={acts.failed} onAgain={acts.again} older={acts.older} onOpen={open} onTrade={trade} viewerUserId={viewerUserId} kind={kind} onKind={setKind} postsClosed={closed} />
         )}
       </div>
       {door ? <Door.Component ask={door} onGone={shut} /> : null}

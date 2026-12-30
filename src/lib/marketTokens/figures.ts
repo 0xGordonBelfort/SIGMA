@@ -24,7 +24,7 @@ import "server-only";
 import { companyCap } from "@/lib/stocks/companies";
 import { companyFor, stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { sharesPerToken } from "@/lib/stocks/stockShares";
-import { pairsIn, readAgain, rereadPlan, tokenKey, type NormalizedToken, type StoredToken } from "./dexscreener";
+import { pairsIn, readAgain, realPool, rereadPlan, tokenKey, type NormalizedToken, type StoredToken } from "./dexscreener";
 import { coinOf, isCarried, wholeCoins } from "./wholeCoin";
 
 const SHARED_S = 60;
@@ -51,6 +51,19 @@ async function read(url: string): Promise<unknown> {
 export async function liveTokens(rows: readonly StoredToken[]): Promise<Map<string, NormalizedToken | null>> {
   const plan = rereadPlan(rows);
   return readAgain(plan, await Promise.all(plan.map(async (p) => pairsIn(await read(p.url)))));
+}
+
+/** The same for coins the board may not have, by their addresses alone. */
+export async function coinsByAddress(coins: readonly Omit<StoredToken, "pairAddress">[]): Promise<Map<string, NormalizedToken | null>> {
+  const plan = rereadPlan(coins.map((c) => ({ ...c, pairAddress: "" }))).filter((p) => p.url.includes("/tokens/"));
+  return readAgain(plan, await Promise.all(plan.map(async (p) => pairsIn(await read(p.url)))));
+}
+
+/** What one coin costs on the market, whether the board has it or not. Null when
+ *  the feed did not answer, or knows no pool whose price says anything. */
+export async function marketPrice(chain: string, tokenAddress: string): Promise<number | null> {
+  const now = (await coinsByAddress([{ chain, tokenAddress }])).get(tokenKey({ chain, tokenAddress }));
+  return now && realPool(now) && now.priceUsd !== null && now.priceUsd > 0 ? now.priceUsd : null;
 }
 
 const NUMBERS = [

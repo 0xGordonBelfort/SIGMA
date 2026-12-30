@@ -41,6 +41,8 @@
 //   Buy/Sell       hides the trades' marks on the chart
 //   Ref code       hides the sharer's referral line, and leaves their code
 //                  off the link too
+//   Timeline       from a position's drawer (profile/phone/PositionDrawer):
+//                  the card on the reader's own timeline
 //   Share          the phone's own share sheet, with the card as a picture
 //                  and the link; where a phone will not share a picture, the
 //                  link alone; where it has no share sheet, the link is copied
@@ -80,7 +82,7 @@
 // them, and what the code gives a referred account today, which is less).
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Copy, Eye, EyeOff, Link2, Pause, Play, Share, X } from "lucide-react";
+import { Copy, Eye, EyeOff, Link2, Pause, Play, Share, SquarePen, X } from "lucide-react";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { copyText } from "./copyText";
@@ -113,6 +115,14 @@ export interface PositionShareProps {
   /** The link is the position's own page, which draws the card the way it
    *  was left here: it carries the switches that are off. */
   linkTakesLook: boolean;
+  /** What the dollars put in are called: a perp's are its size. */
+  cost?: string;
+  /** It has ended, and when. */
+  closedAt?: number;
+  /** Nothing to replay: what it was worth along the way is not known. */
+  still?: boolean;
+  /** Puts the card on the timeline: gets it as a picture, as it stands. */
+  onTimeline?: (picture: Blob) => void;
   onClose: () => void;
 }
 
@@ -142,6 +152,10 @@ export function PositionShare({
   points,
   link,
   linkTakesLook,
+  cost,
+  closedAt,
+  still = false,
+  onTimeline,
   onClose,
 }: PositionShareProps) {
   const [usd, setUsd] = useState(true);
@@ -202,9 +216,10 @@ export function PositionShare({
     () => ({
       name,
       avatarUrl,
-      open: true,
-      // The day the position was opened; with no trade on record, today.
-      dateText: cardDate(fills.length > 0 ? fills[0].at : Date.now()),
+      open: closedAt === undefined,
+      // The day the position was opened; with no trade on record, today. One
+      // that has ended has the day it did.
+      dateText: cardDate(closedAt ?? (fills.length > 0 ? fills[0].at : Date.now())),
       tokenName,
       tokenImage,
       points,
@@ -212,13 +227,14 @@ export function PositionShare({
       gainUsd: position.gainUsd,
       gainPct: position.gainPct,
       investedUsd: position.investedUsd,
+      cost,
       entryWords: perShare ? usdPrice(position.entryUsd) : usdCompact(position.entryCapUsd, 1),
       currentWords: perShare ? usdPrice(priceUsd) : usdCompact(capUsd, 1),
       refCode: ref?.shown ?? null,
     }),
-    [name, avatarUrl, fills, tokenName, tokenImage, points, position, capUsd, priceUsd, perShare, ref]
+    [name, avatarUrl, fills, tokenName, tokenImage, points, position, capUsd, priceUsd, perShare, ref, cost, closedAt]
   );
-  const canReplay = points.length >= 2 && fills.length > 0;
+  const canReplay = !still && points.length >= 2 && fills.length > 0;
   // The card as a picture, taken at the tap (usePositionPicture has how it is
   // always ready).
   const picture = usePositionPicture(input, usd, marks, refOn);
@@ -407,6 +423,22 @@ export function PositionShare({
         </div>
         <div className={h.gapActs} />
         <div className={h.acts}>
+          {onTimeline ? (
+            <button
+              type="button"
+              className={h.act}
+              onClick={() => {
+                const card = picture.take();
+                if (card) onTimeline(card);
+                else toast("Couldn't make the picture");
+              }}
+            >
+              <span className={h.actDisc}>
+                <SquarePen size={20} strokeWidth={2.2} />
+              </span>
+              Timeline
+            </button>
+          ) : null}
           <button type="button" className={h.act} onClick={() => void share()}>
             <span className={h.actDisc}>
               <Share size={21} strokeWidth={2.2} />

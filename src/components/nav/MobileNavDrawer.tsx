@@ -84,6 +84,8 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 // The CSS wrapper animations still apply, so `breathing` is live.
 import { MaxOrb } from "@/components/max/MaxOrb";
 import { SIGMA_DEX_NAV } from "@/components/nav/LeftSidebar";
+import { askHomeView } from "@/components/nav/dexView";
+import { DEX_ON_PHONE } from "@/components/nav/phoneDex";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import {
@@ -514,8 +516,12 @@ export function MobileNavDrawer({
                     />
                   ) : (
                   <Link
-                    href={item.href}
-                    onClick={onClose}
+                    // The DEX of a phone is the homepage, on its token lists.
+                    href={item.href === SIGMA_DEX_NAV.href ? DEX_ON_PHONE : item.href}
+                    onClick={() => {
+                      if (item.href === SIGMA_DEX_NAV.href) askHomeView("dex");
+                      onClose();
+                    }}
                     // Same premium hover idiom as the desktop
                     // LeftSidebar — `transition-all duration-150
                     // ease-out` for snappy reveal, translucent
@@ -789,7 +795,7 @@ function MobileSettingsExpandable({
             onClose={onCloseDrawer}
           />
           <MobileSettingsSubItem
-            href="/messages"
+            href="/notifications?tab=messages"
             label="Direct Messages"
             icon={<MessageCircle size={18} strokeWidth={2} />}
             active={pathname.startsWith("/messages")}

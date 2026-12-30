@@ -13,23 +13,36 @@
 // buy; it never says what that costs or whether it paid. The price is
 // computed here from a server-side constant, and the payment is read off the
 // chain. A request is a claim, not evidence.
+//
+// IT IS ASKED TWICE. Without a signature it says what the purchase costs and
+// where it is paid, once it has made every check that would otherwise turn the
+// payment down after it was made, and buys nothing. With one, it puts the
+// payment on the board, at the price it gave (payments/claims.ts).
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { LAMPORTS_PER_SOL } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
 import { verifySolTransfer } from "@/lib/solana";
-import { SOL_PER_BOOST, normalizeBoostTicker } from "@/lib/launchpad/boostPricing";
+import { signTerms, termsField, termsPaid, walletsOnFile } from "@/lib/payments/claims";
+import { MAX_BOOSTS_PER_PURCHASE, SOL_PER_BOOST, normalizeBoostTicker } from "@/lib/launchpad/boostPricing";
 
 /** A single purchase's bounds. The upper bound is not a business rule so much
  *  as a blast radius: it caps what one signature can ever be redeemed for. */
-const MAX_QTY_PER_PURCHASE = 10_000;
-
 const Schema = z.object({
   ticker: z.string().min(1).max(32),
-  quantity: z.number().int().positive().max(MAX_QTY_PER_PURCHASE),
-  txSignature: z.string().min(32).max(128),
+  quantity: z.number().int().positive().max(MAX_BOOSTS_PER_PURCHASE),
+  txSignature: z.string().min(32).max(128).optional(),
+  quote: termsField,
 });
+
+const SOLD = "sigma:dex-boosts:v1";
+interface Terms {
+  ticker: string;
+  quantity: number;
+  lamports: number;
+  treasury: string;
+}
 
 export async function POST(req: Request) {
   let user;
@@ -68,22 +81,34 @@ export async function POST(req: Request) {
   /* ── PRICE IT HERE ────────────────────────────────────────────────────────
      Never from the request. The modal shows `qty * SOL_PER_BOOST` for the
      user's benefit; this is the number that actually has to appear on-chain.
-     Rounded to whole lamports the same way the client builds the transfer, so
-     the two cannot disagree by a rounding step. */
-  const expectedLamports = BigInt(
-    Math.round(body.quantity * SOL_PER_BOOST * LAMPORTS_PER_SOL)
-  );
+     The client is given it in whole lamports, so the two cannot disagree by a
+     rounding step. */
+  const today: Terms = {
+    ticker,
+    quantity: body.quantity,
+    lamports: Math.round(body.quantity * SOL_PER_BOOST * LAMPORTS_PER_SOL),
+    treasury,
+  };
 
   /* ── WHICH WALLET MUST HAVE SIGNED ───────────────────────────────────────
      Both of the user's wallets are acceptable payers — the embedded Sigma
      wallet is what most people will pay from, but a user who connected an
      external wallet may pay from that. Anything else is somebody else's
      payment. */
-  const wallets = [user.embeddedWalletAddress, user.walletAddress].filter(
-    (w): w is string => !!w
-  );
+  const wallets = walletsOnFile(user);
   if (wallets.length === 0) {
     return NextResponse.json({ error: "NO_WALLET" }, { status: 400 });
+  }
+
+  const { txSignature } = body;
+  if (!txSignature) {
+    return NextResponse.json({
+      ok: true,
+      treasury,
+      lamports: today.lamports,
+      payFrom: wallets,
+      quote: signTerms(SOLD, user.id, today),
+    });
   }
 
   /* ── REPLAY GUARD, PART 1: the cheap read ────────────────────────────────
@@ -91,12 +116,14 @@ export async function POST(req: Request) {
      is NOT the guarantee — two simultaneous requests can both pass this. The
      unique index below is the guarantee. */
   const already = await prisma.dexBoostPurchase.findUnique({
-    where: { txSignature: body.txSignature },
+    where: { txSignature },
     select: { id: true },
   });
   if (already) {
     return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
   }
+
+  const bought = (await termsPaid<Terms>(SOLD, body.quote, user.id, txSignature)) ?? today;
 
   /* ── READ THE PAYMENT OFF THE CHAIN ──────────────────────────────────────
      Throws are NOT swallowed into a false: an RPC outage must never be
@@ -117,9 +144,9 @@ export async function POST(req: Request) {
     for (const w of wallets) {
       if (
         await verifySolTransfer({
-          signature: body.txSignature,
-          toAddress: treasury,
-          minLamports: expectedLamports,
+          signature: txSignature,
+          toAddress: bought.treasury,
+          minLamports: BigInt(bought.lamports),
           fromWallet: w,
         })
       ) {
@@ -146,23 +173,23 @@ export async function POST(req: Request) {
   try {
     await prisma.dexBoostPurchase.create({
       data: {
-        ticker,
+        ticker: bought.ticker,
         userId: user.id,
-        quantity: body.quantity,
-        lamports: expectedLamports,
+        quantity: bought.quantity,
+        lamports: BigInt(bought.lamports),
         payerWallet: payer,
-        txSignature: body.txSignature,
+        txSignature,
       },
     });
-  } catch (e: any) {
-    if (e?.code === "P2002") {
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === "P2002") {
       return NextResponse.json({ error: "TX_ALREADY_USED" }, { status: 409 });
     }
     throw e;
   }
 
-  const score = await scoreFor(ticker);
-  return NextResponse.json({ ok: true, ticker, score });
+  const score = await scoreFor(bought.ticker);
+  return NextResponse.json({ ok: true, ticker: bought.ticker, score });
 }
 
 /**
@@ -184,7 +211,9 @@ export async function GET() {
 
      So the payer is told, by the verifier, exactly where to pay and exactly
      what it costs. Both are public facts (a chain address and a price already
-     printed in the UI), so publishing them discloses nothing. */
+     printed in the UI), so publishing them discloses nothing. The purchase
+     window asks POST for them, which also knows who is paying; they stay here
+     for one that was loaded before it did. */
   const treasury = process.env.SOLANA_TREASURY_ADDRESS ?? null;
 
   try {

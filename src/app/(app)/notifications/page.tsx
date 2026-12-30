@@ -15,6 +15,11 @@
 import { Bell, CheckCircle2 } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { requireUser } from "@/lib/auth";
+import { getBadgesForUsers } from "@/lib/badges";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { AlertsPhone } from "@/components/alerts/phone/AlertsPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
@@ -33,7 +38,35 @@ const PAGE_SIZE = 50;
 
 export const dynamic = "force-dynamic";
 
+/** A phone has its own page (components/alerts/phone), which reads the same rows through
+ *  /api/notifications and marks them read itself; a desktop has the feed below. */
 export default async function NotificationsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ before?: string }>;
+}) {
+  const me = await requireUser();
+  const onPhone = await likelyPhone();
+  const [{ unlocked }, badges] = await Promise.all([getMaxAiAccess(me), getBadgesForUsers([me.id]).catch(() => null)]);
+  const phone = (
+    <AlertsPhone
+      maxUnlocked={unlocked}
+      me={{
+        id: me.id,
+        username: me.username,
+        displayName: me.displayName,
+        avatarUrl: me.avatarUrl,
+        badges: badges?.get(me.id) ?? [],
+        joinedAt: me.createdAt.getTime(),
+      }}
+    />
+  );
+  // A browser that calls itself a phone's has the phone's page at any width, and none of the
+  // desktop's reads.
+  return <TwoLayouts desktop={onPhone ? phone : <DesktopBell searchParams={searchParams} />} phone={phone} likelyPhone={onPhone} />;
+}
+
+async function DesktopBell({
   searchParams,
 }: {
   searchParams: Promise<{ before?: string }>;

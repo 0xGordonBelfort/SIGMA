@@ -1,4 +1,4 @@
-// GET /api/positions/entry?chain=solana|robinhood|base&address=<mint or token>&sig=<a fill>
+// GET /api/positions/entry?chain=<network>&address=<mint or token>&sig=<a fill>&outside=1
 //
 //   { entry: { tokens, avgRatio, avgEntryUsd, included } }
 //
@@ -6,6 +6,9 @@
 // trade records. lib/portfolio/positionEntry.ts has the whole case: which
 // record each venue keeps, and why a launch's answer is a ratio to its
 // latest trade while a stock's is a dollar price.
+//
+// `outside=1`: a coin that did not launch here, which is bought and sold for
+// dollars. Only the asker knows, having looked; it decides which records are read.
 //
 // `sig` is optional: the signature (or order id) of a trade the page has just
 // made. `included` says whether the records already hold it, so the page
@@ -18,11 +21,12 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { readPositionEntry } from "@/lib/portfolio/positionEntry";
+import { SIGMA_CHAINS } from "@/lib/wallets/chains";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-const CHAINS = new Set(["solana", "robinhood", "base"]);
+const CHAINS = new Set<string>(SIGMA_CHAINS);
 const PRIVATE = { "Cache-Control": "private, no-store" };
 
 export async function GET(req: Request) {
@@ -43,7 +47,7 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: "INVALID_ASSET" }, { status: 400, headers: PRIVATE });
   }
   try {
-    const entry = await readPositionEntry(user.id, { chain, address, sig });
+    const entry = await readPositionEntry(user.id, { chain, address, sig, outside: q.get("outside") === "1" });
     return NextResponse.json({ entry }, { headers: PRIVATE });
   } catch (e) {
     console.error("[positions/entry] read failed:", e);

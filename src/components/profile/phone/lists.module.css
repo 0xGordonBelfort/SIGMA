@@ -237,6 +237,11 @@
   line-height: 21px;
 }
 
+.rowSmall .rowName,
+.rowSmall .rowValue {
+  font-size: 16px;
+}
+
 .rowMove {
   display: block;
   margin-top: 3px;

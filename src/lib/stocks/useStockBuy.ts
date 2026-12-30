@@ -1,25 +1,27 @@
 "use client";
 
-// useStockBuy — spot-buy a tokenized stock from the USD balance.
+// useStockBuy — spot-buy a tokenized stock from the USD balance, and any coin
+// Sigma has no market for.
 //
 // ══════════════════════════════════════════════════════════════════════════
 //  THE EXISTING RAIL, NOTHING NEW UNDERNEATH
 // ══════════════════════════════════════════════════════════════════════════
 // Every step here is the intent rail the cross-chain buys already use:
 // POST /api/intents/quote prices, builds and LOCKS; useSignAndSubmit has the
-// user sign and the server broadcast; GET /api/intents/[id] says what
-// happened. What makes a stock different is only on the server: a Solana
+// user sign and the server broadcast; POST /api/intents/[id] books what the
+// chain shows and says it. What makes a stock different is only on the server: a Solana
 // stock (xStocks / Backpack, by exact registry mint) is a same-chain swap —
 // USDC in, the stock out, one transaction — and an EVM stock token is an
 // ordinary cross-chain buy. Either way the token lands in the user's OWN
-// wallet; nothing is custodied.
+// wallet; nothing is custodied. A coin on Solana (`coin`) goes the same way
+// as a stock there: what may be bought is the server's to say, and a coin
+// launched on Sigma is not (its market is its own curve or pool).
 //
 // ── WHO CALLS IT ──
-// The docking station, and nothing else: its $ drawer's trade ticket
-// (TradePanel's dock-only `stock` prop) and its bolt. A board row never buys
-// (founder, 2026-11-25: "the buy action lives inside the docking station").
-// Restored from 3fbfec03, where it drove the reverted row chip; the rail
-// behaviour is unchanged.
+// On a desktop the docking station, and nothing else: its $ drawer's trade
+// ticket (TradePanel's dock-only `stock` prop) and its bolt. A board row never
+// buys (founder, 2026-11-25: "the buy action lives inside the docking
+// station"). On a phone the token page's Buy and its bolt (usePhoneTrade).
 //
 // ── TWO CALLS, TWO DIFFERENT PROMISES ──
 //   preview() is a dryRun quote: it prices the order — including Sigma's
@@ -42,8 +44,8 @@
 //
 // ── "IMMEDIATELY AFTER FILL", AND NOT BEFORE ──
 // /submit answers at BROADCAST. buy() then polls the intent until the chain
-// confirms the swap (the status route asks the chain itself for a same-chain
-// swap, so this does not wait on the settlement sidecar), and only THEN
+// confirms the swap (the status route asks the chain itself and closes the
+// order, so neither waits on the settlement sidecar), and only THEN
 // invalidates the balance/positions caches and tells every open portfolio to
 // re-read. If the fill takes longer than the trigger should stay busy, buy()
 // answers "pending" and keeps watching in the background; the late outcome
@@ -55,12 +57,19 @@ import {
   useSignAndSubmit,
   type BuildResponse,
 } from "@/lib/execution/useSignAndSubmit";
-import { invalidateLedgerBalance } from "@/lib/ledger/useLedgerBalance";
-import { invalidatePositions } from "@/lib/execution/usePositions";
-import { notifyPortfolioChanged } from "@/lib/portfolio/refresh";
+import {
+  announceFill,
+  askRelease,
+  BACKGROUND_WINDOW_MS,
+  closeLater,
+  readStatus,
+  watch,
+  type OrderStatus,
+} from "@/lib/execution/orderWatch";
+import { LEDGER_MOVED, ledgerMoved } from "@/lib/ledger/useLedgerBalance";
 import type { StockToken } from "@/lib/stocks/spotEquities";
 import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
-import { stockBuyTrade } from "@/lib/thesis/postTradeAssets";
+import { stockBuyTrade, type BoughtCoin } from "@/lib/thesis/postTradeAssets";
 import {
   stockBridgeRefusal,
   stockInFlightRefusal,
@@ -68,6 +77,15 @@ import {
   stockReplayRefusal,
   stockUnconfirmedSentence,
 } from "@/lib/stocks/stockBuyCopy";
+
+/** Told on: the balance's own event (useLedgerBalance), under the name the
+ *  desktop ticket listens for. */
+export const STOCK_LEDGER_MOVED = LEDGER_MOVED;
+
+/** What dollars buy here: a registry stock, or a coin (`coin`). `conversion`: not
+ *  a purchase, but the step before somebody's trade that is settled in the
+ *  network's own coin (execution/silentSwap.ts), for the wallet it names. */
+export type DollarAsset = StockToken & { coin?: BoughtCoin; conversion?: string };
 
 export type StockPreview =
   | {
@@ -115,18 +133,14 @@ export type StockLateOutcome =
 
 /** How long a trigger waits for the chain before answering "pending". */
 const CONFIRM_WINDOW_MS = 45_000;
-/** How long a background watch keeps asking after that. */
-const BACKGROUND_WINDOW_MS = 5 * 60_000;
-/** One status request may not hang the loop. */
-const POLL_TIMEOUT_MS = 8_000;
 
 /** Stocks with a real order between its quote and its answer (by address). */
 const IN_FLIGHT = new Set<string>();
 
-/** Orders that ended unsent, by address. Each makes the next one for that stock
- *  an order of its own, even inside the same 10 s. */
-const UNSENT = new Map<string, number>();
-const countUnsent = (address: string) => UNSENT.set(address, (UNSENT.get(address) ?? 0) + 1);
+/** Orders that are over, bought or never sent, by address. Each makes the next
+ *  one for that stock an order of its own, even inside the same 10 s. */
+const OVER = new Map<string, number>();
+const countOver = (address: string) => OVER.set(address, (OVER.get(address) ?? 0) + 1);
 
 type QuoteBody = {
   targetChain: StockToken["chain"];
@@ -174,87 +188,26 @@ function refusal(
   };
 }
 
-type IntentStatus = {
-  phase?: string;
-  terminal?: boolean;
-  detail?: string;
-  pollAfterMs?: number | null;
-  tx?: { source?: string | null };
-};
-
-/** `signature`: the transaction this client signed for the order, so its fate
- *  can be read from the chain even when the server never got to record it. */
-async function readStatus(intentId: string, signature?: string): Promise<IntentStatus | null> {
-  try {
-    const r = await fetch(`/api/intents/${intentId}${signature ? `?signature=${signature}` : ""}`, {
-      credentials: "same-origin",
-      cache: "no-store",
-      signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
-    });
-    if (!r.ok) return null;
-    return (await r.json()) as IntentStatus;
-  } catch {
-    return null;
-  }
-}
-
 /** Final phases that are certain to have bought nothing (/api/intents/[id]).
  *  "stuck" left the user holding something else and "under_review" is not
  *  settled: neither is here, nor is any phase this file has not heard of. */
 const BOUGHT_NOTHING = new Set(["failed", "cancelled", "refunded"]);
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Fired whenever a stock order moved (or may have moved) the USD balance,
- *  so a MOUNTED ticket re-reads it: invalidateLedgerBalance() only clears the
- *  shared cache and notifies no mounted reader (a bolt buy would otherwise
- *  leave the $ drawer's Balance and MAX on the pre-buy figure). */
-export const STOCK_LEDGER_MOVED = "sigma:stock-ledger-moved";
-function ledgerMoved() {
-  invalidateLedgerBalance();
-  if (typeof window !== "undefined") window.dispatchEvent(new Event(STOCK_LEDGER_MOVED));
-}
-
-/** The books and every open portfolio, told once there is something to show. */
-function announceFill() {
-  ledgerMoved();
-  invalidatePositions();
-  notifyPortfolioChanged();
-}
-
-/**
- * Watch an intent until it is terminal or `untilMs` passes. Resolves with the
- * final status, or null if the window closed first.
- */
-async function watch(intentId: string, untilMs: number, signature?: string): Promise<IntentStatus | null> {
-  let wait = 1_500;
-  while (Date.now() < untilMs) {
-    await sleep(wait);
-    const s = await readStatus(intentId, signature);
-    if (s?.phase === "filled" || s?.terminal) return s;
-    if (typeof s?.pollAfterMs === "number" && s.pollAfterMs > 0) {
-      wait = Math.min(Math.max(s.pollAfterMs, 1_000), 4_000);
-    } else {
-      wait = Math.min(wait * 1.5, 8_000);
-    }
-  }
-  return null;
-}
 
 /** Keep watching an order the trigger stopped waiting on, and report its
  *  outcome once — the portfolio is told only when there is something to show.
  *  A late fill offers the post-trade prompt then. */
 function watchLate(
   intentId: string,
-  stock: StockToken,
+  stock: DollarAsset,
   onLate?: (outcome: StockLateOutcome) => void,
   signature?: string
 ) {
   const symbol = stock.symbol;
   void watch(intentId, Date.now() + BACKGROUND_WINDOW_MS, signature).then((late) => {
     if (!late) return; // still unresolved after 5 minutes — say nothing new
+    if (late.settled === false) void closeLater(intentId, signature);
     announceFill();
-    if (late.phase === "filled") promptAfterTrade(stockBuyTrade(stock, intentId));
+    if (late.phase === "filled" && !stock.conversion) promptAfterTrade(stockBuyTrade(stock, intentId));
     onLate?.(
       late.phase === "filled"
         ? { ok: true }
@@ -345,7 +298,7 @@ export function useStockBuy() {
 
   const buy = useCallback(
     async (
-      stock: StockToken,
+      stock: DollarAsset,
       amountUsd: number,
       slippagePct: number,
       opts?: {
@@ -358,6 +311,9 @@ export function useStockBuy() {
         /** Answer once the order is bought or not, however long the chain
          *  takes (a minute or two at most), not "pending" after 45 s. */
         untilFinal?: boolean;
+        /** `amountUsd` is what leaves the balance, Sigma's fee included: for a
+         *  screen whose one slide buys what was typed. */
+        amountIsTotal?: boolean;
       }
     ): Promise<StockBuyOutcome> => {
       if (IN_FLIGHT.has(stock.address)) {
@@ -373,11 +329,11 @@ export function useStockBuy() {
       try {
         // One key per tap. A second tap inside the same 10s bucket for the same
         // size is the SAME order (the server replays it), never a second lock —
-        // unless the first was never sent (the prompt was closed, say): then
-        // there is nothing to repeat, and this is a new order.
+        // unless the first is over: bought, and somebody taps to buy again, or
+        // never sent (the prompt was closed, say). Then this is a new order.
         const bucket = Math.floor(Date.now() / 10_000);
-        const unsent = UNSENT.get(stock.address) ?? 0;
-        const key = `stock:${stock.chain}:${stock.address}:u${Math.floor(amountUsd * 1_000_000)}:${bucket}${unsent ? `:n${unsent}` : ""}`;
+        const over = OVER.get(stock.address) ?? 0;
+        const key = `stock:${stock.chain}:${stock.address}:u${Math.floor(amountUsd * 1_000_000)}:${bucket}${over ? `:n${over}` : ""}`;
 
         type Quoted = BuildResponse & {
           error?: string;
@@ -391,7 +347,11 @@ export function useStockBuy() {
             method: "POST",
             headers: { "content-type": "application/json" },
             credentials: "same-origin",
-            body: JSON.stringify(bodyFor(stock, amountUsd, slippagePct, key, false)),
+            body: JSON.stringify({
+              ...bodyFor(stock, amountUsd, slippagePct, key, false),
+              ...(opts?.amountIsTotal ? { amountIsTotal: true } : {}),
+              ...(stock.conversion ? { conversion: stock.conversion } : {}),
+            }),
           });
           const j = (await res.json().catch(() => null)) as Quoted | null;
           if (!res.ok || !j?.intentId || !j?.payload) {
@@ -431,12 +391,10 @@ export function useStockBuy() {
           qFee === null ||
           (opts?.expectTotalMicroUsd != null && qNotional + qFee > opts.expectTotalMicroUsd);
         if (bridged || moved) {
-          await fetch(`/api/intents/${intentId}/cancel`, {
-            method: "POST",
-            credentials: "same-origin",
-          }).catch(() => null);
+          const release = await askRelease(intentId);
+          if (!release || release.pending) void closeLater(intentId);
           ledgerMoved();
-          countUnsent(stock.address);
+          countOver(stock.address);
           return {
             ok: false,
             code: bridged ? "BRIDGE_TOTAL_UNKNOWN" : "TOTAL_CHANGED",
@@ -462,14 +420,17 @@ export function useStockBuy() {
         ).catch(() => null);
 
         /** What a settled order is answered with; null while it is open. */
-        const ended = (final: IntentStatus | null): StockBuyOutcome | null => {
+        const ended = (final: OrderStatus | null): StockBuyOutcome | null => {
           const settledTx = txId || final?.tx?.source || signing.signature || "";
+          if (final?.terminal && final.settled === false) void closeLater(intentId, settledTx);
+          if (final?.terminal) countOver(stock.address);
           if (final?.phase === "filled") {
             announceFill();
             // A filled order offers the post-trade prompt
             // (src/lib/thesis/postTradePrompt.ts); a stuck, refunded or failed
-            // one, or one still unconfirmed, offers nothing here.
-            promptAfterTrade(stockBuyTrade(stock, intentId));
+            // one, or one still unconfirmed, offers nothing here, and neither
+            // does a conversion: its owner has made no trade yet.
+            if (!stock.conversion) promptAfterTrade(stockBuyTrade(stock, intentId));
             return { ok: true, state: "filled", txId: settledTx };
           }
           if (!final?.terminal) return null;
@@ -526,20 +487,8 @@ export function useStockBuy() {
             // Genuinely unsent. Ask for the reservation back; a built Solana
             // order is held until its blockhash dies (the server refuses an
             // early release on purpose), so say what actually happens to it.
-            const cancel = await fetch(`/api/intents/${intentId}/cancel`, {
-              method: "POST",
-              credentials: "same-origin",
-            })
-              .then(
-                (r) =>
-                  r.json() as Promise<{
-                    cancelled?: boolean;
-                    alreadyResolved?: boolean;
-                    pending?: boolean;
-                    state?: string;
-                  } | null>
-              )
-              .catch(() => null);
+            const cancel = await askRelease(intentId);
+            if (!cancel || cancel.pending) void closeLater(intentId);
             ledgerMoved();
             // The server saying the order was SUBMITTED (not released) wins
             // over this client's view: it went out — watch it like any other.
@@ -551,7 +500,7 @@ export function useStockBuy() {
             ) {
               txId = "";
             } else {
-              countUnsent(stock.address);
+              countOver(stock.address);
               return {
                 ok: false,
                 code: "NOT_SENT",

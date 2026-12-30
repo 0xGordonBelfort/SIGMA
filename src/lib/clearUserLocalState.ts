@@ -33,6 +33,10 @@
 // matches it. Notes typed during a tester or investor session must survive a
 // mid-demo sign-out or account switch; each note records who typed it
 // instead. Do not widen PREFIX to "sigma" without carving them out.
+//
+// NOR `sigma-payment:*` (lib/payments/keptPayment.ts): a payment that left the
+// wallet and is not on the account yet. It is kept under that wallet's own
+// address, and only the account that has the wallet can finish it.
 
 import { clearAgents } from "@/features/perps/client/agentStore";
 

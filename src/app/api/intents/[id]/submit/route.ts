@@ -5,8 +5,12 @@ import { Connection, VersionedTransaction } from "@solana/web3.js";
 import bs58 from "bs58";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { landPaid } from "@/lib/execution/jupiterPaid";
+import { chainHead, findLandedByMessageHash } from "@/lib/execution/landedScan";
 import { abandonIntent, lockExists } from "@/lib/execution/settlement";
+import { orderSide } from "@/lib/execution/orderSide";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { signatureOf } from "@/lib/solana/landSigned";
 import { chainForCaip2 } from "@/lib/wallets/chains";
 
 // POST /api/intents/[id]/submit — BROADCAST ONLY. This route never signs.
@@ -37,6 +41,9 @@ import { chainForCaip2 } from "@/lib/wallets/chains";
 //   4. the signed bytes carry the SAME message the server built, and carry a
 //      real signature from the user's own recorded wallet
 
+/** Jupiter lands the orders it pays for itself, and answers once it knows. */
+export const maxDuration = 60;
+
 const BodySchema = z.union([
   /** User-pays path: we broadcast, so we verify the bytes first. */
   z.object({ signedTx: z.string().min(2).max(400_000) }),
@@ -64,6 +71,17 @@ function hexToBytes(hex: string): Uint8Array {
 // Route export field". Type-only exports are fine; value exports are not.
 function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(Buffer.from(bytes)).digest("hex");
+}
+
+/** The transaction this submission is about, whichever way it names it. */
+function transactionNamed(body: z.infer<typeof BodySchema>): string | undefined {
+  if ("solanaSignature" in body) return body.solanaSignature;
+  if ("evmTxHash" in body) return body.evmTxHash;
+  try {
+    return signatureOf(hexToBytes(body.signedTx));
+  } catch {
+    return undefined;
+  }
 }
 
 export async function POST(
@@ -95,6 +113,16 @@ export async function POST(
         detail:
           "That order doesn't exist, or isn't yours." }, { status: 404 });
   }
+  /** Jupiter's own number for an order it pays the network for. It wrote that
+   *  transaction and signs it last, so what comes in here has no id yet. */
+  const paidFor = intent.provider === "SIGMA_SOLANA" ? intent.providerOrderId : null;
+
+  // ── ASKED TWICE IS NOT AN ERROR ──
+  // The first answer can be lost on its way back. The same transaction for the
+  // same order is then the same request, and its answer is the same too.
+  if (intent.sourceTxId && (intent.sourceTxId === transactionNamed(parsed) || (paidFor && "signedTx" in parsed))) {
+    return NextResponse.json({ txId: intent.sourceTxId });
+  }
   if (intent.state !== "SIGNING") {
     return NextResponse.json({ error: "WRONG_STATE",
         detail:
@@ -115,8 +143,8 @@ export async function POST(
     return NextResponse.json({ error: "QUOTE_EXPIRED",
         detail:
           released.ok
-            ? "The price expired before this was submitted, so your balance was released. Get a new price to try again."
-            : "The price expired before this was submitted. Your balance frees up automatically in about a minute, once the transaction you signed can no longer go through." }, { status: 409 });
+            ? "The price expired before this went out. Nothing was charged. Try again."
+            : "The price expired before this went out. The money set aside for it is back within about a minute." }, { status: 409 });
   }
 
   // ── IS THE MONEY ACTUALLY RESERVED? ──
@@ -125,7 +153,10 @@ export async function POST(
   // The quote route creates this row before it posts the lock, and its custody
   // preflight can bail out in between; a row that reaches here with no lock
   // would be broadcast, spend real custody, and then settle to nothing, because
-  // resolveIntent returns early when no lock exists (settlement.ts:299).
+  // resolveIntent posts nothing when no lock exists.
+  //
+  // A SALE reserves nothing, and needs nothing reserved: it spends a coin the
+  // user holds in their own wallet, which the ledger never counted.
   //
   // Read the ledger rather than intent.lockTransferId — that column is a
   // denormalised mirror and can be null while the lock is genuinely committed.
@@ -154,7 +185,7 @@ export async function POST(
   // WRONG_STATE too — a pre-existing gap on this route, not something this
   // change introduces, and not something to "fix" here by smuggling prose into
   // the error field.
-  if (!(await lockExists(intent.id))) {
+  if (orderSide(intent) === "buy" && !(await lockExists(intent.id))) {
     return NextResponse.json({ error: "NOT_RESERVED",
         detail:
           "We couldn't confirm your balance was reserved for this order, so it wasn't sent. Nothing was charged — get a new price and try again." },
@@ -282,11 +313,13 @@ export async function POST(
   // (4b) A real signature must be present, from the account the transaction
   // itself designates as the required signer. deBridge builds these with
   // numRequiredSignatures = 1 and the user as both signer and fee payer, so
-  // this is the user's own signature over their own funds.
+  // this is the user's own signature over their own funds. Where Jupiter pays,
+  // it stands first and has not signed yet, and the user's is the last.
   const required = tx.message.header.numRequiredSignatures;
-  const signerKeys = tx.message.staticAccountKeys.slice(0, required);
+  const from = paidFor ? required - 1 : 0;
+  const signerKeys = tx.message.staticAccountKeys.slice(from, required);
   const signed = tx.signatures
-    .slice(0, required)
+    .slice(from, required)
     .every((sig) => sig.some((b) => b !== 0));
   if (!signed) {
     return NextResponse.json({ error: "TX_NOT_SIGNED",
@@ -334,10 +367,38 @@ export async function POST(
 
   let signature: string;
   try {
-    signature = await connection.sendRawTransaction(tx.serialize(), {
-      skipPreflight: false,
-      maxRetries: 3,
-    });
+    if (paidFor) {
+      const sent = await landPaid(tx, paidFor);
+      // No answer, or a no to a second try: it may have landed all the same, and
+      // then the wallet's own history has it.
+      const out =
+        sent && "signature" in sent
+          ? sent
+          : await chainHead(connection)
+              .then((head) => findLandedByMessageHash(connection, signerAddresses, intent, head))
+              .catch(() => null);
+      if (!out) {
+        // Its dollars stay reserved until these bytes can no longer land, like
+        // those of every order that was not sent.
+        const refused = sent && "refused" in sent ? sent.refused : null;
+        console.error(`[intents] ${id} was not landed by Jupiter: ${refused ?? "no answer"}`);
+        return NextResponse.json(
+          {
+            // The second is asked again with the same bytes (postSignedOrder.ts).
+            error: refused ? "RAIL_REFUSED" : "BROADCAST_REJECTED",
+            detail: refused ?? "The order was handed on and no answer came back.",
+            balanceReleased: false,
+          },
+          { status: 502 }
+        );
+      }
+      signature = out.signature;
+    } else {
+      signature = await connection.sendRawTransaction(tx.serialize(), {
+        skipPreflight: false,
+        maxRetries: 3,
+      });
+    }
   } catch (e) {
     // LOG IT. The detail goes back in the response body, but a 502 in the
     // browser console shows only the status — so the one string that says WHY
@@ -377,6 +438,10 @@ export async function POST(
     data: { state: "SOURCE_SUBMITTED", sourceTxId: signature },
   });
   if (claimed.count === 0) {
+    // Its owner can ask about the order while this broadcast is still out
+    // (POST /api/intents/[id]), and that records the very same transaction.
+    const now = await prisma.crossChainIntent.findUnique({ where: { id }, select: { sourceTxId: true } });
+    if (now?.sourceTxId === signature) return NextResponse.json({ txId: signature });
     console.error(
       `[intents] ${id} was broadcast as ${signature} but the row is no longer ` +
         `SIGNING — it was resolved concurrently. The trade IS live on chain ` +

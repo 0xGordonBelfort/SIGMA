@@ -3,7 +3,7 @@
 // A perps market's Holders tab: the token page's (token/phone/HoldersTab), of
 // the Sigma members with a trade open in the market, each with "x10 LONG" or
 // "x5 SHORT" beside the name, and of those who have closed one. The switch, the
-// money sign and Open / Closed are the page's own.
+// alarm clock and Open / Closed are the page's own.
 //
 // THE ROW IS THE FOUNDER'S REFERENCE (2026-12-26, FOMO's own perps holders:
 // "Let's use this for our reference"): what the trade is worth, the dollars it
@@ -64,7 +64,7 @@ export function PerpHolders({
   maxLeverage: number;
   tools: TabBodies;
 }) {
-  const { following, onFollowing, book, onBook, demo, opened, now, on, onMarket } = tools;
+  const { following, onFollowing, book, onBook, demo, opened, now, on, clock } = tools;
   const query = new URLSearchParams({ coin, who: following ? "following" : "everyone", book });
   const read = useRead<PerpHoldersAnswer>(`/api/perps/holders?${query}`, book === "open" ? EVERY_MS : 0);
   const priceAtRead = useAtRead(read.data, priceNow);
@@ -164,7 +164,7 @@ export function PerpHolders({
 
   return (
     <>
-      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} onMarket={onMarket} />
+      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} clock={clock} />
       {list}
     </>
   );

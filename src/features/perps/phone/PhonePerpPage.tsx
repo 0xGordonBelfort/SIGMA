@@ -59,6 +59,7 @@ import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
 import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
+import { OpenMarket } from "@/components/token/phone/MarketSign";
 import { TakeProfitStopDrawer } from "@/components/token/phone/OrderDrawers";
 import { OrderFilled } from "@/components/token/phone/OrderFilled";
 import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "@/components/token/phone/OrderMenu";
@@ -67,7 +68,7 @@ import { CandlesIcon, LinkedFigure, MarksIcon, ROOM_HEAD, Tri, restAt, tone } fr
 import s from "@/components/token/phone/phoneToken.module.css";
 import { RANGES, movePct, pctAbs, usdCompact, usdCompact3, usdFull, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
-import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD } from "@/components/token/phone/phoneTradeMath";
+import { SEED_AMOUNTS, SEED_MAX_USD, SEED_MIN_USD, dollars } from "@/components/token/phone/phoneTradeMath";
 import { practiceOn } from "@/components/token/phone/practice";
 import type { LinkTo } from "@/components/token/phone/linkable";
 import type { SeedPad } from "@/components/token/phone/SeedMarket";
@@ -102,7 +103,7 @@ import { PerpHolders } from "./PerpHolders";
 import { PerpKeypad } from "./PerpKeypad";
 import { PerpLimitDrawer, type PerpLimitDraft } from "./PerpLimitDrawer";
 import { MaxLeverageChip, PerpLogo, SideWords } from "./PerpParts";
-import { PerpQuick } from "./PerpQuick";
+import { PerpQuick, useQuickPerp } from "./PerpQuick";
 import { PerpAbout, PerpActivity } from "./PerpTabs";
 import { PerpTradeCard } from "./PerpTradeCard";
 import { perpCap } from "./perpCap";
@@ -380,11 +381,11 @@ function Page({
     </div>
   );
   const padLogo = <PerpLogo coin={coin} logo={market.logo} blank={t.padLogoBlank} />;
-  const titleRow = (clock: ReactNode = null) => (
+  const titleRow = (sign: ReactNode = null) => (
     <div className={s.titleRow}>
       <span className={s.title}>{title}</span>
       <MaxLeverageChip max={market.maxLeverage} />
-      {clock}
+      {sign}
     </div>
   );
   const priceAndMove = (
@@ -508,6 +509,7 @@ function Page({
     practice,
     quick,
     cash: trade.availableUsd,
+    clock: <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />,
     marketOrders: process.env.NODE_ENV === "development",
     onHolder: nothing,
     onTheses: () => showTab("thesis", true),
@@ -556,6 +558,7 @@ function Page({
     exitKinds.current = next.fill?.takeProfitUsd != null ? ["takeProfit"] : [];
     if (next.missed) toast(next.missed);
   };
+  const trading = useQuickPerp(perp, land);
   // The exit set on the after-trade screen's chart is the trade's own: its take
   // profit, or its stop where the level is on the losing side of the price. It
   // is one level: moved across the price, the one it was comes off.
@@ -677,7 +680,7 @@ function Page({
           onClose={() => setOrderSheet(null)}
         />
       ) : null}
-      {quickOpen && !pad && !done ? <PerpQuick perp={perp} onClose={() => setQuickOpen(false)} onDone={land} /> : null}
+      {quickOpen && !pad && !done ? <PerpQuick perp={perp} trading={trading} onClose={() => setQuickOpen(false)} /> : null}
       {pad && !done ? <PerpKeypad {...padScreen} mode={pad === "close" ? "close" : "open"} side={pad === "close" ? "long" : pad} onClose={() => setPad(null)} /> : null}
       {sizing && !done ? (
         <PerpKeypad
@@ -722,7 +725,16 @@ function Page({
       ) : null}
     </>
   );
-  const go = (side: PerpSide) => (quick.on ? setQuickOpen(true) : setPad(side));
+  /** Long or Short: with the bolt lit its amount at once, else the amount screen. */
+  const go = (side: PerpSide, name: string) => {
+    const busy = trading.busy?.side === side;
+    return {
+      "aria-label": quick.on && !busy ? `${name} ${dollars(quick.amountUsd)} at ${perp.leverage} times` : undefined,
+      "aria-busy": busy,
+      onClick: () => (quick.on ? trading.tap({ side, usd: quick.amountUsd }) : setPad(side)),
+      children: busy ? "Opening…" : name,
+    };
+  };
   const bar = (
     <div className={s.buyRow}>
       {position ? (
@@ -730,16 +742,8 @@ function Page({
           Close
         </button>
       ) : null}
-      {position?.side !== "short" ? (
-        <button type="button" className={s.buy} onClick={() => go("long")}>
-          Long
-        </button>
-      ) : null}
-      {position?.side !== "long" ? (
-        <button type="button" className={position ? cn(s.buy, s.orderSetSell) : t.sell} onClick={() => go("short")}>
-          Short
-        </button>
-      ) : null}
+      {position?.side !== "short" ? <button type="button" className={s.buy} {...go("long", "Long")} /> : null}
+      {position?.side !== "long" ? <button type="button" className={position ? cn(s.buy, s.orderSetSell) : t.sell} {...go("short", "Short")} /> : null}
       <button
         type="button"
         className={cn(s.bolt, quick.on && t.boltOn)}
@@ -836,7 +840,7 @@ function Page({
                 <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                   <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
+                <OpenMarket onOpen={tokenTabs.openMarket} />
               </div>
               <div className={s.barRight}>
                 <div className={s.tools}>
@@ -863,7 +867,7 @@ function Page({
           <div className={s.identity}>
             {logo}
             <div className={s.names}>
-              {titleRow(inRoom ? <OrderClock small set={ordersSet} onOpen={() => setOrderSheet("choose")} /> : null)}
+              {titleRow(inRoom ? <OpenMarket small onOpen={tokenTabs.openMarket} /> : null)}
               <div className={s.subRow}>
                 <span className={s.sub}>{name}</span>
               </div>

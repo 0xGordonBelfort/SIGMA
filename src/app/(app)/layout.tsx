@@ -1,6 +1,7 @@
 import { AppShell } from "@/components/nav/AppShell";
 import { PaperHandsDisclosureAckHost } from "@/components/wallet/PaperHandsDisclosureAck";
 import { FundingSheetHost } from "@/components/wallet/FundingSheetHost";
+import { PersonDrawerHost } from "@/components/profile/phone/PersonDrawerHost";
 import { TerminalModeProvider } from "@/components/nav/TerminalModeContext";
 import { DemoModeProvider } from "@/components/beta/DemoModeContext";
 import { getDemoMode } from "@/lib/demoModeServer";
@@ -402,6 +403,8 @@ export default async function AppLayout({
       {/* The ONE funding sheet: every Deposit / Fund / Buy-crypto control
           opens it through openFundingSheet() (components/wallet/fundingSheet). */}
       <FundingSheetHost />
+      {/* On a phone, a tap on anybody opens their drawer (profile/phone/openPerson). */}
+      <PersonDrawerHost me={{ id: user.id, username: user.username, avatarUrl: user.avatarUrl }} />
     </AppShell>
     </TerminalModeProvider>
     </DemoModeProvider>

@@ -81,26 +81,28 @@
 //                   TokenChart). His second set of reference screenshots,
 //                   2026-12-23, drawn the same way: exactly.
 //   Buy             the buy screen (BuyKeypad: his reference of 2026-12-23,
-//                   the keypad and the slide), or, while Quick Buy is on, the
-//                   Quick trades drawer. "the screen that should proceed the
-//                   buy button if they do not have quick buy enabled."
+//                   the keypad and the slide): "the screen that should proceed
+//                   the buy button if they do not have quick buy enabled."
+//                   While Quick Buy is on it buys its preset amount at once
+//                   (quickTap.ts has the founder's words of 2026-12-29).
 //   Sell            beside Buy once something of the token is held: the same
 //                   screen, sliding to sell.
 //   the bolt        Quick Buy (the app's own switch, lib/quickbuy.ts). "The
 //                   lightning bolt next to the buy button lights up green
 //                   glowing outline if the user has the quick buy toggled
 //                   on." A tap turns it on and opens the Quick trades drawer
-//                   (QuickTrades); its gear holds the switch that turns it
-//                   off.
+//                   (QuickTrades), where one tap on an amount buys it; its gear
+//                   holds the switch that turns it off.
 //   a holder's row  the drawer about that holder (HolderDrawer: who they are,
 //                   their buys and sells on the chart, their average entry,
 //                   their position, their trades), and from it the Position
 //                   card to share. His third set of reference screenshots,
 //                   2026-12-23: "we want to mimic these exactly".
-//   the clock       (where nothing here is sent, see ORDERS_PREVIEW) beside the
-//                   back arrow, drawn as the top bar's own icons are. It opens
-//                   two rows to choose from (OrderMenu): a limit order, or
-//                   TP / SL. The expanded chart has a button for each.
+//   the clock       (where nothing here is sent, see ORDERS_PREVIEW) left of
+//                   Open / Closed on the Holders tab, drawn as the top bar's own
+//                   icons are. It opens two rows to choose from (OrderMenu): a
+//                   limit order, or TP / SL. The expanded chart has a button for
+//                   each.
 //     a limit order one per chart, a buy under today's price or a sell over
 //                   it, read as a price or a market cap and set by a bar, a
 //                   buy with its own take profit and stop. Its bolt is the
@@ -122,9 +124,10 @@
 //                   and the desktop's Create Thesis in a sheet under it (the
 //                   text, the bubble, Long / Short, Target, Post Thesis, the
 //                   market square, Skip).
-//   the money sign  left of Open / Closed on the Holders tab: a thesis
-//                   market on this token, with its chart on screen
-//                   (HoldersParts has the founder's words, SeedMarket the drawer).
+//   the money sign  beside the back arrow: a thesis market on this token, with
+//                   its chart on screen (MarketSign has the founder's words,
+//                   SeedMarket the drawer). It and the clock changed places on
+//                   2026-12-29 (OrderMenu).
 //   an open tab, tapped again
 //                   how the theses are ordered, or which trades are shown (the
 //                   small mark beside Thesis and Activity).
@@ -186,6 +189,7 @@ import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "./ChartSheets";
 import { HolderDrawer, type HolderSubject } from "./HolderDrawer";
 import hd from "./holderDrawer.module.css";
 import { holderPosition, sampleFills, windowFor } from "./holderPosition";
+import { OpenMarket } from "./MarketSign";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "./OrderDrawers";
 import { OrderButtons, OrderClock, OrderMenu, type OrderKind } from "./OrderMenu";
 import { OrderFilled } from "./OrderFilled";
@@ -226,13 +230,14 @@ import {
   SEED_AMOUNTS,
   SEED_MAX_USD,
   SEED_MIN_USD,
+  dollars,
   entryAfterTrade,
   recordedEntryPrice,
   tradeDiamonds,
   type TradeSide,
 } from "./phoneTradeMath";
 import { practiceOn } from "./practice";
-import { QuickTrades } from "./QuickTrades";
+import { QuickTrades, useQuickBuying } from "./QuickTrades";
 import type { SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
 import { CandlesIcon, LinkedFigure, MarksIcon, ROOM_HEAD, Tri, restAt, tone } from "./pageParts";
@@ -479,14 +484,15 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   const trade = practice ? practiceTrade(liveTrade, pretend.heldUsd) : liveTrade;
   const quick = useQuickBuy();
   // The account's recorded position in this asset, for its average entry: a
-  // Sigma launch's trades and a registry stock's filled buys are on record;
-  // a demo token and a token that did not launch here have none to read.
+  // Sigma launch's trades, and what was bought and sold for dollars. A demo
+  // token has none, nor one from outside that cannot be bought here yet.
   // After a real trade the page names it, so the records' answer and the
   // trade are counted once between them (phoneTradeMath.entryAfterTrade).
   const recorded = usePositionEntry({
     chain: stock ? stock.chain : boardLaunch.chain === "robinhood" ? "robinhood" : "solana",
     address: boardMint,
-    enabled: (d.isSigma || stock !== null) && liveTrade.kind !== "demo",
+    outside: stock === null && liveTrade.inDollars,
+    enabled: (d.isSigma || stock !== null || marketChain === "solana") && liveTrade.kind !== "demo",
     sig: done && done.id && done.id !== PRACTICE_ID ? done.id : null,
   });
 
@@ -670,6 +676,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     closePad();
     land(landed);
   };
+  const buying = useQuickBuying(trade, quick.maxSlippagePct, settle);
   const fillPractice = useRef<() => void>(() => {});
   useEffect(() => {
     fillPractice.current = () => {
@@ -1001,12 +1008,11 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     if (priceNow == null) toast("No price for this token yet");
     else setOrderSheet(which);
   };
-  // THE CHART'S ORDERS (OrderMenu). The clock's place is the founder's,
-  // 2026-12-23: "put in the top left next to the back arrow, and ... reconfigure
-  // the look of that icon to match the icons on that eyeline to the left of the
-  // maxx AI orb" (an ALARM clock, by their word once the plain one stood there;
-  // it also keeps it apart from the tools' own clock face, Activity). For where
-  // it stands today: ORDERS_PREVIEW.
+  // THE CHART'S ORDERS (OrderMenu). The clock's look is the founder's, 2026-12-23:
+  // "reconfigure the look of that icon to match the icons on that eyeline to the
+  // left of the maxx AI orb" (an ALARM clock, by their word once the plain one
+  // stood there; it also keeps it apart from the tools' own clock face, Activity).
+  // For where it stands today: ORDERS_PREVIEW.
   const ordersSet = { limit: limitOrders.length > 0, tpsl: takeProfit !== null || stopLoss !== null };
   const candleButton = <CandleButton size={candleSize} onOpen={() => setSheet("candles")} />;
   // The token page's range row: the candle button, the four windows, the chart
@@ -1110,6 +1116,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     practice: madeUp,
     quick,
     cash: trade.availableUsd,
+    clock: ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null,
     marketOrders: ORDERS_PREVIEW,
     onHolder: (who) => {
       setHolderShow(null);
@@ -1255,7 +1262,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
         />
       ) : null}
       {pad ? null : exitsDrawer}
-      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={settle} /> : null}
+      {quickOpen && !pad && !done ? <QuickTrades trade={trade} buying={buying} onClose={() => setQuickOpen(false)} /> : null}
       {pad && !done ? (
         <>
           <BuyKeypad
@@ -1343,8 +1350,14 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
             Sell
           </button>
         ) : null}
-        <button type="button" className={s.buy} onClick={() => (quick.on ? setQuickOpen(true) : setPad("buy"))}>
-          Buy
+        <button
+          type="button"
+          className={s.buy}
+          aria-label={quick.on && buying.busy === null ? `Buy ${dollars(quick.amountUsd)}` : undefined}
+          aria-busy={buying.busy !== null}
+          onClick={() => (quick.on ? buying.tap(quick.amountUsd) : setPad("buy"))}
+        >
+          {buying.busy === null ? "Buy" : "Buying…"}
         </button>
         <button
           type="button"
@@ -1442,7 +1455,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
                 <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                   <ChevronLeft size={22} strokeWidth={2.6} />
                 </button>
-                {ordersOn ? <OrderClock set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
+                <OpenMarket onOpen={tokenTabs.openMarket} />
               </div>
               <div className={s.barRight}>
                 <div className={s.tools}>
@@ -1472,7 +1485,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
               <div className={s.titleRow}>
                 <span className={s.title}>{title}</span>
                 {d.isSigma ? <SigmaMark size={18} /> : null}
-                {inRoom && ordersOn ? <OrderClock small set={ordersSet} onOpen={() => openOrderSheet("choose")} /> : null}
+                {inRoom ? <OpenMarket small onOpen={tokenTabs.openMarket} /> : null}
               </div>
               <div className={s.subRow}>
                 <span className={s.sub}>{launch.name}</span>

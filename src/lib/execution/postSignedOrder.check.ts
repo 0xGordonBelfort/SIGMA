@@ -62,6 +62,15 @@ async function main() {
   r = await send([node("TypeError: fetch failed"), node("Error: Transaction simulation failed: Blockhash not found")]);
   check("the server lost the node, then the node refused a copy: not called nowhere", !r.nowhere && r.tries === 2, r);
 
+  // Jupiter pays for some orders, and lands them itself.
+  const turnedAway = no(502, "RAIL_REFUSED", "HTTP 200, -1: Order not found, it might have expired");
+  r = await send([turnedAway]);
+  check("Jupiter turned it away: nowhere, in one try", r.nowhere && r.tries === 1, r);
+  r = await send([node("The order was handed on and no answer came back."), turnedAway]);
+  check("handed to Jupiter without an answer, then turned away: not called nowhere", !r.nowhere && r.error === "RAIL_REFUSED" && r.tries === 2, r);
+  r = await send([node("The order was handed on and no answer came back."), sent]);
+  check("handed to Jupiter without an answer: asked again", r.txId === "chain-sig" && r.tries === 2, r);
+
   // ── An earlier try got through ──
   r = await send(["lost", no(409, "WRONG_STATE")]);
   check("lost, then \"already submitted\": over to the order's own status", !r.nowhere && r.error === "WRONG_STATE", r);

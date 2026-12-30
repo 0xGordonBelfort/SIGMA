@@ -59,9 +59,6 @@ export function whyNot(e: unknown, next = "Try again in a moment."): string {
     case "PAUSED":
     case "DEX_PAUSED":
       return "It's paused right now.";
-    case "SIGN_REJECTED":
-    case "USER_REJECTED":
-      return "It wasn't signed.";
     case "INSUFFICIENT_FUNDS":
       return "Keep a little back for the network fee.";
     // Solana's own words for a wallet with next to nothing but coins in it.

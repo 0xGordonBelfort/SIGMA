@@ -7,7 +7,7 @@
 // deprecated and name CCTP the preferred route; the testnet Bridge2 tracks the
 // venue's own mock token, so Circle's faucet dollars sent there would be lost.
 //
-// Two wallet steps, each with Privy's confirmation modal ON:
+// The wallet signs twice:
 //   1. an EIP-3009 ReceiveWithAuthorization on Circle USDC (to = CctpExtension),
 //   2. one transaction: CctpExtension.batchDepositForBurnWithAuth(auth, deposit).
 // There is no approve.

@@ -14,13 +14,6 @@ export interface ClaimPart {
   claim: () => Promise<{ tx: string | null; state: "done" | "sent" }>;
 }
 
-/** The reader said no to it themself, so nothing after it is asked for either. */
-export class Cancelled extends Error {
-  constructor() {
-    super("Cancelled. Nothing was sent.");
-  }
-}
-
 export interface Claimed {
   /** What came in, and whether some of it is still on its way. */
   brought: Paid;
@@ -40,7 +33,6 @@ export async function claimEach(parts: readonly ClaimPart[], came: (part: ClaimP
       else end.moving = true;
     } catch (e) {
       end.refused.push({ name: part.name, said: e instanceof Error ? e.message : "The claim didn't go through. Your rewards are still here." });
-      if (e instanceof Cancelled) break;
     }
   }
   return end;

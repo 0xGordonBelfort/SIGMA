@@ -1078,7 +1078,7 @@ export function PostBountyModal({
                       ) : null}
 
                       <p className="text-[11.5px] leading-relaxed text-ink-500">
-                        Your wallet will ask you to approve moving <span className="font-bold text-ink-300">{amountLabel}</span> into
+                        This moves <span className="font-bold text-ink-300">{amountLabel}</span> into
                         the bounty vault. If winners aren&apos;t paid out by{" "}
                         <span className="font-bold text-ink-300">{receipt ? deadlineDate(receipt.refundDays) : "the deadline"}</span>, the unspent
                         balance returns to you.
@@ -1173,7 +1173,7 @@ export function PostBountyModal({
                     >
                       {busy ? <Loader2 size={15} className="animate-spin" /> : null}
                       {phase === "signing"
-                        ? "Approve in your wallet…"
+                        ? "Funding…"
                         : phase === "confirming"
                           ? "Confirming on-chain…"
                           : phase === "creating"

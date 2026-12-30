@@ -29,6 +29,7 @@ export function Row({
   value,
   tone,
   move,
+  small,
   onOpen,
 }: {
   on: Held;
@@ -38,11 +39,13 @@ export function Row({
   value: ReactNode;
   tone?: "up" | "down";
   move?: ReactNode;
+  /** As the drawer has it (PersonDrawer). */
+  small?: boolean;
   onOpen?: () => void;
 }) {
   const inside = (
     <>
-      <ThesisAssetArt name={on.name} ticker={on.ticker} imageUrl={on.imageUrl} chain={on.chain} assetClass={on.assetClass} size={48} plate={19} radius={11} />
+      <ThesisAssetArt name={on.name} ticker={on.ticker} imageUrl={on.imageUrl} chain={on.chain} assetClass={on.assetClass} size={small ? 40 : 48} plate={small ? 16 : 19} radius={small ? 9 : 11} />
       <span className={t.rowWords}>
         <span className={t.rowTop}>
           <span className={t.rowName}>{name}</span>
@@ -57,11 +60,11 @@ export function Row({
     </>
   );
   return onOpen ? (
-    <button type="button" className={t.row} onClick={onOpen}>
+    <button type="button" className={cn(t.row, small && t.rowSmall)} onClick={onOpen}>
       {inside}
     </button>
   ) : (
-    <div className={t.row}>{inside}</div>
+    <div className={cn(t.row, small && t.rowSmall)}>{inside}</div>
   );
 }
 

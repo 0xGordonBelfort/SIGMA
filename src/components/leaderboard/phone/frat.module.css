@@ -1,0 +1,292 @@
+/* Create a frat, a page of its own over the leaderboard. The measurements are the founder's
+   picture of 2026-12-30: a cover of 120, a picture of 80 half over it, each with a pencil on its
+   lower right corner, two fields, a rule, the members, and the way on at the foot. */
+
+.page {
+  position: fixed;
+  z-index: 130;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: #000;
+  color: #fff;
+  animation: come 0.24s ease-out;
+}
+
+@keyframes come {
+  from {
+    transform: translateY(26px);
+    opacity: 0;
+  }
+}
+
+.bar {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 52px;
+  margin-top: env(safe-area-inset-top);
+}
+
+.back {
+  position: absolute;
+  top: 4px;
+  left: 6px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #d4d4d8;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.title {
+  margin: 0;
+  font-size: 17.5px;
+  font-weight: 650;
+  line-height: 24px;
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  padding: 10px 16px 24px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.body::-webkit-scrollbar {
+  display: none;
+}
+
+/* ── the pictures ── */
+.cover {
+  position: relative;
+  height: 120px;
+  border-radius: 14px;
+  background:
+    radial-gradient(90% 150% at 78% -16%, rgba(42, 167, 222, 0.5), rgba(42, 167, 222, 0) 72%),
+    linear-gradient(180deg, #14181a, #0b0d0c);
+}
+
+.fill {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+
+.face {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  margin: -40px 0 0 12px;
+  padding: 3px;
+  border-radius: 17px;
+  background: #000;
+}
+
+.tile {
+  position: relative;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  width: 80px;
+  height: 80px;
+  border-radius: 14px;
+  background: #1a1e1a;
+  color: #6b716b;
+}
+
+/* A pencil on what it changes. The file box is the whole of it. */
+.pick {
+  position: absolute;
+  z-index: 1;
+  right: -4px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 2px solid #000;
+  border-radius: 14px;
+  background: #1f241f;
+  color: #fff;
+}
+
+.cover .pick {
+  right: 5px;
+  bottom: -12px;
+}
+
+/* A finger's room round it. */
+.pick::after {
+  position: absolute;
+  inset: -9px;
+  content: "";
+}
+
+.pick input {
+  position: absolute;
+  z-index: 1;
+  inset: -9px;
+  width: calc(100% + 18px);
+  height: calc(100% + 18px);
+  opacity: 0;
+  font-size: 0;
+}
+
+.pick:focus-within {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* ── the fields ── */
+.label {
+  display: block;
+  margin: 24px 0 0 1px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.field {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: 54px;
+  margin-top: 10px;
+  padding: 0 17px;
+  border: 0;
+  border-radius: 13px;
+  outline: 0;
+  background: rgba(255, 255, 255, 0.07);
+  font-size: 17px;
+  font-weight: 500;
+  color: #fff;
+}
+
+.area {
+  height: 108px;
+  padding: 15px 17px;
+  line-height: 23px;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.field::placeholder {
+  color: #6b6c76;
+}
+
+.members {
+  display: flex;
+  align-items: center;
+  width: calc(100% + 32px);
+  height: 58px;
+  margin: 16px -16px 0;
+  padding: 0 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 16px;
+  font-weight: 550;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.members > svg:first-child {
+  flex: none;
+  margin-right: 14px;
+  color: #d4d4d8;
+}
+
+.many {
+  margin-left: auto;
+  margin-right: 8px;
+  font-weight: 500;
+  color: #8b938b;
+}
+
+.members > svg:last-child {
+  color: #6b716b;
+}
+
+/* Who is in it so far. */
+.crew {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 2px 0 0 1px;
+}
+
+.one {
+  position: relative;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.off {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border: 2px solid #000;
+  border-radius: 9px;
+  background: #3b423b;
+  color: #fff;
+}
+
+/* ── the foot ── */
+.foot {
+  flex: none;
+  padding: 10px 16px calc(14px + env(safe-area-inset-bottom));
+}
+
+.need {
+  margin: 0 0 11px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #868d86;
+  text-align: center;
+}
+
+.no {
+  color: #fb7185;
+}
+
+/* ── the members' drawer ── */
+.head {
+  margin: 0 0 2px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+  text-align: center;
+}
+
+.check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: 12px;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+}
+
+.checkOn {
+  border-color: transparent;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.pickRow {
+  width: 100%;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}

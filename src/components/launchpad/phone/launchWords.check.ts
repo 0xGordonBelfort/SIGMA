@@ -40,8 +40,9 @@ says("an empty wallet on Solana", thrown("SEND_FAILED", "Send failed: Transactio
 says("one the logs alone tell", thrown("SEND_FAILED", "Send failed: Transaction simulation failed", ["Program 11111111111111111111111111111111 invoke [2]", "Transfer: insufficient lamports 5000, need 2039280"]), SHORT);
 says("one told by its number", thrown("SEND_FAILED", "Send failed: Error processing Instruction 1: custom program error: 0x1"), SHORT);
 says("a longer number is another refusal", thrown("SEND_FAILED", "Send failed: Error processing Instruction 1: custom program error: 0x1774"), /^It didn't go through\. Nothing was launched, slide again$/);
-says("the wallet said no, on Robinhood", new Error("The user rejected the request."), /^It wasn't signed/);
-says("the wallet said no, on Solana", thrown("SIGN_REJECTED", "Wallet refused to sign: User rejected"), /^It wasn't signed/);
+says("it couldn't be signed, on Robinhood", new Error("The wallet couldn't sign it."), /^It didn't go through\. Nothing was launched, slide again$/);
+says("it couldn't be signed, on Solana", thrown("SIGN_REJECTED", "Wallet refused to sign: Unable to sign"), /^It didn't go through\. Nothing was launched, slide again$/);
+says("the wallet never answered", thrown("SIGN_REJECTED", "Wallet refused to sign: The wallet timed out before it signed."), /^The network didn't answer/);
 for (const lost of ["Load failed", "Failed to fetch", "NetworkError when attempting to fetch resource.", "HTTP request failed.", "The request timed out."]) says(`no connection: ${lost}`, new TypeError(lost), /^The network didn't answer/);
 for (const none of ["Wallet not connected", "Sigma wallet not ready to sign"]) says(`no wallet yet: ${none}`, thrown("SEND_FAILED", none), /^Your wallet isn't ready yet\. Slide again in a moment$/);
 says("a taken hashtag, in its own words", thrown("HASHTAG_TAKEN", "Another campaign already uses that hashtag. Pick another one."), /^Another campaign already uses that hashtag\. Pick another one$/);

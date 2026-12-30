@@ -23,7 +23,7 @@ import { blockedAuthorIdsFor, visibleAuthorWhere } from "@/lib/posts";
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
 import { stockMarkKey, stockMarks } from "@/lib/stocks/stockPrices";
-import { launchTrades, stockTrades, thesesByPostId, type AuthorTrades } from "./byToken";
+import { launchTrades, orderTrades, thesesByPostId, type AuthorTrades } from "./byToken";
 import type { PostThesis, TokenThesis } from "./tokenTheses";
 
 /** A screenful. */
@@ -41,7 +41,7 @@ const num = (v: unknown): number | null => {
 interface Token {
   priceUsd: number | null;
   capUsd: number | null;
-  /** Where its trades are on record: Sigma's own ledger, or the stock buys. */
+  /** Where its trades are on record: Sigma's own ledger, or the orders. */
   trades?: (authors: string[]) => Promise<AuthorTrades>;
   /** A launch's own name and picture, for a post that has no thesis on it. */
   face?: Pick<TokenThesis, "name" | "ticker" | "imageUrl" | "chain">;
@@ -96,8 +96,9 @@ async function tokensOf(keys: readonly string[]): Promise<Map<string, Token>> {
     });
     const figures = new Map((await withFigures(rows)).map((r) => [`${r.chain}:${sameAddress(r.tokenAddress)}`, r]));
     for (const t of listed) {
-      const r = figures.get(`${t.chain ?? "solana"}:${sameAddress(t.address)}`);
-      if (r) out.set(t.key, { priceUsd: num(r.priceUsd), capUsd: num(r.marketCapUsd) });
+      const coin = { chain: t.chain ?? "solana", address: t.address };
+      const r = figures.get(`${coin.chain}:${sameAddress(coin.address)}`);
+      if (r) out.set(t.key, { priceUsd: num(r.priceUsd), capUsd: num(r.marketCapUsd), trades: (authors) => orderTrades(coin, authors) });
     }
   }
 
@@ -106,7 +107,7 @@ async function tokensOf(keys: readonly string[]): Promise<Map<string, Token>> {
     const marks = await stockMarks(chain, here.map((x) => x.stock.address));
     for (const { key, stock } of here) {
       const mark = marks.get(stockMarkKey(chain, stock.address));
-      out.set(key, { priceUsd: num(mark?.priceUsd), capUsd: null, trades: (authors) => stockTrades(stock, authors) });
+      out.set(key, { priceUsd: num(mark?.priceUsd), capUsd: null, trades: (authors) => orderTrades(stock, authors) });
     }
   }
   return out;

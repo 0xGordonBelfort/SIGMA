@@ -455,7 +455,7 @@ export function tradeFailureWords(e: unknown): string {
   }
   switch (known?.code) {
     case "SIGN_REJECTED":
-      return "It wasn't signed, so nothing was traded.";
+      return "It couldn't be sent. Nothing was traded; try again.";
     case "RPC_FAILED":
       return "The network didn't answer in time. Nothing was traded; try again.";
     case "SEND_FAILED":

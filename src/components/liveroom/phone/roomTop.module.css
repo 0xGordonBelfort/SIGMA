@@ -33,8 +33,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The reader's own camera, in the orb's corner: round and black like the row's search
-   button (feed/home/home.module.css .search), and like it no taller for the row. */
+/* The reader's own camera, in the orb's corner: round and black like the buttons on a
+   profile (profile/phone .round), and no taller for the row. */
 .camera {
   position: relative;
   display: grid;

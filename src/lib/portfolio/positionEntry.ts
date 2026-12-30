@@ -10,14 +10,12 @@ import "server-only";
 //   a launch on Robinhood      EvmTrade (curve and pool), by the account's
 //                              EVM wallets. Paid in ETH. Reorged rows are
 //                              left out.
-//   a registry stock           the account's FILLED buy intents
-//                              (CrossChainIntent): dollars out of the USD
-//                              balance, tokens delivered.
+//   a registry stock, and      the account's finished orders (orderFills.ts):
+//   a coin from outside        dollars out of the USD balance and back into it.
 //
 // ── WHAT THE ANSWER IS IN ──
-// A stock's fills are recorded in dollars, so its average entry is a dollar
-// price as paid at the time (`avgEntryUsd`), for one share: a fill delivers raw
-// tokens, and lib/stocks/stockShares.ts says how many shares each stands for.
+// An order is in dollars, so its average entry is a dollar price as paid at the
+// time (`avgEntryUsd`), a stock's for one share.
 // A launch's fills are recorded in SOL or ETH, and nothing in the database
 // says what a SOL was worth when each landed (the chart route reads the same
 // tapes and says the same: "We don't have a SOL/USD oracle inline here").
@@ -35,23 +33,22 @@ import "server-only";
 //   • Tokens that reached a wallet without a recorded buy (sent in, granted,
 //     bought on another venue): they have no cost on record, and
 //     averageEntry leaves them out.
-//   • A token that did not launch on Sigma: it has no trades here.
 
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
-import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 import { averageEntry, averageEntryByOwner, type EntryFill } from "./averageEntry";
 import { closedTrades } from "./closedTrades";
+import { fillsIn } from "./orderFills";
 
 export interface PositionEntry {
   /** Tokens the records leave the account holding, in whole tokens; a stock,
    *  in shares. */
   tokens: number;
   /** A launch: average entry ÷ the asset's latest trade price, in the venue's
-   *  own unit. Null for a stock, or when the asset has no trade to compare. */
+   *  own unit. Null for anything else, or with no trade to compare. */
   avgRatio: number | null;
-  /** A stock: the average entry in dollars, as paid. Null for a launch. */
+  /** Bought for dollars: the average entry in them, as paid. Null for a launch. */
   avgEntryUsd: number | null;
   /** The fill named by `sig` is among the ones read. */
   included: boolean;
@@ -140,47 +137,25 @@ async function solanaFills(
 
 export async function readPositionEntry(
   userId: string,
-  asset: { chain: string; address: string; sig?: string | null }
+  asset: {
+    chain: string;
+    address: string;
+    /** It is traded for dollars, and has no tape of Sigma's. A stock says so itself. */
+    outside?: boolean;
+    sig?: string | null;
+  }
 ): Promise<PositionEntry> {
   const sig = asset.sig?.trim() || null;
 
-  // ── A registry stock: dollars for tokens ──
-  const stock = stockTokenFor(asset.chain, asset.address);
-  if (stock) {
-    const rows = await prisma.crossChainIntent.findMany({
-      where: {
-        userId,
-        state: "FILLED",
-        buyFilledRaw: { not: null },
-        buyToken: stock.chain === "solana" ? stock.address : { equals: stock.address, mode: "insensitive" },
-      },
-      select: {
-        id: true,
-        notionalMicroUsd: true,
-        feeMicroUsd: true,
-        buyFilledRaw: true,
-        buyDecimals: true,
-        sourceTxId: true,
-        destTxId: true,
-        createdAt: true,
-      },
-      orderBy: { createdAt: "asc" },
-      take: MAX_FILLS,
-    });
-    const fills: EntryFill[] = rows.map((r) => ({
-      side: "buy",
-      // What the buy took from the balance: the order and Sigma's fee on it.
-      quote: Number(r.notionalMicroUsd + r.feeMicroUsd) / 1e6,
-      tokens: Number(r.buyFilledRaw ?? 0n) / 10 ** r.buyDecimals,
-      at: r.createdAt.getTime(),
-    }));
+  // ── A registry stock, or a coin from outside: dollars both ways ──
+  if (asset.outside || stockTokenFor(asset.chain, asset.address)) {
+    const fills = (await fillsIn(asset, [userId])).get(userId) ?? [];
     const pos = averageEntry(fills);
-    const per = (await sharesPerToken(stock.chain))(stock.address);
     return {
-      tokens: pos.tokens * per,
+      tokens: pos.tokens,
       avgRatio: null,
-      avgEntryUsd: pos.avg === null ? null : pos.avg / per,
-      included: sig !== null && rows.some((r) => r.id === sig || r.sourceTxId === sig || r.destTxId === sig),
+      avgEntryUsd: pos.avg,
+      included: sig !== null && fills.some((f) => f.ids.includes(sig)),
     };
   }
 

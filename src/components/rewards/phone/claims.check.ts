@@ -2,7 +2,7 @@
 // Run:
 //   npx tsx src/components/rewards/phone/claims.check.ts
 // Pure: fetches nothing, sends nothing.
-import { Cancelled, claimEach, type ClaimPart } from "./claims";
+import { claimEach, type ClaimPart } from "./claims";
 
 let failed = 0;
 let passed = 0;
@@ -40,8 +40,6 @@ async function main() {
   check("all of it comes in, in order, one at a time", all.brought.cents === 355 && all.asked === "a,b,c" && all.came.length === 3 && most === 1 && all.refused.length === 0 && !all.moving, all);
   const one = await run(part("a", 100, "done"), part("b", 250, new Error("No.")), part("c", 5, "done"));
   check("one that fails is told, and the next still goes", one.brought.cents === 105 && one.asked === "a,b,c" && one.refused.length === 1 && one.refused[0].name === "b" && one.refused[0].said === "No.", one);
-  const no = await run(part("a", 100, "done"), part("b", 250, new Cancelled()), part("c", 5, "done"));
-  check("after one the reader refuses, nothing more is asked of them", no.brought.cents === 100 && no.asked === "a,b" && no.refused.length === 1, no);
   const later = await run(part("a", 100, "sent"));
   check("one still on its way is not said to be in", later.brought.cents === 0 && later.moving && later.came[0] === "a tx-a false", later);
   console.log(`\n${passed} passed, ${failed} failed`);

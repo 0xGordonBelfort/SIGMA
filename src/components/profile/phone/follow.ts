@@ -1,8 +1,35 @@
 // Following somebody from the phone's profile: the one route that does it
 // (/api/users/[username]/follow), and what is said when it says no.
 
+import { useSyncExternalStore } from "react";
 import { practiceOn } from "@/components/token/phone/practice";
 import type { NotifyOn } from "./types";
+
+// Whoever is followed in one place is followed in every other that was read before: their page,
+// their drawer, a list they stand in.
+let done: ReadonlyMap<string, boolean> = new Map();
+const listeners = new Set<() => void>();
+const keyOf = (username: string) => username.replace(/^@/, "").toLowerCase();
+
+export function noteFollow(username: string, on: boolean): void {
+  done = new Map(done).set(keyOf(username), on);
+  for (const l of listeners) l();
+}
+
+const NOTHING_YET: ReadonlyMap<string, boolean> = new Map();
+
+/** Whether somebody is followed, as the reader left it in this visit. Undefined: not touched. */
+export function useFollowNotes(): (username: string) => boolean | undefined {
+  const notes = useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => void listeners.delete(l);
+    },
+    () => done,
+    () => NOTHING_YET
+  );
+  return (username) => notes.get(keyOf(username));
+}
 
 export function followWords(status: number, code?: string): string {
   if (status === 429) return "Slow down a moment, then try again.";

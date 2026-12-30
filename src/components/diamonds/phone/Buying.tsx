@@ -10,6 +10,9 @@
 //                that reaches up to 50 NFTs before purchase". It writes the dollars, and
 //                dollars that are typed move it. One of its kind has no slider: its price
 //                is typed already.
+//   the bolt     lit, Buy takes one from the floor at once ("Quick buy snatched one from
+//                the floor"), and so does an amount in the drawer: here it is the most
+//                that one may cost.
 //   the pop-up   over the drawer, for an amount that does not cover one.
 
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
@@ -20,7 +23,8 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { SHARES, amountLabel, amountOf, dollars, shareOf, textOf, type Key } from "@/components/token/phone/phoneTradeMath";
-import { ARM_MS, QuickDrawer, QuickLine } from "@/components/token/phone/QuickTrades";
+import { QuickDrawer, QuickLine } from "@/components/token/phone/QuickTrades";
+import { stoppedBy, useQuickTap, type QuickTap } from "@/components/token/phone/quickTap";
 import { SlideBar } from "@/components/token/phone/SlideBar";
 import { useQuickBuy, writeQuickBuy } from "@/lib/quickbuy";
 import { toast } from "@/lib/ui/toast";
@@ -63,13 +67,61 @@ export interface ForSale {
 
 export type BuyWay = "pad" | "quick";
 
+/** One bought at one tap. */
+export interface QuickOne extends QuickTap<number> {
+  /** Moves each time an amount did not cover one: the pop-up is up while it is not 0. */
+  tooDear: number;
+}
+
+/** One of them for the bolt's amount, or for one in its drawer: the row and the drawer
+ *  share it. `show` opens the drawer, where the amount can be set higher, or closes it. */
+export function useQuickOne(what: ForSale, show: (way: BuyWay | null) => void): QuickOne {
+  const [tooDear, setTooDear] = useState(0);
+  useEffect(() => {
+    if (tooDear === 0) return;
+    const id = window.setTimeout(() => setTooDear(0), TOO_DEAR_MS);
+    return () => window.clearTimeout(id);
+  }, [tooDear]);
+  const { busy, tap } = useQuickTap<number>(async (amount) => {
+    const { each, prices, most, money, buy } = what;
+    if (stoppedBy(money.gate)) return;
+    if (each === null || money.cashUsd === null) {
+      toast("Loading\u2026");
+      return;
+    }
+    if (most < 1) {
+      toast("There are none left");
+      return;
+    }
+    if (piecesFor(amount, each, 1, prices) < 1) {
+      setTooDear((was) => was + 1);
+      show("quick");
+      return;
+    }
+    setTooDear(0);
+    if (coveredBy(money.cashUsd, what) < 1) {
+      toast("Not enough funds");
+      return;
+    }
+    if (await buy(1, () => true)) show(null);
+  });
+  return { busy, tap, tooDear };
+}
+
 /** Buy, and the lightning bolt that says which way it goes. */
-export function BuyRow({ onOpen }: { onOpen: (way: BuyWay) => void }) {
+export function BuyRow({ one, onOpen }: { one: QuickOne; onOpen: (way: BuyWay) => void }) {
   const quick = useQuickBuy();
+  const busy = one.busy !== null;
   return (
     <>
-      <button type="button" className={s.buy} onClick={() => onOpen(quick.on ? "quick" : "pad")}>
-        Buy
+      <button
+        type="button"
+        className={s.buy}
+        aria-label={quick.on && !busy ? `Buy one for up to ${dollars(quick.amountUsd)}` : undefined}
+        aria-busy={busy}
+        onClick={() => (quick.on ? one.tap(quick.amountUsd) : onOpen("pad"))}
+      >
+        {busy ? "Buying\u2026" : "Buy"}
       </button>
       <button
         type="button"
@@ -87,8 +139,9 @@ export function BuyRow({ onOpen }: { onOpen: (way: BuyWay) => void }) {
   );
 }
 
-export function Buying({ way, what, onClose }: { way: BuyWay; what: ForSale; onClose: () => void }) {
-  return way === "pad" ? <BuyPad what={what} onClose={onClose} /> : <QuickBuy what={what} onClose={onClose} />;
+/** `one` is the page's own, for the drawer. A limit order has the dollar screen alone. */
+export function Buying({ way, what, one, onClose }: { way: BuyWay; what: ForSale; one?: QuickOne; onClose: () => void }) {
+  return way === "quick" && one ? <QuickBuy what={what} one={one} onClose={onClose} /> : <BuyPad what={what} onClose={onClose} />;
 }
 
 /** As many as the cash covers, the network's own cost with them. */
@@ -269,58 +322,10 @@ function BuyPad({ what, onClose }: { what: ForSale; onClose: () => void }) {
 
 const nfts = (n: number) => `${n} ${n === 1 ? "NFT" : "NFTs"}`;
 
-/** Two taps on an amount, as on the token's: the first arms it, and says how many and for
- *  how much; the second buys. */
-function QuickBuy({ what, onClose }: { what: ForSale; onClose: () => void }) {
-  const { each, prices, most, money, buy } = what;
-  const [armed, setArmed] = useState<number | null>(null);
-  const [going, setGoing] = useState<(Going & { amount: number }) | null>(null);
-  const [tooDear, setTooDear] = useState(0);
-  const alive = useAlive();
+function QuickBuy({ what, one: { busy, tap, tooDear }, onClose }: { what: ForSale; one: QuickOne; onClose: () => void }) {
+  const { each, prices, money } = what;
   const amounts = quickAmounts(useQuickBuy().amountUsd);
-  useEffect(() => {
-    if (armed === null) return;
-    const id = window.setTimeout(() => setArmed(null), ARM_MS);
-    return () => window.clearTimeout(id);
-  }, [armed]);
-  useEffect(() => {
-    if (tooDear === 0) return;
-    const id = window.setTimeout(() => setTooDear(0), TOO_DEAR_MS);
-    return () => window.clearTimeout(id);
-  }, [tooDear]);
-
-  const piecesOf = (amount: number) => (each === null ? 0 : piecesFor(amount, each, most, prices));
   const covered = coveredBy(money.cashUsd, what);
-  const tap = async (amount: number) => {
-    const { gate } = money;
-    if (gate) {
-      if (gate.act) gate.act();
-      else toast(gate.notice ?? gate.label);
-      return;
-    }
-    const count = piecesOf(amount);
-    if (count < 1) {
-      setArmed(null);
-      setTooDear((was) => was + 1);
-      return;
-    }
-    setTooDear(0);
-    if (armed !== amount) {
-      setArmed(amount);
-      return;
-    }
-    setArmed(null);
-    setGoing({ amount, at: 0, of: count });
-    const went = await buy(count, (at) => {
-      if (alive.current) setGoing({ amount, at, of: count });
-      return alive.current;
-    });
-    if (!alive.current) return;
-    setGoing(null);
-    if (went) onClose();
-  };
-
-  const count = armed === null ? 0 : piecesOf(armed);
   return (
     <QuickDrawer cash={money.cashUsd} onClose={onClose}>
       {tooDear > 0 ? (
@@ -329,16 +334,13 @@ function QuickBuy({ what, onClose }: { what: ForSale; onClose: () => void }) {
         </p>
       ) : null}
       <QuickLine
-        name={most > 1 && count > 0 ? `Buy ${count}` : "Buy"}
-        wide={count > 9}
+        name="Buy"
         amounts={amounts}
-        armed={armed}
-        reads={each === null ? undefined : each === 0 ? "Free" : dollars(costOf(count, each, prices))}
-        busy={going?.amount ?? null}
-        doing={going && going.at > 0 && going.of > 1 ? `${going.at} / ${going.of}` : undefined}
-        locked={going !== null || (each === null && !money.gate)}
-        over={(amount) => money.cashUsd !== null && piecesOf(amount) > covered}
-        onTap={(amount) => void tap(amount)}
+        busy={busy}
+        locked={busy !== null || (each === null && !money.gate)}
+        // One it would buy costs more than there is.
+        over={(amount) => money.cashUsd !== null && each !== null && piecesFor(amount, each, 1, prices) > covered}
+        onTap={tap}
       />
     </QuickDrawer>
   );

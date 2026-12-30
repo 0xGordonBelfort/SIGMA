@@ -9,7 +9,6 @@ import type { LaunchWords } from "@/components/create/CreateConsole";
 import { decodeTradeError } from "@/lib/evm/evmTradeCore";
 
 const NOT_READY = "Your wallet isn't ready yet. Slide again in a moment";
-const NOT_SIGNED = "It wasn't signed, so nothing was launched";
 const NO_ANSWER = "The network didn't answer. Nothing was launched, slide again";
 const REFUSED = "It didn't go through. Nothing was launched, slide again";
 const SHORT = "Not enough in your balance to launch";
@@ -25,8 +24,6 @@ export const BY_CODE: Record<string, string> = {
   EVM_WALLET_REQUIRED: NOT_READY,
   WALLET_NOT_READY: NOT_READY,
   V0_UNSUPPORTED_WALLET: "This wallet can't send a launch. Use your Sigma wallet",
-  SIGN_REJECTED: NOT_SIGNED,
-  USER_REJECTED: NOT_SIGNED,
   NETWORK: NO_ANSWER,
   NO_ANSWER,
   NOT_LANDED: NO_ANSWER,

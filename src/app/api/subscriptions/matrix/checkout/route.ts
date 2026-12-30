@@ -27,13 +27,14 @@ import { stripe, matrixPriceId } from "@/lib/stripe";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { resolveReferrer } from "@/lib/referral";
+import { referralField } from "@/lib/payments/referral";
 import { appOrigin } from "@/lib/appOrigin";
 
 // Optional body — { referral } is the purchase-time referral entry
 // (code or @handle); { from: "dashboard" } is the phone's dashboard, which the
 // checkout then comes back to. The body may be absent entirely (legacy callers).
 const BodySchema = z.object({
-  referral: z.string().max(40).nullable().optional(),
+  referral: referralField,
   from: z.literal("dashboard").optional(),
 });
 

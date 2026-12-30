@@ -124,6 +124,8 @@ export interface PositionCardInput {
   gainUsd: number | null;
   gainPct: number | null;
   investedUsd: number | null;
+  /** What those dollars are called, where it is not "Invested". */
+  cost?: string;
   /** The average entry and where it stands now, as the card writes them:
    *  market caps ("$582K"), or for a stock the price of a share. */
   entryWords: string;
@@ -155,6 +157,8 @@ export interface PositionCardModel {
   gainUsd: number | null;
   gainPct: number | null;
   investedUsd: number | null;
+  /** What those dollars are called, where it is not "Invested". */
+  cost?: string;
   /** The average entry and where it stands now, as the card writes them:
    *  market caps ("$582K"), or for a stock the price of a share. */
   entryWords: string;
@@ -560,7 +564,7 @@ function panel(ctx: Ctx, m: PositionCardModel, look: CardLook, family: string) {
   // The cells, with hairlines between them. With dollars hidden, what was
   // invested goes too.
   const cells: { name: string; figure: string }[] = [];
-  if (look.usd) cells.push({ name: "Invested", figure: usdCompact(m.investedUsd, 1) });
+  if (look.usd) cells.push({ name: m.cost ?? "Invested", figure: usdCompact(m.investedUsd, 1) });
   cells.push({ name: "Avg. entry", figure: m.entryWords });
   cells.push({ name: "Current", figure: m.currentWords });
   ctx.fillStyle = EDGE;

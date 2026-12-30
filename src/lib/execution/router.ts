@@ -19,10 +19,13 @@
 // no bridge, no intent row and no new fees. The multi-chain work is ADDITIVE:
 // the launchpad, bonding curves and DEX behave exactly as they did.
 //
-// ONE EXCEPTION, BY EXACT MINT: a registry tokenized stock (xStocks, Backpack
-// equities — src/lib/stocks/spotEquities.ts). Sigma has no pool for those and
-// cannot have one, so the "existing DEX" branch can only fail for them; they
-// take the rail same-chain instead. See Dispatch["solana-spot-equity"].
+// TWO EXCEPTIONS, both for something Sigma makes no market in, so the "existing
+// DEX" branch could only fail:
+//   • a registry tokenized stock, BY EXACT MINT (xStocks, Backpack equities —
+//     src/lib/stocks/spotEquities.ts). See Dispatch["solana-spot-equity"];
+//   • a coin the server has looked up and found neither a launch nor a pool of
+//     ours for (solana/outsideCoin.ts). See Dispatch["solana-outside-coin"].
+// Both are paid from the dollar balance and paid back into it.
 //
 // `dispatchFor()` is the single place that decision is made, so it cannot drift
 // into a dozen call sites.
@@ -37,22 +40,29 @@
 import { DeBridgeProvider, MAX_COST_BPS } from "@/lib/execution/debridge";
 import {
   NoRouteError,
+  RoutePreflightUnavailableError,
   type ProviderId,
   type RouteProvider,
   type RouteQuote,
   type TradeIntent,
 } from "@/lib/execution/types";
 import type { SigmaChain } from "@/lib/wallets/chains";
+import { JupiterProvider } from "@/lib/execution/jupiter";
 import { RelayProvider } from "@/lib/execution/relay";
 import { isSpotEquityMint } from "@/lib/stocks/spotEquities";
 
-/** Rails, in preference order for tie-breaks only — scoring decides. */
-// Both rails stay registered. routeIntent() scores every eligible provider by
+/** Rails, in preference order. Between two chains that only breaks a tie:
+ *  scoring decides. On one chain it is the order they are asked in. */
+// Both bridges stay registered. routeIntent() scores every eligible provider by
 // netMicroUsd and picks the best, with a per-provider circuit breaker — so an
 // outage or a repricing on either one degrades to the other instead of taking
 // cross-chain buys down. On measured prices Relay wins nearly always: 40x
 // cheaper at $5, 26x at $100 (see relay.ts).
-const PROVIDERS: RouteProvider[] = [new RelayProvider(), new DeBridgeProvider()];
+const PROVIDERS: RouteProvider[] = [
+  new JupiterProvider(),
+  new RelayProvider(),
+  new DeBridgeProvider(),
+];
 
 export type Dispatch =
   | { kind: "solana-native"; reason: string }
@@ -65,6 +75,11 @@ export type Dispatch =
   // The allowlist is an exact-mint registry (src/lib/stocks/spotEquities.ts),
   // so a Sigma-launched token can never take this branch around its own pool.
   | { kind: "solana-spot-equity"; reason: string }
+  // ── A COIN SIGMA MAKES NO MARKET IN ──
+  // The same rail and the same way as a stock, but no registry can name every
+  // coin, so the server looks before it says so (TradeIntent.outsideCoin). A
+  // caller that has not looked gets "solana-native", which refuses.
+  | { kind: "solana-outside-coin"; reason: string }
   | { kind: "cross-chain" };
 
 /**
@@ -73,15 +88,26 @@ export type Dispatch =
  * Deliberately NOT "is the destination Solana" — it is "are both sides Solana".
  * A Solana→Base trade and a Base→Solana trade are both cross-chain, and neither
  * may touch the existing DEX path.
+ *
+ * Either side may be the stock or the coin: one is bought with dollars and sold
+ * for them the same way.
  */
 export function dispatchFor(intent: TradeIntent): Dispatch {
   if (intent.sell.chain === "solana" && intent.buy.chain === "solana") {
-    if (isSpotEquityMint(intent.buy.token)) {
+    if (isSpotEquityMint(intent.buy.token) || isSpotEquityMint(intent.sell.token)) {
       return {
         kind: "solana-spot-equity",
         reason:
           "a registry tokenized stock — no Sigma pool exists for it, so it is " +
-          "bought on the rail, same chain, into the user's own wallet",
+          "traded on the rail, same chain, in the user's own wallet",
+      };
+    }
+    if (intent.outsideCoin) {
+      return {
+        kind: "solana-outside-coin",
+        reason:
+          "a coin with neither a launch nor a pool on Sigma, so it is traded " +
+          "on the rail, same chain, in the user's own wallet",
       };
     }
     return {
@@ -138,6 +164,11 @@ function noteSuccess(id: ProviderId) {
 /**
  * Price an intent across every rail that supports the pair, and pick the best.
  *
+ * On ONE chain the rails are asked in order instead, and the first good answer
+ * is taken: they all go through the same venues, the first takes nothing for
+ * it, and every question to another one counts against a limit it needs for the
+ * trades only it can do.
+ *
  * Scoring is on `netMicroUsd` — value delivered minus everything the user
  * actually spends — NOT on the headline output amount. Providers disagree about
  * whether fees come off the output or get added to the input, and comparing
@@ -168,9 +199,7 @@ export async function routeIntent(
   const considered: RouteDecision["considered"] = [];
   const quotes: RouteQuote[] = [];
 
-  // Parallel: rails are independent and a slow one must not gate a fast one.
-  //
-  // ── THE MAPPER MUST BE TOTAL, OR THE PROVIDER'S IDENTITY IS LOST ──
+  // ── askFor MUST BE TOTAL, OR THE PROVIDER'S IDENTITY IS LOST ──
   // This used to be `async (p) => ({ id: p.id, quote: await p.quote(intent) })`.
   // When quote() THREW, the object was never constructed, so `p.id` went with
   // it and the rejected branch below had nothing to attribute the failure to.
@@ -192,51 +221,39 @@ export async function routeIntent(
   // "1.5", "1e18", anything non-integer — throws, and currencyIn.amount has no
   // guard upstream at all.
   //
-  // Catching inside the mapper keeps `id` attached to the failure.
+  // Catching inside askFor keeps `id` attached to the failure.
   type QuoteAttempt = {
     id: ProviderId;
     quote: RouteQuote | null;
     failure?: string;
-    /** The rail answered "no route" (NoRouteError) — not an outage. */
-    noRoute?: boolean;
+    /** Not an outage of the rail: it answered "no route" (NoRouteError), or it
+     *  was our own chain read that failed (RoutePreflightUnavailableError). */
+    blameless?: boolean;
   };
-  const settled = await Promise.allSettled(
-    eligible.map(
-      async (p): Promise<QuoteAttempt> => {
-        try {
-          return { id: p.id, quote: await p.quote(intent) };
-        } catch (e) {
-          return {
-            id: p.id,
-            quote: null,
-            failure: String(e).slice(0, 200),
-            noRoute: e instanceof NoRouteError,
-          };
-        }
-      }
-    )
-  );
-
-  for (const r of settled) {
-    if (r.status === "rejected") {
-      // Unreachable — the mapper above cannot reject. Kept as a backstop, and
-      // it deliberately records NOTHING: ProviderId has no honest "unknown"
-      // member, and inventing an attribution here is exactly the bug this
-      // block used to be.
-      console.error("[router] quote mapper rejected unexpectedly:", r.reason);
-      continue;
+  const askFor = async (p: RouteProvider): Promise<QuoteAttempt> => {
+    try {
+      return { id: p.id, quote: await p.quote(intent) };
+    } catch (e) {
+      return {
+        id: p.id,
+        quote: null,
+        failure: String(e).slice(0, 200),
+        blameless: e instanceof NoRouteError || e instanceof RoutePreflightUnavailableError,
+      };
     }
-    const { id, quote, failure, noRoute } = r.value;
+  };
+
+  const weigh = ({ id, quote, failure, blameless }: QuoteAttempt): void => {
     if (!quote) {
       // A rail that ANSWERED "no route" is healthy; only a missing answer
       // (timeout, 5xx, 429, unparseable body) counts toward its breaker.
-      if (!noRoute) noteFailure(id);
+      if (!blameless) noteFailure(id);
       considered.push({
         provider: id,
         netMicroUsd: null,
         rejected: failure ?? "no quote",
       });
-      continue;
+      return;
     }
     noteSuccess(id);
 
@@ -272,11 +289,21 @@ export async function routeIntent(
         netMicroUsd: quote.netMicroUsd,
         rejected: `cost ${quote.costBps}bps exceeds the ${MAX_COST_BPS}bps ceiling`,
       });
-      continue;
+      return;
     }
 
     considered.push({ provider: id, netMicroUsd: quote.netMicroUsd });
     quotes.push(quote);
+  };
+
+  if (intent.sell.chain === intent.buy.chain) {
+    for (const p of eligible) {
+      weigh(await askFor(p));
+      if (quotes.length > 0) break;
+    }
+  } else {
+    // Parallel: rails are independent and a slow one must not gate a fast one.
+    (await Promise.all(eligible.map(askFor))).forEach(weigh);
   }
 
   if (report) report.considered = considered;

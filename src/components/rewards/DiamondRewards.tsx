@@ -164,6 +164,13 @@ export interface HeartReward {
    *  KEPT DIAMONDS below, which adds to the footer's total exactly what the
    *  server's own total does not hold yet. */
   kept?: KeptCredit;
+  /** For a ◆ that goes up by this heart: a phone's posts count every heart on
+   *  them ("every time someone hearts a post ... the diamond counter should go
+   *  up on that post", founder, 2026-12-30). Called as the diamond lands on it,
+   *  or at once where the card has none, for the figure to go up then. Says
+   *  whether it did (a heart taken back on the way adds nothing), and the "+N"
+   *  over it pops for that, whatever the reader's own total is given. */
+  onLand?: () => boolean;
 }
 
 // ── KEPT DIAMONDS ─────────────────────────────────────────────────────
@@ -506,7 +513,9 @@ export function DiamondRewardsProvider({
         const diamondTo = center(reward.diamondRect);
         spawn(heartFrom, diamondTo, amount, 0);
         const arriveDiamond = amount * FLY_STAGGER + FLY_DURATION;
-        if (credited) window.setTimeout(() => {
+        const { onLand } = reward;
+        if (credited || onLand) window.setTimeout(() => {
+          if (onLand && !onLand()) return;
           seq.current += 1;
           const popId = `pc${seq.current}`;
           setPops((p) => [
@@ -518,6 +527,8 @@ export function DiamondRewardsProvider({
             2400
           );
         }, arriveDiamond);
+      } else {
+        reward.onLand?.();
       }
 
       // (2b) THE CREATOR'S DIAMOND (restored 2026-08-17). One diamond flies

@@ -12,7 +12,7 @@ import { accountTotal, walletUsd } from "@/components/feed/home/homeBalance";
 import { useTestFunds } from "@/components/feed/home/useTestFunds";
 import { useRead } from "@/components/token/phone/useRead";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { cashOf, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { answered } from "./useLists";
@@ -33,7 +33,7 @@ export function useOwnWorth(): OwnWorth {
   const { price: solUsd } = useSolUsd();
   const ledger = useLedgerBalance();
   const testUsd = useTestFunds();
-  const cashUsd = ledger.balance ? microUsdToDisplay(ledger.balance.available) : null;
+  const cashUsd = ledger.balance ? cashOf(ledger.balance) : null;
   const inWallet = walletUsd({ solBalance: wallet.solBalance, solUsd, noWallet: wallet.address == null && session.status === "resolved" });
   const here = accountTotal([inWallet, cashUsd, testUsd]);
   const { data: past, failed } = answered(useRead<WorthRead>("/api/me/worth", LINES_MS));

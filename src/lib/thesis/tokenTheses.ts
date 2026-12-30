@@ -51,11 +51,12 @@ export interface TokenThesis {
   entryCapUsd: number | null;
   targetUsd: number | null;
   /** What the author holds in it on record: whole tokens (a stock's, shares)
-   *  and their average entry, a ratio to the latest price or, for a stock,
-   *  dollars. */
+   *  and their average entry, a ratio to the latest price or, for what is
+   *  bought for dollars (a stock, a coin from outside), dollars. */
   held: { tokens: number; entryRatio: number | null; entryUsd: number | null } | null;
-  /** What the author sold, once they hold none: ratios to the latest price. */
-  sold: { tokens: number; entryRatio: number; exitRatio: number; at: number } | null;
+  /** What the author sold, once they hold none: ratios to the latest price, or
+   *  dollars where it says so. */
+  sold: { tokens: number; entryRatio: number; exitRatio: number; usd?: true; at: number } | null;
   /** A perp, by the venue's own figures: the open position, or how it ended. */
   perp: { positionUsd: number; profitUsd: number } | { exitUsd: number; sizeUsd: number; profitUsd: number } | null;
   hearts: number;
@@ -155,22 +156,23 @@ export function thesisFigures(t: TokenThesis, priceUsd: number | null, capUsd: n
         ? at(held.entryRatio)
         : posted
     : sold
-      ? at(sold.entryRatio)
+      ? sold.usd
+        ? show(sold.entryRatio)
+        : at(sold.entryRatio)
       : posted;
   const target = show(goal);
+  // What was sold for dollars came to them, whatever it costs now.
+  const per = sold?.usd ? 1 : price;
   return {
     label: sold ? "Exit" : "Position",
-    firstUsd: price === null ? null : held ? held.tokens * price : sold ? sold.tokens * price * sold.exitRatio : null,
-    profitUsd:
-      price === null
-        ? null
-        : held
-          ? heldEntryUsd !== null
-            ? held.tokens * (price - heldEntryUsd)
-            : null
-          : sold
-            ? sold.tokens * price * (sold.exitRatio - sold.entryRatio)
-            : null,
+    firstUsd: held ? (price !== null ? held.tokens * price : null) : sold && per !== null ? sold.tokens * per * sold.exitRatio : null,
+    profitUsd: held
+      ? price !== null && heldEntryUsd !== null
+        ? held.tokens * (price - heldEntryUsd)
+        : null
+      : sold && per !== null
+        ? sold.tokens * per * (sold.exitRatio - sold.entryRatio)
+        : null,
     entry,
     target,
     // Posted off a sale: the price to reach is where they would buy back.

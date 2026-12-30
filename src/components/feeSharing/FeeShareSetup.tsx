@@ -369,7 +369,7 @@ function errorText(e: unknown): string {
   return "Something went wrong before anything was sent. Try again.";
 }
 
-const isDeclined = (e: unknown) => e instanceof TxError && e.code === "SIGN_REJECTED";
+const isUnsent = (e: unknown) => e instanceof TxError && e.code === "SIGN_REJECTED";
 
 /** The screen's one-line description — the sentence under its title. */
 function FeeShareLede({ ticker }: { ticker?: string | null }) {
@@ -533,8 +533,8 @@ export function FeeShareSetup({
   /* ── Actions ────────────────────────────────────────────────────────── */
 
   const fail = (e: unknown) => {
-    if (isDeclined(e)) {
-      setNotice({ tone: "info", text: "Signature declined — nothing was sent, and your list is as you left it." });
+    if (isUnsent(e)) {
+      setNotice({ tone: "err", text: "It couldn't be sent. Nothing changed, and your list is as you left it." });
     } else {
       setNotice({ tone: "err", text: errorText(e) });
     }
@@ -856,7 +856,7 @@ export function FeeShareSetup({
               {busy?.action === "distribute" ? <Loader2 size={15} className="animate-spin" /> : null}
               {busy?.action === "distribute"
                 ? busy.stage === "signing"
-                  ? "Confirm in your wallet…"
+                  ? "Distributing…"
                   : "Reading the chain…"
                 : nothingToPay
                   ? "Nothing to distribute yet"
@@ -1164,7 +1164,7 @@ export function FeeShareSetup({
             {busy && busy.action !== "distribute" ? <Loader2 size={15} className="animate-spin" /> : <Lock size={15} />}
             {busy && busy.action !== "distribute"
               ? busy.stage === "signing"
-                ? "Confirm in your wallet…"
+                ? "Locking…"
                 : "Reading the chain…"
               : armed
                 ? "Confirm — lock forever"

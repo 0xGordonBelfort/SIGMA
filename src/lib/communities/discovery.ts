@@ -218,6 +218,22 @@ export async function getCommunities(demo: boolean): Promise<CommunityCardVM[]> 
 }
 
 /**
+ * The largest first, for a board (GET /api/leaderboard/communities). Only what
+ * has a market cap: there is nothing else to rank it by, and a coin nobody has
+ * bought yet is no number four. The demo cards stand in on the directory's own
+ * terms, where nothing real can be ranked and the viewer's switch is on.
+ */
+export async function getRankedCommunities(demo: boolean, most: number): Promise<CommunityCardVM[]> {
+  const ranked = (cards: readonly CommunityCardVM[]) =>
+    cards
+      .filter((c) => (c.marketCapUsd ?? 0) > 0)
+      .sort((a, b) => (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0) || b.memberCount - a.memberCount || a.ticker.localeCompare(b.ticker))
+      .slice(0, most);
+  const real = ranked(await getCommunities(demo));
+  return real.length > 0 || !demo ? real : ranked(demoCommunityCards(demo));
+}
+
+/**
  * The cards for exactly these mints — getCommunities' select, network filter
  * and mapping, without its 200-newest cap, its demo stand-in or its trending
  * ranks (rank stays null: the trending rail ranks the directory, not this).
@@ -387,7 +403,7 @@ async function toCards(rows: CardRow[], liveCreatorIds: ReadonlySet<string>): Pr
  *
  * Demo contract — belt and braces: this returns [] unless the caller's
  * `demo` is true, `demoFairLaunches(demo)` returns [] on its own without it,
- * AND the single call site is guarded on `demo`. Nothing here can leak into
+ * AND both call sites are guarded on `demo`. Nothing here can leak into
  * a switch-off render.
  *
  * Pre-sales are deliberately excluded: a pre-sale has no market yet

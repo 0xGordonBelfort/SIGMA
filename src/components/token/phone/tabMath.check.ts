@@ -104,6 +104,10 @@ ok("a closed trade: bought at a tenth of today's price, sold at today's", () => 
   assert.equal(closedFigures({ tokens: 100, entryRatio: 1, exitRatio: 2 }, null).gainUsd, null);
 });
 
+ok("one closed for dollars came to what it did, whatever the token costs now", () => {
+  for (const price of [0.006, 900, null]) assert.deepEqual(closedFigures({ tokens: 4, entryRatio: 200, exitRatio: 250, usd: true }, price), { gainUsd: 200, pct: 25 });
+});
+
 ok("a trade's market cap stands in its price's ratio to the newest trade's", () => {
   assert.equal(capAtTrade(2, 4, 1_000_000), 500_000);
   assert.equal(capAtTrade(2, 0, 1_000_000), null);
@@ -117,7 +121,7 @@ ok("a bar of two sides", () => {
   assert.deepEqual(twoSides(1_000, 1), [98, 2]);
 });
 
-ok("the wheel shows the side in the lead, and only that", () => {
+ok("the odds show the side in the lead, and only that", () => {
   assert.deepEqual(marketOdds(market(0.64)), { leader: "Yes", pct: 64 });
   assert.deepEqual(marketOdds(market(0.42)), { leader: "No", pct: 58 });
   assert.deepEqual(marketOdds(market(0.5)), { leader: null, pct: 50 });
@@ -334,6 +338,11 @@ ok("links in a thesis", () => {
   ]);
   assert.deepEqual(textParts("https://www.example.com/a/b"), [{ kind: "link", text: "example.com", href: "https://www.example.com/a/b" }]);
   assert.deepEqual(textParts("no links, javascript:alert(1)"), [{ kind: "text", text: "no links, javascript:alert(1)" }]);
+  assert.deepEqual(textParts("$GOAT to $1.2M, see https://x.io/$WIF"), [
+    { kind: "tag", ticker: "GOAT" },
+    { kind: "text", text: " to $1.2M, see " },
+    { kind: "link", text: "x.io", href: "https://x.io/$WIF" },
+  ]);
 });
 
 ok("the question a thesis's market asks", () => {

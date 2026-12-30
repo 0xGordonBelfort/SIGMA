@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { buyMint, quoteBuyMint, type MintQuoteView } from "@/lib/solana/nftCoreClient";
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
 import { promptAfterTrade } from "@/lib/thesis/postTradePrompt";
@@ -73,13 +74,21 @@ export function PublicMintButton({ collectionId, name, minted, supply }: { colle
           ) : (
             <>
               <span className="font-semibold text-white">${usd(quote.priceMicroUsd)}</span> ≈ {sol(quote.priceLamports)} SOL at ${quote.solUsd.toFixed(2)},
-              plus Sigma&apos;s 1% fee ({sol(quote.feeLamports)} SOL) and the network fee. Locked when you sign.
+              plus Sigma&apos;s 1% fee ({sol(quote.feeLamports)} SOL) and the network fee.
             </>
           )}
         </p>
       ) : (
         <p className="mt-2 text-[12.5px] text-ink-400">{quoteErr ?? "Pricing…"}</p>
       )}
+      <SlideOnPhone
+        className="mt-3"
+        when={!soldOut && quote !== null}
+        label={busy ? "Minting…" : `Slide to mint #${quote?.itemIndex}`}
+        ready
+        busy={busy}
+        onConfirm={() => void mint()}
+      >
       <button
         type="button"
         disabled={busy || soldOut || !quote}
@@ -92,6 +101,7 @@ export function PublicMintButton({ collectionId, name, minted, supply }: { colle
         {busy ? <Loader2 size={14} className="animate-spin" /> : null}
         {soldOut ? "Minted out" : quote ? `Mint #${quote.itemIndex}` : "Mint"}
       </button>
+      </SlideOnPhone>
       {last ? <p className="mt-3 font-mono text-[11.5px] text-green-300">{last}</p> : null}
       {error ? <p className="mt-3 text-[12.5px] leading-snug text-rose-300">{error}</p> : null}
     </section>

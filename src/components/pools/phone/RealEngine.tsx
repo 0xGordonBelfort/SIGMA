@@ -51,15 +51,22 @@ function useWallets(): Record<PoolHome, Wallet | null> {
   };
 }
 
+/** A pool and a swap take the SOL or the ETH that is in the wallet, and nothing beside
+ *  it. */
+const inWallet = ({ walletUsd, availableUsd }: PhoneTrade): number | null => (walletUsd === undefined ? availableUsd : walletUsd);
+
 /** Dollars of SOL or ETH that can go, with what the network's fees need held back. */
-const spendable = ({ availableUsd }: PhoneTrade, home: PoolHome, nativeUsd: number | null) =>
-  availableUsd === null || nativeUsd === null ? null : Math.max(0, availableUsd - HOMES[home].keep * nativeUsd);
+function spendable(trade: PhoneTrade, home: PoolHome, nativeUsd: number | null): number | null {
+  const usd = inWallet(trade);
+  return usd === null || nativeUsd === null ? null : Math.max(0, usd - HOMES[home].keep * nativeUsd);
+}
 
 /** What stays behind of what a sale brings, for the network's own fees: as much as there
  *  is too little of besides. */
-function keptOf({ availableUsd }: PhoneTrade, wallet: Wallet | null, home: PoolHome, nativeUsd: number | null): bigint {
-  if (!wallet || availableUsd === null || nativeUsd === null) return 0n;
-  const has = units(availableUsd / nativeUsd, HOMES[home].decimals);
+function keptOf(trade: PhoneTrade, wallet: Wallet | null, home: PoolHome, nativeUsd: number | null): bigint {
+  const usd = inWallet(trade);
+  if (!wallet || usd === null || nativeUsd === null) return 0n;
+  const has = units(usd / nativeUsd, HOMES[home].decimals);
   return has < wallet.keep ? wallet.keep - has : 0n;
 }
 

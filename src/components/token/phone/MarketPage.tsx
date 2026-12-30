@@ -49,7 +49,7 @@ import { HolderRow, ThesisBlock } from "./HolderRow";
 import { fillWhen } from "./holderPosition";
 import { MarketBar, MarketQuick, useQuickSides } from "./MarketBuy";
 import { MarketChart, type MarketShow } from "./MarketChart";
-import { SIDE_COLOUR } from "./OddsWheel";
+import { SIDE_COLOUR } from "./odds";
 import { OrderClock } from "./OrderMenu";
 import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "./pageParts";
 import { usdCompact, usdFull } from "./phoneTokenMath";
@@ -408,7 +408,6 @@ export function MarketPage({
               <button type="button" className={p.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              {orders ? <OrderClock set={NO_ORDERS} onOpen={() => toast("Limit order and TP/SL open here")} /> : null}
             </div>
             <div className={p.barRight}>
               <div className={p.tools}>
@@ -510,7 +509,13 @@ export function MarketPage({
         <div className={p.tabHeld}>
           {tab === "holders" ? (
             <>
-              <HoldersControls following={following} onFollowing={setFollowing} book={which} onBook={setWhich} />
+              <HoldersControls
+                following={following}
+                onFollowing={setFollowing}
+                book={which}
+                onBook={setWhich}
+                clock={orders ? <OrderClock set={NO_ORDERS} onOpen={() => toast("Limit order and TP/SL open here")} /> : null}
+              />
               {view.failed ? (
                 <ReadAgain onAgain={view.reload} />
               ) : view.loading ? (

@@ -173,7 +173,7 @@ export function PositionCardView({
   const gainUsd = look.frame ? look.frame.gainUsd : input.gainUsd;
   const gainPct = look.frame ? look.frame.gainPct : input.gainPct;
   const cells: { name: string; figure: string }[] = [];
-  if (look.usd) cells.push({ name: "Invested", figure: usdCompact(input.investedUsd, 1) });
+  if (look.usd) cells.push({ name: input.cost ?? "Invested", figure: usdCompact(input.investedUsd, 1) });
   cells.push({ name: "Avg. entry", figure: input.entryWords });
   cells.push({ name: "Current", figure: input.currentWords });
   const cellW = W / cells.length;

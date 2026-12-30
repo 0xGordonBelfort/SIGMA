@@ -137,11 +137,11 @@ async function main() {
     check(`$${usd} is not asked for`, !r.end.sent && r.asked.length === 0);
   }
   r = await one(20, "", { signs: false });
-  check("the reader closes the wallet's question: nothing sent, nothing kept", !r.end.sent && /wasn't signed/.test(r.end.words) && r.sends === 0 && r.kept.length === 0, r.end);
+  check("the wallet doesn't sign: nothing sent, nothing kept", !r.end.sent && r.end.words === "Nothing was sent. Try again" && r.sends === 0 && r.kept.length === 0, r.end);
   r = await one(20, "", { lamports: 4_000 });
-  check("nothing for the network's fee: said before anything is signed", !r.end.sent && /network fee/.test(r.end.words) && r.tx === null, r.end);
+  check("nothing for the network's fee: said before anything is signed", !r.end.sent && r.end.words === "This can't be sent right now. Nothing was charged" && r.tx === null, r.end);
   r = await one(20, "", { lamports: 3_000_000, opened: false });
-  check("nor for the accounts of those who never held a dollar", !r.end.sent && /network fee/.test(r.end.words) && r.tx === null, r.end);
+  check("nor for the accounts of those who never held a dollar", !r.end.sent && r.end.words === "This can't be sent right now. Nothing was charged" && r.tx === null, r.end);
   r = await one(20, "", { lamports: 4_100_000, opened: false });
   check("with enough for them it is sent", r.end.sent, r.end);
   r = await one(20, "", { seen: () => ({ ...CONFIRMED, err: { InstructionError: [1, { Custom: 1 }] } }) });

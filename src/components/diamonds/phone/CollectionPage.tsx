@@ -12,9 +12,10 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { collectionHref } from "@/lib/collections/href";
+import { useQuickBuy } from "@/lib/quickbuy";
 import type { BoughtNow } from "./Bought";
 import { SWEEP_MOST } from "./buyMath";
-import { BuyRow, Buying, type BuyWay } from "./Buying";
+import { BuyRow, Buying, useQuickOne, type BuyWay, type ForSale } from "./Buying";
 import { CHAINS, count, stageOf, starOfCollection } from "./Collections";
 import type { MarketDesk } from "./desk";
 import { Hero, ItemPage, SHUT } from "./ItemPage";
@@ -43,7 +44,8 @@ export function CollectionPage({
 }) {
   const [open, setOpen] = useState<BuyWay | null>(first);
   const shut = useCallback(() => setOpen(null), []);
-  const drop = useDrop(one, open !== null);
+  const { on: bolt } = useQuickBuy();
+  const drop = useDrop(one, open !== null || bolt);
   const { minted, price } = drop;
   const stage = stageOf({ ...one, minted }, now);
   const pct = one.supply > 0 ? (minted / one.supply) * 100 : 0;
@@ -60,6 +62,18 @@ export function CollectionPage({
     onBought({ ...got, one, usd: got.count * (each ?? 0) });
     return true;
   };
+  const what: ForSale = {
+    name: one.name,
+    sub: `${count(left)} left`,
+    beside: "each",
+    art: <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={48} />,
+    each,
+    extra: drop.extraUsd,
+    most: Math.min(SWEEP_MOST, left),
+    money: drop.shut ? { ...money, gate: { label: drop.shut } } : money,
+    buy,
+  };
+  const quick = useQuickOne(what, setOpen);
   return (
     <ItemPage
       id={starOfCollection(one)}
@@ -82,33 +96,14 @@ export function CollectionPage({
       onClose={onClose}
       foot={
         mints ? (
-          <BuyRow onOpen={setOpen} />
+          <BuyRow one={quick} onOpen={setOpen} />
         ) : (
           <button type="button" className={s.buy} disabled style={SHUT}>
             {stage === "out" ? "Sold out" : stage === "over" ? "Ended" : stage === "soon" ? `Opens in ${untilText(one.opens ?? 0, now)}` : "Buy"}
           </button>
         )
       }
-      over={
-        open ? (
-          <Buying
-            way={open}
-            what={{
-              name: one.name,
-              sub: `${count(left)} left`,
-              beside: "each",
-              art: <ArtTile face={one.face} imageUrl={one.imageUrl} chain={one.chain} size={48} />,
-              each,
-              extra: drop.extraUsd,
-              // Founder, 2026-12-27: "Quick buy snatched one from the floor".
-              most: Math.min(open === "quick" ? 1 : SWEEP_MOST, left),
-              money: drop.shut ? { ...money, gate: { label: drop.shut } } : money,
-              buy,
-            }}
-            onClose={shut}
-          />
-        ) : null
-      }
+      over={open ? <Buying way={open} what={what} one={quick} onClose={shut} /> : null}
     >
       <Hero figure={said(price?.usd ?? one.mintUsd)} under={<span className={s.flat}>{done ? "Mint price" : "To mint one"}</span>} stat={count(done ? minted : one.supply - minted)} label={done ? "Minted" : "Left to mint"}>
         <Stage glow="74, 222, 128">

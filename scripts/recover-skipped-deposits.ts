@@ -42,10 +42,8 @@
 
 import { Connection, PublicKey } from "@solana/web3.js";
 import { PrismaClient } from "@prisma/client";
-import {
-  creditDepositPending,
-  finalizeDeposit,
-} from "../src/lib/ledger/deposits";
+import { finalizeDeposit } from "../src/lib/ledger/deposits";
+import { creditSolanaArrivals, readLanded } from "../src/lib/ledger/solanaArrivals";
 import { assetFor } from "../src/lib/ledger/assets";
 
 /** Wallet owner whose skipped deposits are being recovered. */
@@ -91,37 +89,30 @@ async function main() {
   // Oldest first, so PENDING → FINALIZE runs in chain order.
   for (const s of [...sigs].reverse()) {
     if (s.err) continue;
-    const tx = await connection.getTransaction(s.signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
+    const tx = await readLanded(connection, s.signature);
+    if (!tx || tx.failed) continue;
+
+    // The credits the watcher itself would have made.
+    const { arrivals, credits } = await creditSolanaArrivals(tx.balances, {
+      signature: s.signature,
+      mint,
+      owner: OWNER,
+      ata: ata.toBase58(),
+      userId: wallet.userId,
     });
-    if (!tx?.meta) continue;
-
-    const pre = tx.meta.preTokenBalances ?? [];
-    const post = tx.meta.postTokenBalances ?? [];
-
-    for (const p of post) {
-      if (p.mint !== mint || p.owner !== OWNER) continue;
-      const before = pre.find((b) => b.accountIndex === p.accountIndex);
-      const delta =
-        BigInt(p.uiTokenAmount.amount) - BigInt(before?.uiTokenAmount.amount ?? "0");
-      if (delta <= 0n) continue; // outbound or unchanged
-
-      // The observation the watcher itself would have constructed.
-      const obs = {
-        chain: "solana" as const,
-        userId: wallet.userId,
-        txId: s.signature,
-        index: p.accountIndex,
-        rawAmount: delta,
-        blockNumber: BigInt(s.slot),
-      };
-
-      const credit = await creditDepositPending(obs);
-      const human = (Number(delta) / 1e6).toFixed(6);
+    for (const [i, a] of arrivals.entries()) {
+      const credit = credits[i];
+      const human = (Number(a.rawAmount) / 1e6).toFixed(6);
       if (credit.status === "credited") {
-        const fin = await finalizeDeposit(obs);
-        credited += delta;
+        const fin = await finalizeDeposit({
+          chain: "solana",
+          userId: wallet.userId,
+          txId: s.signature,
+          index: a.index,
+          rawAmount: a.rawAmount,
+          blockNumber: BigInt(s.slot),
+        });
+        credited += a.rawAmount;
         console.log(
           `  + ${human} USDC  slot ${s.slot}  ${s.signature.slice(0, 16)}…  ` +
             `credited, finalize=${fin.status}`

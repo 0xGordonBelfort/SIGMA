@@ -27,7 +27,7 @@
 // will be a @ handle like @max or @brettguy and then the number held should be
 // realistic"), with no badge, by the founder's word too.
 
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 import { tv2ShortAddr } from "@/components/launchpad/tradeViewV2/tokenContext";
 import type { ClosedHolder, MembersAnswer, OpenHolder } from "@/lib/holders/types";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
@@ -120,7 +120,7 @@ export function HoldersTab({
   theses,
   on,
   onOpen,
-  onMarket,
+  clock,
 }: {
   token: TabToken;
   priceUsd: number | null;
@@ -141,8 +141,8 @@ export function HoldersTab({
   on: ThesisActions;
   /** A row was tapped: the drawer about that holder. */
   onOpen: (who: HolderSubject) => void;
-  /** The money sign beside Open / Closed: a thesis market on this token. */
-  onMarket: () => void;
+  /** The chart's alarm clock, beside Open / Closed. */
+  clock: ReactNode;
 }) {
   const ledger = hasLedger(token);
   const url = following ? membersUrl(token, "following") : !ledger ? membersUrl(token, "everyone") : book === "open" ? holdersUrl(token) : closedUrl(token);
@@ -218,16 +218,18 @@ export function HoldersTab({
     for (const h of open) {
       const name = h.handle ? at(h.handle) : (h.name ?? "—");
       const value = priceUsd !== null && priceUsd > 0 ? h.tokens * priceUsd : null;
-      // A stock's entry is a price in dollars; a launch's is a ratio to its
-      // latest trade, shown as the market cap it was.
+      // What was bought for dollars has its entry in dollars; a launch's is a
+      // ratio to its latest trade. A coin's is shown as the market cap it was,
+      // a stock's as the price.
       const ratio = h.entryUsd !== null ? (priceUsd !== null && priceUsd > 0 ? h.entryUsd / priceUsd : null) : ratioNow(h.entryRatio, capAtRead, capUsd);
       const came = holderEntry(ratio, capUsd);
+      const cap = stock ? null : came.entryCapUsd;
       rows.push({
         key: h.key,
         name,
         handle: h.handle,
         avatarUrl: h.avatarUrl,
-        entry: h.entryUsd !== null ? usdPrice(h.entryUsd) : came.entryCapUsd !== null ? `${usdCompact(came.entryCapUsd, 1)} MC` : null,
+        entry: cap !== null ? `${usdCompact(cap, 1)} MC` : h.entryUsd !== null ? usdPrice(h.entryUsd) : null,
         valueUsd: value,
         movePct: came.movePct,
         words: words.ofMember(h.handle),
@@ -285,7 +287,7 @@ export function HoldersTab({
 
   return (
     <>
-      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} onMarket={onMarket} />
+      <HoldersControls following={following} onFollowing={onFollowing} book={book} onBook={onBook} clock={clock} />
       {list}
     </>
   );

@@ -125,7 +125,6 @@ export function ThesisAssetBubble({
   profitUsd,
   positionLabel = "Position",
   volumeUsd = null,
-  under,
   figures,
   narrow = false,
 }: {
@@ -146,9 +145,6 @@ export function ThesisAssetBubble({
    *  out ... the [volume] that market has produced thus far"). Null with no
    *  market open: there is no line. */
   volumeUsd?: number | null;
-  /** In the volume's place, on the reader's own open perps trade: the margin it
-   *  stands on and what that has gained (features/perps/phone/PerpTradeCard). */
-  under?: ReactNode;
   /** In the place of Position and Profit, for a token that is nobody's post: the
    *  phone timeline's "Discover" (feed/PhoneDiscover). */
   figures?: readonly { label: string; text: string; colour?: string }[];
@@ -157,7 +153,6 @@ export function ThesisAssetBubble({
    *  see just a tiny bit bigger. Not much"). */
   narrow?: boolean;
 }) {
-  const under16 = narrow ? "text-[17px] leading-[21px]" : "text-[16px] leading-[20px]";
   const profitColour = profitUsd == null ? "#ffffff" : profitUsd < 0 && fmtSignedUsd(profitUsd) !== "$0.00" ? ROSE : GREEN;
   return (
     <div
@@ -193,12 +188,11 @@ export function ThesisAssetBubble({
           ))}
         </dl>
         {volumeUsd !== null ? (
-          <span className={cn("whitespace-nowrap font-medium tabular-nums", under16)} style={{ color: MUTED }}>
+          <span
+            className={cn("whitespace-nowrap font-medium tabular-nums", narrow ? "text-[17px] leading-[21px]" : "text-[16px] leading-[20px]")}
+            style={{ color: MUTED }}
+          >
             Volume {usdCompact(volumeUsd)}
-          </span>
-        ) : under ? (
-          <span className={cn("whitespace-nowrap font-medium tabular-nums", under16)} style={{ color: MUTED }}>
-            {under}
           </span>
         ) : null}
       </div>
@@ -220,9 +214,9 @@ function MetricPair({ k, v, narrow }: { k: string; v: string; narrow: boolean })
 /** The 44 px card under the bubble: Entry, Target, Exit at its left; the
  *  side it is on ("x10 LONG", "BULLISH"), in the side's colour, at its right.
  *
- *  The phone's token page gives it three more things (phone/ThesisTab.tsx): its
- *  own way of writing the figures (a meme's are market caps there), the
- *  target's other name after a sale, and the odds of the market on the thesis.
+ *  The phone's token page gives it two more things (phone/ThesisTab.tsx): its
+ *  own way of writing the figures (a meme's are market caps there), and the
+ *  target's other name after a sale.
  *  And it leaves one out: with no `exitUsd` given at all there is no Exit. The
  *  phone's is 51 px (founder, 2026-12-26: "Increase that bottom bubble height by
  *  15% give or take"), its words and figures larger by as much. */
@@ -235,7 +229,6 @@ export function ThesisMetricsCard({
   leverage,
   say = fmtUsd,
   targetLabel = "Target",
-  odds,
   narrow = false,
 }: {
   entryUsd: number | null;
@@ -246,7 +239,6 @@ export function ThesisMetricsCard({
   leverage: number | null;
   say?: (n: number | null) => string;
   targetLabel?: string;
-  odds?: ReactNode;
   /** The phone's shorter card: the same row, its gaps drawn in. */
   narrow?: boolean;
 }) {
@@ -258,13 +250,12 @@ export function ThesisMetricsCard({
         <MetricPair k={targetLabel} v={say(targetUsd)} narrow={narrow} />
         {exitUsd !== undefined ? <MetricPair k="Exit" v={say(exitUsd)} narrow={narrow} /> : null}
       </span>
-      <span className={cn("flex items-center gap-3", narrow && "gap-[9px]")}>
+      <span className="flex items-center gap-3">
         {stance && (
           <span className={cn(narrow ? "text-[15px]" : "text-[13px]", "font-extrabold leading-[18px] tracking-[0.04em]")} style={{ color: tint }}>
             {stanceLabel({ assetClass, stance, leverage })}
           </span>
         )}
-        {odds}
       </span>
     </>
   );
@@ -316,7 +307,7 @@ function FitLine({ children }: { children: ReactNode }) {
 
 /** The money sign's two looks. Founder, 2026-12-24: it "is supposed to be
  *  blue ... until someone seeds a market". The phone's own (phone/MarketSign.tsx)
- *  is dark until then, and this green after. */
+ *  is dark until then, and the side in the lead with its percent after. */
 export const MARKET_SIGN = {
   live: { border: "1px solid #328550", background: "#1a2c20", color: GREEN },
   none: { border: "1px solid #3e6693", background: "#1c262c", color: "#60a5fa" },

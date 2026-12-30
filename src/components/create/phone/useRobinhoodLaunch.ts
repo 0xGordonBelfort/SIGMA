@@ -21,6 +21,7 @@ import { EvmLaunchError, useEvmLaunch, type EvmLaunchResult } from "@/lib/evm/us
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 import { readFreshNativeUsdSync, useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { NotSent } from "@/lib/privy/quietSend";
 import { findEmbeddedWallet } from "@/lib/privy/selectWallet";
 import { NO_GOLD_HOUR } from "@/lib/solana/launchSplit";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
@@ -91,6 +92,7 @@ async function findToken(sent: Sent, turns: number): Promise<EvmLaunchResult | n
 
 /** Turned away before or by the chain, so there is nothing to look for. */
 function refused(e: unknown): boolean {
+  if (e instanceof NotSent) return true;
   if (e instanceof EvmLaunchError) return e.code !== "NO_MARKET_EVENT";
   return ["USER_REJECTED", "WALLET_NOT_READY", "INSUFFICIENT_FUNDS"].includes(decodeTradeError(e).code);
 }

@@ -233,10 +233,14 @@ section("§C  The feed shaper");
   );
   const send = read("src/components/token/phone/sendThesis.ts");
   const tabs = read("src/components/token/phone/TokenTabs.tsx");
+  const charts = ["src/components/token/phone/PhoneTokenPage.tsx", "src/features/perps/phone/PhonePerpPage.tsx", "src/components/diamonds/phone/FloorPage.tsx"].map(read);
   check(
-    "a market can be opened from the token's own chart, by the money sign left of Open / Closed (founder 2026-12-24), and every market stands on a thesis: with none written, its question is posted as one, by whoever opens it",
-    /aria-label="Post a thesis market" onClick=\{onMarket\}>[\s\S]{0,120}?<\/button>\s*\) : null\}\s*<span className=\{p\.seg\}/.test(read("src/components/token/phone/HoldersParts.tsx")) &&
-      /onMarket=\{\(\) => setSeeding\(seedOnAsset\(asset\)\)\}/.test(tabs) &&
+    "a market can be opened from every chart, by the money sign beside the back arrow (founder 2026-12-24; its place since 2026-12-29, when it and the orders' alarm clock changed places), and every market stands on a thesis: with none written, its question is posted as one, by whoever opens it",
+    /aria-label="Post a thesis market" onClick=\{onOpen\}>/.test(read("src/components/token/phone/MarketSign.tsx")) &&
+      charts.every((c) => /aria-label="Back" onClick=\{onClose\}>[\s\S]{0,120}?<\/button>\s*<OpenMarket onOpen=\{tokenTabs\.openMarket\} \/>/.test(c)) &&
+      charts.every((c) => /clock: (?:ordersOn \? )?<OrderClock set=\{ordersSet\}/.test(c)) &&
+      /\{clock\}\s*<span className=\{p\.seg\}/.test(read("src/components/token/phone/HoldersParts.tsx")) &&
+      /const openMarket = \(\) => setSeeding\(seedOnAsset\(asset\)\);/.test(tabs) &&
       /if \(thesis\.id === null && posted\.current === null\) \{[\s\S]{0,200}?await sendThesis\(\{ text: made\.question,/.test(drawer) &&
       /thesis: thesis\.id \?\? posted\.current\?\.id \?\? null,/.test(drawer) &&
       /if \(!posted\.current && !\(await postThesis\(body \|\| draft\.question\.trim\(\)\)\)\) return false;/.test(after) &&

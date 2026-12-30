@@ -93,6 +93,14 @@ const C = 2_000_000;
   check("a thesis posted before the sale keeps its Target", f.targetLabel === "Target");
   const off = thesisFigures({ ...base, targetUsd: 0.0011, sold: { ...sold, at: AT - 5_000 } }, P, C);
   check("a thesis posted off the sale calls its price Re-entry", off.targetLabel === "Re-entry" && near(off.target, 1_100_000));
+  const paid = { tokens: 100_000, entryRatio: 0.001, exitRatio: 0.0018, usd: true as const, at: AT };
+  for (const price of [P, 9 * P, null]) {
+    const g = thesisFigures({ ...base, sold: paid }, price, price === null ? null : C);
+    check(`sold for dollars: what it came to, at ${price ?? "no"} dollars now`, g.label === "Exit" && near(g.firstUsd, 180) && near(g.profitUsd, 80));
+  }
+  check("...and Entry is the price they got in at, as a market cap", near(thesisFigures({ ...base, sold: paid }, P, C).entry, 1_000_000));
+  const shares = thesisFigures({ ...base, assetClass: "STOCK", sold: { tokens: 2, entryRatio: 200, exitRatio: 250, usd: true, at: AT } }, 210, 5_000_000_000_000);
+  check("...or for a stock, a share's price", near(shares.entry, 200) && near(shares.firstUsd, 500) && near(shares.profitUsd, 100));
   check("somebody holding again is in, whatever they once sold", thesisFigures({ ...base, sold, held: { tokens: 1, entryRatio: 1, entryUsd: null } }, P, C).label === "Position");
 }
 {

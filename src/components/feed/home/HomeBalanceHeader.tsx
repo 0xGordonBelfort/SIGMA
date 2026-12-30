@@ -133,10 +133,10 @@
 // answer decides.
 //
 // ── SEARCH ──
-// Founder, 2026-12-27: "We need to add in a circle search icon to the right of the
-// Sigma symbol". It is the round black button the profile has on top (profile/phone
-// .round) and makes the row no taller. A tap on it and the search bubble has the row
-// (search/phone/SearchBubble).
+// Its button is over the bottom bar's plus (founder, 2026-12-30: "move the search icon
+// button to sit above the plus button vertically"), and it opens there; it had stood after
+// the mark. In a live room its icon is over the chat (liveroom/phone/ChatTools), and it
+// opens in this row.
 //
 // Whoever is live stood beside it for a day: "Bubbles live on For You only, [the DEX]
 // loses them" (founder, 2026-12-28). They are behind the bar's house, under the balance
@@ -153,19 +153,19 @@
 // button and nothing under it.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { searchRoom, type OpenRoom } from "@/components/liveroom/phone/openRoom";
 import { CameraOrOrb, RoomTop } from "@/components/liveroom/phone/RoomTop";
 import { MaxOrb } from "@/components/max/MaxOrb";
+import { openSearch } from "@/components/search/phone/openSearch";
 import { SearchBubble } from "@/components/search/phone/SearchBubble";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
-import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { cashOf, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { getPortfolioDemo } from "@/lib/portfolio/demo";
 import { cn } from "@/lib/utils";
 import { pct } from "../creators/TokenRow";
@@ -256,18 +256,10 @@ export function HomeBalanceHeader({
     if (maxUnlocked) void maxSurface.warm();
   }, [maxUnlocked]);
   const closeOffer = useCallback(() => setOfferOpen(false), []);
-  // In a live room its icon is over the chat (liveroom/phone/ChatTools), and it opens
-  // here all the same.
-  const [own, setOwn] = useState(false);
-  const searching = room ? room.searching : own;
-  const openSearch = room ? () => searchRoom(true) : () => setOwn(true);
-  const closeSearch = useCallback(() => {
-    setOwn(false);
-    searchRoom(false);
-  }, []);
+  const closeSearch = useCallback(() => searchRoom(false), []);
   const inRoom = room !== null;
   useEffect(() => {
-    if (inRoom) setOwn(false);
+    if (inRoom) openSearch(false);
   }, [inRoom]);
 
   // The three parts (homeBalance.ts has the rules; its check runs them).
@@ -279,8 +271,8 @@ export function HomeBalanceHeader({
       solUsd,
       noWallet: wallet.address == null && session.status === "resolved",
     }),
-    // 2. The USD ledger's available balance.
-    ledger.balance ? microUsdToDisplay(ledger.balance.available) : null,
+    // 2. The USD ledger's cash.
+    ledger.balance ? cashOf(ledger.balance) : null,
     // 3. The beta funds: the perps test account, where the airdrop was paid.
     testUsd,
   ]);
@@ -315,18 +307,7 @@ export function HomeBalanceHeader({
         <div style={{ marginLeft: -MARK_SIDE_GAP, lineHeight: 0 }}>
           <SigmaMark size={MARK_BOX} />
         </div>
-        {searching ? (
-          <SearchBubble onClose={closeSearch} />
-        ) : (
-          <>
-            {room?.under === "room" ? null : (
-              <button type="button" className={s.search} aria-label="Search" onClick={openSearch}>
-                <Search size={17} strokeWidth={2.25} aria-hidden="true" />
-              </button>
-            )}
-            {room ? <RoomTop open={room} /> : <span className={s.gap} />}
-          </>
-        )}
+        {room?.searching ? <SearchBubble onClose={closeSearch} /> : room ? <RoomTop open={room} /> : null}
         {room ? <CameraOrOrb orb={orb} /> : orb}
       </div>
       <div className={s.balanceRow}>

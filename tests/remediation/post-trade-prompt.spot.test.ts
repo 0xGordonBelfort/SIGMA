@@ -60,10 +60,10 @@ test("useEvmTrade: a Robinhood launch buy prompts once its receipt is in, never 
   assert.equal((s.match(/promptAfterTrade\(/g) ?? []).length, 1);
 });
 
-test("useStockBuy: a stock order prompts when it FILLED, in the window or late, never when it failed or is pending", () => {
+test("useStockBuy: a stock order prompts when it FILLED, in the window or late, never when it failed or is pending, nor for dollars only on their way to a trade", () => {
   const s = code("src/lib/stocks/useStockBuy.ts");
-  assert.match(s, /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);\s*return \{ ok: true, state: "filled", txId: settledTx \};/);
-  assert.match(s, /announceFill\(\);\s*if \(late\.phase === "filled"\)\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);/);
+  assert.match(s, /if \(final\?\.phase === "filled"\) \{\s*announceFill\(\);\s*if \(!stock\.conversion\)\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);\s*return \{ ok: true, state: "filled", txId: settledTx \};/);
+  assert.match(s, /announceFill\(\);\s*if \(late\.phase === "filled" && !stock\.conversion\)\s*promptAfterTrade\(stockBuyTrade\(stock, intentId\)\);/);
   assert.equal((s.match(/promptAfterTrade\(/g) ?? []).length, 2);
   // One that ended any other way, and one never signed: neither says a word of it.
   const after = s.indexOf("if (!final?.terminal)");

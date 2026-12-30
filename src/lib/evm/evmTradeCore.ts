@@ -1026,6 +1026,8 @@ export async function waitForTrade(
   } catch {
     throw new NoAnswer();
   }
+  // Where another one took its place, viem hands over the receipt of that one.
+  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) throw new NoAnswer();
   if (receipt.status !== "success") throw reverted();
   return receipt;
 }

@@ -7,7 +7,7 @@ import "server-only";
 // based on how you toggle those switches. Let's pipe these in correctly"):
 //
 //   FOLLOWING   the people the viewer follows, on any token: what they hold
-//               now, and on a Sigma launch what they made on what they sold.
+//               now, and what they made on what they sold.
 //               It is NOT the top holders filtered: a friend with a small bag
 //               is not among the top twenty and still belongs here.
 //   HOLDERS     on a token that did not launch on Sigma. The holders route
@@ -19,10 +19,11 @@ import "server-only";
 // wallet Sigma has given or verified for that person (the Wallet table and
 // their embedded wallet). `User.walletAddress` is NOT used: it is typed in by
 // its owner and proves nothing, and one pasted address would put a stranger's
-// fortune under somebody's name. The average entry is from Sigma's own
-// records where there are any: a Solana launch's ledger, a stock's filled
-// buys. Nothing records a Robinhood launch's trades by person yet, so there a
-// holder has a balance and no entry, and nobody is said to have sold out.
+// fortune under somebody's name. The average entry, and who sold out, are from
+// Sigma's own records where there are any: a Solana launch's ledger, and the
+// orders for what is bought and sold for dollars (portfolio/orderFills). Nothing
+// records a Robinhood launch's trades by person yet, so there a holder has a
+// balance and no entry, and nobody is said to have sold out.
 //
 // WHO IS LISTED. Never somebody the viewer has blocked or who blocked them.
 // A private account is on nobody's list but its followers'.
@@ -30,7 +31,7 @@ import "server-only";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { createPublicClient, erc20Abi, http } from "viem";
-import { averageEntry, type EntryFill } from "@/lib/portfolio/averageEntry";
+import { recordsIn } from "@/lib/portfolio/orderFills";
 import { readLedgerRecords } from "@/lib/portfolio/positionEntry";
 import { blockedAuthorIdsFor } from "@/lib/posts";
 import { prisma } from "@/lib/prisma";
@@ -154,43 +155,9 @@ async function evmBalances(chain: SigmaChain, token: string, wallets: string[]):
 const within = <T>(p: Promise<T>, ms: number): Promise<T> =>
   Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error("timed out")), ms))]);
 
-/** Each member's average entry in a stock, in dollars a share, from their
- *  filled buys (positionEntry.readPositionEntry's own reading of one). */
-async function stockEntries(stock: StockToken, ids: string[], per: number): Promise<Map<string, number>> {
-  const rows = await prisma.crossChainIntent.findMany({
-    where: {
-      userId: { in: ids },
-      state: "FILLED",
-      buyFilledRaw: { not: null },
-      buyToken: stock.chain === "solana" ? stock.address : { equals: stock.address, mode: "insensitive" },
-    },
-    select: { userId: true, notionalMicroUsd: true, feeMicroUsd: true, buyFilledRaw: true, buyDecimals: true, createdAt: true },
-    orderBy: { createdAt: "asc" },
-    take: 5_000,
-  });
-  const by = new Map<string, EntryFill[]>();
-  for (const r of rows) {
-    const fill: EntryFill = {
-      side: "buy",
-      quote: Number(r.notionalMicroUsd + r.feeMicroUsd) / 1e6,
-      tokens: (Number(r.buyFilledRaw ?? 0n) / 10 ** r.buyDecimals) * per,
-      at: r.createdAt.getTime(),
-    };
-    const list = by.get(r.userId);
-    if (list) list.push(fill);
-    else by.set(r.userId, [fill]);
-  }
-  const out = new Map<string, number>();
-  for (const [id, fills] of by) {
-    const avg = averageEntry(fills).avg;
-    if (avg !== null && avg > 0) out.set(id, avg);
-  }
-  return out;
-}
-
 /** The members among `ids` (everybody with a public account when null) who
- *  hold `token`, and on a launch those who have closed a trade in it. Throws
- *  when the chain could not be read and nothing else is known. */
+ *  hold `token`, and those who have closed a trade in it. Throws when the chain
+ *  could not be read and nothing else is known. */
 async function read(token: HeldToken, ids: string[] | null): Promise<{ answer: MembersAnswer; idOf: Map<string, string> }> {
   const solana = token.chain === "solana";
   const list = (await people(ids, solana)).filter((p) => p.wallets.length > 0);
@@ -213,16 +180,18 @@ async function read(token: HeldToken, ids: string[] | null): Promise<{ answer: M
   ]);
   // With no answer from the chain only a launch's own ledger is left to go by.
   if (!balances && !records) throw new Error("balances unavailable");
-  const entries = token.kind === "stock" ? await stockEntries(token.stock, list.map((p) => p.id), per).catch(() => null) : null;
+  const orders = token.kind === "launch" ? null : await recordsIn(token, list.map((p) => p.id)).catch(() => null);
 
   const open: OpenHolder[] = [];
   const closed: ClosedHolder[] = [];
   for (const p of list) {
     const who = { key: p.id, owner: null, handle: p.handle, name: p.name, avatarUrl: p.avatarUrl };
     const record = records?.get(p.id) ?? null;
+    const { open: bought, closed: sold } = orders?.get(p.id) ?? {};
     const tokens = balances ? p.wallets.reduce((n, w) => n + (balances.get(w) ?? 0), 0) * per : (record?.open?.tokens ?? 0);
-    if (tokens > 0) open.push({ ...who, tokens, entryRatio: record?.open?.entryRatio ?? null, entryUsd: entries?.get(p.id) ?? null });
+    if (tokens > 0) open.push({ ...who, tokens, entryRatio: record?.open?.entryRatio ?? null, entryUsd: bought?.entryUsd ?? null });
     if (record?.closed) closed.push({ ...who, ...record.closed });
+    if (sold) closed.push({ ...who, tokens: sold.tokens, entryRatio: sold.entryUsd, exitRatio: sold.exitUsd, usd: true, closedAt: sold.closedAt });
   }
   open.sort((a, b) => b.tokens - a.tokens);
   const gain = (c: ClosedHolder) => c.tokens * (c.exitRatio - c.entryRatio);

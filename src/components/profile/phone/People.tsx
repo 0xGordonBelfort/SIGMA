@@ -157,7 +157,7 @@ export function People({ username, start, counts, viewerUserId, onClose }: { use
             ) : (
               users.map((u) => (
                 <div key={u.id} className={p.row}>
-                  <Link href={`/profile/${u.username}`} className={p.who} onClick={onClose}>
+                  <Link href={`/profile/${u.username}`} className={p.who} onClick={(e) => e.defaultPrevented || onClose()}>
                     <Avatar src={u.avatarUrl} alt={u.username} size={46} className="!rounded-[10px]" />
                     <span className={p.words}>
                       <span className={p.name}>

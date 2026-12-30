@@ -14,10 +14,10 @@
 // fraction of the tokens held, and a typed figure sells that many dollars'
 // worth at today's price.
 //
-// The order itself is usePhoneTrade's (the desktop ticket's engines). A
-// registry stock takes two slides, as it takes two taps on the ticket: the
-// first prices it (nothing locked), the bar then names the all-in total, and
-// the second spends exactly that.
+// The order itself is usePhoneTrade's (the desktop ticket's engines). ONE SLIDE,
+// whatever is traded, and nothing is asked after it (founder, 2026-12-29: "No
+// secondary asks beyond the slide to buy or slide to sell"). What is typed is
+// all it takes: where a fee is added to an order, it comes out of the amount.
 //
 // SEEDING A THESIS MARKET uses this same screen (founder, 2026-12-23: "they
 // can click seed market. And then it should be just like the buy screen with
@@ -54,7 +54,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
-import { STOCK_ARM_MS, microMoney } from "@/lib/stocks/stockBuyCopy";
+import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { PadAmount, useTyping } from "./PadAmount";
@@ -122,8 +122,6 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
   // The share picked, while it still governs the amount (a key clears it).
   const [share, setShare] = useState<number | null>(edited && edited.usd == null ? edited.pct : null);
   const [busy, setBusy] = useState(false);
-  // A stock's priced order: the amount it was priced at and its all-in total.
-  const [armed, setArmed] = useState<{ usd: number; totalMicro: bigint } | null>(null);
 
   // A market's side: Yes until No is picked.
   const [sidePicked, setSidePicked] = useState<"Yes" | "No">("Yes");
@@ -132,30 +130,23 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
   const usd = amountOf(text);
   // Less than a market is seeded with: no seed yet.
   const short = seed !== undefined && usd < seed.min;
+  // Less than a trade may be, unless it sells all there is.
+  const all = side === "sell" && (share === 100 || (trade.heldUsd !== null && trade.heldUsd - usd < 0.01));
+  const small = !seed && !market && tooLittle(usd, all);
   const balance = side === "buy" ? trade.availableUsd : trade.heldUsd;
   // A seed, a limit order's size and a share of a market are none of them a
   // trade made now on this token: the trade's own gates do not apply.
   const gate = seed || limit || market ? null : trade.gate(side);
 
-  // A priced total lapses, and belongs to the exact amount it was priced at.
-  useEffect(() => {
-    if (!armed) return;
-    const t = window.setTimeout(() => setArmed(null), STOCK_ARM_MS);
-    return () => window.clearTimeout(t);
-  }, [armed]);
-  const armedTotal = armed && armed.usd === usd ? armed.totalMicro : null;
-
   const press = (key: Key) => {
     typing.press(key);
     setShare(null);
-    setArmed(null);
   };
   const pick = (pct: number) => {
     const of = side === "buy" && pct === 100 ? trade.maxBuyUsd : shareOf(balance, pct);
     if (of == null) return;
     typing.write(textOf(of));
     setShare(pct);
-    setArmed(null);
   };
 
   const alive = useRef(true);
@@ -181,22 +172,15 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
       if (went) onClose();
       return;
     }
-    const out =
-      side === "buy"
-        ? await trade.buy(usd, armedTotal !== null ? { confirmTotalMicro: armedTotal } : undefined)
-        : await trade.sell(share !== null ? { pct: share } : { usd });
+    const out = side === "buy" ? await trade.buy(usd) : await trade.sell(share !== null ? { pct: share } : { usd });
     setBusy(false);
     // Said even where this screen was closed meanwhile: the trade went on.
     if (out.status === "done") onDone(out.done);
-    else if (out.status === "priced") setArmed({ usd, totalMicro: out.totalMicro });
     else if (out.status === "pending") {
       toast(out.message);
       if (alive.current) onClose();
-    } else if (out.status === "refused") {
-      setArmed(null);
-      toast(out.message);
-    }
-  }, [busy, usd, side, trade, armedTotal, share, onDone, onClose, seed, limit, market, choice]);
+    } else if (out.status === "refused") toast(out.message);
+  }, [busy, usd, side, trade, share, onDone, onClose, seed, limit, market, choice]);
 
   // A pull down on the grabber or the token row closes the screen.
   const pull = useRef<number | null>(null);
@@ -228,7 +212,9 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
     : limit
     ? usd <= 0
       ? "Enter an amount"
-      : "Slide to confirm limit order"
+      : small
+        ? `${dollars(TRADE_MIN_USD)} minimum`
+        : "Slide to confirm limit order"
     : gate
     ? gate.label
     : busy
@@ -237,8 +223,8 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
         : "Selling…"
       : usd <= 0
         ? "Enter an amount"
-        : armedTotal !== null
-          ? `Slide to confirm ${microMoney(armedTotal)}`
+        : small
+          ? `${dollars(TRADE_MIN_USD)} minimum`
           : side === "buy"
             ? "Slide to buy"
             : "Slide to sell";
@@ -386,7 +372,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
             label={label}
             side={choice?.label === "No" ? "sell" : side}
             blue={choice?.label === "Yes"}
-            ready={seed ? !short : market ? usd >= market.min : !gate && usd > 0}
+            ready={seed ? !short : market ? usd >= market.min : !gate && usd > 0 && !small}
             busy={busy}
             onConfirm={() => void confirm()}
             onBlockedTap={gate?.notice ? () => toast(gate.notice as string) : undefined}

@@ -3,6 +3,7 @@
 //   npx tsx src/components/token/phone/phoneTradeMath.check.ts
 // Pure: fetches nothing, stores nothing.
 import { SELL_DIAMONDS_PER_USD, TRADE_DIAMONDS_PER_USD } from "@/lib/points";
+import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import {
   MAX_ORDER_USD,
   QUICK_AMOUNTS,
@@ -144,6 +145,7 @@ check("a sell leaves the rest entered where it was", near(entryAfterTrade({ side
 check("no price today: only what the records can say alone", entryAfterTrade({ side: "buy", usd: 100, priceNow: null, recorded: rec(100, 0.5) }) === null && near(entryAfterTrade({ side: "buy", usd: 100, priceNow: null, recorded: rec(2, null, false, 250) }), 250), null);
 
 // ── The slide ───────────────────────────────────────────────────────────────
+check("a trade is $2 or more, and all of a holding whatever it is worth", TRADE_MIN_USD === 2 && tooLittle(1.99) && !tooLittle(2) && tooLittle(0.4) && !tooLittle(0.4, true), TRADE_MIN_USD);
 check("the thumb's progress stays between the ends", slideProgress(-10, 300) === 0 && slideProgress(150, 300) === 0.5 && slideProgress(400, 300) === 1 && slideProgress(10, 0) === 0, [slideProgress(150, 300), slideProgress(400, 300)]);
 check("a slide confirms near the end, not half way", SLIDE_COMMIT > 0.8 && SLIDE_COMMIT < 1, SLIDE_COMMIT);
 

@@ -6,6 +6,7 @@
 // rounded-2xl bordered card of pulsing rows mirror the real
 // NotificationRow geometry (tinted tile + 38px avatar + two text lines).
 import { Bell } from "lucide-react";
+import { AlertsWaiting } from "@/components/alerts/phone/AlertsWaiting";
 
 function RowSkeleton() {
   return (
@@ -22,6 +23,14 @@ function RowSkeleton() {
 }
 
 export default function NotificationsLoading() {
+  return (
+    <AlertsWaiting>
+      <DesktopWaiting />
+    </AlertsWaiting>
+  );
+}
+
+function DesktopWaiting() {
   return (
     <div className="mx-auto max-w-[680px]">
       {/* Header — copied 1:1 from the page so it doesn't shift on swap. */}

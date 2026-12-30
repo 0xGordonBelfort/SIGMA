@@ -190,7 +190,7 @@ export function PerpKeypad({
     : limit
       ? { now: "Setting…", slide: "Slide to confirm limit order" }
       : { now: "Opening…", slide: `Slide to ${side}` };
-  const label = gate ? gate.label : busy ? does.now : (stopped ?? does.slide);
+  const label = busy ? does.now : gate ? gate.label : (stopped ?? does.slide);
   const limitWords = limit ? `Limit ${side} at ${perpUsdText(limit.priceUsd)}` : null;
   const figure = closing && share !== null ? usdFull(usd).replace(/\.00$/, "") : amountLabel(text);
 
@@ -350,7 +350,7 @@ export function PerpKeypad({
         </div>
 
         <div className={s.padFoot}>
-          {gate?.act ? (
+          {gate?.act && !busy ? (
             <button type="button" className={cn(s.slide, s.slideAct)} onClick={gate.act}>
               {gate.label}
             </button>

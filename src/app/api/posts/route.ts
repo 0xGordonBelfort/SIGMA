@@ -15,6 +15,7 @@ import {
   viewerMaySeePostsOf,
   visibleAuthorWhere,
 } from "@/lib/posts";
+import { PostMedia, isOwnMedia, mediaRows, postTypeOf } from "@/lib/postMedia";
 import { buildForYouPage } from "@/lib/feed/scoring";
 import { getDemoMode } from "@/lib/demoModeServer";
 import {
@@ -115,61 +116,8 @@ const CreateSchema = z.object({
   // When set, the post is a "live space share" — feed renders it as a card
   // with the live-space metadata. Author can pair quote text with the share.
   streamId: z.string().nullable().optional(),
-  media: z
-    .array(
-      z.object({
-        url: z.string().url(),
-        kind: z.enum(["image", "video"]),
-        thumbnailUrl: z.string().url().optional(),
-        width: z.number().int().positive().optional(),
-        height: z.number().int().positive().optional(),
-        durationSec: z.number().int().nonnegative().optional(),
-      })
-    )
-    .max(4)
-    .default([]),
+  media: PostMedia,
 });
-
-/**
- * Hosts post media may live on — our own upload bucket, the same env-derived
- * exact list next.config's image remotePatterns uses. Post media reaches the
- * client as a raw `<video src/poster>` for every feed reader (signed out
- * included), so a URL on any other host made every viewer's browser fetch an
- * attacker's file (IP + User-Agent leak, content that skipped the upload
- * route's type checks), and a foreign image persisted as a broken card.
- * Exact hostnames only, https only; no env → only the interim production
- * bucket, i.e. fail closed.
- */
-function ownMediaHosts(): Set<string> {
-  const hosts = new Set<string>(["sigmastudios.s3.us-east-2.amazonaws.com"]);
-  for (const base of [
-    process.env.NEXT_PUBLIC_S3_PUBLIC_URL,
-    process.env.EGRESS_HLS_PUBLIC_BASE,
-  ]) {
-    if (!base) continue;
-    try {
-      hosts.add(new URL(base).hostname);
-    } catch {
-      /* malformed base contributes nothing */
-    }
-  }
-  const bucket = process.env.AWS_S3_BUCKET?.trim();
-  const region = process.env.AWS_REGION?.trim();
-  if (bucket) {
-    if (region) hosts.add(`${bucket}.s3.${region}.amazonaws.com`);
-    hosts.add(`${bucket}.s3.amazonaws.com`);
-  }
-  return hosts;
-}
-
-function isOwnMediaUrl(raw: string, hosts: Set<string>): boolean {
-  try {
-    const u = new URL(raw);
-    return u.protocol === "https:" && hosts.has(u.hostname);
-  } catch {
-    return false;
-  }
-}
 
 export async function POST(req: Request) {
   let user;
@@ -187,17 +135,9 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  // Media must come from our own upload bucket (see ownMediaHosts).
-  if (body.media.length > 0) {
-    const hosts = ownMediaHosts();
-    const foreign = body.media.some(
-      (m) =>
-        !isOwnMediaUrl(m.url, hosts) ||
-        (m.thumbnailUrl !== undefined && !isOwnMediaUrl(m.thumbnailUrl, hosts))
-    );
-    if (foreign) {
-      return NextResponse.json({ error: "MEDIA_HOST_NOT_ALLOWED" }, { status: 400 });
-    }
+  // Media must come from our own upload bucket (lib/postMedia).
+  if (!isOwnMedia(body.media)) {
+    return NextResponse.json({ error: "MEDIA_HOST_NOT_ALLOWED" }, { status: 400 });
   }
   // Quote posts may have empty body + no media (the quoted post itself is
   // content). Stream-share posts are similarly content-bearing on their own.
@@ -312,32 +252,15 @@ export async function POST(req: Request) {
     }
   }
 
-  const hasVideo = body.media.some((m) => m.kind === "video");
-  const hasImage = body.media.some((m) => m.kind === "image");
-  let type: "TEXT" | "PHOTO" | "VIDEO" | "MIXED" = "TEXT";
-  if (hasVideo && hasImage) type = "MIXED";
-  else if (hasVideo) type = "VIDEO";
-  else if (hasImage) type = "PHOTO";
-
   const post = await prisma.post.create({
     data: {
       authorId: user.id,
       body: body.body ?? null,
-      type,
+      type: postTypeOf(body.media),
       quotedPostId: body.quotedPostId ?? null,
       quotedLaunchMint: body.quotedLaunchMint ?? null,
       streamId: body.streamId ?? null,
-      media: {
-        create: body.media.map((m, i) => ({
-          url: m.url,
-          kind: m.kind,
-          thumbnailUrl: m.thumbnailUrl ?? null,
-          width: m.width ?? null,
-          height: m.height ?? null,
-          durationSec: m.durationSec ?? null,
-          position: i,
-        })),
-      },
+      media: { create: mediaRows(body.media) },
     },
     include: {
       author: {

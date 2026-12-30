@@ -384,10 +384,14 @@ export function quoteHasPrice(chain: string, quote: string | null): boolean {
 
 type PricedPool = Pick<NormalizedToken, "chain" | "quoteAddress" | "liquidityUsd">;
 
+/** Does this pool's price say anything? One trade could move a shallower one,
+ *  and one against a token nobody prices says what its maker likes. */
+export const realPool = (p: PricedPool): boolean =>
+  (p.liquidityUsd ?? 0) >= MIN_PRICING_LIQ_USD && quoteHasPrice(p.chain, p.quoteAddress);
+
 /** Should a token's price come from `a` rather than from `b`? */
 export function betterPool(a: PricedPool, b: PricedPool): boolean {
-  const real = (p: PricedPool) => (p.liquidityUsd ?? 0) >= MIN_PRICING_LIQ_USD && quoteHasPrice(p.chain, p.quoteAddress);
-  return real(a) !== real(b) ? real(a) : (a.liquidityUsd ?? 0) > (b.liquidityUsd ?? 0);
+  return realPool(a) !== realPool(b) ? realPool(a) : (a.liquidityUsd ?? 0) > (b.liquidityUsd ?? 0);
 }
 
 /** A Solana address is case-sensitive, an EVM one is not. */

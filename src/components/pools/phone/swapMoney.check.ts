@@ -136,7 +136,7 @@ async function main() {
     };
     const end = await swapBy(trades, both);
     assert.ok(!end.ok);
-    assert.equal(end.message, "WIF was swapped for cash, but PONS wasn't bought. It wasn't signed.");
+    assert.equal(end.message, "WIF was swapped for cash, but PONS wasn't bought. Try again in a moment.");
     close(end.cashUsd ?? 0, plain(trades.now.native, 9) * SOL_USD, 1e-9);
     assert.equal(tries, 1);
   });

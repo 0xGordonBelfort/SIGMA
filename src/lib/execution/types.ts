@@ -35,6 +35,13 @@ export type TradeIntent = {
   recipient: string;
   /** Sender on the source chain — the user's own wallet on `sell.chain`. */
   sender: string;
+  /**
+   * One Solana coin against the user's dollars there, and that coin has no
+   * market on Sigma. Only the server sets it, and only after having looked
+   * (solana/outsideCoin.ts): without it a same-chain Solana trade belongs to
+   * Sigma's own curve and pools, whatever the coin.
+   */
+  outsideCoin?: true;
 };
 
 export type ProviderId = "DEBRIDGE_DLN" | "RELAY" | "LIFI" | "SIGMA_SOLANA";
@@ -88,6 +95,18 @@ export type RouteQuote = {
    * hurts — surfaced so the UI can warn before the user commits.
    */
   costBps: number;
+  /**
+   * The slippage the rail will write into the transaction when it wants less
+   * than the order allows. The least the user can receive follows from this
+   * one, never from the order's own ceiling.
+   */
+  slippageBps?: number;
+  /**
+   * What the sender has in SOL, and the least it takes to go this way. Null: it
+   * takes none, the rail pays the network for this order. Left out by a rail that
+   * has not looked.
+   */
+  sol?: { have: bigint; need: bigint } | null;
   estLatencyMs: number;
   expiresAt: Date;
   /** Opaque provider payload carried to build(). Never interpreted elsewhere. */

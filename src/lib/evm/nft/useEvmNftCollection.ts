@@ -148,7 +148,7 @@ async function waitLanded(client: PublicClient, hash: `0x${string}`) {
     console.warn(`[evm-nft] waiting for ${hash} did not finish:`, e);
     throw new EvmNftError(
       "TX_PENDING",
-      "Your transaction was sent but hasn't confirmed yet. Don't sign again — press the same button in a minute and it picks this one up."
+      "This is still being finished. Press the same button in a minute: you won't be charged again."
     );
   }
   if (receipt.status !== "success") {
@@ -241,7 +241,7 @@ export function useEvmNftCollection() {
     if (ready && authenticated) {
       throw new EvmNftError("NO_EVM_WALLET", "Your Sigma wallet isn't set up on this account yet. Sign out and back in, then try again.");
     }
-    throw new EvmNftError("NO_EVM_WALLET", "Sign in to Sigma to do this — your Sigma wallet signs it.");
+    throw new EvmNftError("NO_EVM_WALLET", "Sign in to Sigma to do this.");
   }, [walletAddress, ready, authenticated]);
 
   /** Send from the embedded EOA and wait for a successful receipt. `onSent`
@@ -271,7 +271,7 @@ export function useEvmNftCollection() {
         // The wallet's own text (a rejection, a provider error) is for the
         // console; the viewer is told what happened and that nothing was sent.
         console.warn("[evm-nft] the wallet did not send the transaction:", e);
-        throw new EvmNftError("SEND_FAILED", "Your wallet didn't send that transaction. Try again.");
+        throw new EvmNftError("SEND_FAILED", "That didn't go through. Nothing was charged. Try again.");
       }
       onSent?.(hash);
       return waitLanded(client, hash);
@@ -302,7 +302,7 @@ export function useEvmNftCollection() {
       console.warn(`[evm-nft] could not check the remembered transaction ${p.txHash}:`, e);
       return new EvmNftError(
         "TX_PENDING",
-        "Couldn't check your earlier transaction just now. Don't sign again — press the same button in a minute."
+        "Couldn't check on your earlier one just now. Press the same button in a minute: you won't be charged twice."
       );
     };
     try {

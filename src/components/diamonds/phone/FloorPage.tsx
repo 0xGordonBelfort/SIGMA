@@ -9,9 +9,9 @@
 // scroll down and find the one you want and click on that and proceed".
 //
 // It is the token's page (PhoneTokenPage; PhonePerpPage is the other one like it), element
-// for element and on its own styles: the back arrow and the clock, the tools and the orb,
-// the picture and the name, the chart with its windows, candles, drawings and indicators,
-// the tabs, the two order drawers, the thesis market. The floor stands where a token has
+// for element and on its own styles: the back arrow and the money sign, the tools and the
+// orb, the picture and the name, the chart with its windows, candles, drawings and
+// indicators, the tabs, the two order drawers, the thesis market. The floor stands where a token has
 // its price, and what it has traded is in a drawer off the bars beside it (VolumeDrawer).
 //   Buy          the dollar screen: its slider goes up the floor, the cheapest first.
 //   the bolt     one from the floor, for an amount that covers it.
@@ -37,6 +37,7 @@ import { BuyKeypad } from "@/components/token/phone/BuyKeypad";
 import { CandleButton, CandleSheet } from "@/components/token/phone/CandleSheet";
 import { toolOf, type Drawing, type DrawingKind } from "@/components/token/phone/chartDrawings";
 import { DisplaysSheet, DrawingsSheet, IndicatorsSheet } from "@/components/token/phone/ChartSheets";
+import { OpenMarket } from "@/components/token/phone/MarketSign";
 import { LimitOrderDrawer, TakeProfitStopDrawer, type ExitLevels, type LimitPlan } from "@/components/token/phone/OrderDrawers";
 import { OrderFilled } from "@/components/token/phone/OrderFilled";
 import { drawnOrders, gainLevel, isLimit, orderLevels, orderNotes, ordersOnChart, type TokenOrder } from "@/components/token/phone/orderMath";
@@ -72,7 +73,7 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import type { BoughtNow } from "./Bought";
 import { SWEEP_MOST } from "./buyMath";
-import { BuyRow, Buying, TOO_DEAR, type BuyWay, type ForSale } from "./Buying";
+import { BuyRow, Buying, TOO_DEAR, useQuickOne, type BuyWay, type ForSale } from "./Buying";
 import { count, stageOf, starOfCollection } from "./Collections";
 import type { MarketDesk } from "./desk";
 import { FLOOR_AGE_MS, type Floor, type Listing } from "./floorSamples";
@@ -337,8 +338,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     art,
     each: priceNow,
     prices: forSale.map(({ usd }) => usd),
-    // The bolt takes one: "Quick buy snatched one from the floor".
-    most: Math.min(buying?.way === "quick" ? 1 : SWEEP_MOST, forSale.length),
+    most: Math.min(SWEEP_MOST, forSale.length),
     money,
     buy: (many) => take(forSale.slice(0, many)),
   };
@@ -353,7 +353,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     art,
     each: mintEach,
     extra: drop.extraUsd,
-    most: Math.min(buying?.way === "quick" ? 1 : SWEEP_MOST, left),
+    most: Math.min(SWEEP_MOST, left),
     money,
     buy: async (many, next) => {
       const got = await desk.mint(one, many, next);
@@ -363,6 +363,8 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       return true;
     },
   };
+  const quickFloor = useQuickOne(fromFloor, (way) => setBuying(way && { way, of: "floor" }));
+  const quickMint = useQuickOne(fromMint, (way) => setBuying(way && { way, of: "mint" }));
 
   // ── the clock's two ──
   const limitOrders = orders.orders.filter(isLimit);
@@ -575,6 +577,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     practice: true,
     quick,
     cash: trade.availableUsd,
+    clock: <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />,
     marketOrders: process.env.NODE_ENV === "development",
     onHolder: nothing,
     onTheses: () => showTab("thesis", true),
@@ -702,7 +705,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
         />
       ) : null}
       {traded ? <VolumeDrawer one={one} floor={floor} at={traded} opened={opened} now={now} onClose={() => setTraded(null)} /> : null}
-      {buying ? <Buying way={buying.way} what={buying.of === "mint" ? fromMint : fromFloor} onClose={() => setBuying(null)} /> : null}
+      {buying ? <Buying way={buying.way} what={buying.of === "mint" ? fromMint : fromFloor} one={buying.of === "mint" ? quickMint : quickFloor} onClose={() => setBuying(null)} /> : null}
       {filled ? <OrderFilled key={filled.id} words={filled.words} onGone={() => setFilled(null)} /> : null}
       {piece !== null && (listed || ours) ? (
         <PiecePage
@@ -746,7 +749,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       <button type="button" className={m.offer} onClick={() => setOffering(true)}>
         {offerOn(null) ? "Your offer" : "Offer"}
       </button>
-      <BuyRow onOpen={(way) => setBuying({ way, of: "floor" })} />
+      <BuyRow one={quickFloor} onOpen={(way) => setBuying({ way, of: "floor" })} />
     </div>
   );
 
@@ -815,7 +818,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
               <button type="button" className={s.back} aria-label="Back" onClick={onClose}>
                 <ChevronLeft size={22} strokeWidth={2.6} />
               </button>
-              <OrderClock set={ordersSet} onOpen={() => setOrderSheet("choose")} />
+              <OpenMarket onOpen={tokenTabs.openMarket} />
             </div>
             <div className={s.barRight}>
               <div className={s.tools}>

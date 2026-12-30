@@ -11,7 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BadgeDollarSign } from "lucide-react";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
-import { MATRIX_USD, useMatrixPlan } from "@/components/org/useMatrixPlan";
+import { BY_CARD, useMatrixPlan } from "@/components/org/useMatrixPlan";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import type { MembershipSummary } from "@/components/wallet/PanelMembershipTab";
@@ -59,7 +59,7 @@ export function MatrixDrawer({
   const { usdcStatus: money$, matrixStatus } = pay;
 
   const balance = pay.wallet.usdcBalance;
-  const short = balance !== null && balance < MATRIX_USD;
+  const short = balance !== null && balance < pay.price;
   const enough = balance !== null && !short && pay.canPayUsdc;
   const from = due ? "balance" : (by ?? (enough ? "balance" : "card"));
 
@@ -121,7 +121,7 @@ export function MatrixDrawer({
   const slide: Slide = card
     ? {
         id: "card",
-        label: matrixStatus === "loading" ? "Opening checkout…" : `Slide to pay $${MATRIX_USD} by card`,
+        label: matrixStatus === "loading" ? "Opening checkout…" : `Slide to pay $${pay.price} by card`,
         ready: matrixStatus === "idle",
         busy: matrixStatus === "loading",
         go: () => void pay.startMatrixCheckout(),
@@ -134,7 +134,7 @@ export function MatrixDrawer({
             : money$ === "sending"
               ? "Paying…"
               : enough
-                ? `Slide to ${due ? "renew for" : "pay"} $${MATRIX_USD}`
+                ? `Slide to ${due ? "renew for" : "pay"} $${pay.price}`
                 : short
                   ? "Not enough in your balance"
                   : "Opening your wallet…",
@@ -142,7 +142,7 @@ export function MatrixDrawer({
         busy: money$ !== "idle",
         go: () => {
           setUnpaid(false);
-          void pay.payWithUsdc();
+          void pay.payWithUsdc(pay.price);
         },
       };
   const other: Other | null = !card && short && money$ === "idle" ? { label: "Add money", ready: true, go: () => openFundingSheet() } : null;
@@ -166,13 +166,14 @@ export function MatrixDrawer({
         />
       ) : (
         <>
-          <Lead name="Personal plan" figure={`$${MATRIX_USD}`} of="/month" />
+          <Lead name="Personal plan" figure={`$${pay.price}`} of="/month" />
           <div>
             <SheetRow mark={<HollowCheckSeal size={22} strokeWidth={2.2} className="text-[#4ade80]" />} name="Green checkmark" under="Beside your name" right={<></>} />
             <SheetRow mark={<BadgeDollarSign size={20} />} name="Your own subscription" under="On your profile, at your price" right={<></>} />
           </div>
           {done || matrixStatus === "active" ? (
-            <Foot said={{ kind: "ok", text: done ?? YOURS }} slide={null} />
+            // Paid out of the balance while a card began to pay for it: the plan is on, and not by that payment.
+            <Foot said={pay.usdcError === BY_CARD ? { kind: "err", text: BY_CARD } : { kind: "ok", text: done ?? YOURS }} slide={null} />
           ) : paidByCard ? (
             <Foot said={null} slide={{ id: "adding", label: "Adding your plan…", ready: false, busy: true, go: () => undefined }} />
           ) : (

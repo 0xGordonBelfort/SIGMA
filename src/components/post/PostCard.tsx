@@ -94,6 +94,7 @@ import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
 import { usePostThesis } from "@/components/post/phone/usePostThesis";
 import { ownReplies } from "@/components/post/phone/sampleReplies";
 import type { FirstReplies } from "@/components/post/phone/useReplies";
+import { Gems } from "@/components/token/phone/Gems";
 import { countShort } from "@/components/token/phone/tabMath";
 import { ThesisCard } from "@/components/token/phone/ThesisTab";
 import x from "@/components/token/phone/tokenTabs.module.css";
@@ -478,6 +479,15 @@ export const PostCard = memo(function PostCard({
   const rowHandle = useRef<HTMLSpanElement>(null);
   const pageGems = useRef<HTMLSpanElement>(null);
   const pageHandle = useRef<HTMLSpanElement>(null);
+  /** On a phone: the heart's diamond is on its way to the ◆, whose count goes
+   *  up when it is there. Only the last one sent counts: `flight` is its number,
+   *  and moves on when the heart is taken back or refused. */
+  const [inAir, setInAir] = useState(false);
+  const flight = useRef(0);
+  const ground = () => {
+    flight.current += 1;
+    setInAir(false);
+  };
 
   function fireHeartReward(heartRect: DOMRect | null | undefined) {
     if (!rewards || !heartRect) return;
@@ -488,17 +498,32 @@ export const PostCard = memo(function PostCard({
     // Only the flyer + the footer PTS bonus are withheld, which is exactly
     // the drift the derived points engine never pays for (see the doc
     // comment on setReaction and src/lib/heartCooldown.ts).
-    if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
+    const first = claimHeartReward(heartRewardKey("post", post.id, viewerUserId));
+    if (phone || shown) {
+      // A phone has its diamonds on every heart that is given ("every time
+      // someone hearts a post", founder, 2026-12-30): the hour is only the
+      // reader's own total's there.
+      const mine = (flight.current += 1);
+      setInAir(true);
+      rewards.rewardFromHeart({
+        heartRect,
+        diamondRect: (shown ? pageGems : rowGems).current?.querySelector("svg")?.getBoundingClientRect() ?? null,
+        creatorRect: (shown ? pageHandle : rowHandle).current?.getBoundingClientRect() ?? null,
+        amount: 1,
+        uncredited: !first,
+        onLand: () => {
+          if (flight.current !== mine) return false;
+          setInAir(false);
+          return true;
+        },
+      });
       return;
-    const [gems, handle] = shown
-      ? [pageGems, pageHandle]
-      : phone
-        ? [rowGems, rowHandle]
-        : [diamondChipRef, creatorRef];
+    }
+    if (!first) return;
     rewards.rewardFromHeart({
       heartRect,
-      diamondRect: gems.current?.getBoundingClientRect() ?? null,
-      creatorRect: handle.current?.getBoundingClientRect() ?? null,
+      diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
+      creatorRect: creatorRef.current?.getBoundingClientRect() ?? null,
       amount: 1,
     });
   }
@@ -604,6 +629,7 @@ export const PostCard = memo(function PostCard({
       if (Array.isArray(data.breakdown)) setReactions(data.breakdown);
     } catch {
       // Roll back optimistic state on failure.
+      if (!wasLiked) ground();
       setLiked(wasLiked);
       setReactionEmoji(prev);
       if (!wasLiked) setLikeCount((c) => c - 1);
@@ -614,6 +640,7 @@ export const PostCard = memo(function PostCard({
   /** Remove the viewer's reaction entirely. */
   async function clearReaction() {
     if (!liked) return;
+    ground();
     if (isFixturePost) {
       // Local-only: mirror the optimistic clear without a doomed roundtrip.
       setLiked(false);
@@ -1023,15 +1050,14 @@ export const PostCard = memo(function PostCard({
   // desktop's until the width is known (usePhoneLayout).
   if (phone !== false) {
     const comments = Math.max(0, initialCounts.comments + repliesHere);
-    // The same rule as the desktop's ◆: a thesis's own diamonds and the
-    // viewer's fresh heart. No number at zero, and none made up for a reply.
-    const gems = sample
-      ? sample.thesis.diamonds + (liked ? 1 : 0)
-      : thesisRow
-        ? thesisDiamondCount
-        : post.parentPostId
-          ? Number(liked)
-          : diamondCount;
+    // ◆ is what the post has earned: one for every heart on it, whoever gave it
+    // (a heart is a recorded point, lib/points), and a thesis's own besides. No
+    // number at zero, and none made up for a reply. A sample has its own figure,
+    // and the viewer's heart on top. While a heart's diamond is on its way there,
+    // it is not counted yet.
+    const given = sample || isFixturePost ? Number(liked) : likeCount;
+    const own = sample ? sample.thesis.diamonds : thesisRow ? thesisRow.diamonds : post.parentPostId ? 0 : baseDiamonds;
+    const gems = own + given - (inAir && liked ? 1 : 0);
     const openScreen = (at: PageAt["at"]) => {
       under.near.current?.querySelectorAll("video").forEach((v) => v.pause());
       // Under a live room's video the keyboard leaves no more than a strip: what nobody has
@@ -1089,14 +1115,7 @@ export const PostCard = memo(function PostCard({
               canQuote={!isFixturePost}
               onReact={() => setReactSource(reactionSourceFromPost(post))}
             />
-            <span ref={on === "row" ? rowGems : pageGems} className={x.gems} data-gems="" aria-label={`${gems} diamonds`}>
-              <DiamondGlyph size={13} />
-              {gems > 0 && (
-                <span key={gems} className="sigma-count-pop tabular-nums">
-                  {countShort(gems)}
-                </span>
-              )}
-            </span>
+            <Gems at={on === "row" ? rowGems : pageGems} count={gems} />
             {actionsMenu(true)}
           </div>
         }

@@ -48,6 +48,7 @@ import {
   QUICK_BUY_MAX_USD,
   QUICK_BUY_DEFAULTS,
 } from "@/lib/quickbuy";
+import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { MAX_SLIPPAGE_PCT } from "@/lib/trading/slippage";
 
 /* ── Building blocks (moved verbatim from SigmaTopBar, spacing re-tuned
@@ -353,7 +354,7 @@ export function TradeSettingsPanel({
                 id="quickbuy-custom-amount"
                 key={`custom-${quickBuy.amountUsd}-${resetNonce}`}
                 type="number"
-                min={0}
+                min={TRADE_MIN_USD}
                 max={QUICK_BUY_MAX_USD}
                 step={1}
                 inputMode="decimal"
@@ -373,7 +374,7 @@ export function TradeSettingsPanel({
                   }
                   // Clamp on input too, so the field can never SHOW a number
                   // the store would silently reduce on the next read.
-                  const clamped = Math.min(QUICK_BUY_MAX_USD, n);
+                  const clamped = Math.max(TRADE_MIN_USD, Math.min(QUICK_BUY_MAX_USD, n));
                   e.currentTarget.value = String(clamped);
                   writeQuickBuy({ ...quickBuy, on: true, amountUsd: clamped });
                 }}

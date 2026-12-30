@@ -3,7 +3,7 @@
 // What an account was worth, from records small enough to add up by hand.
 
 import assert from "node:assert/strict";
-import { cashPart, coinPast, lastBy, linesOf, NONE, perpsPart, POINTS, readsFor, through, UNREAD, walletPart, windowsOf, type Part } from "./worthPast";
+import { cashPart, coinPast, lastBy, linesOf, NONE, perpsPart, POINTS, readsFor, through, togetherOf, UNREAD, walletPart, windowsOf, type Part } from "./worthPast";
 
 let n = 0;
 const ok = (name: string, run: () => void) => {
@@ -45,6 +45,23 @@ ok("two entries of one moment are both in it, in whichever order they came", () 
 });
 ok("a record cut short says nothing of the time before it", () => {
   assert.deepEqual([ago(4), ago(3)].map(cashPart(usd(20), [{ at: ago(3), micro: usd(5) }], false).at), [null, 20]);
+});
+ok("cash on its way in is cash from the moment it is seen, and becoming spendable changes nothing", () => {
+  const pending = [{ at: ago(2), micro: -usd(40) }, { at: ago(3), micro: usd(40) }];
+  const spendable = [{ at: ago(1), micro: -usd(15) }, { at: ago(2), micro: usd(40) }, { at: ago(5), micro: usd(10) }];
+  for (const lists of [[pending, spendable], [spendable, pending]]) {
+    const part = cashPart(usd(35), ...togetherOf(lists, 100));
+    assert.deepEqual([ago(6), ago(5), ago(3), ago(2.5), ago(2), ago(1)].map(part.at), [0, 10, 50, 50, 50, 35]);
+    assert.equal(part.since, ago(5));
+  }
+});
+ok("one of two accounts cut short: nothing is said of the time before its oldest change", () => {
+  const long = [{ at: ago(1), micro: usd(1) }, { at: ago(4), micro: usd(2) }];
+  const short = [{ at: ago(2), micro: usd(5) }, { at: ago(9), micro: usd(7) }];
+  const [changes, whole] = togetherOf([long, short.slice(0, 1)], 2);
+  assert.deepEqual([changes.map((c) => c.at), whole], [[ago(1), ago(2), ago(4)], false]);
+  assert.deepEqual([togetherOf([long, short], 3)[1], togetherOf([[], []], 3)], [true, [[], true]]);
+  assert.deepEqual(togetherOf([long, [...short, { at: ago(20), micro: usd(1) }]], 2)[0].map((c) => c.at), [ago(1), ago(2), ago(4)]);
 });
 ok("no entry at all: no cash, ever", () => {
   const part = cashPart(0n, [], true);

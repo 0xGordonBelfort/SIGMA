@@ -29,6 +29,7 @@ import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { formatEther } from "viem";
 import { cn } from "@/lib/utils";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { evmChainForMintChain } from "@/lib/wallets/evmChains";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { useEvmNftCollection } from "@/lib/evm/nft/useEvmNftCollection";
@@ -141,6 +142,14 @@ export function EvmPublicMintButton({
       ) : (
         <p className="mt-2 text-[12.5px] text-ink-400">{readErr ?? "Reading the contract…"}</p>
       )}
+      <SlideOnPhone
+        className="mt-3"
+        when={!soldOut && !closed && state !== null}
+        label={busy ? "Minting…" : `Slide to mint #${onChainMinted + 1}`}
+        ready
+        busy={busy}
+        onConfirm={() => void mint()}
+      >
       <button
         type="button"
         disabled={disabled}
@@ -153,6 +162,7 @@ export function EvmPublicMintButton({
         {busy ? <Loader2 size={14} className="animate-spin" /> : null}
         {soldOut ? "Minted out" : closed ? "Minting closed" : `Mint #${onChainMinted + 1}`}
       </button>
+      </SlideOnPhone>
       {/* Said before the mint, in plain words (founder 2026-11-15): on this
           contract the creator can repoint the artwork and traits until they
           choose to lock them, and nothing in the app locks them today. */}

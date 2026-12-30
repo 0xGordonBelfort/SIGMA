@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { Heart, Pin } from "lucide-react";
 import type { Held } from "@/components/profile/phone/book";
+import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import { RelativeTime } from "@/components/ui/RelativeTime";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -32,6 +33,7 @@ export function Recap({ data, onChart }: { data: RecapData; onChart: (on: Held) 
   const [off, setOff] = useState(lastOff);
   const [open, setOpen] = useState(false);
   const [liked, setLiked] = useState(false);
+  const rewards = useDiamondRewards();
   if (off === data.id) return null;
   const unpin = () => {
     setOff(data.id);
@@ -40,6 +42,11 @@ export function Recap({ data, onChart }: { data: RecapData; onChart: (on: Held) 
     } catch {
       /* storage blocked: it is gone for the visit */
     }
+  };
+  const heart = (button: HTMLElement) => {
+    setLiked(!liked);
+    if (liked) return;
+    rewards?.rewardFromHeart({ heartRect: (button.querySelector("svg") ?? button).getBoundingClientRect(), uncredited: true });
   };
   const lines = open ? data.lines : data.lines.slice(0, SHUT);
   return (
@@ -86,7 +93,7 @@ export function Recap({ data, onChart }: { data: RecapData; onChart: (on: Held) 
           </ul>
         </div>
         <div className={x.acts}>
-          <button type="button" className={cn(x.act, liked && x.actLit)} aria-label="Like" aria-pressed={liked} onClick={() => setLiked(!liked)}>
+          <button type="button" className={cn(x.act, liked && x.actLit)} aria-label="Like" aria-pressed={liked} onClick={(ev) => heart(ev.currentTarget)}>
             <Heart size={16} strokeWidth={2} fill={liked ? "currentColor" : "none"} aria-hidden="true" />
             <span className="tabular-nums">{30 + (liked ? 1 : 0)}</span>
           </button>

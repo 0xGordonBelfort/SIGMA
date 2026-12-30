@@ -14,20 +14,20 @@ import "server-only";
 //
 // WHAT EACH IS MADE OF. The words are the post's; likes, replies and reposts
 // are the post's own counts; the diamonds are the thesis's (CalloutReward).
-// The author's position is their own trading on record: a launch's ledger, a
-// stock's filled buys, the perps venue. Nothing is typed in and nothing is
-// guessed: what is not on record is null, and the card draws a dash.
+// The author's position is their own trading on record: a launch's ledger, the
+// orders for what is bought and sold for dollars, the perps venue. Nothing is
+// typed in and nothing is guessed: what is not on record is null, and the card
+// draws a dash.
 //
 // WHO IS SHOWN. As the feed has it: public posts by accounts the viewer may
 // see, never one they blocked or who blocked them.
 
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
-import { averageEntry, type EntryFill } from "@/lib/portfolio/averageEntry";
+import { recordsIn, type Coin } from "@/lib/portfolio/orderFills";
 import { readLedgerRecords } from "@/lib/portfolio/positionEntry";
 import { blockedAuthorIdsFor } from "@/lib/posts";
 import { prisma } from "@/lib/prisma";
 import { stockTokenFor, type StockToken } from "@/lib/stocks/spotEquities";
-import { sharesPerToken } from "@/lib/stocks/stockShares";
 import { SOLANA_MAINNET_CAIP2 } from "@/lib/wallets/chains";
 import { thesisPicture } from "./assets";
 import { liveThesisMarkets } from "./liveMarkets";
@@ -100,75 +100,61 @@ export async function launchTrades(mint: string, authors: string[]): Promise<Aut
   return out;
 }
 
-/** What each author has bought of a stock, in shares. Sigma records no sale of
- *  one yet, so a stock thesis has no exit to show. */
-export async function stockTrades(stock: StockToken, authors: string[]): Promise<AuthorTrades> {
-  const [rows, of] = await Promise.all([
-    prisma.crossChainIntent.findMany({
-      where: {
-        userId: { in: authors },
-        state: "FILLED",
-        buyFilledRaw: { not: null },
-        buyToken: stock.chain === "solana" ? stock.address : { equals: stock.address, mode: "insensitive" },
-      },
-      select: { userId: true, notionalMicroUsd: true, feeMicroUsd: true, buyFilledRaw: true, buyDecimals: true, createdAt: true },
-      orderBy: { createdAt: "asc" },
-      take: 5_000,
-    }),
-    sharesPerToken(stock.chain),
-  ]);
-  const per = of(stock.address);
-  const by = new Map<string, EntryFill[]>();
-  for (const r of rows) {
-    const fill: EntryFill = {
-      side: "buy",
-      quote: Number(r.notionalMicroUsd + r.feeMicroUsd) / 1e6,
-      tokens: (Number(r.buyFilledRaw ?? 0n) / 10 ** r.buyDecimals) * per,
-      at: r.createdAt.getTime(),
-    };
-    by.set(r.userId, [...(by.get(r.userId) ?? []), fill]);
-  }
+/** What each author holds, or has sold, of a stock or a coin from outside. */
+export async function orderTrades(coin: Coin, authors: string[]): Promise<AuthorTrades> {
   const out: AuthorTrades = new Map();
-  for (const [id, fills] of by) {
-    const p = averageEntry(fills);
-    if (p.tokens > 0) out.set(id, { held: { tokens: p.tokens, entryRatio: null, entryUsd: p.avg }, sold: null });
+  for (const [id, { open, closed }] of await recordsIn(coin, authors)) {
+    out.set(id, {
+      held: open && { tokens: open.tokens, entryRatio: null, entryUsd: open.entryUsd },
+      sold:
+        !open && closed
+          ? { tokens: closed.tokens, entryRatio: closed.entryUsd, exitRatio: closed.exitUsd, usd: true, at: closed.closedAt }
+          : null,
+    });
   }
   return out;
 }
 
+/** The same of any token. A coin's address does not say whether Sigma launched
+ *  it: its ledger does. */
+async function spotTrades(coin: Coin, stock: StockToken | null, authors: string[]): Promise<AuthorTrades> {
+  const launched = !stock && coin.chain === "solana" ? await launchTrades(coin.address, authors) : null;
+  return launched && launched.size > 0 ? launched : orderTrades(coin, authors);
+}
+
 export function thesesOnToken(chain: string, address: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> {
   const stock = stockTokenFor(chain, address);
-  return thesesOn({ keys: keysOf(chain, address, stock), stock, launch: !stock && chain === "solana" ? address : null }, viewerId, demo);
+  return thesesOn({ keys: keysOf(chain, address, stock), stock, coin: { chain, address } }, viewerId, demo);
 }
 
 /** Every thesis filed under one key (thesisSubjectId): a perp's or an NFT
  *  collection's, which have no address to go by. */
 export const thesesOnSubject = (subject: string, viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
-  thesesOn({ keys: [subject], stock: null, launch: null }, viewerId, demo);
+  thesesOn({ keys: [subject], stock: null, coin: null }, viewerId, demo);
 
 /** These theses, as a list of markets shows them: with no positions, which the
  *  token's own page reads. */
 export const thesesById = (ids: string[], viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
-  thesesOn({ ids, stock: null, launch: null }, viewerId, demo);
+  thesesOn({ ids, stock: null, coin: null }, viewerId, demo);
 
 /** These theses, as the posts they stand under show them (byPost.ts): with
  *  their authors' perps, and whether or not there are words, which the post
  *  has. What an author holds of a token is looked up there, by the token. */
 export const thesesByPostId = (ids: string[], viewerId: string | null, demo = false): Promise<TokenThesis[]> =>
-  thesesOn({ ids, stock: null, launch: null, underPosts: true }, viewerId, demo);
+  thesesOn({ ids, stock: null, coin: null, underPosts: true }, viewerId, demo);
 
 interface Asked {
   /** The keys they are filed under, or the theses themselves. */
   keys?: string[];
   ids?: string[];
   stock: StockToken | null;
-  /** The mint, where Sigma's own ledger may have its trades. */
-  launch: string | null;
+  /** The token, where what each author did in it is asked for too. */
+  coin: Coin | null;
   underPosts?: boolean;
 }
 
 async function thesesOn(
-  { keys, ids, stock, launch, underPosts = false }: Asked,
+  { keys, ids, stock, coin, underPosts = false }: Asked,
   viewerId: string | null,
   demo: boolean
 ): Promise<TokenThesis[]> {
@@ -247,9 +233,7 @@ async function thesesOn(
         })
       : [],
     liveThesisMarkets(rows, demo).catch(() => none<LiveThesisMarket>()),
-    (stock ? stockTrades(stock, spot) : launch ? launchTrades(launch, spot) : Promise.resolve<AuthorTrades>(new Map())).catch(
-      (): AuthorTrades => new Map()
-    ),
+    coin ? spotTrades(coin, stock, spot).catch((): AuthorTrades => new Map()) : (new Map() as AuthorTrades),
     livePerpPositions(perp).catch(() => null),
     perp.length ? recentPerpFills(perp).catch(() => null) : null,
   ]);

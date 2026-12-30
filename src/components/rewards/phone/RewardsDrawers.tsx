@@ -10,6 +10,7 @@
 import { useRouter } from "next/navigation";
 import { ArrowLeftRight, BadgeDollarSign, Gem, Gift, MessageCircle, Radio, UserRound } from "lucide-react";
 import type { ReactNode } from "react";
+import { openPerson } from "@/components/profile/phone/openPerson";
 import type { BadgeReferralRow } from "@/components/referrals/ReferralsScreen";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
@@ -80,7 +81,6 @@ export interface Joined {
 }
 
 export function ReferralsDrawer({ rewards, people, plans, onClose }: { rewards: Rewards; people: readonly Joined[]; plans: readonly BadgeReferralRow[]; onClose: () => void }) {
-  const router = useRouter();
   const pays = new Map(plans.map((p) => [p.username, p.monthlyUsd]));
   return (
     <ChartSheet title="Referrals" onClose={onClose} wide>
@@ -88,7 +88,7 @@ export function ReferralsDrawer({ rewards, people, plans, onClose }: { rewards: 
       {people.map((p) => {
         const monthly = pays.get(p.username);
         return (
-          <button key={p.username} type="button" className={s.sheetRow} onClick={() => router.push(`/profile/${p.username}`)}>
+          <button key={p.username} type="button" className={s.sheetRow} onClick={() => openPerson(p.username)}>
             <Avatar src={p.avatarUrl} alt={p.username} size={42} />
             <span className={s.sheetWords}>
               <span className={s.sheetName}>@{p.username}</span>

@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import type { Held, PublicBook } from "@/components/profile/phone/book";
 import { closedTotals } from "@/features/perps/holders";
-import { bookOf, launchRows, perpRows, stockRows, tradingOf, withoutPerps, type LaunchNow, type PerpFill, type PerpNow, type TapeFill } from "./bookMath";
+import { bookOf, launchRows, orderRows, perpRows, tradingOf, withoutPerps, type LaunchNow, type PerpFill, type PerpNow, type TapeFill } from "./bookMath";
 
 let n = 0;
 const ok = (name: string, run: () => void) => {
@@ -87,8 +87,9 @@ ok("sent in and sold on: listed as a trade, with no gain made up for it", () => 
 });
 
 const nvda: Held = { assetClass: "STOCK", name: "Nvidia", ticker: "NVDA", imageUrl: null, chain: "solana", marketMint: "solana:Nv" };
+const stock = { on: nvda, priceUsd: 300, capUsd: null };
 ok("a stock: its shares and value from the chain, its cost from the buys made here", () => {
-  const { open, trades } = stockRows(nvda, [buy(100, 0.5, 3), buy(140, 0.5, 8)], { shares: 1, valueUsd: 300, priceUsd: 300 });
+  const { open, trades } = orderRows(stock, [buy(100, 0.5, 3), buy(140, 0.5, 8)], 1);
   assert.equal(open[0].amount, "1 NVDA");
   near(open[0].gainUsd, 60);
   near(open[0].gainPct, 25);
@@ -100,7 +101,56 @@ ok("a stock: its shares and value from the chain, its cost from the buys made he
       [140, null],
     ]
   );
-  assert.deepEqual([stockRows(nvda, [], { shares: 2, valueUsd: null, priceUsd: null }).open[0].gainPct, stockRows(nvda, [buy(1, 1, 1)], null).open.length], [null, 0]);
+  assert.deepEqual([orderRows({ ...stock, priceUsd: null }, [], 2).open[0].gainPct, orderRows(stock, [buy(1, 1, 1)], 0).open.length], [null, 0]);
+});
+ok("a stock sold again: the dollars it brought against the dollars it cost, whatever it costs now", () => {
+  for (const priceUsd of [300, 5, null]) {
+    const { open, closed, holds, trades } = orderRows({ ...stock, priceUsd }, [buy(100, 0.5, 3), sell(130, 0.5, 8)], 0);
+    assert.deepEqual([open, closed.length, closed[0].at, holds], [[], 1, 8, [5]]);
+    near(closed[0].valueUsd, 130);
+    near(closed[0].gainUsd, 30);
+    near(closed[0].gainPct, 30);
+    assert.deepEqual(
+      trades.map((t) => [t.side, t.usd, t.capUsd]),
+      [
+        ["buy", 100, null],
+        ["sell", 130, null],
+      ]
+    );
+  }
+});
+ok("some of a stock sold: what is left against what that part cost", () => {
+  const { open, closed } = orderRows(stock, [buy(200, 1, 3), sell(90, 0.25, 8)], 0.75);
+  assert.equal(closed.length, 0);
+  near(open[0].valueUsd, 225);
+  near(open[0].gainUsd, 75);
+  near(open[0].gainPct, 50);
+});
+
+const wif: Held = { assetClass: "MEME", name: "dogwifhat", ticker: "WIF", imageUrl: null, chain: "solana", marketMint: "solana:Wif" };
+ok("a coin from outside: each trade at the market cap it was made at, in the dollars it was", () => {
+  const { open, trades } = orderRows({ on: wif, priceUsd: 0.5, capUsd: 500_000 }, [buy(50, 200, 3), sell(30, 50, 8)], 150);
+  near(trades[0].capUsd, 250_000);
+  near(trades[1].capUsd, 600_000);
+  assert.deepEqual(trades.map((t) => t.usd), [50, 30]);
+  near(open[0].valueUsd, 75);
+  near(open[0].gainUsd, 37.5);
+  assert.equal(open[0].amount, "150 WIF");
+});
+ok("a coin that trades nowhere any more is worth nothing, and its trades stay what they were", () => {
+  const { open, closed, trades } = orderRows({ on: wif, priceUsd: 0, capUsd: null }, [buy(50, 200, 3), sell(80, 200, 8), buy(10, 100, 9)], 100);
+  assert.deepEqual([open[0].valueUsd, open[0].gainUsd, open[0].gainPct], [0, null, null]);
+  assert.deepEqual(trades.map((t) => [t.usd, t.capUsd]), [[50, null], [80, null], [10, null]]);
+  near(closed[0].gainUsd, 30);
+});
+ok("a coin's holding from its orders where the chain was not read, and none of it where it is cash", () => {
+  const fills = [buy(50, 200, 3), sell(30, 50, 8)];
+  assert.equal(orderRows({ on: wif, priceUsd: 0.5, capUsd: null }, fills, null).open[0].amount, "150 WIF");
+  assert.deepEqual(orderRows({ on: wif, priceUsd: 0.5, capUsd: null }, fills, 0).open, []);
+});
+ok("orders that were not all read: the trades, and no gain", () => {
+  const { open, closed, trades } = orderRows(stock, [buy(100, 0.5, 3), sell(130, 0.5, 8)], 1, false);
+  assert.deepEqual([closed, trades.length, open[0].gainUsd], [[], 2, null]);
 });
 
 const btc: Held = { assetClass: "PERP", name: "Bitcoin", ticker: "BTC", imageUrl: null, chain: "hyperevm", marketMint: "perp:BTC" };
@@ -222,7 +272,7 @@ ok("the percent of a closed one is the Perps page's own", () => {
 
 ok("everything as one book, newest first, and how they trade", () => {
   const a = launchRows(now, [buy(1, 1000, 10), sell(3, 1000, 40)], 0);
-  const b = stockRows(nvda, [buy(100, 0.5, 30)], { shares: 0.5, valueUsd: 120, priceUsd: 240 });
+  const b = orderRows({ on: nvda, priceUsd: 240, capUsd: null }, [buy(100, 0.5, 30)], 0.5);
   const book = bookOf([a, b]);
   assert.deepEqual([book.trades.map((t) => t.at), book.open.length, book.closed.length], [[40, 30, 10], 1, 1]);
   assert.deepEqual(tradingOf(book.trades.length, [30_000, 90_000]), { tradeCount: 3, avgHoldSeconds: 60 });

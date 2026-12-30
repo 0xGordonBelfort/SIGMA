@@ -1042,7 +1042,7 @@ export function useCreateConsole({ start = DEFAULT_CHAIN, practice = false, word
         data.collectionId
       ) {
         try {
-          setEvmStep("Confirm the deploy in your wallet…");
+          setEvmStep("Deploying…");
           await evmNft.deployCollection({
             collectionId: data.collectionId,
             chainId: data.onchain.chainId,

@@ -37,9 +37,18 @@
 import { prisma } from "@/lib/prisma";
 // reverseTransfer is deliberately NOT imported: this module reverses deposits
 // by netting both legs into one postTransfer call (see reverseDeposit).
-import { postTransfer, type PostResult } from "@/lib/ledger/postTransfer";
-import { externalWorldAccount, userAccount } from "@/lib/ledger/accounts";
+import {
+  postTransfer,
+  type PostResult,
+  type TransferLeg,
+} from "@/lib/ledger/postTransfer";
+import {
+  externalWorldAccount,
+  platformFeeAccount,
+  userAccount,
+} from "@/lib/ledger/accounts";
 import { assetFor, isFastWithdraw, rawToMicroUsd } from "@/lib/ledger/assets";
+import { orderSide } from "@/lib/execution/orderSide";
 import { caip2For, type SigmaChain } from "@/lib/wallets/chains";
 
 export type DepositObservation = {
@@ -63,6 +72,9 @@ export type DepositObservation = {
   rawAmount: bigint;
   /** Block number / slot, for reorg bookkeeping. */
   blockNumber: bigint;
+  /** Hash of the transaction's message, when it is in the format Sigma builds:
+   *  how a sale's own dollars are told from a plain deposit (saleFeeOn). */
+  messageHash?: string | null;
 };
 
 /** Identifies a deposit event without re-describing it. See reverseDeposit. */
@@ -148,6 +160,7 @@ export async function creditDepositPending(
       blockNumber: o.blockNumber.toString(),
       txId: o.txId,
       index: o.index,
+      ...(o.messageHash ? { messageHash: o.messageHash } : {}),
     },
     legs: [
       // Asset up, contra down. EXTERNAL_WORLD has no floor, so it simply goes
@@ -169,6 +182,48 @@ export async function creditDepositPending(
     return { status: "already-credited", transferId: result.transferId };
   }
   return { status: "credited", transferId: result.transferId, microUsd };
+}
+
+/**
+ * Sigma's fee on a sale, out of the dollars that sale brought.
+ *
+ * A purchase sets its fee aside before anybody signs. A sale has nothing to set
+ * it aside from until its dollars arrive, so the fee is taken in the transfer
+ * that makes them spendable. Whoever posts that one, the deposit watcher or the
+ * request that closed the sale, takes the same fee, and it is taken once.
+ *
+ * ── A SALE IS KNOWN BY ITS BYTES, NOT BY WHAT AN ORDER SAYS HAPPENED TO IT ──
+ * Every order holds the hash of the one transaction built for it from before
+ * anybody could sign that, and the credit holds the hash of the transaction it
+ * came from. So the watcher can be first and the order may not even know that it
+ * landed. Going by a reported signature, an arrival finalized too early paid
+ * nothing, and a second order that named the same signature paid in its place.
+ *
+ * It is the fee the user was shown, and never more than what arrived. A plain
+ * deposit, or dollars a rail returned, pays nothing.
+ */
+async function saleFeeOn(
+  userId: string,
+  messageHash: unknown,
+  microUsd: bigint
+): Promise<{ intentId: string; feeMicroUsd: bigint } | null> {
+  if (typeof messageHash !== "string") return null;
+  const order = await prisma.crossChainIntent.findFirst({
+    where: { userId, builtMessageHash: messageHash },
+    select: {
+      id: true,
+      feeMicroUsd: true,
+      sellCaip2: true,
+      sellToken: true,
+      buyCaip2: true,
+      buyToken: true,
+    },
+  });
+  if (!order || order.feeMicroUsd <= 0n || orderSide(order) !== "sell") return null;
+  return {
+    intentId: order.id,
+    feeMicroUsd: order.feeMicroUsd < microUsd ? order.feeMicroUsd : microUsd,
+  };
 }
 
 /**
@@ -202,7 +257,7 @@ export async function finalizeDeposit(
   // Promote only what is actually live — never promote a reversed credit.
   const live = await prisma.ledgerTransfer.findFirst({
     where: { naturalKey, status: "POSTED", kind: "DEPOSIT_PENDING" },
-    select: { attempt: true },
+    select: { attempt: true, metadata: true },
     orderBy: { attempt: "desc" },
   });
   if (!live) {
@@ -227,21 +282,39 @@ export async function finalizeDeposit(
   // silently never happened and the money stayed unspendable forever.
   const finAttempt = finPrior.length === 0 ? 0 : (finPrior[0]?.attempt ?? 0) + 1;
 
+  const { messageHash } = (live.metadata ?? {}) as { messageHash?: unknown };
+  const sale = await saleFeeOn(o.userId, messageHash, microUsd);
+  const fee = sale?.feeMicroUsd ?? 0n;
   const [pendingAcct, availableAcct] = await Promise.all([
     userAccount(o.userId, "USER_PENDING", o.chain),
     userAccount(o.userId, "USER_AVAILABLE"),
   ]);
+
+  const legs: TransferLeg[] = [
+    { accountId: pendingAcct, direction: "CREDIT", amountMicroUsd: microUsd },
+  ];
+  if (microUsd > fee) {
+    legs.push({ accountId: availableAcct, direction: "DEBIT", amountMicroUsd: microUsd - fee });
+  }
+  if (sale && fee > 0n) {
+    legs.push({
+      accountId: await platformFeeAccount(sale.intentId),
+      direction: "DEBIT",
+      amountMicroUsd: fee,
+    });
+  }
 
   return postTransfer({
     kind: "DEPOSIT_FINALIZE",
     naturalKey: finKey,
     attempt: finAttempt,
     idempotencyKey: `${finKey}#${finAttempt}`,
-    metadata: { chain: o.chain, asset: asset.symbol },
-    legs: [
-      { accountId: pendingAcct, direction: "CREDIT", amountMicroUsd: microUsd },
-      { accountId: availableAcct, direction: "DEBIT", amountMicroUsd: microUsd },
-    ],
+    metadata: {
+      chain: o.chain,
+      asset: asset.symbol,
+      ...(sale ? { intentId: sale.intentId, feeMicroUsd: fee.toString() } : {}),
+    },
+    legs,
   });
 }
 

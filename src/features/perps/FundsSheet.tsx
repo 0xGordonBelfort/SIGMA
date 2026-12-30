@@ -33,8 +33,7 @@
 // ON A PHONE it says nothing of what is a test network or not open: those
 // three chains are left out and its sentences go through phoneWords. The
 // network dollars have to be sent on is still named to the letter.
-// Every money move goes through the narrow wallet bridges, each with the
-// wallet's confirmation modal on.
+// Every money move goes through the narrow wallet bridges.
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import dynamic from "next/dynamic";
@@ -43,6 +42,7 @@ import { cn } from "@/features/max-ai/host";
 import { MICRO, PILL_OFF } from "@/features/max-ai/tokens";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { AppleGlyph } from "@/components/ui/AppleGlyph";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import {
   FUNDING_CHAINS,
   FUNDING_CHAIN_LABEL,
@@ -110,9 +110,9 @@ export function FundsSheet({
   useEffect(() => {
     panelRef.current?.focus();
   }, []);
-  // While money is moving the wallet's confirmation modal is on top: the
-  // sheet leaves the keyboard to it (no Escape-to-close, no Tab trap). Once
-  // handed to the withdraw flow, that flow owns the keyboard.
+  // While money is moving the sheet stays where it is (no Escape-to-close),
+  // and a checkout on top of it owns the keyboard. Once handed to the withdraw
+  // flow, that flow does.
   const busyRef = useRef(false);
   busyRef.current = busy || handoff !== null;
   useEffect(() => {
@@ -636,7 +636,10 @@ function PerpsFunds({
           setResult(null);
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter" && !e.repeat) void submit();
+          if (e.key !== "Enter" || e.repeat) return;
+          // On a phone it only puts the keyboard away: the slide is what moves money.
+          if (phone) e.currentTarget.blur();
+          else void submit();
         }}
         className={cn(COLUMN_INPUT, "mt-1")}
       />
@@ -670,6 +673,15 @@ function PerpsFunds({
         </a>
       )}
 
+      <SlideOnPhone
+        className="mt-3"
+        // By card, it opens the seller's own window.
+        when={!byCard}
+        label={busy ? (mode === "withdraw" ? "Withdrawing…" : "Depositing…") : mode === "withdraw" ? "Slide to withdraw" : "Slide to deposit"}
+        ready={ready}
+        busy={busy}
+        onConfirm={() => void submit()}
+      >
       <button
         type="button"
         disabled={!ready}
@@ -689,6 +701,7 @@ function PerpsFunds({
           "Deposit"
         )}
       </button>
+      </SlideOnPhone>
       {result && (
         <p role="status" className={cn("mt-1.5 text-[11.5px]", result.ok ? "text-[#c9d1c9]" : "text-[#fb7185]")}>
           {result.text}

@@ -6,7 +6,7 @@
 // piece each: the server takes one in a transaction, and three is all that fits in one.
 
 import { whyNot } from "@/components/pools/phone/engine";
-import { EvmNftError, type MintResult } from "@/lib/evm/nft/useEvmNftCollection";
+import type { MintResult } from "@/lib/evm/nft/useEvmNftCollection";
 import { NftPathError, buyMint, resumeBuy } from "@/lib/solana/nftCoreClient";
 
 const AGAIN_MS = 4_000;
@@ -80,9 +80,7 @@ const WHY: Record<string, string> = {
   NOT_SIGMA_COLLECTION: "Its contract isn't the one Sigma has on file.",
 };
 
-/** On Robinhood and Ethereum an Approve screen that was closed has no name of its own. */
-export const whyNotMinted = (e: unknown): string =>
-  e instanceof EvmNftError && e.code === "SEND_FAILED" ? "Your wallet didn't send it." : (WHY[codeOf(e)] ?? whyNot(e));
+export const whyNotMinted = (e: unknown): string => WHY[codeOf(e)] ?? whyNot(e);
 
 const SHUT: Record<string, string> = { SOLD_OUT: "Sold out", NOT_LIVE: "The mint isn't open", PUBLIC_MINT_OFF: "The mint isn't open", MINT_ENDED: "The mint has ended" };
 
