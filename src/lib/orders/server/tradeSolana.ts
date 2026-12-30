@@ -472,14 +472,37 @@ export function createSolanaTrader({ door, connection = solanaNode, rate = solRa
   };
 }
 
-/** What a token account held as this transaction left it. Null: it cannot be
- *  read. */
+/** A transaction as a node gives it, as far as it is read here. */
+interface PlainTransaction {
+  transaction: { message: { accountKeys: string[] } };
+  meta: {
+    preBalances: number[];
+    postTokenBalances?: { accountIndex: number; uiTokenAmount: { amount: string } }[] | null;
+    loadedAddresses?: { writable: string[]; readonly: string[] } | null;
+  } | null;
+}
+/** Every form of transaction that there is, or will be. */
+const ANY_VERSION = 255;
+
+/** What a token account held as this transaction left it. Null: it cannot be read.
+ *
+ *  Whoever wrote it, another app of its owner's too: most of the main network's are of
+ *  a newer form than web3.js reads (version 1). So the node is asked for it plainly.
+ *  Balances are written the same way in each, and count the accounts in the order that
+ *  they are given in, those out of a table last. */
 async function heldAfter(node: Connection, signature: string, account: PublicKey): Promise<bigint | null> {
-  const tx = await node.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
-  if (!tx?.meta) return null;
-  const keys = tx.transaction.message.getAccountKeys({ accountKeysFromLookups: tx.meta.loadedAddresses });
-  const at = keys.keySegments().flat().findIndex((k) => k.equals(account));
-  if (at < 0 || !tx.meta.postTokenBalances) return null;
+  const said = await fetch(node.rpcEndpoint, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [signature, { commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: ANY_VERSION }] }),
+    cache: "no-store",
+    signal: AbortSignal.timeout(HISTORY_MS),
+  });
+  const { result: tx } = (await said.json()) as { result?: PlainTransaction | null };
+  if (!tx?.meta?.postTokenBalances) return null;
+  const keys = [...tx.transaction.message.accountKeys, ...(tx.meta.loadedAddresses?.writable ?? []), ...(tx.meta.loadedAddresses?.readonly ?? [])];
+  const at = keys.indexOf(account.toBase58());
+  if (at < 0 || keys.length !== tx.meta.preBalances.length) return null;
   // (Not among them: it was closed, and held nothing.)
   return BigInt(tx.meta.postTokenBalances.find((b) => b.accountIndex === at)?.uiTokenAmount.amount ?? "0");
 }

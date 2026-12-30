@@ -111,7 +111,7 @@ Why each refusal:
 - **Not on the buyers list.** The curve itself would turn the buy down. Once the launch has its pool, anyone may buy, and anyone may place one.
 - **Stock sell, take profit, stop loss.** An owner can sell a stock on Solana by hand. An order cannot: what a wallet holds of a stock is not read here, and nothing here proves such a sale. An armed stop that cannot sell is the worst thing this feature could show, so it is refused by name.
 - **Robinhood stock on the test network.** Sigma moves no money there, so the buy could not be made. It is the buying route's own switch, asked again when an order is placed.
-- **Outside token.** Nothing trades one from Sigma, either way.
+- **Outside token.** By hand Sigma trades those on Solana. An order on one would need a price of its own, a proof of its trade, and a place on the list that an owner signs (section 8).
 
 Refused means the route answers with a sentence saying so and keeps nothing. Each of these becomes "ready" by changing `src/lib/orders/capability.ts` and the gate together, when the thing it waits on exists.
 

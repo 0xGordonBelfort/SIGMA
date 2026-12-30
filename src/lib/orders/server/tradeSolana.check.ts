@@ -89,8 +89,9 @@ const node = {
   accounts: new Map<string, { owner: PublicKey; data: Buffer; lamports: number }>(),
   /** By how many seconds its clock is off. Null: it shows none. */
   clockOff: 0 as number | null,
-  /** The calls that get no answer. */
+  /** The calls that get no answer, and those that it is too busy for. */
   down: new Set<string>(),
+  busy: new Set<string>(),
   blockhash: someone().toBase58(),
   lastBlock: 1_000,
   /** What others paid for a unit of work lately. */
@@ -119,6 +120,12 @@ const account = (address: string) => {
   const a = node.accounts.get(address);
   return a ? { owner: a.owner.toBase58(), data: [a.data.toString("base64"), "base64"], lamports: a.lamports, executable: false, rentEpoch: 0, space: a.data.length } : null;
 };
+/** What a node says no to, in its own words. */
+class SaysNo extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message);
+  }
+}
 function answer(method: string, params: unknown[]): unknown {
   const context = { slot: node.slot };
   const wrap = (value: unknown) => ({ context, value });
@@ -154,8 +161,13 @@ function answer(method: string, params: unknown[]): unknown {
       return { epoch: 1, slotIndex: 1, slotsInEpoch: 8_192, absoluteSlot: node.slot, blockHeight: node.height, transactionCount: 1 };
     case "getSignaturesForAddress":
       return node.history.slice(0, (params[1] as { limit?: number } | undefined)?.limit ?? 1_000).map((h) => ({ ...h, slot: 1, memo: null, blockTime: 1 }));
-    case "getTransaction":
-      return node.transactions.get(params[0] as string) ?? null;
+    case "getTransaction": {
+      // (A node gives none of a newer form than whoever asks says that they can read.)
+      const tx = (node.transactions.get(params[0] as string) ?? null) as { version?: unknown } | null;
+      const newest = (params[1] as { maxSupportedTransactionVersion?: number } | undefined)?.maxSupportedTransactionVersion ?? -1;
+      if (typeof tx?.version === "number" && tx.version > newest) throw new SaysNo(-32015, `Transaction version (${tx.version}) is not supported by the requesting client`);
+      return tx;
+    }
     default:
       turnedAway.push(method);
       throw new Error(`nobody answers ${method} here`);
@@ -169,7 +181,13 @@ answerWith(async (to, init) => {
   const { id, method, params } = JSON.parse(String(init?.body)) as { id: unknown; method: string; params: unknown[] };
   node.asked.push({ method, params });
   if (node.down.has(method)) throw new TypeError("fetch failed");
-  return Response.json({ jsonrpc: "2.0", id, result: answer(method, params) });
+  if (node.busy.has(method)) return new Response("Too many requests", { status: 429 });
+  try {
+    return Response.json({ jsonrpc: "2.0", id, result: answer(method, params) });
+  } catch (e) {
+    if (e instanceof SaysNo) return Response.json({ jsonrpc: "2.0", id, error: { code: e.code, message: e.message } });
+    throw e;
+  }
 });
 
 // ─────────────────────────── the coins ───────────────────────────
@@ -807,31 +825,34 @@ async function main() {
 
   // ── What its owner sold by hand meanwhile ──
   const name = () => bs58.encode(nacl.randomBytes(64));
-  const left = (of: Coin, amount: bigint | null, fromTable = false) => {
+  const left = (of: Coin, amount: bigint | null, form: "legacy" | "table" | "newer" = "legacy", balances: object = {}) => {
+    const fromTable = form === "table";
     const keys = [ME, ...(fromTable ? [] : [of.account]), someone()].map(String);
     return {
-      slot: 1, blockTime: 1, version: fromTable ? 0 : "legacy",
+      slot: 1, blockTime: 1, version: { legacy: "legacy", table: 0, newer: 1 }[form],
       meta: {
-        err: null, fee: 5_000, innerInstructions: [], logMessages: [], preBalances: [1, 1, 1], postBalances: [1, 1, 1], preTokenBalances: [], computeUnitsConsumed: 1,
+        err: null, fee: 5_000, innerInstructions: [], logMessages: [], preBalances: keys.map(() => 1).concat(fromTable ? [1, 1] : []), postBalances: [], preTokenBalances: [], computeUnitsConsumed: 1,
         postTokenBalances: amount === null ? [] : [
           { accountIndex: 0, mint: String(someone()), owner: String(ME), programId: String(of.program), uiTokenAmount: { amount: "1", decimals: 6, uiAmount: 0, uiAmountString: "0" } },
           { accountIndex: fromTable ? 2 : 1, mint: String(of.mint), owner: String(ME), programId: String(of.program), uiTokenAmount: { amount: String(amount), decimals: 6, uiAmount: 0, uiAmountString: "0" } },
         ],
-        loadedAddresses: { writable: fromTable ? [String(of.account)] : [], readonly: [] },
+        loadedAddresses: { writable: fromTable ? [String(of.account)] : [], readonly: fromTable ? [String(someone())] : [] },
+        ...balances,
       },
       transaction: {
         signatures: [name()],
-        message: { accountKeys: keys, header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 }, recentBlockhash: node.blockhash, instructions: [], ...(fromTable ? { addressTableLookups: [{ accountKey: String(someone()), writableIndexes: [0], readonlyIndexes: [] }] } : {}) },
+        message: { accountKeys: keys, header: { numRequiredSignatures: 1, numReadonlySignedAccounts: 0, numReadonlyUnsignedAccounts: 1 }, recentBlockhash: node.blockhash, instructions: [], ...(form === "newer" ? { transactionConfig: {} } : {}), ...(fromTable ? { addressTableLookups: [{ accountKey: String(someone()), writableIndexes: [0], readonlyIndexes: [1] }] } : {}) },
       },
     };
   };
   /** Newest first: what each left in the account, and which of them failed. */
-  function lived(steps: (bigint | null | "failed" | "unread" | "table")[]): string[] {
+  function lived(steps: (bigint | null | "failed" | "unread" | "table" | object)[]): string[] {
     node.history = steps.map((step) => ({ signature: name(), err: step === "failed" ? { InstructionError: [0, "Custom"] } : null }));
     node.transactions = new Map(node.history.flatMap(({ signature }, i): [string, unknown][] => {
       const step = steps[i];
       if (step === "unread") return [];
-      return [[signature, step === "table" ? left(coin, 250_000_000n, true) : left(coin, step === "failed" ? 1n : step)]];
+      if (typeof step === "object" && step !== null) return [[signature, step]];
+      return [[signature, step === "table" ? left(coin, 250_000_000n, "table") : left(coin, step === "failed" ? 1n : (step as bigint | null))]];
     }));
     return node.history.map((h) => h.signature);
   }
@@ -845,6 +866,19 @@ async function main() {
   check("in a transaction that takes its accounts from a table as well", same(await since(path[1]), { least: 250, most: 900, now: 250 }), await since(path[1]));
   path = lived([null, 900_000_000n]);
   check("an account that was closed held nothing", same(await since(path[1]), { least: 0, most: 900, now: 0 }), await since(path[1]));
+  // What its owner trades with another app is mostly written in the newer form.
+  path = lived([700_000_000n, left(coin, 0n, "newer"), 900_000_000n]);
+  check("one of a newer form than the library reads is read as any other", same(await since(path[2]), { least: 0, most: 900, now: 700 }), await since(path[2]));
+  path = lived([left(coin, null, "newer"), 900_000_000n]);
+  check("... and one of it that closed the account", same(await since(path[1]), { least: 0, most: 900, now: 0 }), await since(path[1]));
+  path = lived([left(coin, 5n, "newer", { postTokenBalances: null }), 900_000_000n]);
+  check("where a node has not kept what was held, that is not taken for nothing: nobody can say", (await since(path[1])) === null, await since(path[1]));
+  path = lived([left(coin, 5n, "newer", { postTokenBalances: undefined }), 900_000_000n]);
+  check("... nor where it says nothing of it", (await since(path[1])) === null, await since(path[1]));
+  path = lived([left(coin, 5n, "newer", { preBalances: [1, 1] }), 900_000_000n]);
+  check("nor where it counts the accounts in another way than they are given in", (await since(path[1])) === null, await since(path[1]));
+  path = lived([left(graduated, 5n, "newer"), 900_000_000n]);
+  check("nor of one that this account is not in", (await since(path[1])) === null, await since(path[1]));
   path = lived(["unread", 900_000_000n]);
   check("where one of them cannot be read, nobody can say", (await since(path[1])) === null);
   check("nor where the buy is not among them yet", (await since(name())) === null);
@@ -852,9 +886,16 @@ async function main() {
   check("one with more behind it than is read can never be told, and that is said: it is no node that does not answer", (await since(path[50])) === "never", await since(path[50]));
   check("... and the last that is read is", same(await since(path[49]), { least: 900, most: 900, now: 900 }), await since(path[49]));
   check("nor can one that has no name here, or no wallet", (await since(null)) === "never" && (await since(path[1], { wallet: null })) === "never" && (await since(null, { fillRef: `tx:0x${"1".repeat(64)}` })) === "never");
-  node.down.add("getSignaturesForAddress");
-  check("nor where the node does not answer", (await since(path[1])) === null);
-  node.down.clear();
+  for (const method of ["getSignaturesForAddress", "getTransaction"]) {
+    path = lived([800_000_000n, 900_000_000n]);
+    node.down.add(method);
+    check(`nor where the node does not answer: ${method}`, (await since(path[1])) === null);
+    node.down.clear();
+    check(`... and at the next look it can: ${method}`, same(await since(path[1]), { least: 800, most: 900, now: 800 }));
+  }
+  node.busy.add("getTransaction");
+  check("nor where it has no time for it", (await since(path[1])) === null);
+  node.busy.clear();
 
   // ═════════════════ E. why the chain would not take it ═════════════════
   const failed = (by: PublicKey, code: number) => [`Program ${by} invoke [1]`, "Program log: x", `Program ${by} failed: custom program error: 0x${code.toString(16)}`];

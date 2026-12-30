@@ -28,8 +28,11 @@
 //                                           loss are refused: an armed stop that
 //                                           cannot sell is the worst thing this
 //                                           could show.
-//   a token launched outside Sigma          none: nothing trades one from
-//                                           Sigma, either way.
+//   a token launched outside Sigma          none. By hand Sigma trades those on
+//                                           Solana. An order on one would need
+//                                           a price of its own, a proof of its
+//                                           trade, and a place on the list that
+//                                           an owner signs.
 //
 // When one of these becomes real, it changes here and in the gate together.
 

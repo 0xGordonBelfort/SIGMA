@@ -1803,6 +1803,20 @@ section("§5  Who may write what");
     "the app writes no newer form of transaction than the proof reads",
     [...writes].join(", ")
   );
+  // What a wallet holds is changed by other apps' transactions too, in any form.
+  const asks = libFiles
+    .filter((p) => !p.endsWith(".check.ts") && /@solana\/web3\.js/.test(code(p)))
+    .flatMap((p) => (code(p).match(/\.get(?:Parsed)?Transactions?\(|\bmaxSupportedTransactionVersion: \w+/g) ?? []).map((m) => `${rel(p).split("/").pop()} ${m}`))
+    .sort();
+  const holding = code(join(LIB, "server/tradeSolana.ts"));
+  check(
+    asks.join() === "evidenceSolana.ts .getParsedTransaction(,evidenceSolana.ts maxSupportedTransactionVersion: NEWEST_VERSION,tradeSolana.ts maxSupportedTransactionVersion: ANY_VERSION" &&
+      /const ANY_VERSION = 255;/.test(holding) &&
+      /method: "getTransaction", params: \[signature, \{ commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: ANY_VERSION \}\]/.test(holding) &&
+      /if \(at < 0 \|\| keys\.length !== tx\.meta\.preBalances\.length\) return null;/.test(holding),
+    "and what a wallet has held is read from transactions of every form, those of its owner's other apps too",
+    asks.join(", ")
+  );
 }
 
 // ─────────────────────────────────────────────────────────────────────────
