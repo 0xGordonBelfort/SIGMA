@@ -24,7 +24,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import { ChartGrid } from "./ChartGrid";
-import { SIDE_COLOUR } from "./OddsTag";
+import { SIDE_COLOUR } from "./odds";
 import { LIVE_LEAD, timeLabel } from "./phoneTokenMath";
 import {
   marketWindow,

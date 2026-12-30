@@ -49,7 +49,7 @@ export function HolderRow({
   const inner = (
     <>
       <div className={p.holderHead}>
-        <span className={p.holderPic}>
+        <span className={p.holderPic} data-author="">
           <Avatar src={avatarUrl} alt={name.replace(/^@/, "")} size={32} profileHandle={handle ?? undefined} />
         </span>
         <div className={p.holderNames}>

@@ -44,7 +44,6 @@ import { createPortal } from "react-dom";
 import { Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { visualRect } from "@/features/perps/visualRect";
-import { GONE_MS, HeartBurst, LANDS_MS, type HeartBurstAt } from "./phone/HeartBurst";
 
 export interface Pt {
   x: number;
@@ -165,13 +164,13 @@ export interface HeartReward {
    *  KEPT DIAMONDS below, which adds to the footer's total exactly what the
    *  server's own total does not hold yet. */
   kept?: KeptCredit;
-  /** A HEART ON A PHONE: a couple of small diamonds in the place of all of the
-   *  above (phone/HeartBurst has the founder's words). None flies to the author
-   *  or to the reader's own total, which is not on screen there: a credited one
-   *  is added to it at once. `onLand` is called when the diamond is at the
-   *  post's ◆ (at once, where there is none or the phone asks for less
-   *  movement), for the count to go up then. */
-  small?: { onLand?: () => void };
+  /** For a ◆ that goes up by this heart: a phone's posts count every heart on
+   *  them ("every time someone hearts a post ... the diamond counter should go
+   *  up on that post", founder, 2026-12-30). Called as the diamond lands on it,
+   *  or at once where the card has none, for the figure to go up then. Says
+   *  whether it did (a heart taken back on the way adds nothing), and the "+N"
+   *  over it pops for that, whatever the reader's own total is given. */
+  onLand?: () => boolean;
 }
 
 // ── KEPT DIAMONDS ─────────────────────────────────────────────────────
@@ -231,9 +230,6 @@ const wholeAmount = (n: unknown): n is number => typeof n === "number" && Number
 export function useDiamondRewards(): DiamondRewardsValue | null {
   return useContext(DiamondRewardsCtx);
 }
-
-/** The phone's own setting for less movement. */
-const wantsStill = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const center = (r: { left: number; top: number; width: number; height: number }): Pt => ({
   x: r.left + r.width / 2,
@@ -366,7 +362,6 @@ export function DiamondRewardsProvider({
   const [burst, setBurst] = useState<BurstDiamond[]>([]);
   const [pops, setPops] = useState<CounterPop[]>([]);
   const [hearts, setHearts] = useState<HeartFloat[]>([]);
-  const [small, setSmall] = useState<HeartBurstAt[]>([]);
   // ALL registered PTS counters (desktop + mobile footers can both be
   // mounted). We fly to whichever is actually on screen — see
   // pickVisibleCounter — rather than blindly trusting the last registrant,
@@ -462,22 +457,6 @@ export function DiamondRewardsProvider({
   const rewardFromHeart = useCallback(
     (reward: HeartReward) => {
       const amount = reward.amount ?? 1;
-      if (reward.small) {
-        const { onLand } = reward.small;
-        if (reward.uncredited !== true) setBonus((b) => b + amount);
-        if (wantsStill()) {
-          onLand?.();
-          return;
-        }
-        const id = nextId();
-        const to = reward.diamondRect ? center(reward.diamondRect) : null;
-        setSmall((all) => [...all, { id, from: center(reward.heartRect), to }]);
-        window.setTimeout(() => setSmall((all) => all.filter((b) => b.id !== id)), GONE_MS);
-        if (!onLand) return;
-        if (to) window.setTimeout(onLand, LANDS_MS);
-        else onLand();
-        return;
-      }
       // Whether a figure may be shown for it (see HeartReward.uncredited).
       const credited = reward.uncredited !== true;
       // What a kept write reported for it, when it stands for one (see
@@ -534,7 +513,9 @@ export function DiamondRewardsProvider({
         const diamondTo = center(reward.diamondRect);
         spawn(heartFrom, diamondTo, amount, 0);
         const arriveDiamond = amount * FLY_STAGGER + FLY_DURATION;
-        if (credited) window.setTimeout(() => {
+        const { onLand } = reward;
+        if (credited || onLand) window.setTimeout(() => {
+          if (onLand && !onLand()) return;
           seq.current += 1;
           const popId = `pc${seq.current}`;
           setPops((p) => [
@@ -546,6 +527,8 @@ export function DiamondRewardsProvider({
             2400
           );
         }, arriveDiamond);
+      } else {
+        reward.onLand?.();
       }
 
       // (2b) THE CREATOR'S DIAMOND (restored 2026-08-17). One diamond flies
@@ -636,9 +619,6 @@ export function DiamondRewardsProvider({
             ))}
             {hearts.map((h) => (
               <HeartFloatFx key={h.id} h={h} />
-            ))}
-            {small.map((b) => (
-              <HeartBurst key={b.id} burst={b} />
             ))}
             {pops.map((p) => (
               <div

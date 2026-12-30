@@ -6,10 +6,10 @@
 //
 // A HEART is the feed's own. A thesis with a post behind it likes the post,
 // and a second tap takes it back; a call made without one has the callout
-// heart (lib/hearts/postCalloutHeart), which is given and kept. A couple of
-// small diamonds come off every heart that is given, and the thesis's ◆ goes up
-// as one of them lands on it (rewards/phone/HeartBurst). What is held to once an
-// hour for each thesis is the reader's own total.
+// heart (lib/hearts/postCalloutHeart), which is given and kept. The diamonds fly
+// as they do on every other card, off every heart that is given, and the thesis's
+// ◆ goes up as one of them lands on it. What is held to once an hour for each
+// thesis is the reader's own total.
 // A REPOST is the post's own, so a call without a post has none.
 // What the server refuses is put back, and why is said.
 //
@@ -140,20 +140,46 @@ export function useTokenTheses({
   const layOver = useCallback((t: TokenThesis) => laid(t, own[t.id]), [own]);
   const mark = useCallback((id: string, next: Own) => setOwn((all) => ({ ...all, [id]: { ...all[id], ...next } })), []);
 
+  /** The number of the last diamond sent to each thesis's ◆: only that one
+   *  counts, and none does once its heart is taken back or refused. */
+  const flights = useRef(new Map<string, number>());
+  const send = useCallback((id: string): number => {
+    const flight = (flights.current.get(id) ?? 0) + 1;
+    flights.current.set(id, flight);
+    return flight;
+  }, []);
+  const ground = useCallback(
+    (id: string) => {
+      send(id);
+      mark(id, { inAir: false });
+    },
+    [send, mark]
+  );
   const fly = useCallback(
     (t: TokenThesis, from: Element) => {
       if (!rewards) return;
       const first = claimHeartReward(heartRewardKey(t.postId ? "post" : "callout", t.postId ?? t.id, null));
-      const gem = from.closest("article")?.querySelector("[data-gems] svg");
+      const card = from.closest("article");
+      const box = (at: string): DOMRect | null => {
+        const el = card?.querySelector(at);
+        return el ? (visualRect(el) as DOMRect) : null;
+      };
+      const flight = send(t.id);
       mark(t.id, { inAir: true });
       rewards.rewardFromHeart({
         heartRect: visualRect(from.querySelector("svg") ?? from) as DOMRect,
-        diamondRect: gem ? (visualRect(gem) as DOMRect) : null,
+        diamondRect: box("[data-gems] svg"),
+        creatorRect: box("[data-author]"),
+        amount: 1,
         uncredited: !first,
-        small: { onLand: () => mark(t.id, { inAir: false }) },
+        onLand: () => {
+          if (flights.current.get(t.id) !== flight) return false;
+          mark(t.id, { inAir: false });
+          return true;
+        },
       });
     },
-    [rewards, mark]
+    [rewards, mark, send]
   );
 
   const heart = useCallback(
@@ -165,6 +191,7 @@ export function useTokenTheses({
       const before: Own = { liked: t.liked, hearts: t.hearts };
       mark(t.id, { liked: next, hearts: Math.max(0, t.hearts + (next ? 1 : -1)) });
       if (next) fly(t, from);
+      else ground(t.id);
       if (isSample(t)) return;
       busy.current.add(key);
       void (async () => {
@@ -172,7 +199,10 @@ export function useTokenTheses({
           const verdict = calloutHeartVerdict(await postCalloutHeart(t.id));
           // Hearted already, inside the hour: the heart stays lit and the
           // count is the one it already had.
-          if (verdict.undo) mark(t.id, { liked: verdict.hearted, hearts: t.hearts });
+          if (verdict.undo) {
+            if (!verdict.hearted) ground(t.id);
+            mark(t.id, { liked: verdict.hearted, hearts: t.hearts });
+          }
           if (verdict.message) toast(verdict.message);
           return;
         }
@@ -186,11 +216,12 @@ export function useTokenTheses({
           if (typeof body?.count === "number") mark(t.id, { liked: next, hearts: body.count });
           return;
         }
+        if (next) ground(t.id);
         mark(t.id, before);
         toast(res?.status === 401 ? "Sign in to heart a thesis." : HEART_NOT_SAVED);
       })().finally(() => busy.current.delete(key));
     },
-    [fly, mark]
+    [fly, ground, mark]
   );
 
   const repost = useCallback(

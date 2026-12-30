@@ -474,29 +474,23 @@ export const PostCard = memo(function PostCard({
    *  bus then simply skips the creator leg. */
   const getCreatorRect = () =>
     creatorRef.current?.getBoundingClientRect() ?? null;
-  /** The post's ◆ on a phone, in the row and on the post's page. */
+  /** The same two on a phone, in the row and on the post's page. */
   const rowGems = useRef<HTMLSpanElement>(null);
+  const rowHandle = useRef<HTMLSpanElement>(null);
   const pageGems = useRef<HTMLSpanElement>(null);
+  const pageHandle = useRef<HTMLSpanElement>(null);
   /** On a phone: the heart's diamond is on its way to the ◆, whose count goes
-   *  up when it is there. */
+   *  up when it is there. Only the last one sent counts: `flight` is its number,
+   *  and moves on when the heart is taken back or refused. */
   const [inAir, setInAir] = useState(false);
+  const flight = useRef(0);
+  const ground = () => {
+    flight.current += 1;
+    setInAir(false);
+  };
 
   function fireHeartReward(heartRect: DOMRect | null | undefined) {
     if (!rewards || !heartRect) return;
-    if (phone || shown) {
-      // "Every time someone hearts a post" (founder, 2026-12-30): each heart
-      // has its diamonds. What is held to once an hour is the reader's own
-      // total, for the reason below.
-      const first = claimHeartReward(heartRewardKey("post", post.id, viewerUserId));
-      setInAir(true);
-      rewards.rewardFromHeart({
-        heartRect,
-        diamondRect: (shown ? pageGems : rowGems).current?.querySelector("svg")?.getBoundingClientRect() ?? null,
-        uncredited: !first,
-        small: { onLand: () => setInAir(false) },
-      });
-      return;
-    }
     // 60-MINUTE COOLDOWN (founder, 2026-08-03) — the app-standard
     // sigma:heart:<…> window, claimed only after the guards above so a tap
     // that could not animate anyway never burns it. The LIKE is untouched:
@@ -504,8 +498,28 @@ export const PostCard = memo(function PostCard({
     // Only the flyer + the footer PTS bonus are withheld, which is exactly
     // the drift the derived points engine never pays for (see the doc
     // comment on setReaction and src/lib/heartCooldown.ts).
-    if (!claimHeartReward(heartRewardKey("post", post.id, viewerUserId)))
+    const first = claimHeartReward(heartRewardKey("post", post.id, viewerUserId));
+    if (phone || shown) {
+      // A phone has its diamonds on every heart that is given ("every time
+      // someone hearts a post", founder, 2026-12-30): the hour is only the
+      // reader's own total's there.
+      const mine = (flight.current += 1);
+      setInAir(true);
+      rewards.rewardFromHeart({
+        heartRect,
+        diamondRect: (shown ? pageGems : rowGems).current?.querySelector("svg")?.getBoundingClientRect() ?? null,
+        creatorRect: (shown ? pageHandle : rowHandle).current?.getBoundingClientRect() ?? null,
+        amount: 1,
+        uncredited: !first,
+        onLand: () => {
+          if (flight.current !== mine) return false;
+          setInAir(false);
+          return true;
+        },
+      });
       return;
+    }
+    if (!first) return;
     rewards.rewardFromHeart({
       heartRect,
       diamondRect: diamondChipRef.current?.getBoundingClientRect() ?? null,
@@ -615,6 +629,7 @@ export const PostCard = memo(function PostCard({
       if (Array.isArray(data.breakdown)) setReactions(data.breakdown);
     } catch {
       // Roll back optimistic state on failure.
+      if (!wasLiked) ground();
       setLiked(wasLiked);
       setReactionEmoji(prev);
       if (!wasLiked) setLikeCount((c) => c - 1);
@@ -625,6 +640,7 @@ export const PostCard = memo(function PostCard({
   /** Remove the viewer's reaction entirely. */
   async function clearReaction() {
     if (!liked) return;
+    ground();
     if (isFixturePost) {
       // Local-only: mirror the optimistic clear without a doomed roundtrip.
       setLiked(false);
@@ -1073,6 +1089,7 @@ export const PostCard = memo(function PostCard({
         post={post}
         pinned={pinnedHeader}
         rowRef={on === "row" || page || room ? under.near : undefined}
+        handleRef={on === "row" ? rowHandle : pageHandle}
         pills={pills}
         onOpen={on === "row" ? () => openScreen("post") : undefined}
         acts={

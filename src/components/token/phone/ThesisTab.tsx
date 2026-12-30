@@ -17,16 +17,14 @@
 // still shows it, as the bubble's own first figure.
 // At its right end stands the thesis's side: "x10
 // LONG" for a perp, "BULLISH" or "BEARISH" for a plain one. Once somebody has
-// seeded a market on it the crowd has a say, so a plain thesis shows that
-// instead, as his message of the same day has it: "Instead of bearish or
-// bullish. It should be yes or no. And then we would display odds on whatever
-// one is in the lead". (The percentage wheel that stood there went on
-// 2026-12-30: it "doesn't need the wheel".) A perp keeps its side beside the
-// odds: he asked for the multiplier there.
+// seeded a market on it the crowd has a say, so a plain thesis has none there:
+// "Instead of bearish or bullish. It should be yes or no. And then we would
+// display odds on whatever one is in the lead" (the same day). A perp keeps its
+// side: the multiplier was asked for there.
 //
-// THE MONEY SIGN is dark until there is a market and green from then on
-// (MarketSign). Dark, it opens the way to seed one. Green, the whole row opens
-// the market.
+// THE MONEY SIGN is dark until there is a market, and opens the way to seed one.
+// From then on the odds stand in its place, a button in the leading side's
+// colour ("67% YES", MarketSign), and the whole row opens the market.
 //
 // NOBODY'S MARGIN is on a card here, nor where a trade would be liquidated:
 // "What I don't want is for others to see ppls margin metrics" (founder,
@@ -43,7 +41,7 @@ import { thesisFigures, type TokenThesis } from "@/lib/thesis/tokenTheses";
 import { cn } from "@/lib/utils";
 import { MarketSign, SIGN_GLOW } from "./MarketSign";
 import { Gems } from "./Gems";
-import { OddsTag, oddsSpoken } from "./OddsTag";
+import { oddsSpoken } from "./odds";
 import { age, countShort, marketOdds, metricText, orderTheses, textParts, type ThesisOrder } from "./tabMath";
 import { EmptyList, ReadAgain, WaitingRows } from "./TabParts";
 import x from "./tokenTabs.module.css";
@@ -135,7 +133,6 @@ export function ThesisCard({
       leverage={t.leverage}
       say={(n) => metricText(n, f.unit)}
       targetLabel={f.targetLabel}
-      odds={odds ? <OddsTag odds={odds} /> : null}
       narrow
     />
   );
@@ -177,7 +174,7 @@ export function ThesisCard({
                 onClick={() => on.onMarket(t)}
               >
                 {metrics}
-                <MarketSign live />
+                <MarketSign market={t.market} />
               </button>
             ) : (
               <div className={x.under}>
@@ -212,7 +209,7 @@ function Post({ t, now, priceUsd, capUsd, on }: { t: TokenThesis; now: number; p
   );
   return (
     <article className={x.post}>
-      <span className={x.postPic} style={t.repostedBy ? { marginTop: 22 } : undefined}>
+      <span className={x.postPic} data-author="" style={t.repostedBy ? { marginTop: 22 } : undefined}>
         <Avatar src={avatarUrl} alt={name ?? handle} size={28} profileHandle={sample ? undefined : handle} />
       </span>
       <div className={x.postBody}>

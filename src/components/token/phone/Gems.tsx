@@ -4,7 +4,7 @@
 // heart on it, and what its thesis earned besides. The figure gives a little
 // jump when it goes up ("every time someone hearts a post ... the diamond
 // counter should go up on that post", founder, 2026-12-30). `data-gems` is where
-// the heart's own diamond flies to (rewards/phone/HeartBurst).
+// the heart's own diamond flies to (rewards/DiamondRewards).
 
 import { useState, type Ref } from "react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";

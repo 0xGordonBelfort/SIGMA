@@ -46,7 +46,7 @@ export function Recap({ data, onChart }: { data: RecapData; onChart: (on: Held) 
   const heart = (button: HTMLElement) => {
     setLiked(!liked);
     if (liked) return;
-    rewards?.rewardFromHeart({ heartRect: (button.querySelector("svg") ?? button).getBoundingClientRect(), uncredited: true, small: {} });
+    rewards?.rewardFromHeart({ heartRect: (button.querySelector("svg") ?? button).getBoundingClientRect(), uncredited: true });
   };
   const lines = open ? data.lines : data.lines.slice(0, SHUT);
   return (
