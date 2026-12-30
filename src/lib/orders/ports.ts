@@ -559,6 +559,9 @@ export interface PurseReader {
   read(userId: string, asset: PricedAsset, wallet: string | null, side: OrderSide): Promise<Purse | null>;
   /** ... of a wallet's coin alone. `keep`: what stays of it as the rest goes back. */
   coin(chain: string, wallet: string): Promise<(CoinHeld & { at: number }) | null>;
+  /** An account's balance once more, where it is too little: what earlier trades of theirs
+   *  have reserved and never spent is in it by then. Null as above. NEVER throws. */
+  freed(userId: string): Promise<Purse["balance"]>;
   /** What the trade of one limit buy costs its owner's wallet beside what it pays, in base
    *  units of its chain's coin: as much of it is kept there for each that waits. 0 where
    *  Sigma pays for every one. */
@@ -733,7 +736,9 @@ export interface OrderExecutor {
  * Asked before an order for a stock becomes ready: do others that know what the stock
  * costs say the same? A stock's price here is one mark of one feed, and a wrong one
  * must not fill anybody's order. Asked once in a look for all of a stock's orders on
- * one side, and the look waits for it: how long that may take is for this to say.
+ * one side at one price, beside the rest of the look: nobody else's order waits for the
+ * answer, but the look does not end without it. So it comes within a few seconds,
+ * whatever happens.
  * Anything but `true` is no: those orders wait for the next look.
  */
 export interface StockWitness {

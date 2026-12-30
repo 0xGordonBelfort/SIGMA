@@ -216,6 +216,13 @@ export const SWEEP_MAX_ORDERS = 20_000;
 export const JUDGE_BUDGET_MS = 30_000;
 /** ... and the least time it has for judging once a page's prices are read. */
 export const JUDGE_LEAST_MS = 3_000;
+/** Of how many stocks others are asked at the same time (ports.ts `StockWitness`), and
+ *  how long they have to say. */
+export const STOCKS_ASKED_AT_ONCE = 8;
+export const STOCK_ASKED_FOR_MS = 3_000;
+/** ... and for how long a look begins to ask, once it has read the prices: nobody's next
+ *  look waits for them. */
+export const STOCKS_ASKED_FOR_MS = 9_000;
 
 /** What a screen may tell the owner about how often an order is looked at. */
 export const CHECK_EVERY_SECONDS = SWEEP_EVERY_MS / 1000;
@@ -407,8 +414,9 @@ export const SWEEP_LEASE_RETRY_MS = 2_000;
  *  the wait. The run before ends within seconds of this one's start, and one
  *  that was cut off holding the lease is past its end within fifteen. */
 export const SWEEP_LEASE_WAIT_MS = 30_000;
-/** Live nudges of the bell sent at the same time. */
+/** Live nudges of the bell sent at the same time, and how long one may take. */
 export const NUDGES_AT_ONCE = 20;
+export const NUDGE_FOR_MS = 2_000;
 
 /** The lease the sweep holds so that two runs never overlap. */
 export const SWEEP_LEASE_NAME = "spot-orders-sweep";

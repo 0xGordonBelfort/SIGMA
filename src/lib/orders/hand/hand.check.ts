@@ -45,7 +45,7 @@ import { OWN_CLAIM, isOwnClaim } from "../machine";
 import { createMemoryOrderStore, type MemoryOrderStore } from "../memoryStore";
 import { orderNoticeLine } from "../notice";
 import { grantedTo } from "../permit/grants";
-import type { AssetResolver, EvidenceOrder, EvidenceResult, FillEvidence, NetworkScope, OrderStore, PriceReader, PurseReader } from "../ports";
+import type { AssetResolver, EvidenceOrder, EvidenceResult, FillEvidence, NetworkScope, OrderStore, PriceReader, PurseReader, StockWitness } from "../ports";
 import { firstTaken } from "../server/evidenceMatch";
 import { createOrderService, type OrderService, type Result, type SweepResult } from "../service";
 import { ORDER_SIDE, assetKey, isLive, type OrderAsset, type OrderKind, type OrderRecord, type OrderSide, type SpotOrderView, type TradeSize } from "../types";
@@ -106,6 +106,7 @@ const MEME: OrderAsset = { chain: "solana", address: "MemeMint111111111111111111
 const GRAD: OrderAsset = { chain: "solana", address: "GradMint11111111111111111111111111111111111" };
 const HOOD: OrderAsset = { chain: "robinhood", address: "0x00000000000000000000000000000000000000aa" };
 const ASSETS = [MEME, GRAD, HOOD];
+const STOCK: OrderAsset = { chain: "solana", address: "StockMint1111111111111111111111111111111111" };
 const hexOf = (user: string) => Buffer.from(user).toString("hex");
 const walletOf = (user: string, chain: string) => (chain === "solana" ? `WaLLet${hexOf(user).replaceAll("0", "z")}`.padEnd(43, "1") : `0x${hexOf(user).padStart(40, "0")}`);
 
@@ -166,8 +167,9 @@ const NEVER = new Promise<never>(() => {});
 const LOST = "the connection was lost";
 const lost = () => new Error(LOST);
 
-/** `chance`: what settles a turn among equals (decide.ts `inTurn`). */
-function world(chance: () => number = () => 0) {
+/** `chance`: what settles a turn among equals (decide.ts `inTurn`). `slow`: who is asked
+ *  about a stock's price, and how a bell is rung, where a scene has them take their time. */
+function world(chance: () => number = () => 0, slow: { witness?: StockWitness; announce?: () => Promise<void> } = {}) {
   const clock = { now: T0 };
   const store: MemoryOrderStore = createMemoryOrderStore();
   const record = new Map<string, Try>();
@@ -319,7 +321,7 @@ function world(chance: () => number = () => 0) {
 
   const assets: AssetResolver = {
     normalize: (a) => ({ chain: a.chain, address: a.address }),
-    resolve: async (a) => ({
+    resolve: async (a) => a.address === STOCK.address ? { kind: "stock", chain: "solana", address: a.address, evmChainId: null, cluster: null, label: "NVDAX", mayBuy: true } : ({
       kind: "launch",
       chain: a.chain as "solana" | "robinhood",
       address: a.address,
@@ -340,6 +342,8 @@ function world(chance: () => number = () => 0) {
           assetKey(a),
           market.down
             ? { ok: false as const, gap: "unreachable" as const, detail: "no answer" }
+            : a.assetKind === "stock"
+            ? { ok: true as const, observation: { priceUsd: priceOf(a), observedAt: clock.now, source: "stock-venue" as const, sharesPerToken: 1 } }
             : { ok: true as const, observation: { priceUsd: priceOf(a), observedAt: clock.now, source: a.chain === "solana" ? ("solana-curve" as const) : ("robinhood-curve" as const), coinUsd: market.coinUsd } },
         ])
       );
@@ -353,10 +357,12 @@ function world(chance: () => number = () => 0) {
       if (chain.down || chain.mute.purse) return null;
       const at = clock.now - chain.behind;
       const then = (purse(user, asset.chain).was.get(assetKey(asset)) ?? []).filter((x) => x.at <= at).sort((a, b) => a.at - b.at).at(-1)?.tokens ?? 0;
-      return { at, coin: coinOf(user, asset.chain), balance: null, tokens: side === "sell" ? then : null };
+      const stock = asset.assetKind === "stock";
+      return { at, coin: stock ? null : coinOf(user, asset.chain), balance: stock ? { usd: 1_000 } : null, tokens: side === "sell" ? then : null };
     },
-    // (Nobody here has a page that brings anything back.)
+    // (Nobody here has a page that brings anything back, and nobody is short of dollars.)
     coin: async () => null,
+    freed: async () => null,
     each: () => 0n,
   };
 
@@ -564,7 +570,7 @@ function world(chance: () => number = () => 0) {
         await at("sleep", "after");
       },
     };
-    const executor = orderExecutor({ announce: () => {}, away: () => rights.on });
+    const executor = orderExecutor({ announce: slow.announce ?? (() => {}), away: () => rights.on });
     const svc: OrderService = createOrderService({
       store: through("store", store as OrderStore),
       assets: through("assets", assets),
@@ -574,6 +580,7 @@ function world(chance: () => number = () => 0) {
       evidence: through("evidence", evidence),
       executor,
       hand,
+      ...(slow.witness ? { witness: slow.witness } : {}),
       switches: () => ({ placing: true, watching: true }),
       scope: SCOPE,
       now: () => clock.now,
@@ -943,6 +950,36 @@ async function scenes() {
     check("nobody was told that it tried", eq(bellsOf(w, id), ["filled"]));
     holds(w, "a stop that took four tries");
   });
+
+  for (const [what, slow] of [
+    ["what others say of a stock", "witness"],
+    ["somebody's bell", "announce"],
+  ] as const) {
+    await scene(`a stop does not wait for ${what}`, async () => {
+      const waiting: (() => void)[] = [];
+      let answers = false;
+      const later = <T>(is: T) => new Promise<T>((resolve) => (answers ? resolve(is) : void waiting.push(() => resolve(is))));
+      const w = world(undefined, slow === "witness" ? { witness: { agrees: () => later(true) } } : { announce: () => later(undefined) });
+      const asset = slow === "witness" ? STOCK : GRAD;
+      goes(w, asset, 100);
+      // (Bob's is his to slide.)
+      const bobs = value(await w.svc.place("bob", { asset, kind: "limit-buy", levelUsd: 90, sizeUsd: 100, wallet: walletOf("bob", "solana"), idempotencyKey: `hand-check-${String((keys += 1)).padStart(6, "0")}` }), "Bob's order").order.id;
+      const anns = await place(w, "ann", MEME, "stop-loss", 80);
+      if (slow === "witness") goes(w, asset, 88);
+      await looks(w, 45 * SEC);
+      goes(w, asset, 88);
+      goes(w, MEME, 79);
+      await look(w);
+      const going = look(w);
+      for (let i = 0; i < 2_000 && peek(w, anns).status !== "filled"; i += 1) await new Promise((go) => setImmediate(go));
+      check(`while ${what} takes its time, a stop beside it is sold`, waiting.length > 0 && peek(w, anns).status === "filled" && landedFor(w, anns).length === 1, [waiting.length, peek(w, anns).status, peek(w, bobs).status]);
+      answers = true;
+      for (const go of waiting) go();
+      const did = await going;
+      check("... and the look goes on until that is there too", peek(w, bobs).status === "triggered" && did.triggered === 2 && did.sent === 1 && did.errors === 0 && bellsOf(w, bobs).length === 1, did);
+      holds(w, `(after ${what})`);
+    });
+  }
 
   await scene("a trade that fails on its chain", async () => {
     for (const [kind, level, worse] of [["limit-buy", 90, 1.2], ["stop-loss", 80, 0.8]] as const) {

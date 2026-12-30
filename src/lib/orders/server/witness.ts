@@ -11,14 +11,15 @@
 import "server-only";
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { checkStockPrice } from "@/lib/stocks/stockCheck";
-import { OWN_PRICE_WITHIN_BPS } from "../constants";
+import { OWN_PRICE_WITHIN_BPS, STOCK_ASKED_FOR_MS } from "../constants";
 import type { StockWitness } from "../ports";
+import { settleWithin } from "./pricesDecide";
 
 export const stockWitness: StockWitness = {
   async agrees(asset, side, priceUsd) {
     const stock = stockTokenFor(asset.chain, asset.address);
     if (!stock) return false;
-    const is = await checkStockPrice({ chain: stock.chain, address: stock.address, side, routePerShareUsd: priceUsd });
-    return is.ok && is.against.worseBps >= -OWN_PRICE_WITHIN_BPS;
+    const said = await settleWithin(() => checkStockPrice({ chain: stock.chain, address: stock.address, side, routePerShareUsd: priceUsd }), STOCK_ASKED_FOR_MS);
+    return said.ok && said.value.ok && said.value.against.worseBps >= -OWN_PRICE_WITHIN_BPS;
   },
 };

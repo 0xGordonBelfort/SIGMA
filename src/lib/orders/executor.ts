@@ -16,13 +16,13 @@
 // slide wherever that is off: `fillsWhileAway` is sent with every list, so that no
 // screen says otherwise.
 
-import { RENOTIFY_AFTER_MS } from "./constants";
+import { NUDGE_FOR_MS, RENOTIFY_AFTER_MS } from "./constants";
 import type { OrderExecutor } from "./ports";
 import type { OrderRecord } from "./types";
 
 export interface OrderExecutorDeps {
-  /** Bump the owner's bell after the row is committed. May fail quietly: the
-   *  bell also polls, so a dropped push heals itself. */
+  /** Bump the owner's bell after the row is committed. May fail quietly, or take its
+   *  time: the bell also polls, so a dropped push heals itself. */
   announce: (userId: string, notificationId: string) => Promise<void> | void;
   /** Are orders filled here whose owner has allowed it? Left out: none is. */
   away?: () => boolean;
@@ -52,10 +52,14 @@ export function orderExecutor(deps: OrderExecutorDeps): OrderExecutor {
     },
     async afterTrigger(order: OrderRecord, notificationId: string | null) {
       if (!notificationId) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, NUDGE_FOR_MS)));
       try {
-        await deps.announce(order.userId, notificationId);
+        await Promise.race([deps.announce(order.userId, notificationId), late]);
       } catch {
         // The row is written; only the live nudge was lost.
+      } finally {
+        clearTimeout(timer);
       }
     },
   };

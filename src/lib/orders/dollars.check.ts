@@ -229,6 +229,8 @@ function world() {
         return coin && { at: coin.at, coin, balance: null, tokens: side === "sell" ? 1_000 : null };
       },
       coin: (chain, wallet) => look(chain as Chain, wallet),
+      // (Nobody here buys a stock.)
+      freed: async () => null,
       each: (chain) => each(chain as Chain),
     },
     evidence: {

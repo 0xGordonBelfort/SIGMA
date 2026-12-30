@@ -56,6 +56,7 @@ import {
   MAX_LIVE_ORDERS_PER_USER,
   MAX_SLIDES_IN_FLIGHT,
   NUDGES_AT_ONCE,
+  NUDGE_FOR_MS,
   ORDER_SLIPPAGE_BPS,
   PLACE_ANSWER_WITHIN_MS,
   PRIOR_SLIDE_SEARCH_MS,
@@ -68,7 +69,11 @@ import {
   SETTLE_BUDGET_MS,
   SETTLE_ROOM_MS,
   SOLD_BY_HAND_AFTER_MS,
+  STOCKS_ASKED_AT_ONCE,
+  STOCKS_ASKED_FOR_MS,
+  STOCK_ASKED_FOR_MS,
   SWAPS_AT_ONCE,
+  SWEEP_EVERY_MS,
   SWEEP_MAX_ORDERS,
   SWEEP_PAGE,
   TRANSFER_CUT_MOST,
@@ -213,7 +218,8 @@ export interface SweepResult {
   next: string | null;
   /** Slides whose proof was due and was left for the next look (this one's
    *  time for them, or their account's share of it, was used up), and orders
-   *  that fill by themselves and were left the same way. */
+   *  that fill by themselves, or whose stock others were to be asked about,
+   *  and were left the same way. */
   deferred: number;
   /** Trades of Sigma's own that were sent, for orders that fill by themselves. */
   sent: number;
@@ -272,6 +278,51 @@ export interface OrderService {
   sweep(opts?: { withinMs?: number; after?: string | null }): Promise<SweepResult>;
 }
 
+/** Work that goes on beside what is in hand: at most `most` of it at the same time, in the
+ *  order that it was given in. Nothing waits for it but `done`: a function that returns
+ *  with some of it still on its way may have it cut off. What fails is over. */
+interface Beside {
+  /** `whose`: somebody who can wait for theirs alone. `since`: what has waited the longest
+   *  comes first. */
+  add(work: () => Promise<void>, how?: { whose?: string; since?: number }): void;
+  /** Waits for all of it, what is given in the meantime too, while `on` says so. */
+  done(on?: () => boolean): Promise<void>;
+  /** ... or for somebody's own. It begins at once: they wait for nobody else's. */
+  doneFor(whose: string): Promise<void>;
+}
+function beside(most: number): Beside {
+  const waiting: { work: () => Promise<void>; whose?: string; since: number }[] = [];
+  const going = new Map<Promise<void>, string | undefined>();
+  const begin = ({ work, whose }: (typeof waiting)[number]) => {
+    const one: Promise<void> = work()
+      .catch(() => {})
+      .finally(() => {
+        going.delete(one);
+        next();
+      });
+    going.set(one, whose);
+  };
+  const next = () => {
+    while (going.size < most && waiting.length > 0) begin(waiting.shift() as (typeof waiting)[number]);
+  };
+  return {
+    add(work, { whose, since = 0 } = {}) {
+      const later = waiting.findIndex((w) => w.since > since);
+      waiting.splice(later < 0 ? waiting.length : later, 0, { work, whose, since });
+      next();
+    },
+    async done(on = () => true) {
+      while (going.size > 0 && on()) await Promise.race(going.keys());
+    },
+    async doneFor(whose) {
+      const theirs = waiting.filter((w) => w.whose === whose);
+      for (const one of theirs) waiting.splice(waiting.indexOf(one), 1);
+      theirs.forEach(begin);
+      await Promise.all([...going].filter(([, its]) => its === whose).map(([one]) => one));
+    },
+  };
+}
+
 export const LIST_LIMIT = 200;
 /** The buys an account is shown as still held. Its own figure, and a large one:
  *  a trade that is held must not be missing because there are many of them. */
@@ -288,6 +339,13 @@ const CLAIM_TOKEN = /^[A-Za-z0-9_-]{16,128}$/;
 function pricedAsset(o: Pick<OrderRecord, "assetKind" | "chain" | "evmChainId" | "cluster" | "address">): PricedAsset {
   return { assetKind: o.assetKind, chain: o.chain, evmChainId: o.evmChainId, cluster: o.cluster, address: o.address };
 }
+
+/** How long orders have gone unlooked: since the longest-waiting of them was looked at. One
+ *  never looked at has waited since it was PLACED, not for ever, or assets that keep
+ *  getting new orders would go first in every look and the rest in none. A slide in flight
+ *  is not judged and does not count. */
+const unlooked = (g: readonly OrderRecord[]) =>
+  g.reduce((t, o) => (o.status === "filling" ? t : Math.min(t, o.lastCheckedAt ?? o.createdAt)), Number.POSITIVE_INFINITY);
 
 function evidenceOrder(o: OrderRecord): EvidenceOrder {
   return {
@@ -569,15 +627,17 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
    * Judge the waiting and ready orders of ONE asset against one read of its
    * price, and write what follows. Every order here shares the asset, so they
    * share the read. False: the time was up before the last of them. `ready` is
-   * given those that fill by themselves and are at their level.
+   * given those that fill by themselves and are at their level, and `asking` what is to
+   * be asked of others first.
    */
   async function judge(
     orders: readonly OrderRecord[],
     read: PriceRead | undefined,
     now: number,
     tally: SweepResult,
-    until = Number.POSITIVE_INFINITY,
-    ready: HandJob[] = []
+    asking: Asking,
+    until: number,
+    ready: HandJob[]
   ): Promise<boolean> {
     const told = read && read.ok ? read.observation : null;
     const fresh = priceOf(read, now);
@@ -597,16 +657,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     // told them of.
     const isDue = (o: OrderRecord, priceUsd: number | null): boolean =>
       o.status === "triggered" && (o.executor === "signer" || !wasTold(o)) && priceUsd !== null && levelReached(o.kind, priceUsd, o.levelUsd);
-    // Others are asked about a stock's price before an order is ready by it, once for
-    // all of its orders on one side (ports.ts `StockWitness`).
-    const said = new Map<OrderSide, Promise<boolean>>();
-    const borneOut = (o: OrderRecord): Promise<boolean> | boolean => {
-      if (o.assetKind !== "stock" || !deps.witness || !told) return true;
-      const side = ORDER_SIDE[o.kind];
-      const is = said.get(side) ?? deps.witness.agrees(pricedAsset(o), side, told.priceUsd).then((yes) => yes === true, () => false);
-      said.set(side, is);
-      return is;
-    };
+    /** The orders on a stock whose level was seen reached twice. */
+    const sighted: Sighted[] = [];
 
     for (const listed of orders) {
       if (listed.status !== "open" && listed.status !== "triggered") continue;
@@ -639,28 +691,12 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
             see(order.id, d.priceUsd);
             break;
           case "trigger": {
-            // (Not borne out: it stays sighted, and is asked about at the next look.)
-            if (!(await borneOut(order))) {
-              see(order.id, d.priceUsd);
+            if (order.assetKind === "stock" && deps.witness) {
+              sighted.push({ order, priceUsd: d.priceUsd });
               break;
             }
-            const effects = executor.onTrigger(order, now);
-            // Guarded on the first sighting this decision confirmed. The
-            // order was read at the start of the look; if another look has
-            // since dropped that sighting, or made the order ready and let it
-            // go back, this decision is about an order that no longer exists
-            // in that state, and the store refuses it.
-            const out = await store.move(order.id, { type: "trigger", priceUsd: d.priceUsd, notify: effects.notify }, now, {
-              pendingSince: order.pendingSince,
-              triggerCount: order.triggerCount,
-            });
-            if (out.ok) {
-              tally.triggered += 1;
-              // Only after the write is committed, and not waited for here: a
-              // slow nudge must not hold up the orders still to be judged.
-              nudge(out.order, out.notificationId);
-              if (out.order.executor === "signer") ready.push({ order: out.order, priceUsd: d.priceUsd });
-            }
+            const is = await reached(order, d.priceUsd, now, tally);
+            if (is?.executor === "signer") ready.push({ order: is, priceUsd: d.priceUsd });
             see(order.id, d.priceUsd);
             break;
           }
@@ -694,41 +730,89 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     } catch (e) {
       troubled(tally, e);
     }
-    for (const ids of seenAt.values()) tally.priced += ids.length;
+    // Once for all of a stock's orders on one side, and beside the look: whatever
+    // others take to say it, nobody else's order waits for them. Those that were left out
+    // last time come first, whichever page they are on.
+    for (const side of ["buy", "sell"] as const) {
+      const its = sighted.filter(({ order }) => ORDER_SIDE[order.kind] === side);
+      if (!told || !fresh || its.length === 0) continue;
+      const ask = () => borneOut(its, side, { priceUsd: told.priceUsd, observedAt: fresh.observedAt }, now, tally, asking, Math.min(asking.until - STOCK_ASKED_FOR_MS, now + STOCKS_ASKED_FOR_MS));
+      asking.add(ask, { since: unlooked(its.map(({ order }) => order)) });
+    }
+    for (const ids of [...seenAt.values(), sighted]) tally.priced += ids.length;
     tally.blind += blind.length;
     if (!read || (!read.ok && (read.gap === "unreachable" || read.gap === "no-rate"))) tally.unread += blind.length;
     return whole;
   }
 
-  // ── The bell's live nudges ──
-  // Sent as soon as a move is committed and never waited for in between: a
-  // slow one must not hold up the orders still to be judged. At most
-  // NUDGES_AT_ONCE at the same time (a market-wide move makes many orders
-  // ready together), and all of them are waited for before the request that
-  // caused them ends: a function that returns with one still on its way may
-  // have it cut off. A nudge that fails is only a bell that rings a little
-  // later: the row is written, and the bell also asks by itself.
-  const waiting: (() => Promise<void>)[] = [];
-  const sending = new Set<Promise<void>>();
-  function sendNudges() {
-    while (sending.size < NUDGES_AT_ONCE && waiting.length > 0) {
-      const send = waiting.shift() as () => Promise<void>;
-      const one: Promise<void> = send()
-        .catch(() => {})
-        .finally(() => {
-          sending.delete(one);
-          sendNudges();
-        });
-      sending.add(one);
+  /** An order on a stock at its level, by the price that it was judged at. */
+  type Sighted = { order: OrderRecord; priceUsd: number };
+  /** What one look asks of others, beside it; what they said to each question; and until
+   *  when it goes on with that at the latest. */
+  type Asking = Beside & { said: Map<string, Promise<boolean>>; until: number };
+  const askingUntil = (until: number): Asking => ({ ...beside(STOCKS_ASKED_AT_ONCE), said: new Map(), until });
+
+  /** These are ready, if others that know what the stock costs say so (ports.ts
+   *  `StockWitness`). Not borne out, they stay sighted, and are asked about at the next
+   *  look. The ones there is no time left for have not been looked at, and come first
+   *  then. One question is asked once in a look, whichever of its pages the orders are on. */
+  async function borneOut(its: readonly Sighted[], side: OrderSide, read: { priceUsd: number; observedAt: number }, now: number, tally: SweepResult, asking: Asking, askedUntil: number) {
+    const question = `${assetKey(its[0].order)} ${side} ${read.priceUsd}`;
+    if (!asking.said.has(question)) {
+      if (deps.now() >= askedUntil) return void (tally.deferred += its.length);
+      asking.said.set(question, deps.witness!.agrees(pricedAsset(its[0].order), side, read.priceUsd).then((yes) => yes === true, () => false));
+    }
+    const is = await asking.said.get(question);
+    const looked = new Map<number, string[]>();
+    for (const { order, priceUsd } of its) {
+      if (is && deps.now() >= asking.until) {
+        tally.deferred += 1;
+        continue;
+      }
+      try {
+        if (is) await reached(order, priceUsd, now, tally);
+      } catch (e) {
+        troubled(tally, e);
+      }
+      looked.set(priceUsd, [...(looked.get(priceUsd) ?? []), order.id]);
+    }
+    try {
+      for (const [priceUsd, ids] of looked) await store.stampChecked(ids, now, { priceUsd, observedAt: read.observedAt });
+    } catch (e) {
+      troubled(tally, e);
     }
   }
-  function nudge(order: OrderRecord, notificationId: string | null) {
-    waiting.push(() => executor.afterTrigger(order, notificationId));
-    sendNudges();
+
+  /** An order's level is reached, and it is ready. Null where it is not after all.
+   *
+   *  Guarded on the first sighting that this look confirmed. The order was read at the
+   *  start of the look; if another look has since dropped that sighting, or made the order
+   *  ready and let it go back, this is about an order that no longer exists in that state,
+   *  and the store refuses it. */
+  async function reached(order: OrderRecord, priceUsd: number, now: number, tally: SweepResult): Promise<OrderRecord | null> {
+    const { notify } = executor.onTrigger(order, now);
+    const out = await store.move(order.id, { type: "trigger", priceUsd, notify }, now, {
+      pendingSince: order.pendingSince,
+      triggerCount: order.triggerCount,
+    });
+    if (!out.ok) return null;
+    tally.triggered += 1;
+    // Only after the write is committed.
+    nudge(out.order, out.notificationId);
+    return out.order;
   }
-  async function nudgesDone() {
-    while (sending.size > 0) await Promise.all([...sending]);
-  }
+
+  // ── The bell's live nudges ──
+  // Sent as soon as a move is committed, beside everything else: a slow one must not
+  // hold up the orders still to be judged, or traded. At most NUDGES_AT_ONCE at the
+  // same time (a market-wide move makes many orders ready together). Whoever asked for
+  // something waits for their own before they are answered, and the watcher for
+  // everybody's, until its next look is due. A nudge that fails, or is cut off, is only
+  // a bell that rings a little later: the row is written, and the bell also asks by
+  // itself.
+  const bells = beside(NUDGES_AT_ONCE);
+  const nudge = (order: OrderRecord, notificationId: string | null) => bells.add(() => executor.afterTrigger(order, notificationId), { whose: order.userId });
+  const nudgesDone = bells.doneFor;
 
   // ─────────────────────────── settling a fill ───────────────────────────
   //
@@ -1616,8 +1700,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   /**
    * Judge the waiting and ready orders of a set, one price read per asset.
    * `seen`: the fresh price read for each asset (null: none), for settling
-   * this look's slides against. `ready`: as `judge` gives them. `done`: false
-   * when the time was up first. The
+   * this look's slides against. `ready` and `asking`: as `judge` gives them. `done`:
+   * false when the time was up first. The
    * assets longest unlooked are judged first, so what is left over is not the
    * same ones the next time; and there is always a little time for it, however
    * long the prices took, so that no look gets nowhere.
@@ -1629,6 +1713,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
   async function judgeAll(
     orders: readonly OrderRecord[],
     tally: SweepResult,
+    asking: Asking,
     until = Number.POSITIVE_INFINITY,
     ready: HandJob[] = []
   ): Promise<{ seen: Map<string, PriceObservation | null>; done: boolean }> {
@@ -1648,18 +1733,11 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       seen.set(key, read?.ok && priceOf(read, now) ? read.observation : null);
     }
 
-    // How long an asset has gone unlooked: since the longest-waiting of its
-    // orders was looked at. One never looked at has waited since it was PLACED,
-    // not for ever, or assets that keep getting new orders would go first in
-    // every look and the rest in none. A slide in flight is not judged and does
-    // not count.
-    const unlooked = (g: readonly OrderRecord[]) =>
-      g.reduce((t, o) => (o.status === "filling" ? t : Math.min(t, o.lastCheckedAt ?? o.createdAt)), Number.POSITIVE_INFINITY);
     const line = [...groups].map(([key, group]) => ({ key, group, since: unlooked(group) })).sort((a, b) => a.since - b.since);
     const stopAt = Math.max(until, now + JUDGE_LEAST_MS);
     for (const { key, group } of line) {
       try {
-        if (!(await judge(group, reads.get(key), now, tally, stopAt, ready))) return { seen, done: false };
+        if (!(await judge(group, reads.get(key), now, tally, asking, stopAt, ready))) return { seen, done: false };
       } catch (e) {
         troubled(tally, e);
       }
@@ -1688,10 +1766,9 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     // first; a few to an account in one look, so that one account's slides
     // cannot use up everybody's time; and none started once the time is up.
     // What is left over is counted, and goes first in the next look because it
-    // is then the longest waiting. (Nothing else may come before the waiting: a
-    // named trade is cheap to look up, but named trades fall due again at every
-    // look, and put first as a class they kept a landed, unnamed one from ever
-    // being looked for.)
+    // is then the longest waiting. (Nothing else may come before the waiting:
+    // named trades fall due again at every look, and put first as a class they
+    // kept a landed, unnamed one from ever being looked for.)
     const ends = (o: OrderRecord) => !tally.paused && endsUnsettled(o, deps.now());
     const dueAt = (o: OrderRecord): number => {
       if (o.status === "filling" || ends(o)) return settleAt(o);
@@ -1854,7 +1931,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     // (The book before the orders: whatever is written there after this has a later turn,
     // and then nothing that rests on this is.)
     const book = place && (await store.readBook(place, now));
-    const live = await store.listForUser(userId, { scope: deps.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT });
+    const standing = () => store.listForUser(userId, { scope: deps.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT });
+    const live = await standing();
     // One of those may have traded with nobody knowing it yet (`inDoubt`). What it
     // sold, or spent, is out of the wallet then, and still set aside. Where that is
     // all that stands in the way, it is known in a moment.
@@ -1871,9 +1949,14 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       }
     }
     if (balance) {
-      const waiting = live.filter((w) => toPay(w) && w.assetKind === o.assetKind && !replaces.some((r) => r.id === w.id));
-      const why = cannotPay(balance, o, waiting);
-      return why ? not(cannotPay(balance, o, waiting.filter((w) => !doubted(w))) ? why : soon) : fine;
+      const waits = (all: readonly OrderRecord[]) => all.filter((w) => toPay(w) && w.assetKind === o.assetKind && !replaces.some((r) => r.id === w.id));
+      if (!cannotPay(balance, o, waits(live))) return fine;
+      // A purchase that was quoted and never signed keeps its dollars for a while. (To look
+      // for it takes seconds, and another order may have been placed by then.)
+      const has = (await purses.freed(userId)) ?? balance;
+      const stand = await standing();
+      const why = cannotPay(has, o, waits(stand));
+      return why ? not(cannotPay(has, o, waits(stand).filter((w) => !inDoubt(w, stand, now))) ? why : soon) : fine;
     }
     if (!coin || !place || !book) return not(refusal("BALANCE_UNAVAILABLE"));
 
@@ -1940,8 +2023,8 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       if (!out.ok) continue;
       ended = true;
       await lookAfter(out.cancelledExits, now);
+      await nudgesDone(buy.userId);
     }
-    await nudgesDone();
     return ended ? "ended" : unread ? "unread" : "held";
   }
 
@@ -2044,7 +2127,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       let o = one;
       if (o.status === "filling") {
         await settle(o, await priceNow(o), now).catch(() => {});
-        await nudgesDone();
+        await nudgesDone(userId);
         const after = await store.get(id);
         if (!after || !isLive(after.status)) return no(after ? stateRefusal(after) : refusal("NOT_FOUND"));
         const is = await store.get(o.id);
@@ -2076,7 +2159,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const earlier = its ?? (await search(o, await priceNow(o), { lastCall: long }));
       if (earlier.state === "confirmed") {
         await takeBack(o, null, earlier, now);
-        await nudgesDone();
+        await nudgesDone(userId);
         const after = await store.get(id);
         return no(after && !isLive(after.status) ? stateRefusal(after) : refusal("BUSY", { message: SLIDE_CHECKING }));
       }
@@ -2187,7 +2270,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         for (const o of others.filter((o) => o.status === "filling" || (planned(o) && unsettled(o, now)))) {
           out ||= planned(o) ? await stillOut(o, others, now) : ofTheRest(o) && waitedFor(o, now);
         }
-        await nudgesDone();
+        await nudgesDone(userId);
         if (out) return no(refusal("BUSY", { message: SLIDE_CHECKING }));
         const stand = await standing();
         const aside = setAside(stand, from);
@@ -2454,7 +2537,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         const is = found === null || found === "soon" || found === "unread" ? o : found;
         if (is.status === "filling") sliding.push(o.id);
       }
-      await nudgesDone();
+      await nudgesDone(userId);
       const sold = onePer ? await store.soldAllSince(userId, { ...its, kind: p.kind }, asked) : null;
 
       const asks = {
@@ -2586,7 +2669,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const before = await store.get(id);
       if (before && before.userId === userId) {
         const found = await lastLook(before, unsettled(before, now) ? await priceNow(before) : null, now);
-        await nudgesDone();
+        await nudgesDone(userId);
         if (found === "soon") return no(refusal("BUSY", { message: SLIDE_CHECKING }));
         if (found && found !== "unread" && (found.status === "filled" || found.status === "filling")) return no(stateRefusal(found));
       }
@@ -2621,7 +2704,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const out = await store.putAway(id, userId, now);
       if (!out.ok) return no(refusal(out.current ? "NOT_HELD" : "NOT_FOUND"));
       await lookAfter(out.cancelledExits, now);
-      await nudgesDone();
+      await nudgesDone(userId);
       return yes(toView(out.order));
     },
 
@@ -2698,9 +2781,11 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         // in flight is still brought to its end.
         const watching = deps.switches().watching;
         const tally = emptySweep(!watching);
-        const seen = watching ? (await judgeAll(live, tally)).seen : new Map<string, PriceObservation | null>();
+        const asking = askingUntil(Number.POSITIVE_INFINITY);
+        const seen = watching ? (await judgeAll(live, tally, asking)).seen : new Map<string, PriceObservation | null>();
         await settleAll(live, seen, tally);
-        await nudgesDone();
+        await asking.done();
+        await nudgesDone(userId);
       }
       return yes(await readOut(userId, which, { held: true }));
     },
@@ -2761,7 +2846,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         if (b.outcome === "sent" && reported) {
           if (!ref) return no(refusal("INVALID_FILL_REF"));
           const after = await namedLate(o, ref, now);
-          await nudgesDone();
+          await nudgesDone(userId);
           if (after !== null && after !== "again" && after.userId === userId) return yes(toView(after));
           await noteOnce(id, `an earlier slide's trade was reported late: ${ref}`, now);
           if (after === "again") return no(refusal("BUSY"));
@@ -2811,7 +2896,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         if (!out.ok) return no(refusal("CLAIM_MISMATCH"));
         await store.note(id, "released", detail ?? "nothing was sent", now).catch(() => {});
         await lookAfter(out.cancelledPartners, now);
-        await nudgesDone();
+        await nudgesDone(userId);
         return yes(toView(out.order));
       }
 
@@ -2844,7 +2929,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       // it: there was nothing to find the first time, and there is now.)
       const held = await store.get(id);
       if (held && held.userId === userId) await settle(held, null, now).catch(() => {});
-      await nudgesDone();
+      await nudgesDone(userId);
 
       const after = await store.get(id);
       if (!after || after.userId !== userId) return no(refusal("NOT_FOUND"));
@@ -2873,60 +2958,65 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const began = deps.now();
       const within = Math.max(0, opts.withinMs ?? Number.POSITIVE_INFINITY);
       const judgeUntil = began + Math.min(JUDGE_BUDGET_MS, within / 2);
-      const slides: OrderRecord[] = [];
-      const ready: HandJob[] = [];
-      const seen = new Map<string, PriceObservation | null>();
-      let after = opts.after ?? null;
-      for (;;) {
-        const page = await store.listLive(SWEEP_PAGE, deps.scope, after);
-        if (page.length === 0) {
-          // The rest of the last look's orders have ended: from the start.
-          if (after === null || tally.scanned > 0) break;
-          after = null;
-          continue;
-        }
-        tally.scanned += page.length;
-        slides.push(...page.filter((o) => o.status === "filling" || unsettled(o, began)));
-        let cut = false;
-        if (watching) {
-          const look = await judgeAll(page, tally, judgeUntil, ready);
-          for (const [key, obs] of look.seen) seen.set(key, obs);
-          cut = !look.done;
-        }
-        // The last page: the next look starts at the beginning again.
-        const more = page.length === SWEEP_PAGE;
-        after = more ? page[page.length - 1].id : null;
-        if (cut || (more && (tally.scanned >= SWEEP_MAX_ORDERS || deps.now() >= judgeUntil))) {
-          tally.capped = 1;
-          tally.next = after;
-          break;
-        }
-        if (!more) break;
-      }
-      // Told first, and what fills by itself traded next: the price is there now.
-      // Settled last. (Of its own trades the hand sees to those that are under way
-      // too, whatever is switched off by then.)
-      await nudgesDone();
       const latest = began + within - SETTLE_ROOM_MS;
-      if (deps.hand) {
-        const flying = slides.filter((o) => o.status === "filling" && isOwnClaim(o));
-        const jobs = [...flying.map((order) => ({ order, priceUsd: priceFor(order, seen.get(assetKey(order))) })), ...ready];
-        const until = Math.min(deps.now() + HAND_BUDGET_MS, latest);
-        try {
-          const did = await runHand(deps.hand, handCalls(tally, until), jobs, until);
-          tally.sent += did.sent;
-          tally.handedBack += did.told;
-          tally.because ??= did.because;
-          tally.deferred += did.waited;
-          tally.errors += did.errors;
-          tally.trouble ??= did.trouble;
-        } catch (e) {
-          troubled(tally, e);
+      const asking = askingUntil(began + within - NUDGE_FOR_MS);
+      try {
+        const slides: OrderRecord[] = [];
+        const ready: HandJob[] = [];
+        const seen = new Map<string, PriceObservation | null>();
+        let after = opts.after ?? null;
+        for (;;) {
+          const page = await store.listLive(SWEEP_PAGE, deps.scope, after);
+          if (page.length === 0) {
+            // The rest of the last look's orders have ended: from the start.
+            if (after === null || tally.scanned > 0) break;
+            after = null;
+            continue;
+          }
+          tally.scanned += page.length;
+          slides.push(...page.filter((o) => o.status === "filling" || unsettled(o, began)));
+          let cut = false;
+          if (watching) {
+            const look = await judgeAll(page, tally, asking, judgeUntil, ready);
+            for (const [key, obs] of look.seen) seen.set(key, obs);
+            cut = !look.done;
+          }
+          // The last page: the next look starts at the beginning again.
+          const more = page.length === SWEEP_PAGE;
+          after = more ? page[page.length - 1].id : null;
+          if (cut || (more && (tally.scanned >= SWEEP_MAX_ORDERS || deps.now() >= judgeUntil))) {
+            tally.capped = 1;
+            tally.next = after;
+            break;
+          }
+          if (!more) break;
         }
-        await nudgesDone();
+        // What fills by itself is traded at once: the price is there now. Settled last.
+        // What is asked of others, and the bells, go on beside both. (Of its own trades
+        // the hand sees to those that are under way too, whatever is switched off by then.)
+        if (deps.hand) {
+          const flying = slides.filter((o) => o.status === "filling" && isOwnClaim(o));
+          const jobs = [...flying.map((order) => ({ order, priceUsd: priceFor(order, seen.get(assetKey(order))) })), ...ready];
+          const until = Math.min(deps.now() + HAND_BUDGET_MS, latest);
+          try {
+            const did = await runHand(deps.hand, handCalls(tally, until), jobs, until);
+            tally.sent += did.sent;
+            tally.handedBack += did.told;
+            tally.because ??= did.because;
+            tally.deferred += did.waited;
+            tally.errors += did.errors;
+            tally.trouble ??= did.trouble;
+          } catch (e) {
+            troubled(tally, e);
+          }
+        }
+        await settleAll(deps.hand ? slides.filter((o) => o.status !== "filling" || !isOwnClaim(o)) : slides, seen, tally, latest);
+      } finally {
+        // (Where it failed in the middle too: what it had begun would be cut off.)
+        await asking.done();
+        const until = Math.min(Math.max(deps.now() + NUDGE_FOR_MS, began + SWEEP_EVERY_MS), began + within);
+        await bells.done(() => deps.now() < until);
       }
-      await settleAll(deps.hand ? slides.filter((o) => o.status !== "filling" || !isOwnClaim(o)) : slides, seen, tally, latest);
-      await nudgesDone();
       return tally;
     },
   };

@@ -976,8 +976,9 @@ export interface StockIntentJudgeArgs {
  *             the rail is told only afterwards; a browser that lost that
  *             answer says "nothing was sent" of a buy that is landing. It WILL
  *             end as a fill or as one of the others, and only the rail can
- *             say which (a buy nobody signed is closed within minutes, and one
- *             the owner turned down at once). This is not "no such trade":
+ *             say which (a buy that nobody signed, or that its owner turned
+ *             down, is closed once its bytes can no longer land, in a minute
+ *             or two). This is not "no such trade":
  *             letting the order go here would offer a second slide while the
  *             first buy is still landing. Nothing is concluded.
  *   unknown   PARTIAL (the money moved and something else was delivered; it

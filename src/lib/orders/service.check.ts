@@ -50,6 +50,7 @@ import {
   MAX_TRIGGERS_PER_ORDER,
   MIN_ORDER_USD,
   NUDGES_AT_ONCE,
+  NUDGE_FOR_MS,
   ORDER_SLIPPAGE_BPS,
   PLACE_ANSWER_WITHIN_MS,
   PRIOR_SLIDE_SEARCH_MS,
@@ -62,6 +63,9 @@ import {
   SOLD_BY_HAND_AFTER_MS,
   SETTLE_BUDGET_MS,
   SETTLE_ROOM_MS,
+  STOCKS_ASKED_AT_ONCE,
+  STOCKS_ASKED_FOR_MS,
+  STOCK_ASKED_FOR_MS,
   STOCK_CONFIRM_AFTER_MS,
   SWEEP_EVERY_MS,
   SWEEP_MAX_ORDERS,
@@ -555,6 +559,12 @@ function world(opts: WorldOptions = {}) {
     /** ... of which this much is kept for the network fee; and what the trade of one costs. */
     keep: 0,
     each: 0,
+    /** ... of dollars, what a purchase that nobody finished still holds; and whose were
+     *  looked for. */
+    held: 0,
+    freed: [] as string[],
+    /** ... and what happens meanwhile (once). */
+    whileFreed: null as null | (() => Promise<void>),
     /** Tokens of an asset (its key, or its key and a wallet's): plenty of any
      *  that no scene named. */
     tokens: new Map<string, number>(),
@@ -594,6 +604,16 @@ function world(opts: WorldOptions = {}) {
       const is = purse.down ? null : { at: purse.asOf ?? clock.now, ...coinOf(chain, wallet) };
       await purse.after?.();
       return is;
+    },
+    async freed(userId) {
+      purse.freed.push(userId);
+      const happens = purse.whileFreed;
+      purse.whileFreed = null;
+      await happens?.();
+      if (purse.down) return null;
+      purse.usd += purse.held;
+      purse.held = 0;
+      return { usd: purse.usd };
     },
     each: (chain) => inCoin(purse.each, chain, purse.coinUsd),
   };
@@ -4679,6 +4699,213 @@ async function watching() {
     page.proofs.ofRef.set(`sig:${sig(1)}`, { state: "rejected", why: "the trade failed on chain" });
     value(await sent(page, "ann", slide, sig(1)), "the report");
     check("... and so has a report the server refutes at once", page.bell.rung.length === 2 && page.bell.going === 0);
+  });
+
+  await scene("watching: bells that take their time", async () => {
+    const turns = async () => {
+      for (let i = 0; i < 60; i += 1) await new Promise((go) => setImmediate(go));
+    };
+    /** Each bell rings when the scene says so. */
+    const w = world();
+    const ringing: { whose: string; rings: () => void }[] = [];
+    let whose = "";
+    w.bell.slow = () => new Promise<void>((rings) => void ringing.push({ whose, rings }));
+    const many = NUDGES_AT_ONCE * 5;
+    for (let i = 0; i < many; i += 1) await place(w, `holder-${i}`, MEME, "stop-loss", 80);
+    w.market.live(MEME, 79);
+    await look(w);
+    w.advance(SWEEP_EVERY_MS);
+    const began = w.clock.now;
+    let over = false;
+    const swept = w.svc.sweep({ withinMs: 55 * SEC }).finally(() => (over = true));
+    await turns();
+    check(`(${many} orders are ready, and ${NUDGES_AT_ONCE} bells on their way)`, w.store.all().every((o) => o.status === "triggered") && ringing.length === NUDGES_AT_ONCE && !over);
+
+    // Somebody else asks for something meanwhile.
+    const dans = (await place(w, "dan", GRAD, "stop-loss", 80)).order.id;
+    whose = "dan";
+    let done = false;
+    const cancelled = w.svc.cancel("dan", dans).then((out) => ((done = true), out));
+    await turns();
+    check("nobody's request waits for the bells of others", done && (await cancelled).ok && ringing.length === NUDGES_AT_ONCE, show([done, ringing.length]));
+    w.market.live(GRAD, 100);
+    const next = (await place(w, "dan", GRAD, "stop-loss", 80)).order.id;
+    w.market.live(GRAD, 79);
+    value(await w.svc.check("dan", GRAD), "his first look");
+    w.advance(CONFIRM_AFTER_MS);
+    done = false;
+    const looked = w.svc.check("dan", GRAD).then((out) => ((done = true), out));
+    await turns();
+    check("their own is rung at once, however many are waiting before it, and they wait for it", peek(w, next).status === "triggered" && ringing.length === NUDGES_AT_ONCE + 1 && ringing.at(-1)?.whose === "dan" && !done, show([ringing.length, done]));
+    ringing.pop()?.rings();
+    await turns();
+    check("... and for no other", done && (await looked).ok && w.bell.rung.length === 1 && !over);
+    whose = "";
+
+    // The next look is due fifteen seconds after this one began. Two seconds for each bell.
+    let rounds = 0;
+    while (!over && rounds < 20) {
+      rounds += 1;
+      w.advance(2 * SEC);
+      for (const { rings } of ringing.splice(0, NUDGES_AT_ONCE)) rings();
+      await turns();
+    }
+    check("a look is over when the next one is due, though bells are still waiting", over && w.clock.now - began <= SWEEP_EVERY_MS + 2 * SEC && w.bell.rung.length < many + 1 && ringing.length > 0, show([w.clock.now - began, w.bell.rung.length]));
+    check("... with nothing left out of what it says", (await swept).triggered === many && (await swept).errors === 0);
+    w.advance(began + SWEEP_EVERY_MS - w.clock.now);
+    const after = w.svc.sweep({ withinMs: 55 * SEC });
+    for (let i = 0; i < 20; i += 1) {
+      await turns();
+      for (const { rings } of ringing.splice(0, NUDGES_AT_ONCE)) rings();
+    }
+    await after;
+    check("... and those ring beside the next", w.bell.rung.length === many + 1 && w.bell.going === 0, String(w.bell.rung.length));
+
+    // The last look of a run has less than that, and is over by then.
+    const end = world();
+    for (let i = 0; i < many; i += 1) await place(end, `holder-${i}`, MEME, "stop-loss", 80);
+    end.bell.slow = w.bell.slow;
+    end.market.live(MEME, 79);
+    await look(end);
+    end.advance(SWEEP_EVERY_MS);
+    const from6 = end.clock.now;
+    over = false;
+    const lastly = end.svc.sweep({ withinMs: 6 * SEC }).finally(() => (over = true));
+    for (let i = 0; i < 20 && !over; i += 1) {
+      await turns();
+      end.advance(2 * SEC);
+      for (const { rings } of ringing.splice(0, NUDGES_AT_ONCE)) rings();
+      await turns();
+    }
+    check("... and is over when its run is, where that comes first", (await lastly).triggered === many && end.clock.now - from6 === 6 * SEC && end.bell.rung.length === 3 * NUDGES_AT_ONCE, show([end.clock.now - from6, end.bell.rung.length]));
+
+    // One that never rings is given up.
+    const never = world();
+    const id = (await place(never, "ann", MEME, "stop-loss", 80)).order.id;
+    never.bell.slow = () => new Promise<void>(() => {});
+    never.market.live(MEME, 79);
+    await look(never);
+    const from = performance.now();
+    await look(never);
+    const took = performance.now() - from;
+    check("a bell that never rings costs a look two seconds, and its order nothing", peek(never, id).status === "triggered" && never.store.notifications.length === 1 && took >= NUDGE_FOR_MS - 50 && took < NUDGE_FOR_MS + 1_500, `${took} ms`);
+  });
+
+  /** So many orders far from their price that whatever is placed after them stands on the
+   *  second page of a look. */
+  async function pageful(w: World) {
+    const [far] = crowd(w, 1);
+    for (let i = 0; i < SWEEP_PAGE; i += 1) {
+      const out = await w.store.place({
+        order: { userId: `owner-${i}`, assetKind: "launch", chain: far.chain, evmChainId: null, cluster: SCOPE.cluster, address: far.address, label: "MEME", kind: "limit-buy", levelUsd: 10, sizeUsd: 25, sizePct: null, sizeTokens: null, tpPct: null, slPct: null, parentId: null, slippageBps: ORDER_SLIPPAGE_BPS, wallet: WALLET_1, payMostRaw: 250_000_000n, swappedRaw: null, placedPriceUsd: 100, sharesPerToken: null, placedPriceAt: w.clock.now, executor: "notify", expiresAt: null, askedAt: w.clock.now },
+        idempotencyKey: `far:${i}`,
+        caps: { perUser: MAX_LIVE_ORDERS_PER_USER, limitsPerAsset: ROOM },
+        scope: SCOPE,
+        now: w.clock.now,
+      });
+      if (!out.ok) throw new Error(`the store refused a placement: ${out.code}`);
+    }
+  }
+
+  await scene("watching: one stock's orders on two pages of a look", async () => {
+    // What others said of a price on the first page goes for the second: a stock with many
+    // orders would use up the look for all the others.
+    for (const moves of [false, true]) {
+      const asked: number[] = [];
+      const waiting: ((is: boolean) => void)[] = [];
+      const w = world({
+        witness: {
+          agrees: (_a, _side, priceUsd) => {
+            asked.push(priceUsd);
+            return new Promise<boolean>((is) => void waiting.push(is));
+          },
+        },
+      });
+      const ids = [(await place(w, "ann", STOCK, "limit-buy", 90)).order.id];
+      await pageful(w);
+      ids.push((await place(w, "bob", STOCK, "limit-buy", 90)).order.id);
+      const all = w.store.all().map((o) => o.id).sort();
+      check("(one is on the first page, the other on the second)", all.indexOf(ids[0]) < SWEEP_PAGE && all.indexOf(ids[1]) >= SWEEP_PAGE);
+      w.market.live(STOCK, 88);
+      await watchFor(w, STOCK_CONFIRM_AFTER_MS);
+      w.advance(SWEEP_EVERY_MS);
+      if (moves) w.market.during = () => void (w.market.during = () => w.market.live(STOCK, 87));
+      const swept = w.svc.sweep();
+      for (let i = 0; i < 60; i += 1) await new Promise((go) => setImmediate(go));
+      check(moves ? "at another price it is another question" : "others are asked about both at once", eq(asked, moves ? [88, 87] : [88]), show(asked));
+      // (They take longer than anybody new is asked for.)
+      w.advance(STOCKS_ASKED_FOR_MS);
+      waiting.forEach((is) => is(true));
+      const did = await swept;
+      check(`... and what they say goes for each${moves ? "" : ", though it comes late"}`, ids.every((id) => peek(w, id).status === "triggered") && did.triggered === 2 && did.deferred === 0, show([statusesOf(w, ids), did.triggered, did.deferred]));
+    }
+  });
+
+  await scene("watching: a stock on a later page than others that take all the time", async () => {
+    const asked: string[] = [];
+    const waiting: ((is: boolean) => void)[] = [];
+    const w = world({
+      witness: {
+        agrees: (a) => {
+          asked.push(assetKey(a));
+          return new Promise<boolean>((is) => void waiting.push(is));
+        },
+      },
+    });
+    const stocks = Array.from({ length: 21 }, (_x, i): OrderAsset => ({ chain: "base", address: `0x${(i + 1).toString(16).padStart(40, "0")}` }));
+    const ids: string[] = [];
+    for (const [i, s] of stocks.entries()) {
+      if (i === 20) await pageful(w);
+      w.records.set(assetKey(s), stock(s, `S${i}`));
+      w.market.live(s, 100);
+      ids.push((await place(w, `holder-${i}`, s, "limit-buy", 90)).order.id);
+      w.market.live(s, 88);
+    }
+    const all = w.store.all().map((o) => o.id).sort();
+    check("(twenty are on the first page, the last on the second)", ids.every((id, i) => all.indexOf(id) < SWEEP_PAGE === i < 20));
+    await watchFor(w, STOCK_CONFIRM_AFTER_MS);
+    // Sixteen questions to a look, and nobody bears any of them out.
+    const looks: number[][] = [];
+    let beganAt = w.clock.now;
+    for (let i = 0; i < 2; i += 1) {
+      beganAt += SWEEP_EVERY_MS;
+      w.advance(beganAt - w.clock.now);
+      asked.length = 0;
+      const swept = w.svc.sweep();
+      for (const at of [8 * SEC, STOCKS_ASKED_FOR_MS]) {
+        for (let k = 0; k < 60; k += 1) await new Promise((go) => setImmediate(go));
+        w.advance(beganAt + at - w.clock.now);
+        for (const is of waiting.splice(0)) is(false);
+      }
+      await swept;
+      looks.push(asked.map((key) => stocks.findIndex((s) => assetKey(s) === key)));
+    }
+    check("(there is no time in one look for all of them)", looks.every((l) => l.length === 16), show(looks));
+    check("those that were left out come first in the next, whichever page they are on", looks[0].every((i) => i < 16) && eq(looks[1].slice(0, 9).sort((a, b) => a - b), [0, 1, 2, 3, 16, 17, 18, 19, 20]), show(looks));
+    check("... so that within two looks everybody's has been asked about", stocks.every((_s, i) => looks.some((l) => l.includes(i))), show(looks));
+  });
+
+  await scene("watching: a look that fails in the middle", async () => {
+    // Its second page cannot be read. What the first one had begun is finished all the same:
+    // the function ends with the look.
+    let say: (is: boolean) => void = () => {};
+    const w = world({ witness: { agrees: () => new Promise<boolean>((resolve) => (say = resolve)) } });
+    const anns = (await place(w, "ann", STOCK, "limit-buy", 90)).order.id;
+    const bobs = (await place(w, "bob", MEME, "stop-loss", 80)).order.id;
+    await pageful(w);
+    w.market.live(STOCK, 88);
+    w.market.live(MEME, 79);
+    await watchFor(w, STOCK_CONFIRM_AFTER_MS);
+    check("(a stop is ready, and a stock's order is asked about at the next look)", peek(w, bobs).status === "triggered" && peek(w, anns).status === "open" && peek(w, anns).pendingSince !== null);
+    const rang = w.bell.rung.length;
+    w.market.during = () => w.store.failNext("listLive");
+    w.advance(SWEEP_EVERY_MS);
+    let over = false;
+    const swept = rejection(() => w.svc.sweep()).finally(() => (over = true));
+    for (let i = 0; i < 60; i += 1) await new Promise((go) => setImmediate(go));
+    check("a look whose next page cannot be read is not over before it knows what it has asked", !over && peek(w, anns).status === "open");
+    say(true);
+    check("... and says that it failed", (await swept) !== null && peek(w, anns).status === "triggered" && w.bell.rung.length === rang + 1 && w.bell.going === 0, show([peek(w, anns).status, w.bell.rung.length - rang]));
   });
 
   await scene("watching: a look asked for by an open page", async () => {
@@ -10738,6 +10965,30 @@ async function theMoney() {
     check("an order that is to sell $900 sets no dollars aside", (await sells.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: 100 }))).ok);
     refusedWith("... and a second stock's is short beside it, on whichever chain", await w.svc.place("ann", body(STOCK_BASE, "limit-buy", 90, { sizeUsd: 100 })), "NOT_ENOUGH_FUNDS");
 
+    // A purchase that was quoted and never signed holds its dollars for a while, and the
+    // rail gives them back when it is asked. So it is asked before anybody is refused.
+    const q = world();
+    q.purse.usd = 100;
+    check("(enough for a stock)", (await q.svc.place("ann", body(STOCK, "limit-buy", 90, { sizeUsd: 60 }))).ok);
+    check("... and nothing is looked for", q.purse.freed.length === 0, show(q.purse.freed));
+    q.purse.held = 20;
+    const beside = body(STOCK_BASE, "limit-buy", 90, { sizeUsd: 60 });
+    q.purse.usd = 100;
+    check("dollars that an unfinished purchase holds pay for a stock's order once they are looked for", (await q.svc.place("ann", beside)).ok, show([q.purse.usd, q.purse.held]));
+    check("... which is once, for whose they are", eq(q.purse.freed, ["ann"]), show(q.purse.freed));
+    Object.assign(q.purse, { usd: 50, held: 30, freed: [] });
+    refusedWith("... and where it is still short, the words are of what there is by then", await q.svc.place("bob", body(STOCK, "limit-buy", 90, { sizeUsd: 100 })), "NOT_ENOUGH_FUNDS", "You need $100.00 for this order with its fee, and you have $80.00.");
+    check("... after one look", eq(q.purse.freed, ["bob"]), show(q.purse.freed));
+    Object.assign(q.purse, { usd: 50, held: 30, freed: [] });
+    q.purse.after = async () => void (q.purse.down = true);
+    refusedWith("... and where nobody can look for them, of what was read", await q.svc.place("bob", body(STOCK, "limit-buy", 90, { sizeUsd: 100 })), "NOT_ENOUGH_FUNDS", "You need $100.00 for this order with its fee, and you have $50.00.");
+    Object.assign(q.purse, { usd: 50, held: 60, after: null, down: false });
+    q.purse.whileFreed = async () => void value(await q.svc.place("carol", body(STOCK_BASE, "limit-buy", 90, { sizeUsd: 40 })), "her other page's");
+    refusedWith("... and what is placed while they are looked for is set aside too", await q.svc.place("carol", body(STOCK, "limit-buy", 90, { sizeUsd: 100 })), "NOT_ENOUGH_FUNDS", "Your other limit orders have $40.00 set aside. This one needs $100.00, and you have $110.00.");
+    Object.assign(q.purse, { usd: 50, freed: [] });
+    refusedWith("a coin's order is short of its coin: no dollars are looked for", await q.svc.place("bob", body(MEME, "limit-buy", 90, { sizeUsd: 100 })), "NOT_ENOUGH_FUNDS");
+    check("... not even once", q.purse.freed.length === 0, show(q.purse.freed));
+
     // An order that is changed gives its own money back.
     const first = w.store.all().find((o) => o.userId === "ann" && o.address === MEME.address) as OrderRecord;
     refusedWith("a new one for more is short beside the one that stands", await w.svc.place("ann", body(MEME, "limit-buy", 80, { sizeUsd: 140 })), "NOT_ENOUGH_FUNDS");
@@ -11862,6 +12113,7 @@ async function inDollars() {
       for (let ms = 0; ms < 90 * SEC; ms += SWEEP_EVERY_MS) troubles += (await look(w)).errors;
       check(`${what}: neither is ready, and both stay sighted`, troubles === 0 && asked.length > 1 && statusesOf(w, [one, two]) === "open,open" && peek(w, one).pendingSince !== null && peek(w, two).pendingSince !== null, `${statusesOf(w, [one, two])} after ${asked.length}`);
       check("... asked once in a look for both, of the price that they were judged by", eq(asked[0], [assetKey(STOCK), "buy", 88]) && asked.length <= 3);
+      check("... and both were looked at, at that price", [one, two].every((id) => peek(w, id).lastCheckedAt === w.clock.now && peek(w, id).lastPriceUsd === 88), show([one, two].map((id) => [w.clock.now - (peek(w, id).lastCheckedAt ?? 0), peek(w, id).lastPriceUsd])));
       check("a launch asks nobody", peek(w, meme).status === "triggered" && asked.every(([a]) => a === assetKey(STOCK)));
       says = async () => true;
       const before = asked.length;
@@ -11884,6 +12136,230 @@ async function inDollars() {
     }
     const x = world();
     check("nobody to ask: it is ready by its own reading", peek(x, await ready(x, "ann", STOCK, "limit-buy")).status === "triggered");
+
+    // One to buy and one to sell at the same price are two questions: what is good for the
+    // one is bad for the other. (No page can place the second one: it is put there.)
+    const sides: OrderSide[] = [];
+    const good = new Set<OrderSide>(["sell"]);
+    const y = world({ witness: { agrees: async (_a, side) => (sides.push(side), good.has(side)) } });
+    const buys = peek(y, (await place(y, "ann", STOCK, "limit-buy", 90)).order.id);
+    const put = await y.store.place({
+      order: { userId: "bob", assetKind: "stock", chain: buys.chain, evmChainId: buys.evmChainId, cluster: buys.cluster, address: buys.address, label: buys.label, kind: "stop-loss", levelUsd: 90, sizeUsd: null, sizePct: 100, sizeTokens: null, tpPct: null, slPct: null, parentId: null, slippageBps: 2_000, wallet: null, payMostRaw: null, swappedRaw: null, placedPriceUsd: 100, sharesPerToken: buys.sharesPerToken, placedPriceAt: y.clock.now, executor: "notify", expiresAt: null, askedAt: y.clock.now },
+      idempotencyKey: "bob:sells-a-stock",
+      caps: { perUser: MAX_LIVE_ORDERS_PER_USER, limitsPerAsset: ROOM },
+      scope: SCOPE,
+      now: y.clock.now,
+    });
+    const sells = put.ok ? put.order.id : "";
+    y.market.live(STOCK, 88);
+    await watchFor(y, STOCK_CONFIRM_AFTER_MS + SWEEP_EVERY_MS);
+    check("of a price for a buy and for a sale they are asked apart, and each goes by its own answer", [...new Set(sides)].sort().join() === "buy,sell" && statusesOf(y, [buys.id, sells]) === "open,triggered", `${sides.join()}: ${statusesOf(y, [buys.id, sells])}`);
+    good.add("buy");
+    await look(y);
+    check("... and the other one by the next", statusesOf(y, [buys.id, sells]) === "triggered,triggered", statusesOf(y, [buys.id, sells]));
+
+    // Two orders on one stock, in different shares: it has split since the first was placed,
+    // and its token does not say so.
+    let [askedOf, bears] = [0, false];
+    const z = world({ witness: { agrees: async () => ((askedOf += 1), bears) } });
+    z.market.live(STOCK, 500);
+    const older = (await place(z, "ann", STOCK, "limit-buy", 400)).order.id;
+    z.market.word.set(assetKey(STOCK), null);
+    z.market.shares.set(assetKey(STOCK), 10);
+    z.market.live(STOCK, 50);
+    const newer = (await place(z, "bob", STOCK, "limit-buy", 40)).order.id;
+    z.market.live(STOCK, 38);
+    await watchFor(z, STOCK_CONFIRM_AFTER_MS + SWEEP_EVERY_MS);
+    const readAt = z.clock.now + SWEEP_EVERY_MS - 2 * SEC;
+    z.market.taken(STOCK, 38, readAt);
+    askedOf = 0;
+    await look(z);
+    check("(others are asked once at that look, for both)", askedOf === 1, String(askedOf));
+    const stamps = [older, newer].map((id) => [peek(z, id).pendingSince !== null, peek(z, id).lastPriceUsd, peek(z, id).lastPriceAt === readAt, peek(z, id).lastCheckedAt === z.clock.now]);
+    check("not borne out, each has been looked at in its own shares, and at the price of that moment", eq(stamps, [[true, 380, true, true], [true, 38, true, true]]), show(stamps));
+    bears = true;
+    await look(z);
+    const readyAt = [older, newer].map((id) => [peek(z, id).status, peek(z, id).triggeredPriceUsd]);
+    check("... and borne out, each is ready at what its own shares cost", eq(readyAt, [["triggered", 380], ["triggered", 38]]), show(readyAt));
+  });
+
+  await scene("nobody else's order waits for what others say of a stock", async () => {
+    const turns = async () => {
+      for (let i = 0; i < 60; i += 1) await new Promise((go) => setImmediate(go));
+    };
+    /** They are asked, and say nothing before the scene has them do so. */
+    function others() {
+      const asked: string[] = [];
+      const waiting: ((is: boolean) => void)[] = [];
+      let most = 0;
+      return {
+        asked,
+        most: () => most,
+        silent: () => waiting.length,
+        agrees: (a: OrderAsset) => {
+          asked.push(assetKey(a));
+          return new Promise<boolean>((say) => (most = Math.max(most, waiting.push(say))));
+        },
+        async say(is: boolean) {
+          for (const one of waiting.splice(0)) one(is);
+          await turns();
+        },
+      };
+    }
+    const stocks = Array.from({ length: 20 }, (_x, i): OrderAsset => ({ chain: "base", address: `0x${(i + 1).toString(16).padStart(40, "0")}` }));
+    /** An order on each of them, all at their level: at the next look they are asked about. */
+    async function atTheirLevels(w: World, meanwhile = async () => {}): Promise<string[]> {
+      const ids: string[] = [];
+      for (const [i, s] of stocks.entries()) {
+        w.records.set(assetKey(s), stock(s, `S${i}`));
+        w.market.live(s, 100);
+        ids.push((await place(w, `holder-${i}`, s, "limit-buy", 90)).order.id);
+        w.market.live(s, 88);
+      }
+      await watchFor(w, STOCK_CONFIRM_AFTER_MS - SWEEP_EVERY_MS);
+      await meanwhile();
+      await look(w);
+      return ids;
+    }
+    const begin = (w: World, withinMs?: number) => {
+      w.advance(SWEEP_EVERY_MS);
+      const is = { over: false, did: w.svc.sweep(withinMs === undefined ? {} : { withinMs }) };
+      void is.did.finally(() => (is.over = true));
+      return is;
+    };
+    const are = (w: World, ids: readonly string[], status: OrderStatus) => ids.filter((id) => peek(w, id).status === status).length;
+
+    const them = others();
+    const w = world({ witness: them });
+    const bobs = await ready(w, "bob", RH, "limit-buy");
+    let stop = "";
+    const ids = await atTheirLevels(w, async () => {
+      stop = (await place(w, "ann", MEME, "stop-loss", 80)).order.id;
+      w.market.live(MEME, 79);
+      const slide = await slideOn(w, "bob", bobs);
+      value(await sent(w, "bob", slide, hash(1)), "the report");
+      w.lands(`tx:${hash(1)}`, worth(25), { userId: "bob", asset: RH, side: "buy", seenAt: w.clock.now + 2 * SWEEP_EVERY_MS });
+    });
+    check("(twenty stocks, a stop and a slide beside them, and nobody was asked yet)", them.asked.length === 0 && are(w, ids, "open") === 20 && peek(w, stop).pendingSince !== null && peek(w, bobs).status === "filling");
+    const one = begin(w);
+    await turns();
+    check("while they are asked and say nothing, a stop beside them is ready and its owner told", !one.over && them.silent() > 0 && peek(w, stop).status === "triggered" && w.bell.rung.filter((r) => r.userId === "ann").length === 1);
+    check("... and a slide beside them is settled", peek(w, bobs).status === "filled");
+    check("they are asked of a few at the same time", them.asked.length === STOCKS_ASKED_AT_ONCE && are(w, ids, "open") === 20);
+    for (let i = 0; i < 20 && !one.over; i += 1) await them.say(true);
+    const did = await one.did;
+    check("... of each once, never of more than those", them.asked.length === 20 && new Set(them.asked).size === 20 && them.most() === STOCKS_ASKED_AT_ONCE, `${them.asked.length}, ${them.most()} at once`);
+    check("... and in their turn, as the look went through them", eq(them.asked, stocks.map(assetKey)), show(them.asked.map((key) => stocks.findIndex((s) => assetKey(s) === key))));
+    check("the look ends when all are ready, and their owners told", are(w, ids, "triggered") === 20 && did.triggered === 21 && did.priced === 21 && did.deferred === 0 && did.errors === 0 && stocks.every((_s, i) => w.bell.rung.some((r) => r.userId === `holder-${i}`)) && w.bell.going === 0, show(did));
+
+    // They are slow. A look asks for nine seconds, and not into the next one.
+    const slow = others();
+    const x = world({ witness: slow });
+    const its = await atTheirLevels(x);
+    const two = begin(x, 45 * SEC + SETTLE_ROOM_MS);
+    const beganAt = x.clock.now;
+    await turns();
+    x.advance(8 * SEC);
+    await slow.say(true);
+    check("a look with some time left goes on asking", are(x, its, "triggered") === 8 && slow.asked.length === 16 && !two.over);
+    x.advance(1 * SEC);
+    await slow.say(true);
+    const cut = await two.did;
+    const left = its.filter((id) => peek(x, id).status === "open");
+    check("with none left it asks nobody any more, and those who were asked have been heard", left.length === 4 && slow.asked.length === 16 && cut.triggered === 16 && cut.deferred === 4 && cut.errors === 0, show(cut));
+    const lookedAt = (id: string) => peek(x, id).lastCheckedAt as number;
+    check("... and those have not been looked at, while the others were", left.every((id) => lookedAt(id) < beganAt) && its.filter((id) => !left.includes(id)).every((id) => lookedAt(id) === beganAt));
+    const three = begin(x);
+    await turns();
+    check("so they are what the next look asks about", slow.asked.length === 20 && slow.asked.slice(16).every((key) => left.some((id) => assetKey(peek(x, id)) === key)));
+    for (let i = 0; i < 20 && !three.over; i += 1) await slow.say(true);
+    check("... and are ready with it", (await three.did).triggered === 4 && are(x, its, "triggered") === 20);
+
+    // Many orders on one stock, and the time is up as they are written down.
+    const quick = others();
+    const y = world({ witness: quick });
+    const many: string[] = [];
+    for (let i = 0; i < 6; i += 1) many.push((await place(y, `holder-${i}`, STOCK, "limit-buy", 90)).order.id);
+    y.market.live(STOCK, 88);
+    await watchFor(y, STOCK_CONFIRM_AFTER_MS);
+    const none = await begin(y, STOCK_ASKED_FOR_MS + NUDGE_FOR_MS).did;
+    check("a look that has no time for an answer and a bell asks nobody, and leaves each of a stock's orders", quick.asked.length === 0 && none.deferred === 6 && none.priced === 6 && none.triggered === 0 && none.errors === 0, show(none));
+    // (Seven seconds: less than it would ask for, and less than it may judge for.)
+    const four = begin(y, 7 * SEC + NUDGE_FOR_MS);
+    await turns();
+    y.store.beforeNext("move", () => y.advance(7 * SEC), { orderId: many[2] });
+    await quick.say(true);
+    const cutShort = await four.did;
+    check("nor does one stock with many orders keep a look past its time", are(y, many, "triggered") === 3 && cutShort.triggered === 3 && cutShort.deferred === 3 && quick.asked.length === 1, show([many.map((id) => peek(y, id).status), cutShort]));
+
+    // (Ten seconds: by the time they say it the look writes nothing more down as ready.)
+    const late = begin(y, 10 * SEC);
+    const lateAt = y.clock.now;
+    await turns();
+    y.advance(9 * SEC);
+    await quick.say(false);
+    const no = await late.did;
+    check("a no that comes late is an answer all the same", no.deferred === 0 && no.errors === 0 && are(y, many, "open") === 3 && many.slice(3).every((id) => peek(y, id).lastCheckedAt === lateAt), show(no));
+
+    // (Ten seconds are what is left for the last look of a minute.)
+    const last = world({ witness: { agrees: async () => true } });
+    const lasts = (await place(last, "ann", STOCK, "limit-buy", 90)).order.id;
+    last.market.live(STOCK, 88);
+    await watchFor(last, STOCK_CONFIRM_AFTER_MS);
+    const quickly = await begin(last, 10 * SEC).did;
+    check("the last look of a minute asks as well", peek(last, lasts).status === "triggered" && quickly.triggered === 1 && quickly.deferred === 0, show(quickly));
+
+    // One that cannot be written is one error, and theirs alone.
+    const fine = others();
+    const z = world({ witness: fine });
+    const pair = [(await place(z, "ann", STOCK, "limit-buy", 90)).order.id, (await place(z, "bob", STOCK, "limit-buy", 90)).order.id];
+    z.market.live(STOCK, 88);
+    await watchFor(z, STOCK_CONFIRM_AFTER_MS);
+    z.store.failNext("move", { orderId: pair[0] });
+    const five = begin(z);
+    await turns();
+    await fine.say(true);
+    const failed = await five.did;
+    check("(it has been looked at all the same: it is not the first of every look)", peek(z, pair[0]).status === "open" && peek(z, pair[0]).lastCheckedAt === z.clock.now);
+    check("one that cannot be written down is an error that the look tells of, and the other is ready", failed.errors === 1 && failed.trouble !== null && failed.triggered === 1 && peek(z, pair[1]).status === "triggered", show(failed));
+
+    z.store.failNext("stampChecked", { orderId: pair[0] });
+    const again = begin(z);
+    await turns();
+    await fine.say(false);
+    const unsaid = await again.did;
+    check("... and so is a stamp that cannot be", unsaid.errors === 1 && unsaid.trouble !== null && peek(z, pair[0]).status === "open", show(unsaid));
+
+    // Its owner's own page waits for what they say, and shows it.
+    const page = others();
+    const v = world({ witness: page });
+    const mine = (await place(v, "ann", STOCK, "limit-buy", 90)).order.id;
+    v.market.live(STOCK, 88);
+    await watchFor(v, STOCK_CONFIRM_AFTER_MS);
+    v.advance(SWEEP_EVERY_MS);
+    const seen = v.svc.check("ann", STOCK);
+    await turns();
+    await page.say(true);
+    const shows = value(await seen, "the page's look");
+    check("a page that asks for a look is shown what they said", shows.length === 1 && shows[0].id === mine && shows[0].status === "triggered" && v.bell.rung.length === 1, show(shows.map((o) => o.status)));
+
+    // It is the same with a bell that takes its time.
+    const u = world();
+    const slid = await ready(u, "bob", RH, "limit-buy");
+    const anns = (await place(u, "ann", MEME, "stop-loss", 80)).order.id;
+    const slide = await slideOn(u, "bob", slid);
+    value(await sent(u, "bob", slide, hash(2)), "the report");
+    u.lands(`tx:${hash(2)}`, worth(25), { userId: "bob", asset: RH, side: "buy", seenAt: u.clock.now + 2 * SWEEP_EVERY_MS });
+    u.market.live(MEME, 79);
+    const ringing: (() => void)[] = [];
+    u.bell.slow = () => new Promise<void>((rings) => void ringing.push(rings));
+    await look(u);
+    const six = begin(u);
+    await turns();
+    check("nor does a slide wait for somebody else's bell", ringing.length > 0 && !six.over && peek(u, anns).status === "triggered" && peek(u, slid).status === "filled", show([ringing.length, six.over, peek(u, anns).status, peek(u, slid).status]));
+    u.bell.slow = null;
+    for (const rings of ringing) rings();
+    check("... and the look goes on until it has rung", (await six.did).errors === 0 && u.bell.rung.some((r) => r.userId === "ann"));
   });
 }
 

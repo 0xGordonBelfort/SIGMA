@@ -537,11 +537,21 @@ const { assetKey } = require("../types") as typeof import("../types");
 /** Who else knows what a stock costs. What they say is made up here; the app's own judge
  *  decides over it, on a working day. */
 const stockCheck = require("@/lib/stocks/stockCheck") as typeof import("@/lib/stocks/stockCheck");
-const others = { say: [] as StockSource[], asked: [] as unknown[] };
+const others = { say: [] as StockSource[], asked: [] as unknown[], silent: false };
+/** The rail, asked what an account's earlier trades have left: what it does then. */
+const leftOver = { does: null as null | (() => unknown), asked: [] as [string, number | undefined][] };
+stub("@/lib/execution/advanceIntent", {
+  ...(require("@/lib/execution/advanceIntent") as object),
+  catchUp: async (userId: string, _node: unknown, withinMs?: number) => {
+    leftOver.asked.push([userId, withinMs]);
+    await leftOver.does?.();
+  },
+});
 stub("@/lib/stocks/stockCheck", {
   ...stockCheck,
   checkStockPrice: async (q: Parameters<typeof stockCheck.checkStockPrice>[0]) => {
     others.asked.push(q);
+    if (others.silent) return new Promise<never>(() => {});
     return stockCheck.judgeStockPrice({ side: q.side, routePerShareUsd: q.routePerShareUsd, sources: others.say, now: Date.parse("2026-12-30T15:00:00Z") });
   },
 });
@@ -1072,6 +1082,12 @@ async function othersOnAStock(): Promise<void> {
   others.say = [];
   check("nor does nobody's word", !(await is(200)));
   all();
+  others.silent = true;
+  const askedAt = Date.now();
+  const inTime = await inNoTime(() => is(200));
+  check("where they take too long nobody bears it out, and a look waits for them no longer than a few seconds", !inTime && Date.now() - askedAt >= 3_000 && Date.now() - askedAt < 3_500, [inTime, Date.now() - askedAt]);
+  others.silent = false;
+  check("... and the next time they are heard again", await is(200));
   others.asked = [];
   await stockWitness.agrees(stockAsset("base", onBase.address), "sell", 200);
   check("they are asked for one share of it, by the registry's own spelling", eq(others.asked, [{ chain: "base", address: onBase.address, side: "sell", routePerShareUsd: 200 }]), others.asked);
@@ -1493,6 +1509,26 @@ async function whatIsThere(): Promise<void> {
   base.down = "ledgerAccount";
   check("a database that does not answer is not an empty balance", (await read.read("ann", stockAsset("solana", made(36)), null, "buy")) === null);
   base.down = false;
+
+  // Where it is too little, what earlier trades have left is looked for first.
+  const has = (usd: number) => void (balances[0].balanceMicroUsd = BigInt(Math.round(usd * 1e6)));
+  has(40);
+  check("nobody looks for what earlier trades have left while a balance is only read", leftOver.asked.length === 0, leftOver.asked);
+  leftOver.does = () => has(60);
+  check("what a purchase had reserved and never spent is in the balance once the rail has looked", eq(await read.freed("ann"), { usd: 60 }));
+  check("... which it does for that account, and to the end", eq(leftOver.asked, [["ann", undefined]]), leftOver.asked);
+  leftOver.does = () => Promise.reject(new Error(SECRET));
+  check("a rail that fails leaves the balance as it is", eq(await read.freed("ann"), { usd: 60 }));
+  const realTimer = globalThis.setTimeout;
+  globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => realTimer(f, ms === 4_000 ? 5 : ms, ...rest)) as typeof setTimeout;
+  leftOver.does = () => new Promise(() => {});
+  const inTime = await Promise.race([read.freed("ann"), new Promise((resolve) => realTimer(() => resolve("still waiting"), 1_500))]);
+  globalThis.setTimeout = realTimer;
+  check("... and so does one that never answers", eq(inTime, { usd: 60 }), inTime);
+  leftOver.does = null;
+  base.down = "ledgerAccount";
+  check("a database that does not answer says nothing of it", (await read.freed("ann")) === null);
+  base.down = false;
 }
 
 // ═════════════════════════════ F. the watcher's lease, and what is said of it ═════════════════════════════
@@ -1859,6 +1895,9 @@ async function bellAndWiring(): Promise<void> {
   costs(150, 150);
   const all = await service.place("ann", { asset: share, kind: "limit-buy", levelUsd: 140, sizeUsd: 25, idempotencyKey: "wired-stock-buy-0001" });
   check("the wired service takes a limit buy of a stock for all of the balance: Sigma's fee is in its dollars", all.ok, all);
+  leftOver.asked = [];
+  const forMore = await service.place("ann", { asset: share, kind: "limit-buy", levelUsd: 140, sizeUsd: 40, idempotencyKey: "wired-stock-buy-0002", replaces: all.ok ? all.value.order.id : null });
+  check("... and has the rail look for what is left over before it says that there is too little", !forMore.ok && forMore.refusal.code === "NOT_ENOUGH_FUNDS" && eq(leftOver.asked, [["ann", undefined]]), [forMore, leftOver.asked]);
   others.asked = [];
   costs(139, 150);
   const alone = await looks(5);

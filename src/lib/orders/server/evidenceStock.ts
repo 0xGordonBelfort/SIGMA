@@ -11,11 +11,11 @@
 // made after the slide and marked FILLED; nothing a browser sends can make
 // one. (A stock that is sold by hand has a row too. No order sells one.)
 //
-// WHO ASKS FOR THAT SETTLEMENT: the page that made the buy, until it is over, and
+// WHO ASKS FOR THAT SETTLEMENT: the page that made the buy, for some minutes, and
 // both readers here, before they read (stockRail.ts). So an order whose owner closed
-// the app right after the slide is settled as well, and nothing else has to run for
-// it. A buy that is still on its way after that is never called a fill early, and
-// never called "no such trade" either.
+// the app right after the slide is settled as well, by the orders' own watcher, and
+// needs no other. A buy that is still on its way after that is never called a fill
+// early, and never called "no such trade" either.
 //
 // ── ONE BUY, SEVERAL NAMES ──
 // A browser names a buy by its transaction; the server, finding it by

@@ -32,7 +32,9 @@
 //    of the watcher asks about every slide in flight, one after another. If
 //    a node has stopped answering, each of those would wait out the whole
 //    time in turn; after the first, the rest are told "could not be read"
-//    at once until the pause is over.
+//    at once until the pause is over. (For a stock the source is this
+//    database. What is asked of the rail before it is read has a pause of its
+//    own: stockRail.ts.)
 //
 // An asset with no reader here is "could not be read" as well: there is no
 // proof to find, and nothing may be concluded from that.

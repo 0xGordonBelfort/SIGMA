@@ -1935,15 +1935,25 @@ async function readers(): Promise<void> {
   stub("viem", { ...viem, createPublicClient: () => node });
   // The rail's own settlement: what it is asked about, and what it does with it.
   // Which states it takes for open is its own word (OPEN_STATES), so the rest of it stays.
+  type Node = import("@solana/web3.js").Connection;
   let railAsked: { buy: Row; node: string }[] = [];
-  let railDoes: (buy: Row) => unknown = () => undefined;
+  let railDoes: (buy: Row, node: Node) => unknown = () => undefined;
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const rail = require("@/lib/execution/advanceIntent") as typeof import("@/lib/execution/advanceIntent");
   stub("@/lib/execution/advanceIntent", {
     ...rail,
-    bringUpToDate: async (buy: Row, chain: { rpcEndpoint: string }) => {
+    bringUpToDate: async (buy: Row, chain: Node) => {
       railAsked.push({ buy, node: chain.rpcEndpoint });
-      await railDoes(buy);
+      await railDoes(buy, chain);
+    },
+  });
+  // What the function that asks is told to wait for before it ends. (Outside of anybody's
+  // request there is none to tell, and the framework says so.)
+  const itsFunction = { waitsFor: [] as Promise<unknown>[], is: true };
+  stub("next/server", {
+    after: (work: Promise<unknown>) => {
+      if (!itsFunction.is) throw new Error("nobody's request");
+      itsFunction.waitsFor.push(work);
     },
   });
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -2601,6 +2611,51 @@ async function readers(): Promise<void> {
   answers("reader, stock: one that the rail does not answer for holds up none of the others", await evidence.discover(S_BUY, worth(100)), "intent:cmintent000000000000000a");
   check("reader, stock: five at the most are asked about, the oldest", show(railAsked.map((a) => a.buy.id)) === show([..."abcde"].map((l) => `cmintent000000000000000${l}`)), show(railAsked.map((a) => a.buy.id)));
   check("reader, stock: and it is asked by way of the node that the rail itself uses, where the dollars are", railAsked.every((a) => a.node === (loaded("@/lib/solana/mainnetRpc") as typeof import("@/lib/solana/mainnetRpc")).mainnetRpcUrl()), show(railAsked[0]?.node.length));
+  // ... all of them at once, and each to its end: another's bad answer cuts none of them short.
+  reset();
+  intents = [..."ab"].map((l, i) => onItsWay({ id: `cmintent000000000000000${l}`, notionalMicroUsd: i === 0 ? 5_000_000n : 100_000_000n, createdAt: new Date(SLID + 1_000 * (i + 1)) }));
+  railDoes = async (buy) => {
+    if (buy.id === "cmintent000000000000000a") throw new Error("not this one");
+    for (let i = 0; i < 50; i += 1) await null;
+    settles(LANDED)(buy);
+  };
+  answers("reader, stock: one that takes a little longer than another's bad answer is read as it ended", await evidence.discover(S_BUY, worth(100)), "intent:cmintent000000000000000b");
+  // An EVM address is the same one however it is written.
+  for (const [how, ask] of [
+    ["named", (o: EvidenceOrder) => evidence.check(o, "intent:cmintent0000000000000001")],
+    ["that nobody named", (o: EvidenceOrder) => evidence.discover(o)],
+  ] as const) {
+    reset();
+    intents = [onItsWay({ buyCaip2: BASE, buyToken: BASE_STOCK })];
+    railDoes = settles(LANDED);
+    answers(`reader, stock: a buy ${how} on another network, whose address is written in another case, is settled and read`, await ask(stockOrder({ chain: "base", address: BASE_STOCK.toLowerCase() })), "intent:cmintent0000000000000001");
+  }
+  // How that node is asked: about what is confirmed, once where it is busy, and for no
+  // longer than anybody waits for the answer.
+  reset();
+  intents = [onItsWay()];
+  const nodeAsked = { times: 0, limits: [] as number[], commitment: "" as string | undefined };
+  const [noNetwork, realLimit] = [globalThis.fetch, AbortSignal.timeout];
+  globalThis.fetch = (async (_to: unknown, how?: RequestInit) => {
+    nodeAsked.times += 1;
+    if (!how?.signal) nodeAsked.limits.push(Number.POSITIVE_INFINITY);
+    return new Response("busy", { status: 429, statusText: "Too Many Requests" });
+  }) as typeof fetch;
+  AbortSignal.timeout = (ms: number) => {
+    nodeAsked.limits.push(ms);
+    return realLimit.call(AbortSignal, ms);
+  };
+  railDoes = async (_buy, node) => {
+    nodeAsked.commitment = node.commitment;
+    await node.getSlot();
+  };
+  try {
+    is("reader, stock: a node that is too busy to say leaves the buy on its way", await evidence.discover(S_BUY), "unavailable", /on its way/);
+  } finally {
+    globalThis.fetch = noNetwork;
+    AbortSignal.timeout = realLimit;
+  }
+  check("reader, stock: ... it is asked once, about what is confirmed, with a time limit of its own", show(nodeAsked) === show({ times: 1, limits: [10_000], commitment: "confirmed" }), show(nodeAsked));
 
   // ── A source that never answers ──
   // Its time is real time. What would be waited for is cut short here, and a
@@ -2627,13 +2682,116 @@ async function readers(): Promise<void> {
     // The rail, asked about a stock's buy, never answers. That buy is still on its way,
     // and the orders' own books, where it was read, have not run out of time.
     globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => realTimeout(f, (ms ?? 0) >= 5_000 ? 200 : (ms ?? 0) >= 1_000 ? 20 : ms, ...rest)) as typeof setTimeout;
-    reset();
-    intents = [onItsWay()];
-    railDoes = () => new Promise<never>(() => {});
-    is("reader, stock: a rail that never answers is waited for no longer than there is time to read the buy after it", await inTime(evidence.check(S_BUY, "intent:cmintent0000000000000001")), "unavailable", /on its way/);
-    is("reader, stock: ... by a search as well", await inTime(evidence.discover(S_BUY)), "unavailable", /on its way/);
-    Object.assign(intents[0], LANDED);
-    is("reader, stock: ... and the next look is made as ever", await inTime(evidence.check(S_BUY, "intent:cmintent0000000000000001")), "confirmed");
+    for (const [how, ask] of [
+      ["check", (n = 1) => evidence.check(S_BUY, `intent:cmintent000000000000000${n}`)],
+      ["search", () => evidence.discover(S_BUY)],
+    ] as const) {
+      reset();
+      intents = [onItsWay()];
+      const kept: (() => void)[] = [];
+      const hangs = () => new Promise<void>((resolve) => kept.push(resolve));
+      /** What hangs is over. */
+      const goOn = async () => {
+        kept.splice(0).forEach((go) => go());
+        await new Promise((resolve) => realTimeout(resolve, 0));
+      };
+      railDoes = hangs;
+      is(`reader, stock: a rail that never answers is waited for no longer than there is time to read the buy after it (${how})`, await inTime(ask()), "unavailable", /on its way/);
+      // Everybody's slides are looked into one after another. What nobody waits for costs
+      // the ones after it nothing: here its time is not cut short, and it never ends.
+      const forAWait = globalThis.setTimeout;
+      const waits = { begun: 0, forGood: false };
+      globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => {
+        if (ms === 4_000) waits.begun += 1;
+        return ms === 4_000 || (waits.forGood && ms === 30_000) ? realTimeout(() => {}, 0) : forAWait(f, ms, ...rest);
+      }) as typeof setTimeout;
+      railAsked = [];
+      intents = [onItsWay({ id: "cmintent0000000000000002" })];
+      const [LONGER, NOBODY] = [/still waiting|in time/, /on its way/];
+      is(`reader, stock: ... once: the next slide's is read as it is, at once (${how})`, await inTime(ask(2)), "unavailable", NOBODY);
+      check(`reader, stock: ... though the rail is asked about it all the same (${how})`, railAsked.length === 1 && waits.begun === 1, show([railAsked.length, waits.begun]));
+      await inTime(ask(2));
+      check(`reader, stock: ... and is not asked a second time while it has not answered (${how})`, railAsked.length === 1, show(railAsked.length));
+      await goOn();
+      railDoes = async (buy) => {
+        await hangs();
+        settles(LANDED)(buy);
+      };
+      await inTime(ask(2));
+      check(`reader, stock: ... but is once it has (${how})`, railAsked.length === 2, show(railAsked.length));
+      await goOn();
+      railDoes = hangs;
+      is(`reader, stock: ... and what came of that is read by the next look (${how})`, await inTime(ask(2)), "confirmed");
+      // One that never answers at all is asked about again in the end. (Half a minute is a
+      // fifth of a second here.)
+      reset();
+      railDoes = hangs;
+      intents = [onItsWay()];
+      await inTime(ask());
+      await new Promise((resolve) => realTimeout(resolve, 300));
+      await inTime(ask());
+      check(`reader, stock: one that never answers has its place for half a minute, and no longer (${how})`, railAsked.length === 2, show(railAsked.length));
+      await goOn();
+      // The page has its answer, and the rail is still writing.
+      const isOver = async (work: Promise<unknown> | undefined) => {
+        const nothing = Symbol();
+        const is = await Promise.race([work, new Promise((resolve) => realTimeout(() => resolve(nothing), 5))]).catch(() => "failed");
+        return is === nothing ? "going on" : is === "failed" ? "failed" : "over";
+      };
+      reset();
+      railDoes = hangs;
+      intents = [onItsWay()];
+      itsFunction.waitsFor = [];
+      await inTime(ask());
+      check(`reader, stock: what the rail has begun is waited for by the function that has answered (${how})`, itsFunction.waitsFor.length === 1 && (await isOver(itsFunction.waitsFor[0])) === "going on");
+      await goOn();
+      check(`reader, stock: ... until it is over (${how})`, (await isOver(itsFunction.waitsFor[0])) === "over");
+      railDoes = () => Promise.reject(new Error("the rail fails"));
+      await inTime(ask());
+      check(`reader, stock: ... or has failed, which is no failure of that function's (${how})`, itsFunction.waitsFor.length === 2 && (await isOver(itsFunction.waitsFor[1])) === "over");
+      itsFunction.is = false;
+      railDoes = settles(LANDED);
+      await inTime(ask());
+      is(`reader, stock: where there is none, it is settled all the same (${how})`, await inTime(ask()), "confirmed");
+      itsFunction.is = true;
+      // What nobody waits for adds up, and there is an end to it.
+      reset();
+      railDoes = hangs;
+      const fiveOf = (whose: number) => Array.from({ length: 5 }, (_x, i) => onItsWay({ id: `cmintent00000000000000${whose}${letters[i]}`, createdAt: new Date(SLID + 1_000 * (i + 1)) }));
+      const most: number[] = [];
+      for (let i = 0; i < 6; i += 1) {
+        intents = fiveOf(i);
+        // (Somebody who looks again and again takes no more places by it.)
+        for (let again = 0; again < 3; again += 1) await inTime(evidence.discover(S_BUY));
+        most.push(railAsked.length);
+      }
+      check(`reader, stock: no more than twenty are asked about at any one time, each of them once, whoever asks (${how})`, show(most) === show([5, 10, 15, 20, 20, 20]) && new Set(railAsked).size === 20, show(most));
+      await goOn();
+      await inTime(evidence.discover(S_BUY));
+      check(`reader, stock: ... and the next ones once those are over (${how})`, railAsked.length === 25, show(railAsked.length));
+      await goOn();
+      // Thirty seconds after the one that took too long, it is waited for as before.
+      reset();
+      waits.forGood = true;
+      intents = [onItsWay()];
+      railDoes = hangs;
+      clock += 29_000;
+      is(`reader, stock: twenty-nine seconds after it, nobody waits yet (${how})`, await inTime(ask()), "unavailable", NOBODY);
+      clock += 1_100;
+      is(`reader, stock: ... after thirty somebody does (${how})`, await inTime(ask()), "unavailable", LONGER);
+      await goOn();
+      globalThis.setTimeout = forAWait;
+      reset();
+      clock += 30_100;
+      intents = [onItsWay()];
+      railDoes = async (buy) => {
+        await null;
+        settles(LANDED)(buy);
+      };
+      is(`reader, stock: ... and one that answers in time is read as it ended (${how})`, await inTime(ask()), "confirmed");
+      intents = [onItsWay()];
+      is(`reader, stock: ... which makes no pause for the next (${how})`, await inTime(ask()), "confirmed");
+    }
   } finally {
     globalThis.setTimeout = realTimeout;
   }

@@ -31,6 +31,7 @@ import { chainReadingTime, clockSeconds, settleWithin } from "./pricesDecide";
 import { MULTICALL3, ethRate, robinhoodClient } from "./pricesEvm";
 import { solRate } from "./pricesSolana";
 import { solanaNode } from "./solanaNode";
+import { freeDollars } from "./stockRail";
 import { WALLET_KEEPS, feeBesideOrders } from "./switches";
 
 type Address = `0x${string}`;
@@ -98,6 +99,7 @@ const rateOf = (chain: string) => (chain === "solana" ? solRate() : ethRate());
 
 const chainOf = (chain: string) => (chain === "solana" ? "solana" : "robinhood");
 const inCoin = (coins: number, chain: string): bigint => baseUnits(coins, coinDecimals(chain), true);
+const inDollars = async (userId: string) => ({ usd: Number(await availableBalance(userId)) / MICRO });
 
 /** What the trade of one limit buy costs beside what it pays (constants.ts). */
 const each = (chain: string): bigint => (feeBesideOrders(chainOf(chain)) > 0 ? inCoin(EACH_TRADE[chainOf(chain)], chain) : 0n);
@@ -117,7 +119,7 @@ export function createPurseReader(): PurseReader {
       const r = await settleWithin(async () => {
         if (asset.assetKind === "stock") {
           const at = Date.now();
-          return { at, coin: null, balance: { usd: Number(await availableBalance(userId)) / MICRO }, tokens: null };
+          return { at, coin: null, balance: await inDollars(userId), tokens: null };
         }
         if (wallet === null) return null;
         const { chain } = asset;
@@ -139,6 +141,13 @@ export function createPurseReader(): PurseReader {
       const r = await settleWithin(async () => {
         const [rate, has] = await Promise.all([rateOf(chain), look(chain, wallet, null)]);
         return rate.ok && has ? { at: has.at, units: has.units, usd: rate.usd, keep: kept(chain) } : null;
+      }, WAIT_MS);
+      return r.ok ? r.value : null;
+    },
+    async freed(userId) {
+      const r = await settleWithin(async () => {
+        await freeDollars(userId);
+        return inDollars(userId);
       }, WAIT_MS);
       return r.ok ? r.value : null;
     },
