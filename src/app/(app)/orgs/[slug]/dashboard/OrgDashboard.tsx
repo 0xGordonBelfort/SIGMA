@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { getConnection } from "@/lib/solanaConfig";
 import { useRouter } from "next/navigation";
 import {
   Loader2,
@@ -20,6 +20,10 @@ import { Avatar } from "@/components/ui/Avatar";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { BadgeIcon } from "@/components/org/BadgeIcon";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
+import { signUsdc } from "@/lib/payments/signPayment";
+import { useWalletPayment } from "@/lib/payments/useWalletPayment";
+import { NotPaid } from "@/lib/payments/walletPayment";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 
@@ -64,6 +68,13 @@ interface MemberRow {
 const SEAT_PRICE = 9;
 const BASE_PRICE = 99;
 
+/** What a USDC payment is claimed with: as it stood when it was made. */
+interface Bought {
+  discountCode: string | null;
+  referral: string | null;
+  quote: string | null;
+}
+
 export function OrgDashboard({
   org,
   initialMembers,
@@ -79,11 +90,31 @@ export function OrgDashboard({
   // Post-add billing readout ("bills at next renewal: $X/mo").
   const [billingNote, setBillingNote] = useState<string | null>(null);
   // Checkout state
-  const [usdcBusy, setUsdcBusy] = useState(false);
-  // Signature of a broadcast USDC transfer whose confirm hasn't landed —
-  // the USDC button then only re-runs the confirm, never re-signs.
-  const [pendingUsdcSig, setPendingUsdcSig] = useState<string | null>(null);
   const wallet = useSigmaWallet();
+  const payment = useWalletPayment<Bought, void>({
+    what: `org:${org.slug}`,
+    wallet: wallet.address,
+    open: true,
+    record: async (paid) => {
+      const res = await fetch(`/api/orgs/${org.slug}/checkout/usdc`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ txHash: paid.signature, ...paid.bought }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    },
+    // The dashboard as it is now that the organization is ACTIVE.
+    onPaid: () => window.location.reload(),
+  });
+  // A payment that went through ends with the page it was made on: nothing here
+  // can be pressed again before the reload has replaced it.
+  const usdcBusy = payment.busy || payment.paid !== null;
+  /** Paid, and not on the organization yet: the USDC button then only finishes that. */
+  const usdcWaits = payment.kept !== null && !usdcBusy;
+  /** What it was, or is being, paid for can't be changed, nor paid for by card. */
+  const usdcOpen = usdcBusy || usdcWaits;
+  /** The server's own total, once it has been asked: what is paid is what is shown. */
+  const [asked, setAsked] = useState<number | null>(null);
   const [stripeBusy, setStripeBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
@@ -222,6 +253,7 @@ export function OrgDashboard({
         if (m.some((x) => x.user.id === data.member.user.id)) return m;
         return [data.member, ...m];
       });
+      setAsked(null);
       setHandle("");
       // Authoritative next-bill readout from the server — USDC seats
       // bill at the NEXT renewal, Stripe seats prorate immediately.
@@ -254,6 +286,7 @@ export function OrgDashboard({
     setBillingNote(null);
     const before = members;
     setMembers((m) => m.filter((x) => x.id !== memberId));
+    setAsked(null);
     const res = await fetch(`/api/orgs/${org.slug}/members/${memberId}`, {
       method: "DELETE",
     });
@@ -271,6 +304,13 @@ export function OrgDashboard({
         "Member removed, but we couldn't update your card's seat count just now. It will sync on your next team change."
       );
     }
+  }
+
+  /** The team as the server has it, for a page that was loaded before it changed. */
+  async function readMembers() {
+    const res = await fetch(`/api/orgs/${org.slug}/members`).catch(() => null);
+    const data = res?.ok ? await res.json().catch(() => null) : null;
+    if (Array.isArray(data?.members)) setMembers(data.members);
   }
 
   const monthlyGross = BASE_PRICE + members.length * SEAT_PRICE;
@@ -325,12 +365,20 @@ export function OrgDashboard({
   }
   const monthlyTotal = whitelisted
     ? 0
-    : appliedCode
-      ? discountedTotal(monthlyGross, appliedCode)
-      : monthlyGross;
+    : (asked ??
+      (appliedCode
+        ? discountedTotal(monthlyGross, appliedCode)
+        : monthlyGross));
+
+  /** Another way to pay, or for less: the last try's words no longer apply. */
+  function startOver() {
+    setCheckoutError(null);
+    setAsked(null);
+    payment.startOver();
+  }
 
   async function applyCode() {
-    setCheckoutError(null);
+    startOver();
     if (!codeInput.trim()) return;
     setValidatingCode(true);
     try {
@@ -371,14 +419,14 @@ export function OrgDashboard({
   function clearCode() {
     setAppliedCode(null);
     setCodeInput("");
-    setCheckoutError(null);
+    startOver();
   }
 
   // Stripe Card path — JSON POST that may carry the applied discount code.
   // The server returns either { activated: true } for whitelist
   // activation or { checkoutUrl } for a paid path.
   async function payWithCard() {
-    setCheckoutError(null);
+    startOver();
     setStripeBusy(true);
     try {
       const res = await fetch(`/api/orgs/${org.slug}/checkout`, {
@@ -409,159 +457,44 @@ export function OrgDashboard({
     }
   }
 
-  // POST-only confirm — shared by the first attempt and "Retry
-  // verification". Never re-signs: the payment is claimed by signature.
-  async function confirmUsdc(txHash: string) {
-    const confirmRes = await fetch(`/api/orgs/${org.slug}/checkout/usdc`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      // The code determines the discounted amount the server verifies
-      // on-chain — must match what was quoted at init. The referral rides
-      // the confirm: attached at verify time.
-      body: JSON.stringify({
-        txHash,
-        discountCode: appliedCode?.code ?? null,
-        referral: refInput.trim() || null,
-      }),
-    });
-    if (!confirmRes.ok) {
-      const data = await confirmRes.json().catch(() => ({}));
-      throw new Error(humanizeCodeError(data.error ?? "Confirmation failed"));
-    }
-    // Reload so the dashboard reflects the ACTIVE state.
-    window.location.reload();
-  }
-
   // USDC checkout — pays from the user's Sigma Wallet (the Privy embedded
   // wallet), the SAME signer BadgesModal uses. The server only accepts a
-  // transfer signed by the account's REGISTERED wallet; the old browser-
-  // extension path (window.phantom) signed with whatever Phantom held, so
-  // the USDC landed in the treasury and the confirm answered 402 with no
-  // recovery. Paying from the registered wallet makes the two agree.
+  // transfer signed by the account's REGISTERED wallet, so it says which
+  // those are before anything is signed; the old browser-extension path
+  // (window.phantom) signed with whatever Phantom held, so the USDC landed
+  // in the treasury and the confirm answered 402 with no recovery.
   async function payWithUsdc() {
     setCheckoutError(null);
-    // A broadcast whose confirm failed: re-run ONLY the confirm.
-    if (pendingUsdcSig) {
-      setUsdcBusy(true);
-      try {
-        await confirmUsdc(pendingUsdcSig);
-      } catch (e) {
-        setCheckoutError(
-          `${(e as Error).message} The payment may still be settling — retry verification in a minute; it can never be charged twice.`
-        );
-      } finally {
-        setUsdcBusy(false);
-      }
-      return;
-    }
-    setUsdcBusy(true);
-    let sig: string | null = null;
-    try {
-      // 1. Ask the server where to send and how much. We forward the
-      //    discount code so the server applies it to the atomic amount
-      //    before returning the destination wallet.
-      const initRes = await fetch(`/api/orgs/${org.slug}/checkout/usdc`, {
+    await payment.pay(async () => {
+      // The code goes with it: the server takes it off the amount it answers.
+      const discountCode = appliedCode?.code ?? null;
+      const res = await fetch(`/api/orgs/${org.slug}/checkout/usdc`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          discountCode: appliedCode?.code ?? null,
-        }),
+        body: JSON.stringify({ discountCode }),
       });
-      const initData = await initRes.json();
-      if (!initRes.ok) {
-        throw new Error(humanizeCodeError(initData.error));
+      const terms = await res.json().catch(() => null);
+      if (!res.ok || !terms) {
+        throw new NotPaid(humanizeCodeError(terms?.error));
       }
-      // Whitelist path returns immediately — org is already ACTIVE.
-      if (initData.activated) {
+      // Whitelist path returns immediately — org is already ACTIVE. The reload
+      // replaces the page: until it has, there is nothing here to press.
+      if (terms.activated) {
         window.location.reload();
-        return;
+        return new Promise<never>(() => {});
       }
-
-      // 2. Sign from the Sigma Wallet (Privy holds the key; we never see it).
-      const signer = readWindowSigner();
-      if (!signer || !wallet.address) {
-        throw new Error(
-          "Your Sigma Wallet isn't ready to sign — sign in again, or pay with card instead."
-        );
-      }
-      const amountUsd =
-        typeof initData.amountUsd === "number" ? initData.amountUsd : 0;
-      if (wallet.usdcBalance !== null && wallet.usdcBalance < amountUsd) {
-        throw new Error(
-          `Not enough USDC — $${amountUsd.toFixed(2)} needed in your Sigma Wallet.`
-        );
-      }
-      const [
-        { Connection, PublicKey, Transaction },
-        {
-          createAssociatedTokenAccountIdempotentInstruction,
-          createTransferInstruction,
-          getAssociatedTokenAddressSync,
-        },
-      ] = await Promise.all([
-        import("@solana/web3.js"),
-        import("@solana/spl-token"),
-      ]);
-      const sender = new PublicKey(signer.address);
-      const recipient = new PublicKey(initData.destination);
-      const mint = new PublicKey(initData.mint);
-      const conn = new Connection(SOLANA_RPC_URL, "confirmed");
-      const senderAta = getAssociatedTokenAddressSync(mint, sender);
-      // allowOwnerOffCurve: the treasury may be a program account.
-      const recipientAta = getAssociatedTokenAddressSync(mint, recipient, true);
-      const tx = new Transaction();
-      // Idempotent: a no-op when the treasury ATA already exists.
-      tx.add(
-        createAssociatedTokenAccountIdempotentInstruction(
-          sender,
-          recipientAta,
-          recipient,
-          mint
-        ),
-        createTransferInstruction(
-          senderAta,
-          recipientAta,
-          sender,
-          BigInt(Math.round(Number(initData.amountAtomic)))
-        )
+      // The team or the code may have changed since this page was loaded: what
+      // the price is made of is put on the screen with it.
+      setWhitelisted(false);
+      setAppliedCode(terms.discount);
+      if (terms.seats !== members.length) void readMembers();
+      const bought = { discountCode, referral: refInput.trim() || null, quote: terms.quote ?? null };
+      return signUsdc(
+        { connection: getConnection(), wallet, signer: readWindowSigner(), payFrom: terms.payFrom, shown: monthlyTotal, show: setAsked, bought },
+        terms.mint,
+        [terms]
       );
-      const blockhash = await conn.getLatestBlockhash("confirmed");
-      tx.feePayer = sender;
-      tx.recentBlockhash = blockhash.blockhash;
-      const signed = await signer.signTransaction(tx);
-      sig = await conn.sendRawTransaction(signed.serialize(), {
-        preflightCommitment: "confirmed",
-      });
-      const conf = await conn.confirmTransaction(
-        {
-          signature: sig,
-          blockhash: blockhash.blockhash,
-          lastValidBlockHeight: blockhash.lastValidBlockHeight,
-        },
-        "confirmed"
-      );
-      if (conf.value.err) {
-        sig = null; // failed on-chain — nothing moved, a fresh try is safe
-        throw new Error("The USDC transfer failed on-chain. Nothing was charged.");
-      }
-
-      // 3. Confirm to the server.
-      await confirmUsdc(sig);
-    } catch (e) {
-      const message = (e as Error)?.message || "USDC checkout failed";
-      if (sig) {
-        // Broadcast, fate or verification uncertain — never re-sign. The
-        // button turns into a confirm-only "Retry verification".
-        setPendingUsdcSig(sig);
-        setCheckoutError(
-          `${message} The payment may still be settling (${sig.slice(0, 8)}…). Use "Retry verification" — it can never be charged twice.`
-        );
-      } else {
-        setCheckoutError(message);
-      }
-    } finally {
-      setUsdcBusy(false);
-    }
+    });
   }
 
   return (
@@ -803,6 +736,7 @@ export function OrgDashboard({
                         setCodeInput(e.target.value.toUpperCase())
                       }
                       onKeyDown={(e) => e.key === "Enter" && applyCode()}
+                      disabled={usdcOpen}
                       placeholder="Have a discount code?"
                       className="h-10 w-full rounded-full bg-ink-800 border border-ink-600 pl-8 pr-3 text-white placeholder:text-ink-400 focus:outline-none focus:border-white text-sm font-mono"
                     />
@@ -810,7 +744,7 @@ export function OrgDashboard({
                   <button
                     type="button"
                     onClick={applyCode}
-                    disabled={validatingCode || !codeInput.trim()}
+                    disabled={validatingCode || usdcOpen || !codeInput.trim()}
                     className="h-10 px-4 rounded-full border border-ink-500 text-white text-sm font-semibold hover:bg-ink-800 disabled:opacity-60 inline-flex items-center justify-center"
                   >
                     {validatingCode ? (
@@ -834,6 +768,7 @@ export function OrgDashboard({
                   <button
                     type="button"
                     onClick={clearCode}
+                    disabled={usdcOpen}
                     className="ml-auto h-6 w-6 rounded-full text-ink-400 hover:bg-ink-800 hover:text-white inline-flex items-center justify-center"
                     aria-label="Remove code"
                   >
@@ -849,7 +784,7 @@ export function OrgDashboard({
                     Free access
                   </span>
                   <span className="text-ink-300">
-                    You're on the org-badge whitelist — activate at no cost.
+                    You&apos;re on the org-badge whitelist — activate at no cost.
                   </span>
                 </div>
               )}
@@ -871,6 +806,7 @@ export function OrgDashboard({
                         setRefPrefilled(false);
                         setRefInput(e.target.value);
                       }}
+                      disabled={usdcOpen}
                       placeholder="Referred by — code or @handle (optional, doesn't change the price)"
                       spellCheck={false}
                       autoComplete="off"
@@ -913,7 +849,7 @@ export function OrgDashboard({
                 <button
                   type="button"
                   onClick={payWithCard}
-                  disabled={stripeBusy}
+                  disabled={stripeBusy || usdcOpen}
                   className="w-full h-12 rounded-2xl bg-white text-black font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-200 transition disabled:opacity-60"
                 >
                   {stripeBusy ? (
@@ -929,10 +865,19 @@ export function OrgDashboard({
                       ? "Renew with card"
                       : "Pay with card"}
                 </button>
+                <SlideOnPhone
+                  // A free place, and a payment that only has to be checked again, cost nothing.
+                  when={!whitelisted && !usdcWaits}
+                  label={usdcBusy ? "Paying…" : isRenewal ? "Slide to renew with USDC" : "Slide to pay with USDC"}
+                  ready={!stripeBusy && !validatingCode}
+                  busy={usdcBusy}
+                  onConfirm={() => void payWithUsdc()}
+                  className="[--slide-words:16px]"
+                >
                 <button
                   type="button"
-                  onClick={payWithUsdc}
-                  disabled={usdcBusy}
+                  onClick={() => void (usdcWaits ? payment.finish() : payWithUsdc())}
+                  disabled={usdcBusy || stripeBusy || validatingCode}
                   className="w-full h-12 rounded-2xl border border-white text-white font-bold text-sm inline-flex items-center justify-center gap-2 hover:bg-ink-800 transition disabled:opacity-60"
                 >
                   {usdcBusy ? (
@@ -944,12 +889,13 @@ export function OrgDashboard({
                   )}
                   {whitelisted
                     ? "Activate (free)"
-                    : pendingUsdcSig
-                      ? "Retry verification"
+                    : usdcWaits
+                      ? "Finish"
                       : isRenewal
                         ? "Renew now (USDC)"
                         : "Pay with USDC"}
                 </button>
+                </SlideOnPhone>
               </div>
 
               {/* Wallet logos to set expectation about which wallets work */}
@@ -963,8 +909,8 @@ export function OrgDashboard({
                 </span>
               </div>
 
-              {checkoutError && (
-                <p className="mt-2 text-sm text-red-400">{checkoutError}</p>
+              {(checkoutError ?? payment.said) && (
+                <p className="mt-2 text-sm text-red-400">{checkoutError ?? payment.said}</p>
               )}
 
               {/* Cancel — wipes the pending org. Only offered while the
@@ -975,7 +921,7 @@ export function OrgDashboard({
                 <button
                   type="button"
                   onClick={cancelOrg}
-                  disabled={cancelling}
+                  disabled={cancelling || usdcOpen}
                   className="w-full h-10 rounded-full text-sm font-semibold text-red-400 hover:bg-red-500/10 transition inline-flex items-center justify-center gap-2 disabled:opacity-60"
                 >
                   {cancelling ? (
@@ -1032,10 +978,12 @@ function humanizeCodeError(code: string | undefined): string {
       return "That code has expired.";
     case "CODE_REDEMPTION_LIMIT":
       return "That code has hit its redemption limit.";
+    case "CODE_USER_LIMIT":
+      return "You've already used that code.";
+    case "CODE_INVALID_CONFIG":
+      return "That code doesn't take anything off. Try another.";
     case "CODE_REQUIRED":
       return "Enter a discount code.";
-    case "DISCOUNT_UNAVAILABLE":
-      return "We couldn't apply that discount just now — please try again.";
     case "UNAUTHORIZED":
       return "Sign in to continue.";
     case "FORBIDDEN":
@@ -1052,17 +1000,11 @@ function humanizeCodeError(code: string | undefined): string {
       return "This organization already has a card subscription — it renews automatically.";
     case "BILLED_BY_CARD":
       return "This organization is billed by card and in good standing — no USDC payment is needed.";
-    case "WALLET_NOT_REGISTERED":
-      return "Your Sigma Wallet isn't linked to your account yet — sign in again, or pay with card.";
-    case "PAYMENT_NOT_VERIFIED":
-      return "We couldn't verify that USDC transfer from your Sigma Wallet yet.";
-    case "VERIFICATION_UNAVAILABLE":
-      return "Payment verification is temporarily unavailable.";
-    case "SIGNATURE_ALREADY_USED":
-      return "That payment was already used for another purchase.";
     case "REFERRAL_INVALID":
       return "That referral code or @handle didn't resolve — fix or clear it.";
     default:
-      return code ?? "Something went wrong.";
+      // A whole sentence is for the reader. A code, a status or the name of a
+      // setting is not.
+      return code && !/^HTTP |^[A-Z]+$|[A-Z]_[A-Z]/.test(code) ? code : "Something went wrong. Try again.";
   }
 }

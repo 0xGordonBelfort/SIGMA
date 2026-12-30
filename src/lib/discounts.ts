@@ -306,13 +306,11 @@ export function computeDiscountCents(
 export type RedemptionLedgerResult = "recorded" | "unavailable" | "failed";
 
 /**
- * Append to the redemption ledger. Still never throws — the counter must not
- * 500 a checkout — but it now REPORTS what happened, because on the USDC rail
- * this row is the confirm PATCH's only evidence that a quote was issued
- * (orgs/[slug]/checkout/usdc/route.ts, quotedDiscountCents). A caller that has
- * not yet taken any money can refuse to hand out a discount it could not
- * record; the Stripe caller, whose customer already holds a payable session by
- * the time this runs, ignores the result exactly as before.
+ * Append to the redemption ledger. Never throws — the counter must not 500 a
+ * checkout — and reports what happened. Its one caller is the card checkout,
+ * whose customer already holds a payable session by the time this runs, and
+ * which ignores the result. The USDC rail writes its own row with the payment
+ * (countRedemption, orgs/[slug]/checkout/usdc/route.ts).
  */
 export async function recordDiscountRedemption(input: {
   codeId: string;

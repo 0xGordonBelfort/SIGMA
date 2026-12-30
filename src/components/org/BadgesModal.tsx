@@ -134,15 +134,15 @@
 //       409 { error: ALREADY_SUBSCRIBED } → card flips to "Active ✓"
 //       503 { error: STRIPE_NOT_CONFIGURED } / network → inline error
 //   • Matrix (USDC) → two-phase flow against /api/subscriptions/solana/create:
-//       1. GET  → { destination, mint, amountUsd, amountAtomic } (409 → Active)
-//       2. sign + send the SPL transfer with the Sigma Wallet — the
-//          EXACT WithdrawModal recipe (readWindowSigner bridge,
-//          idempotent dest-ATA create, SOL fee floor, blockhash confirm
-//          raced against a hard timeout, double-send guard, terminal
-//          unknown state that only ever re-runs the POST — re-SIGNING
-//          after a broadcast could move the money twice)
-//       3. POST { signature, walletAddress } → server verifies on-chain
-//          and creates/extends the GREEN_MATRIX sub → "Active ✓"
+//       1. GET  → { destination, mint, amountAtomic, payFrom, quote }
+//          (409 → Active). Nothing is signed for more than is on screen.
+//       2. sign + send the SPL transfer with the Sigma Wallet and follow
+//          it to its end (lib/payments). The payment is kept on the
+//          device from before it is sent until the server has it: until
+//          then the button is "Finish", which only ever re-runs the POST.
+//       3. POST { signature, walletAddress, referral, quote } → server
+//          verifies on-chain and creates/extends the GREEN_MATRIX sub →
+//          "Active ✓"
 //   • Gold + Delta → /orgs/new (the create-org flow already prices the
 //     $99 base + $9 seats, and its dashboard checkout takes card OR
 //     USDC), with a "Manage your organizations" footer link to /orgs.
@@ -161,10 +161,11 @@ import { VerifiedCheck } from "@/components/verification/VerifiedCheck";
 import { HollowCheckSeal } from "@/components/icons/HollowCheckSeal";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { cn } from "@/lib/utils";
 import { priceUsd } from "@/lib/pricing";
 import { VAULT_COST_BY_TIER, type VaultCostTier } from "@/lib/diamonds/vault";
-import { MATRIX_USD, useMatrixPlan } from "./useMatrixPlan";
+import { useMatrixPlan } from "./useMatrixPlan";
 
 interface BadgesModalProps {
   open: boolean;
@@ -230,6 +231,7 @@ export function BadgesModal({
     matrixInfo,
     usdcStatus,
     usdcError,
+    price,
     referral,
     setReferral,
     prefillReferrer,
@@ -251,8 +253,7 @@ export function BadgesModal({
 
   // Esc to close + body scroll lock — identical to MaxAIModal, except
   // close is refused while a signed USDC transfer is confirming (the
-  // GiftPointsModal `!busy` guard): closing mid-flight would re-arm the
-  // Pay button on reopen and invite a second $18 broadcast.
+  // GiftPointsModal `!busy` guard): whoever pays sees how it ends.
   useEffect(() => {
     if (!open) return;
     function onKey(e: KeyboardEvent) {
@@ -470,7 +471,7 @@ export function BadgesModal({
               </span>
             }
             name="Matrix"
-            price={`$${MATRIX_USD}`}
+            price={`$${price}`}
             cadence="USD/month"
             benefit="Paid content subscriptions, the unified referral system — covering both subscriptions and volume — and the matrix-green check beside your name."
             tone={matrixStatus === "active" ? "active" : "default"}
@@ -504,12 +505,20 @@ export function BadgesModal({
                   </span>
                   {graceRenewable && (
                     <>
+                      <SlideOnPhone
+                        when={usdcStatus !== "unknown"}
+                        label={usdcStatus === "sending" ? "Paying…" : `Slide to renew for $${price}`}
+                        ready={canPayUsdc}
+                        busy={usdcStatus === "sending"}
+                        onConfirm={() => void payWithUsdc(price)}
+                        className="[--slide-words:16px]"
+                      >
                       <button
                         type="button"
                         onClick={() =>
                           void (usdcStatus === "unknown"
                             ? retryUsdcClaim()
-                            : payWithUsdc())
+                            : payWithUsdc(price))
                         }
                         disabled={
                           usdcStatus === "sending" ||
@@ -530,7 +539,7 @@ export function BadgesModal({
                             Confirming…
                           </>
                         ) : usdcStatus === "unknown" ? (
-                          "Retry verification"
+                          "Finish"
                         ) : (
                           <>
                             <Wallet size={13} strokeWidth={2.5} />
@@ -538,6 +547,7 @@ export function BadgesModal({
                           </>
                         )}
                       </button>
+                      </SlideOnPhone>
                       <p className="text-[10px] leading-snug text-yellow-300/90">
                         Payment missed — your badge stays through{" "}
                         {new Date(
@@ -562,13 +572,13 @@ export function BadgesModal({
                     type="button"
                     onClick={startMatrixCheckout}
                     disabled={
-                      matrixStatus === "loading" || usdcStatus === "sending"
+                      matrixStatus === "loading" || usdcStatus !== "idle"
                     }
                     className={cn(
                       BTN_PRIMARY,
                       matrixStatus === "loading"
                         ? "opacity-70 cursor-wait"
-                        : usdcStatus === "sending"
+                        : usdcStatus !== "idle"
                           ? "opacity-40 cursor-not-allowed"
                           : ""
                     )}
@@ -584,14 +594,21 @@ export function BadgesModal({
                   </button>
 
                   {/* USDC rail — Sigma Wallet pays the same $18 on-chain.
-                      "unknown" degrades to the POST-only retry (never
-                      re-signs a broadcast transfer). */}
+                      "unknown" is the POST-only "Finish" (never pays
+                      a second time). */}
+                  <SlideOnPhone
+                    when={usdcStatus !== "unknown"}
+                    label={usdcStatus === "sending" ? "Paying…" : `Slide to pay $${price}`}
+                    ready={canPayUsdc && matrixStatus !== "loading"}
+                    busy={usdcStatus === "sending"}
+                    onConfirm={() => void payWithUsdc(price)}
+                  >
                   <button
                     type="button"
                     onClick={() =>
                       void (usdcStatus === "unknown"
                         ? retryUsdcClaim()
-                        : payWithUsdc())
+                        : payWithUsdc(price))
                     }
                     disabled={
                       usdcStatus === "sending" ||
@@ -613,7 +630,7 @@ export function BadgesModal({
                         Confirming…
                       </>
                     ) : usdcStatus === "unknown" ? (
-                      "Retry verification"
+                      "Finish"
                     ) : (
                       <>
                         <Wallet size={13} strokeWidth={2.5} />
@@ -621,6 +638,7 @@ export function BadgesModal({
                       </>
                     )}
                   </button>
+                  </SlideOnPhone>
                   {usdcHint && usdcStatus === "idle" && (
                     <p className="text-[10px] leading-snug text-yellow-300/80">
                       {usdcHint}

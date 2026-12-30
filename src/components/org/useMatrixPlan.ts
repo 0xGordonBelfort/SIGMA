@@ -9,23 +9,16 @@
 // It also carries what the one status read says about the viewer's gold check
 // and Delta seat, which the storefront's other two tiers show.
 
-import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  Connection,
-  PublicKey,
-  Transaction,
-  TransactionExpiredBlockheightExceededError,
-} from "@solana/web3.js";
-import {
-  createAssociatedTokenAccountIdempotentInstruction,
-  createTransferInstruction,
-  getAssociatedTokenAddressSync,
-} from "@solana/spl-token";
+import { useEffect, useRef, useState } from "react";
+import type { KeptPayment } from "@/lib/payments/keptPayment";
+import { signUsdc } from "@/lib/payments/signPayment";
+import { useWalletPayment } from "@/lib/payments/useWalletPayment";
+import { NotOn, NotPaid, WALLET_LOADING } from "@/lib/payments/walletPayment";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { readWindowSigner } from "@/lib/solana/useSigma";
-import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { getConnection } from "@/lib/solanaConfig";
 import { priceUsd } from "@/lib/pricing";
-import { keepPayment, keptPayment } from "./matrixPayment";
+import { MATRIX, keptPayment } from "./matrixPayment";
 
 /** Matrix CTA lifecycle. "active" is sticky for the session once the
  *  status endpoint (or a checkout 409 / verified USDC payment) confirms
@@ -33,28 +26,24 @@ import { keepPayment, keptPayment } from "./matrixPayment";
  *  showing "Active ✓" instead of re-offering checkout. */
 export type MatrixStatus = "idle" | "loading" | "active";
 
-/** USDC CTA lifecycle. "unknown" is the post-broadcast terminal state —
- *  the transfer MAY have landed, so the button degrades to a POST-only
- *  "Retry verification" (never re-signs; see WithdrawModal precedent). */
+/** USDC CTA lifecycle. "unknown": paid and not on the account yet, whenever
+ *  that was. The button is "Finish" then: it only asks the server again, and
+ *  never signs or pays. */
 export type UsdcStatus = "idle" | "sending" | "unknown";
 
-/** Displayed/gating price for the Matrix tier — the server quotes the
- *  canonical amount on GET, this is only the pre-flight balance gate. */
+/** The Matrix tier's price as it is shown until the server says otherwise: a
+ *  payment is never signed for more than was on the screen. */
 export const MATRIX_USD = priceUsd("membershipMonthly", "web");
 
-/** Same fee constants as WithdrawModal — conservative SOL floor for an
- *  SPL transfer's network fee, and ATA rent when the treasury token
- *  account needs creating (paid by the sender). */
-const USDC_FEE_FLOOR_SOL = 0.00001;
-const ATA_RENT_SOL = 0.00204;
+/** What a payment is claimed with: as it stood when it was made. */
+interface Bought {
+  referral: string | null;
+  quote: string | null;
+}
 
-/** Hard ceiling on confirmation wait — belt-and-suspenders on top of
- *  the lastValidBlockHeight bound so the spinner can't spin forever. */
-const CONFIRM_TIMEOUT_MS = 90_000;
-
-/** How far past its last block a payment has to be before a chain that does not
- *  have it is believed: about a minute, for a reader that lags. */
-const BLOCKS_PAST = 150;
+/** Paid from the balance by somebody whose card took over in between: the server
+ *  takes the payment once that plan has ended, and not before. */
+export const BY_CARD = "Your card already pays for this plan, so this payment wasn't used. It's kept for when the card plan ends.";
 
 export function useMatrixPlan({
   open,
@@ -70,11 +59,10 @@ export function useMatrixPlan({
   /** The viewer holds the plan, pays it from their balance, and is about to
    *  pay the next month of it: the server adds the month to the row it has. */
   renews?: boolean;
-  /** Sold on the phone's dashboard: its checkout comes back there, and a
-   *  payment that has left is kept until it is settled (matrixPayment.ts). */
+  /** Sold on the phone's dashboard: its checkout comes back there. */
   phone?: boolean;
 }) {
-  const [matrixStatus, setMatrixStatus] = useState<MatrixStatus>("idle");
+  const [status, setMatrixStatus] = useState<MatrixStatus>("idle");
   const [matrixError, setMatrixError] = useState<string | null>(null);
   // Richer live-sub info from /api/me/subscriptions — lets the Active
   // card render the GRACE state honestly (badge still live per the
@@ -85,10 +73,8 @@ export function useMatrixPlan({
     method: "STRIPE" | "SOLANA";
     currentPeriodEnd: string;
   } | null>(null);
-  const [usdcStatus, setUsdcStatus] = useState<UsdcStatus>("idle");
-  const [usdcError, setUsdcError] = useState<string | null>(null);
-  // Signature held for the "unknown" state's POST-only retry.
-  const [usdcSig, setUsdcSig] = useState<string | null>(null);
+  /** What the USDC rail asks for, as far as the screen knows. */
+  const [price, setPrice] = useState(MATRIX_USD);
 
   // Purchase-time referral — per-purchase attribution: always editable,
   // prefilled with the signup referrer as a convenience, validated live
@@ -118,27 +104,38 @@ export function useMatrixPlan({
   } | null>(null);
 
   const wallet = useSigmaWallet();
-  // Same connection recipe as the trade path / WithdrawModal.
-  const connection = useMemo(
-    () => new Connection(SOLANA_RPC_URL, "confirmed"),
-    []
-  );
+  // One kept the old way is taken up first (matrixPayment.ts).
+  useEffect(() => void keptPayment(), []);
+  /** The card pays for the plan: a payment from the balance waits for that to end, and
+   *  is not asked after again until whoever sells it is opened anew. */
+  const waits = useRef(false);
+  const payment = useWalletPayment<Bought, void>({
+    what: MATRIX,
+    wallet: wallet.address,
+    // One month at a time: until the host has read the plan again it is still due.
+    open: open || renews,
+    record: claimUsdcPayment,
+    onPaid: () => {
+      setMatrixStatus("active");
+      // A grace-window renewal just cleared the arrears — reflect it so
+      // the yellow nudge disappears without a refetch.
+      setMatrixInfo((i) => (i ? { ...i, status: "ACTIVE" } : i));
+      void wallet.refresh();
+    },
+  });
+  const usdcStatus: UsdcStatus = payment.busy ? "sending" : payment.kept ? "unknown" : "idle";
+  const matrixStatus: MatrixStatus = payment.paid ? "active" : status;
 
   // Clear transient state on each open: a stale error shouldn't greet
   // the user next time, and an in-flight "loading" (user navigated
   // back from Stripe via bfcache) should re-offer the button. The
-  // sticky "active" state survives on purpose — and so do the USDC
-  // "sending" and "unknown" states (a signed transfer may still be
-  // settling; re-arming Pay here would invite a second broadcast, and
-  // only the POST-only retry is safe, never a fresh signing round).
+  // sticky "active" state survives on purpose, and so does a payment
+  // that has left the wallet (useWalletPayment).
   useEffect(() => {
     if (!open) return;
     setMatrixError(null);
     setMatrixStatus((s) => (s === "loading" ? "idle" : s));
-    setUsdcError((e) =>
-      usdcStatus === "unknown" || usdcStatus === "sending" ? e : null
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    waits.current = false;
   }, [open]);
 
   // Real "already active" state — one status fetch per open. 401
@@ -213,7 +210,8 @@ export function useMatrixPlan({
   }, [open]);
 
   async function startMatrixCheckout() {
-    if (matrixStatus !== "idle") return;
+    // Not beside a payment from the balance that is still to be put on the account.
+    if (matrixStatus !== "idle" || usdcStatus !== "idle") return;
     setMatrixError(null);
     setMatrixStatus("loading");
     try {
@@ -293,8 +291,9 @@ export function useMatrixPlan({
   const usdcShort =
     walletConnected &&
     wallet.usdcBalance !== null &&
-    wallet.usdcBalance < MATRIX_USD;
-  const canPayUsdc = walletConnected && signerReady && !usdcShort;
+    wallet.usdcBalance < price;
+  // Paid once is paid: a renewal is not for sale again until it is due again.
+  const canPayUsdc = walletConnected && signerReady && !usdcShort && !payment.paid;
 
   // Disabled-state hint under the USDC button — one honest reason at a
   // time, mirroring WithdrawModal's CTA copy. EVERY disabled state gets
@@ -304,339 +303,67 @@ export function useMatrixPlan({
   const usdcHint = !walletConnected
     ? "Connect your wallet to pay in USDC."
     : !signerReady
-      ? "Wallet signer not ready — sign in again."
+      ? WALLET_LOADING
       : usdcShort
-        ? `Not enough USDC — $${MATRIX_USD} needed in your Sigma Wallet.`
+        ? `Not enough USDC — $${price} needed in your Sigma Wallet.`
         : null;
 
-  /** Phase 2 of the USDC flow: hand the signature to the server for
-   *  on-chain verification. Idempotent server-side (keyed on the
-   *  signature), so the "unknown" state may safely re-run JUST this. */
-  async function claimUsdcPayment(
-    signature: string,
-    walletAddress: string
-  ): Promise<void> {
+  /** Phase 2 of the USDC flow: hand the payment to the server for on-chain
+   *  verification, as it was made. Idempotent server-side (keyed on the
+   *  signature), so this can be asked as often as it takes. */
+  async function claimUsdcPayment(kept: KeptPayment<Bought>): Promise<void> {
     const res = await fetch("/api/subscriptions/solana/create", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        signature,
-        walletAddress,
-        // Per-purchase referral — resolved server-side at the verify
-        // step (invalid input degrades to no-referrer, never fails a
-        // claim whose USDC already moved).
-        referral: referral.trim() || null,
-      }),
+      body: JSON.stringify({ signature: kept.signature, walletAddress: kept.wallet, ...kept.bought }),
     });
-    if (res.status === 409) {
-      const data = (await res.json().catch(() => null)) as { error?: string } | null;
-      // ONLY ALREADY_SUBSCRIBED (a live Stripe sub) means "you're active".
-      // Every other 409 — SIGNATURE_ALREADY_USED, which the replay guard
-      // also answers when its own DB write blips (it fails closed) — is
-      // NOT a subscription: it used to flip the card to Active and drop
-      // the Retry-verification state while no Subscription row existed.
-      // Throw so the caller lands in the "unknown → retry" state.
-      if (data?.error === "ALREADY_SUBSCRIBED") {
-        setUsdcStatus("idle");
-        setMatrixStatus("active");
-        return;
-      }
-      throw new Error(
-        data?.error === "SIGNATURE_ALREADY_USED"
-          ? "This payment couldn't be recorded yet."
-          : "The server couldn't record the payment."
-      );
+    if (res.ok) return;
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    // A live card plan, begun since this was paid. They have the plan, and not by this
+    // payment: the server has written it nowhere, and takes it once the card's has ended.
+    if (data?.error === "ALREADY_SUBSCRIBED") {
+      waits.current = true;
+      setMatrixStatus("active");
+      throw new NotOn(BY_CARD);
     }
-    if (!res.ok) {
-      throw new Error(
-        res.status === 402
-          ? "The payment couldn't be verified on-chain yet."
-          : "The server couldn't record the payment."
-      );
-    }
-    setUsdcSig(null);
-    setUsdcError(null);
-    setUsdcStatus("idle");
-    setMatrixStatus("active");
-    // A grace-window renewal just cleared the arrears — reflect it so
-    // the yellow nudge disappears without a refetch.
-    setMatrixInfo((i) => (i ? { ...i, status: "ACTIVE" } : i));
-    void wallet.refresh();
+    throw new Error(data?.error ?? `HTTP ${res.status}`);
   }
 
-  /** POST-only retry for the terminal "unknown" state — never re-signs. */
-  async function retryUsdcClaim() {
-    if (usdcStatus !== "unknown" || !usdcSig || !wallet.address) return;
-    setUsdcError(null);
-    setUsdcStatus("sending");
-    try {
-      await claimUsdcPayment(usdcSig, wallet.address);
-    } catch (e) {
-      setUsdcError(
-        e instanceof Error && e.message
-          ? `${e.message} If the USDC left your wallet, retry in a minute — the payment is claimed by its signature, never charged twice.`
-          : "Verification failed — retry in a minute."
-      );
-      setUsdcStatus("unknown");
-    }
-  }
-
-  /** The phone's way out of "unknown": it asks the chain first. A payment the
-   *  chain does not have and can no longer take was never made, so the plan is
-   *  for sale again; any other is claimed as above, which never re-signs. */
-  const lastBlock = useRef<number | null>(null);
-  const settling = useRef(false);
+  /** The phone's way out of "unknown": it asks again by itself. */
   async function settleUsdc() {
-    if (usdcStatus !== "unknown" || !usdcSig || settling.current) return;
-    settling.current = true;
-    try {
-      const past =
-        lastBlock.current !== null &&
-        (await connection.getBlockHeight("confirmed")) >
-          lastBlock.current + BLOCKS_PAST;
-      const { value } = await connection.getSignatureStatuses([usdcSig], {
-        searchTransactionHistory: true,
-      });
-      if (value[0]?.err || (past && value[0] === null)) {
-        setUsdcSig(null);
-        setUsdcError("Nothing was charged.");
-        setUsdcStatus("idle");
-        return;
-      }
-    } catch {
-      // The chain did not answer: the server is asked all the same.
-    } finally {
-      settling.current = false;
-    }
-    await retryUsdcClaim();
+    if (!waits.current) await payment.finish();
   }
 
-  // One that a closed page left behind is taken up again.
-  useEffect(() => {
-    if (!phone || !wallet.address || usdcStatus !== "idle") return;
-    const left = keptPayment(wallet.address);
-    if (!left) return;
-    lastBlock.current = left.lastBlock;
-    setUsdcSig(left.signature);
-    setUsdcStatus("unknown");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phone, wallet.address]);
-  // Settled either way, there is nothing left to keep.
-  const before = useRef(usdcStatus);
-  useEffect(() => {
-    if (phone && before.current !== "idle" && usdcStatus === "idle") {
-      keepPayment(null);
-    }
-    before.current = usdcStatus;
-  }, [phone, usdcStatus]);
-
-  /** Full USDC flow: GET params → build + sign + send the SPL transfer
-   *  via the Sigma Wallet bridge → confirm → POST the signature. Also
-   *  the grace-window RENEW action (see graceRenewable). */
-  async function payWithUsdc() {
+  /** Full USDC flow: GET the terms → build + sign the SPL transfer via the Sigma Wallet
+   *  bridge → send it and follow it to its end → POST it (lib/payments/walletPayment.ts).
+   *  Also the grace-window RENEW action (see graceRenewable). `shown` is the price on the
+   *  screen that calls this. */
+  async function payWithUsdc(shown = MATRIX_USD) {
     if (matrixStatus !== "idle" && !graceRenewable && !renews) return;
-    if (usdcStatus !== "idle") return;
     setMatrixError(null);
-    setUsdcError(null);
-    setUsdcStatus("sending");
-    // Hoisted so the catch can tell pre-broadcast (retry trivially safe)
-    // from post-broadcast (re-signing could double-send) failures.
-    let sig: string | null = null;
-    try {
-      // 1) Server-quoted transfer params (treasury, mint, amount).
-      const initRes = await fetch("/api/subscriptions/solana/create");
-      if (initRes.status === 409) {
-        setUsdcStatus("idle");
+    await payment.pay(async () => {
+      const res = await fetch("/api/subscriptions/solana/create");
+      if (res.status === 409) {
+        // The card pays for it: there is nothing to pay.
         setMatrixStatus("active");
-        return;
+        return null;
       }
-      if (initRes.status === 401) {
-        throw new Error("Sign in to subscribe.");
-      }
-      const init = (await initRes.json().catch(() => null)) as {
-        destination?: unknown;
-        mint?: unknown;
-        amountUsd?: unknown;
-        amountAtomic?: unknown;
+      if (res.status === 401) throw new NotPaid("Sign in to subscribe.");
+      const init = (await res.json().catch(() => null)) as {
+        destination: string;
+        mint: string;
+        amountAtomic: number;
+        payFrom?: string[];
+        quote?: string | null;
       } | null;
-      if (
-        !initRes.ok ||
-        !init ||
-        typeof init.destination !== "string" ||
-        typeof init.mint !== "string" ||
-        typeof init.amountAtomic !== "number"
-      ) {
-        throw new Error("USDC payments aren't configured on this server yet.");
-      }
-      const amountUsd =
-        typeof init.amountUsd === "number" ? init.amountUsd : MATRIX_USD;
-
-      const sender = wallet.address;
-      const signer = readWindowSigner();
-      if (!sender || !signer) {
-        throw new Error(
-          "Sigma Wallet isn't ready to sign — close and reopen, or sign in again."
-        );
-      }
-      if ((wallet.usdcBalance ?? 0) < amountUsd) {
-        throw new Error(
-          `Not enough USDC — $${amountUsd} needed in your Sigma Wallet.`
-        );
-      }
-
-      // 2) Build the transfer — WithdrawModal's exact recipe.
-      const senderPk = new PublicKey(sender);
-      const destPk = new PublicKey(init.destination);
-      const mintPk = new PublicKey(init.mint);
-      const senderAta = getAssociatedTokenAddressSync(mintPk, senderPk);
-      // allowOwnerOffCurve: the treasury may be a program account.
-      const destAta = getAssociatedTokenAddressSync(mintPk, destPk, true);
-
-      const tx = new Transaction();
-      let destAtaExists = false;
-      let ataProbeSucceeded = true;
-      try {
-        destAtaExists =
-          (await connection.getAccountInfo(destAta, "confirmed")) !== null;
-      } catch {
-        destAtaExists = false;
-        ataProbeSucceeded = false;
-      }
-      if (!destAtaExists) {
-        // Creating the treasury ATA costs ~0.002 SOL rent on top of the
-        // fee, paid by the sender — fail readably instead of at preflight.
-        // Only enforced when the probe truly confirmed it's missing; on
-        // an RPC hiccup the idempotent create is a no-op on-chain.
-        if (
-          ataProbeSucceeded &&
-          (wallet.solBalance ?? 0) < ATA_RENT_SOL + USDC_FEE_FLOOR_SOL
-        ) {
-          throw new Error(
-            "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support."
-          );
-        }
-        tx.add(
-          createAssociatedTokenAccountIdempotentInstruction(
-            senderPk,
-            destAta,
-            destPk,
-            mintPk
-          )
-        );
-      } else if ((wallet.solBalance ?? 0) < USDC_FEE_FLOOR_SOL) {
-        throw new Error(
-          "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support."
-        );
-      }
-      tx.add(
-        createTransferInstruction(
-          senderAta,
-          destAta,
-          senderPk,
-          BigInt(Math.round(init.amountAtomic))
-        )
+      if (!res.ok || !init) throw new NotPaid("This can't be paid from your balance right now. Nothing was charged.");
+      const bought = { referral: referral.trim() || null, quote: init.quote ?? null };
+      return signUsdc(
+        { connection: getConnection(), wallet, signer: readWindowSigner(), payFrom: init.payFrom, shown, show: setPrice, bought },
+        init.mint,
+        [init]
       );
-
-      // Fresh blockhash inside the send (never cached across retries).
-      const blockhash = await connection.getLatestBlockhash("confirmed");
-      tx.feePayer = senderPk;
-      tx.recentBlockhash = blockhash.blockhash;
-
-      // Sign via the bridge — Privy holds the key; we never see it.
-      const signed = await signer.signTransaction(tx);
-      const sentSig = await connection.sendRawTransaction(signed.serialize(), {
-        preflightCommitment: "confirmed",
-      });
-      sig = sentSig;
-      lastBlock.current = blockhash.lastValidBlockHeight;
-      if (phone) {
-        keepPayment({
-          signature: sentSig,
-          wallet: sender,
-          lastBlock: blockhash.lastValidBlockHeight,
-        });
-      }
-
-      // Confirm — blockhash strategy raced against a hard timeout.
-      const conf = await Promise.race([
-        connection.confirmTransaction(
-          {
-            signature: sentSig,
-            blockhash: blockhash.blockhash,
-            lastValidBlockHeight: blockhash.lastValidBlockHeight,
-          },
-          "confirmed"
-        ),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error("Confirmation timed out.")),
-            CONFIRM_TIMEOUT_MS
-          )
-        ),
-      ]);
-      if (conf.value.err) {
-        throw new Error(
-          `Transfer failed on-chain: ${JSON.stringify(conf.value.err)}`
-        );
-      }
-
-      // 3) Verified transfer → claim the subscription.
-      await claimUsdcPayment(sentSig, sender);
-    } catch (e) {
-      const message =
-        e instanceof Error && e.message
-          ? e.message
-          : "Payment failed — please try again.";
-
-      // Nothing broadcast — retrying is trivially safe.
-      if (!sig) {
-        setUsdcError(message);
-        setUsdcStatus("idle");
-        return;
-      }
-
-      // Blockhash expiry is the ONE post-broadcast failure that proves
-      // the tx is dead, so it alone re-arms the full button.
-      if (e instanceof TransactionExpiredBlockheightExceededError) {
-        setUsdcError(
-          "The transaction expired before confirming — nothing was sent. You can safely try again."
-        );
-        setUsdcStatus("idle");
-        return;
-      }
-
-      // Post-broadcast, fate uncertain (or the claim POST failed after
-      // a confirmed transfer). Probe the signature once: if it landed
-      // clean, re-run the idempotent claim; on-chain failure re-arms.
-      try {
-        const st = await connection.getSignatureStatuses([sig]);
-        const status = st.value[0];
-        if (
-          status?.confirmationStatus === "confirmed" ||
-          status?.confirmationStatus === "finalized"
-        ) {
-          if (status.err) {
-            setUsdcError(
-              `Transfer failed on-chain: ${JSON.stringify(status.err)}`
-            );
-            setUsdcStatus("idle");
-            return;
-          }
-          await claimUsdcPayment(sig, wallet.address!);
-          return;
-        }
-      } catch {
-        // Probe/claim failed too — fall through to the unknown state.
-      }
-
-      // Terminal: the signed transfer may still land. The button
-      // degrades to a POST-only "Retry verification" — never re-signs.
-      setUsdcSig(sig);
-      setUsdcError(
-        `${message} The payment may still be settling (${sig.slice(0, 8)}…). Use "Retry verification" — the subscription is claimed by this signature and can never be charged twice.`
-      );
-      setUsdcStatus("unknown");
-    }
+    });
   }
 
   return {
@@ -644,7 +371,8 @@ export function useMatrixPlan({
     matrixError,
     matrixInfo,
     usdcStatus,
-    usdcError,
+    usdcError: payment.said,
+    price,
     referral,
     setReferral,
     prefillReferrer,
@@ -656,7 +384,7 @@ export function useMatrixPlan({
     usdcHint,
     startMatrixCheckout,
     payWithUsdc,
-    retryUsdcClaim,
+    retryUsdcClaim: payment.finish,
     settleUsdc,
   };
 }

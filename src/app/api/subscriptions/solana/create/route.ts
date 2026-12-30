@@ -15,11 +15,15 @@
 // Amount: SUBSCRIPTION_PRICE_USD (env-driven, default $18) — per
 // src/lib/pricing.ts this env var IS the canonical server-side billed
 // amount; pricing.ts' PRICE_TABLE only controls what the UI displays.
+// The GET signs it (`quote`), and the payment is held to what it was
+// asked, whatever the price is by the time it is claimed (payments/claims.ts).
 //
 // Duplicate protection (mirror of the Stripe routes' 409 contract +
 // enforceSingleLiveMatrixSub backstop):
 //   • live STRIPE Matrix sub → 409 ALREADY_SUBSCRIBED on GET and POST.
 //     Stripe auto-renews, so accepting USDC on top would double-bill.
+//     On POST that payment HAS been made and is written nowhere: the device
+//     keeps it, and this same POST takes it once the card plan has ended.
 //   • live SOLANA Matrix sub → NOT a conflict: USDC has no auto-renew,
 //     so a payment while a SOLANA row is live (grace-window catch-up or
 //     early renewal) EXTENDS that row — +1 month on top of the current
@@ -34,6 +38,8 @@ import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyUsdcPayment } from "@/lib/solana";
+import { signTerms, termsField, termsPaid, walletsOnFile } from "@/lib/payments/claims";
+import { referralField } from "@/lib/payments/referral";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
 import { resolveReferrer, getReferralProgramAccess } from "@/lib/referral";
 import {
@@ -52,8 +58,14 @@ const Schema = z.object({
   walletAddress: z.string().min(32),
   // Purchase-time referral entry (code or @handle) — optional; attached
   // at the verify step only when the buyer has no referrer yet.
-  referral: z.string().max(40).nullable().optional(),
+  referral: referralField,
+  quote: termsField,
 });
+
+const SOLD = "sigma:matrix:v1";
+interface Terms {
+  usd: number;
+}
 
 /** The viewer's live Matrix sub, if any — GRACE_PERIOD still counts
  *  (badge honors it), matching the Stripe checkout routes' guard. */
@@ -81,6 +93,8 @@ async function findLiveMatrixSub(userId: string) {
  *     mint: string,           // base58 USDC mint
  *     amountUsd: number,      // 18
  *     amountAtomic: number,   // 18_000_000 (USDC = 6 decimals)
+ *     payFrom: string[],      // the wallets a payment is taken from
+ *     quote: string | null,   // the price, signed: comes back with the payment
  *   }
  */
 export async function GET() {
@@ -121,6 +135,8 @@ export async function GET() {
     mint,
     amountUsd,
     amountAtomic,
+    payFrom: walletsOnFile(user),
+    quote: signTerms(SOLD, user.id, { usd: amountUsd } satisfies Terms),
     // Present when a live SOLANA Matrix sub exists — the payment will
     // EXTEND this period rather than start a fresh one.
     renewal: live
@@ -145,7 +161,7 @@ export async function POST(req: Request) {
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
-  const { signature, walletAddress, referral } = parsed;
+  const { signature, walletAddress, referral, quote } = parsed;
 
   // Idempotency — same-surface retries (matrix/org share the Payment
   // ledger) stay honest no-ops…
@@ -165,6 +181,8 @@ export async function POST(req: Request) {
   // for a tier Stripe is already auto-renewing must not be swallowed).
   const preLive = await findLiveMatrixSub(user.id);
   if (preLive && preLive.method === "STRIPE") {
+    // The buyer says they have paid, so somebody has to be able to find it.
+    console.warn(`[subscriptions/solana] ${signature} from user ${user.id} was not taken: their plan is billed by card.`);
     return NextResponse.json({ error: "ALREADY_SUBSCRIBED" }, { status: 409 });
   }
 
@@ -175,20 +193,17 @@ export async function POST(req: Request) {
   // (the victim's own claim then hit the idempotency no-op). The
   // embedded Sigma Wallet is auto-registered for every account; an
   // external wallet must be linked in settings before paying from it.
-  const registeredWallets = [
-    user.embeddedWalletAddress,
-    user.walletAddress,
-  ].filter((w): w is string => !!w);
-  if (!registeredWallets.includes(walletAddress)) {
+  if (!walletsOnFile(user).includes(walletAddress)) {
     return NextResponse.json(
       { error: "WALLET_NOT_REGISTERED" },
       { status: 403 }
     );
   }
 
+  const paidUsd = (await termsPaid<Terms>(SOLD, quote, user.id, signature))?.usd ?? SUBSCRIPTION_PRICE_USD;
   const ok = await verifyUsdcPayment({
     signature,
-    expectedUsdc: SUBSCRIPTION_PRICE_USD,
+    expectedUsdc: paidUsd,
     fromWallet: walletAddress,
   });
   if (!ok) return NextResponse.json({ error: "PAYMENT_NOT_VERIFIED" }, { status: 402 });
@@ -261,7 +276,7 @@ export async function POST(req: Request) {
       )
     );
 
-    const amountUsdCents = SUBSCRIPTION_PRICE_USD * 100;
+    const amountUsdCents = Math.round(paidUsd * 100);
     const now = new Date();
 
     let result;

@@ -31,7 +31,9 @@ import { Check, Loader2, Lock, Radio, RefreshCw, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PhoneWords } from "@/components/ui/PhoneWords";
 import { HandleBadges } from "@/components/org/HandleBadges";
-import { CreatorSubscribeModal as CreatorSubCheckoutModal } from "@/components/creator-subs/CreatorSubscribeModal";
+import { CreatorSubscribeModal as CreatorSubCheckoutModal, creatorSale } from "@/components/creator-subs/CreatorSubscribeModal";
+import { useStanding } from "@/lib/payments/useWalletPayment";
+import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 
 interface SubStatus {
   enabled: boolean;
@@ -98,6 +100,10 @@ export function CreatorSubscribeModal({
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  // Paid, and not on the account yet: the checkout finishes it as it opens, whatever
+  // is or isn't for sale here by now.
+  const { kept, busy } = useStanding(creatorSale(username), useSigmaWallet().address);
+  const waits = kept !== null && !busy;
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -386,13 +392,15 @@ export function CreatorSubscribeModal({
               )}
 
               {/* ── Primary action ─────────────────────────────────── */}
-              {canBuy && (
+              {(canBuy || waits) && (
                 <button
                   type="button"
                   onClick={() => setCheckoutOpen(true)}
                   className="w-full h-10 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 hover:bg-green-400 text-black text-[13px] font-extrabold transition active:scale-[0.97]"
                 >
-                  {isActive || isGrace ? (
+                  {waits ? (
+                    "Finish"
+                  ) : isActive || isGrace ? (
                     <>
                       <RefreshCw size={14} strokeWidth={2.5} />
                       {isGrace ? "Pay now" : "Renew early"} — ${priceUsd}
@@ -411,7 +419,7 @@ export function CreatorSubscribeModal({
                 <p className="text-[10px] leading-snug text-ink-500">
                   Billed monthly in USDC. Sigma can&apos;t auto-debit your
                   wallet, so each month we notify you 24 hours before your
-                  period ends and you approve the payment — paying early
+                  period ends and you renew it yourself — paying early
                   stacks onto the days you already have. Miss it and access
                   continues for a 24-hour catch-up window, then
                   subscriber-only content locks; your subscription is never

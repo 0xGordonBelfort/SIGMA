@@ -21,6 +21,7 @@ import {
 } from "@/lib/wallets";
 import { validateHandleFull } from "@/lib/handle-validation";
 import { getFounderUser } from "@/lib/admin";
+import { referralField } from "@/lib/payments/referral";
 import { resolveReferrer } from "@/lib/referral";
 
 const Schema = z.object({
@@ -62,7 +63,7 @@ const Schema = z.object({
       "Invalid Ethereum wallet address"
     ),
   // Either an affiliate referral code or a username (with or without leading @)
-  referrer: z.string().max(40).optional(),
+  referrer: referralField,
 });
 
 // SECURITY: only attach a referrer to an account whose row was created

@@ -33,7 +33,8 @@
 //
 // QUOTE BINDING: the GET also returns a signed `quote` token (HMAC over
 // the subscriber, creator, price, both leg destinations and an expiry —
-// QUOTE_TTL_MS). The confirm POST echoes it back and, when it verifies,
+// payments/claims.ts). The confirm POST echoes it back and, when it was
+// still standing as the payment was made, however long ago that is,
 // checks the payment against THAT quote rather than re-deriving price /
 // payout wallet / live-or-lapsed from current settings. Re-deriving at
 // confirm time meant a creator raising the price while the subscriber was
@@ -42,8 +43,8 @@
 // losing their badge, each left a subscriber whose USDC had ALREADY moved
 // to the creator with a permanent 402 and no recovery. The quote was
 // honest when issued and the money moved against it, so it is honoured.
-// No quote (older client) or an expired/invalid one → the old live
-// recompute, unchanged.
+// No quote (older client), an invalid one, or one that had run out by
+// then → the old live recompute, unchanged.
 //
 // Entitlement: a NEW quote requires the creator to hold a live badge
 // (canEnableCreatorSubs — Matrix or ACTIVE-org owner). The settings PUT
@@ -53,12 +54,13 @@
 // Errors follow the house codes: 401 / 400 SELF_SUB / 404 NOT_FOUND /
 // 409 NOT_ENABLED / 409 NOT_ENTITLED / 409 CREATOR_WALLET_MISSING / 402
 // PAYMENT_NOT_VERIFIED / 503 NOT_MIGRATED / 500 config.
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { verifyUsdcTransfers } from "@/lib/solana";
+import { signTerms, termsField, termsPaid, walletsOnFile } from "@/lib/payments/claims";
+import { referralField } from "@/lib/payments/referral";
 import { resolveReferrer } from "@/lib/referral";
 import { payoutWallet } from "@/lib/referralCore";
 import { creatorSubSplit } from "@/lib/pricing";
@@ -81,78 +83,18 @@ const ConfirmSchema = z.object({
   walletAddress: z.string().min(32),
   // Purchase-time referral (P1 consistency). RECORDED on the sub row
   // only — creator-sub referral payouts are NOT specced (flagged).
-  referral: z.string().max(40).nullable().optional(),
+  referral: referralField,
   // The signed quote the GET issued (see QUOTE BINDING above). Optional so
   // an older client still confirms through the live recompute.
-  quote: z.string().max(1000).optional(),
+  quote: termsField,
 });
 
-/* ── Signed quotes ─────────────────────────────────────────────────── */
-
-/** How long a GET quote stays payable. Generous on purpose: it only
- *  matters AFTER the money has moved (a confirm retried later). */
-const QUOTE_TTL_MS = 6 * 60 * 60 * 1000;
-
-interface QuotePayload {
-  v: 1;
-  /** subscriber */ u: string;
+const SOLD = "sigma:creator-sub-quote:v1";
+interface Terms {
   /** creator */ c: string;
   /** gross price, cents */ p: number;
   /** creator leg destination */ w: string;
   /** treasury leg destination */ t: string;
-  /** expiry, ms epoch */ x: number;
-}
-
-/** Derived MAC key — a purpose-bound subkey of a server secret that every
- *  deployment already has (Privy auth cannot run without it). Null → no
- *  quote is issued and confirm uses the live recompute. */
-function quoteKey(): Buffer | null {
-  const secret = process.env.PRIVY_APP_SECRET;
-  if (!secret) return null;
-  return createHmac("sha256", secret).update("sigma:creator-sub-quote:v1").digest();
-}
-
-function signQuote(q: QuotePayload): string | null {
-  const key = quoteKey();
-  if (!key) return null;
-  const body = Buffer.from(JSON.stringify(q)).toString("base64url");
-  const mac = createHmac("sha256", key).update(body).digest("base64url");
-  return `${body}.${mac}`;
-}
-
-function readQuote(token: string | undefined, userId: string, creatorId: string): QuotePayload | null {
-  if (!token) return null;
-  const key = quoteKey();
-  if (!key) return null;
-  const [body, mac] = token.split(".");
-  if (!body || !mac) return null;
-  const want = createHmac("sha256", key).update(body).digest();
-  let got: Buffer;
-  try {
-    got = Buffer.from(mac, "base64url");
-  } catch {
-    return null;
-  }
-  if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
-  let q: QuotePayload;
-  try {
-    q = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as QuotePayload;
-  } catch {
-    return null;
-  }
-  if (
-    q?.v !== 1 ||
-    q.u !== userId ||
-    q.c !== creatorId ||
-    !Number.isInteger(q.p) ||
-    q.p <= 0 ||
-    typeof q.w !== "string" ||
-    typeof q.t !== "string" ||
-    !(q.x > Date.now())
-  ) {
-    return null;
-  }
-  return q;
 }
 
 /** Resolve the checkout target + amounts shared by GET and POST. */
@@ -235,18 +177,16 @@ export async function GET(
 
   const { priceUsdCents, creator, creatorWallet, existing, live } = resolved;
   const { platformFeeCents, creatorNetCents } = creatorSubSplit(priceUsdCents);
-  const quote = signQuote({
-    v: 1,
-    u: user.id,
+  const quote = signTerms(SOLD, user.id, {
     c: creator.id,
     p: priceUsdCents,
     w: creatorWallet,
     t: treasury,
-    x: Date.now() + QUOTE_TTL_MS,
-  });
+  } satisfies Terms);
 
   return NextResponse.json({
     quote,
+    payFrom: walletsOnFile(user),
     creator: { username: creator.username, displayName: creator.displayName },
     mint,
     amountUsd: priceUsdCents / 100,
@@ -312,13 +252,13 @@ export async function POST(
     where: { username: username.toLowerCase() },
     select: { id: true, username: true },
   });
-  const quoted = creatorRow ? readQuote(body.quote, user.id, creatorRow.id) : null;
+  const quoted = await termsPaid<Terms>(SOLD, body.quote, user.id, body.signature);
 
   let priceUsdCents: number;
   let creator: { id: string; username: string };
   let creatorWallet: string;
   let treasuryWallet: string;
-  if (quoted && creatorRow) {
+  if (quoted && creatorRow && quoted.c === creatorRow.id) {
     if (!(await creatorSubsMigrated())) {
       return NextResponse.json({ error: "NOT_MIGRATED" }, { status: 503 });
     }
@@ -345,11 +285,7 @@ export async function POST(
   // the AUTHENTICATED user's registered wallets — otherwise a chain
   // watcher could front-run someone else's split payment and claim the
   // subscription for their own account.
-  const registeredWallets = [
-    user.embeddedWalletAddress,
-    user.walletAddress,
-  ].filter((w): w is string => !!w);
-  if (!registeredWallets.includes(body.walletAddress)) {
+  if (!walletsOnFile(user).includes(body.walletAddress)) {
     return NextResponse.json(
       { error: "WALLET_NOT_REGISTERED" },
       { status: 403 }

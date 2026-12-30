@@ -14,13 +14,15 @@
 
 /** Headline price of a single Dex Boost, in SOL.
  *
- *  ⚠️ CHANGING THIS RE-PRICES LIVE PURCHASES IMMEDIATELY, in both directions:
- *  the modal quotes it and the route enforces it against the chain. Raise it
- *  while someone has a quote on screen and their already-signed payment
- *  verifies short (402 PAYMENT_NOT_VERIFIED) — their SOL is spent and they
- *  get no boosts. If this ever needs to move, price purchases from a stored
- *  per-purchase rate rather than a live constant. */
+ *  Changing it re-prices the next purchase and none that was already paid for:
+ *  the route gives each its price before it is signed, signed by the server, and
+ *  holds the payment to that one. A window that still shows the old price is told
+ *  the new one, and nothing is charged. */
 export const SOL_PER_BOOST = 0.02;
+
+/** The most one payment can be redeemed for. The server refuses more, and does so
+ *  after the payment was made: the window that sells them never asks for more. */
+export const MAX_BOOSTS_PER_PURCHASE = 10_000;
 
 /** Normalize a ticker into the canonical boost key.
  *

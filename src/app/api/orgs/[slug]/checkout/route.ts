@@ -23,12 +23,13 @@ import {
   type DiscountKindKey,
 } from "@/lib/discounts";
 import { resolveReferrer } from "@/lib/referral";
+import { referralField } from "@/lib/payments/referral";
 
 const Schema = z.object({
   discountCode: z.string().min(1).max(40).nullable().optional(),
   // Purchase-time referral entry (code or @handle) — distinct from the
   // discount code: it never changes the price, it credits the referrer.
-  referral: z.string().max(40).nullable().optional(),
+  referral: referralField,
 });
 
 export async function POST(
@@ -289,11 +290,11 @@ export async function POST(
   // over-count abandoned checkouts). .catch keeps a ledger hiccup from
   // 500-ing a response whose Checkout session already exists and is payable.
   if (appliedDiscount) {
-    // Deliberately NOT a refusal here, unlike the USDC rail. By this point the
-    // Stripe Checkout session already exists WITH the coupon applied, so
-    // declining would mean cancelling a payable session — and the bump was
-    // moved to after session creation on purpose, so a Stripe outage cannot
-    // burn a code's remaining capacity (see findings.ts:2206).
+    // Deliberately NOT a refusal here (the USDC rail counts a code once it is
+    // paid for). By this point the Stripe Checkout session already exists WITH
+    // the coupon applied, so declining would mean cancelling a payable session
+    // — and the bump was moved to after session creation on purpose, so a
+    // Stripe outage cannot burn a code's remaining capacity (findings.ts:2206).
     //
     // But a discarded `false` meant an over-redemption left no trace anywhere.
     // Logging it makes the known race observable instead of invisible; closing
