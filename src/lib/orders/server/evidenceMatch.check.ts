@@ -1696,6 +1696,7 @@ async function readers(): Promise<void> {
         if (w.in) return w.in.includes(have);
         if (w.not !== undefined) return have !== w.not;
         if (w.gte || w.lte) {
+          if ([w.gte, w.lte].some((d) => d && Number.isNaN(d.getTime()))) throw new Error("that is no date");
           const at = (have as Date).getTime();
           return (!w.gte || at >= w.gte.getTime()) && (!w.lte || at <= w.lte.getTime());
         }
@@ -1932,6 +1933,19 @@ async function readers(): Promise<void> {
   stub("./pricesSolana", { solRate: rate(200) });
   stub("./pricesEvm", { ethRate: rate(3_000) });
   stub("viem", { ...viem, createPublicClient: () => node });
+  // The rail's own settlement: what it is asked about, and what it does with it.
+  // Which states it takes for open is its own word (OPEN_STATES), so the rest of it stays.
+  let railAsked: { buy: Row; node: string }[] = [];
+  let railDoes: (buy: Row) => unknown = () => undefined;
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const rail = require("@/lib/execution/advanceIntent") as typeof import("@/lib/execution/advanceIntent");
+  stub("@/lib/execution/advanceIntent", {
+    ...rail,
+    bringUpToDate: async (buy: Row, chain: { rpcEndpoint: string }) => {
+      railAsked.push({ buy, node: chain.rpcEndpoint });
+      await railDoes(buy);
+    },
+  });
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const { createFillEvidence } = require("./evidence") as typeof import("./evidence");
   const evidence = createFillEvidence();
@@ -1970,6 +1984,8 @@ async function readers(): Promise<void> {
     holding = [];
     stateFrom = 0n;
     evmReads = [];
+    railAsked = [];
+    railDoes = () => undefined;
   };
   const answers = (name: string, r: EvidenceResult, ref: string, pastDoubt = false) =>
     check(name, r.state === "confirmed" && r.ref === ref && (r.pastDoubt === true) === pastDoubt, show(r));
@@ -2509,6 +2525,83 @@ async function readers(): Promise<void> {
   is("reader, stock: a buy begun as late as the search was told to look is found", await evidence.discover(stockOrder({ notAfter: SLID + 60_000 })), "confirmed");
   is("reader, stock: ... and one begun later is not", await evidence.discover(stockOrder({ notAfter: SLID + 59_999 })), "not-found");
 
+  // Its owner slid and closed the app: nobody else asks the rail what became of the buy.
+  const onItsWay = (over: Partial<StockIntentLike> = {}): Row => ({ ...intent({ state: "SOURCE_SUBMITTED", buyFilledRaw: null, destTxId: null, terminalAt: null, ...over }) });
+  const settles = (over: Row) => (buy: Row) => void Object.assign(intents.find((i) => i.id === buy.id) ?? {}, over);
+  const LANDED: Row = { state: "FILLED", buyFilledRaw: 12_345_678n, destTxId: BUY_SIGNATURE, terminalAt: new Date(SLID + 8_000) };
+  for (const [how, ask] of [
+    ["named by its record", () => evidence.check(S_BUY, "intent:cmintent0000000000000001")],
+    ["named by its transaction", () => evidence.check(S_BUY, `sig:${BUY_SIGNATURE}`)],
+    ["that nobody named", () => evidence.discover(S_BUY, worth(25))],
+  ] as const) {
+    reset();
+    intents = [onItsWay()];
+    railDoes = settles(LANDED);
+    answers(`reader, stock: a buy ${how}, that landed and that nobody has settled, is settled and then read`, await ask(), "intent:cmintent0000000000000001");
+    check(`reader, stock: ... which took one question to the rail, with all that it keeps of that buy (${how})`, railAsked.length === 1 && show(Object.keys(railAsked[0].buy).sort()) === show(Object.keys(intent()).sort()), show(railAsked.length));
+    railAsked = [];
+    await ask();
+    check(`reader, stock: ... and none once it is settled (${how})`, railAsked.length === 0, show(railAsked.length));
+    reset();
+    intents = [onItsWay()];
+    is(`reader, stock: one that has not landed yet is still waited for (${how})`, await ask(), "unavailable", /on its way/);
+    railDoes = settles({ state: "FAILED", failureCode: "SOURCE_TX_REVERTED" });
+    const over = await ask();
+    check(`reader, stock: one that the rail closes was no buy (${how})`, over.state === "rejected" || over.state === "not-found", show(over));
+    reset();
+    intents = [onItsWay()];
+    railDoes = () => Promise.reject(new Error("https://node.invalid/?api-key=not-for-an-order's-history"));
+    const unheard = await ask();
+    is(`reader, stock: where the rail cannot say, it is still on its way (${how})`, unheard, "unavailable", /on its way/);
+    check(`reader, stock: ... and what the node said goes no further (${how})`, !/http|key/.test(whyOf(unheard)), whyOf(unheard));
+  }
+  // Signed and sent, and the app was closed before the rail was told by which transaction.
+  reset();
+  intents = [onItsWay({ state: "SIGNING", sourceTxId: null })];
+  railDoes = settles({ ...LANDED, sourceTxId: BUY_SIGNATURE });
+  answers("reader, stock: one that was sent without the rail being told is found under the name its browser gave", await evidence.check(S_BUY, `sig:${BUY_SIGNATURE}`), "intent:cmintent0000000000000001");
+  // What the rail is asked about, and what it is not.
+  reset();
+  const everyState = Object.values((loaded("@prisma/client") as typeof import("@prisma/client")).IntentState);
+  const letters = "abcdefghijklmnopqrstuvwxyz";
+  for (const state of everyState) {
+    reset();
+    intents = [onItsWay({ state })];
+    await evidence.discover(S_BUY);
+    const waits = /on its way/.test(whyOf(stock(intent({ state }))));
+    check(`reader, stock: the rail is ${waits ? "" : "not "}asked about a buy that is ${state}`, railAsked.length === (waits ? 1 : 0), show(railAsked.length));
+  }
+  reset();
+  const notAsked: Partial<StockIntentLike>[] = [
+    { userId: "user-2" },
+    { buyToken: OTHER_STOCK },
+    { buyCaip2: BASE },
+    { createdAt: new Date(SLID - 60_001) },
+    { createdAt: new Date(SLID + 60_001) },
+  ];
+  intents = notAsked.map((over, i) => onItsWay({ id: `cmintent000000000000000${letters[i]}`, ...over }));
+  await evidence.discover(stockOrder({ notAfter: SLID + 60_000 }));
+  check("reader, stock: the rail is not asked about another account's buy, another stock's, another network's, an older one, or one its owner made afterwards", railAsked.length === 0, show(railAsked.map((a) => a.buy.id)));
+  await evidence.check(S_BUY, "intent:cmintent000000000000000a");
+  check("reader, stock: ... nor about another account's by a browser that names it", railAsked.every((a) => a.buy.userId === "user-1"), show(railAsked.map((a) => a.buy.id)));
+  // With no time of a slide there is nothing to ask by.
+  reset();
+  intents = [onItsWay()];
+  for (const [how, ask] of [
+    ["check", () => evidence.check(stockOrder({ fillStartedAt: Number.NaN }), "intent:cmintent0000000000000001")],
+    ["search", () => evidence.discover(stockOrder({ fillStartedAt: Number.NaN }))],
+  ] as const) {
+    is(`reader, stock: a ${how} for a slide whose time is not known says so`, await ask(), "unavailable", /slide's own time/);
+    check(`reader, stock: ... and asks the rail nothing (${how})`, railAsked.length === 0, show(railAsked.length));
+  }
+  // Several at once: each by itself, the oldest first, and no more than a handful.
+  reset();
+  intents = Array.from({ length: 7 }, (_x, i) => onItsWay({ id: `cmintent000000000000000${letters[6 - i]}`, notionalMicroUsd: i === 6 ? 100_000_000n : 5_000_000n, createdAt: new Date(SLID + 1_000 * (7 - i)) }));
+  railDoes = (buy) => (buy.id === "cmintent000000000000000a" ? settles(LANDED)(buy) : Promise.reject(new Error("not this one")));
+  answers("reader, stock: one that the rail does not answer for holds up none of the others", await evidence.discover(S_BUY, worth(100)), "intent:cmintent000000000000000a");
+  check("reader, stock: five at the most are asked about, the oldest", show(railAsked.map((a) => a.buy.id)) === show([..."abcde"].map((l) => `cmintent000000000000000${l}`)), show(railAsked.map((a) => a.buy.id)));
+  check("reader, stock: and it is asked by way of the node that the rail itself uses, where the dollars are", railAsked.every((a) => a.node === (loaded("@/lib/solana/mainnetRpc") as typeof import("@/lib/solana/mainnetRpc")).mainnetRpcUrl()), show(railAsked[0]?.node.length));
+
   // ── A source that never answers ──
   // Its time is real time. What would be waited for is cut short here, and a
   // reader that is waited for longer than that is caught by a clock of ours.
@@ -2531,6 +2624,16 @@ async function readers(): Promise<void> {
     is("reader: ... still, twenty-nine seconds later", await inTime(evidence.check(BUY, `sig:${sig(1)}`)), "unavailable", /a moment ago/);
     clock += 1_100;
     is("reader: ... and is asked again after thirty", await inTime(evidence.check(BUY, `sig:${sig(1)}`)), "confirmed");
+    // The rail, asked about a stock's buy, never answers. That buy is still on its way,
+    // and the orders' own books, where it was read, have not run out of time.
+    globalThis.setTimeout = ((f: () => void, ms?: number, ...rest: unknown[]) => realTimeout(f, (ms ?? 0) >= 5_000 ? 200 : (ms ?? 0) >= 1_000 ? 20 : ms, ...rest)) as typeof setTimeout;
+    reset();
+    intents = [onItsWay()];
+    railDoes = () => new Promise<never>(() => {});
+    is("reader, stock: a rail that never answers is waited for no longer than there is time to read the buy after it", await inTime(evidence.check(S_BUY, "intent:cmintent0000000000000001")), "unavailable", /on its way/);
+    is("reader, stock: ... by a search as well", await inTime(evidence.discover(S_BUY)), "unavailable", /on its way/);
+    Object.assign(intents[0], LANDED);
+    is("reader, stock: ... and the next look is made as ever", await inTime(evidence.check(S_BUY, "intent:cmintent0000000000000001")), "confirmed");
   } finally {
     globalThis.setTimeout = realTimeout;
   }

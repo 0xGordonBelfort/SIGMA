@@ -1142,6 +1142,25 @@ section("§5  Who may write what");
       (code(join(LIB, "server/evidenceStock.ts")).match(/isSought\(order, /g) ?? []).length === 1,
     "and each of the three readers is told that name, looks at no other trade for it, and goes as far back for it as that trade is checked"
   );
+  // What became of a stock's buy is for the rail to say, and it says it when it is
+  // asked. Somebody who slides and closes the app asks nobody, so the order does.
+  {
+    const RAIL = /\b(?:bringUpToDate|catchUp|advanceIntent|sweepIntent|settleIntent|abandonIntent|refundIntent|strandIntent)\b/;
+    const askers = runtimeFiles.filter((p) => RAIL.test(code(p).replace(/from\s+["'][^"']+["']/g, ""))).map(rel).join();
+    const stock = code(join(LIB, "server/evidenceStock.ts"));
+    const stockRail = code(join(LIB, "server/stockRail.ts"));
+    check(
+      askers === "src/lib/orders/server/stockRail.ts" &&
+        (stockRail.match(RAIL) ?? []).length === 1 &&
+        /bringUpToDate\(buy, chain\)/.test(stockRail) &&
+        !/\.(?:create|createMany|update|updateMany|upsert|delete|deleteMany)\(|\$(?:transaction|executeRaw|queryRaw)/.test(stockRail + stock) &&
+        /if \(buys\) await settleStockBuys\(buys\);\s*let intent: /.test(stock) &&
+        /await settleStockBuys\(buys\);\s*intents = await prisma\.crossChainIntent\.findMany\(\{\s*where: buys,/.test(stock) &&
+        (stock.match(/settleStockBuys\(/g) ?? []).length === 2,
+      "a stock's buy that is still on its way is settled by the rail itself, asked by each of its two readers right before it reads, and by nothing else here",
+      askers
+    );
+  }
   // A report that comes late never takes a WAITING order out of the
   // watcher's sight without proof of its trade.
   check(

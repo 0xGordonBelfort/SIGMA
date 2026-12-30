@@ -351,6 +351,8 @@ The owner slides on a ready order. (Where Sigma makes the trade by itself, secti
 | Robinhood launch | The transaction's receipt and logs, read from the chain: a trade event for this token, or a swap by the market's own recorded pool, by the owner, on the right side |
 | Stock buy | The buy's own record on the rail, for this account and this stock, settled as filled |
 
+The rail settles a buy when it is asked to. The page that made it asks until it is over, and so does every look at the order, right before that record is read: somebody who closes the app right after the slide has their order settled all the same, and nothing else has to run for it.
+
 One trade proves one order (a unique index holds that). What a browser reports is kept as a claim and holds nothing: only the fill itself writes the name that no other order may hold.
 
 ### A slide is about now
@@ -727,7 +729,6 @@ What is open, and why:
 
 - **Orders that fill by themselves have not met Privy's own service yet** (section 8). They were proved against an imitation of it. What only the real one can say is listed there, with the script that asks it.
 - **No real database, wallet, chain trade or phone has been through it.** Everything ran against stand-ins, and against real trades read back from the public chains. The first run on the test networks is the next step once the SQL is applied: through the address the app really uses, which is many nodes and some of them a little behind, and with a phone that loses its connection on the way.
-- **A stock's order is known to have filled once the rail has settled its buy** (section 7: its proof is the rail's own record). The page that made the buy asks for that until it is over, and the account's next trade does too. Where that page is closed first and nothing else is traded, it is for the app's settlement watcher to do, and the order waits for it.
 - **What an owner buys by hand the server does not know of.** A sale of everything out of one wallet ends the asset's own take profit and stop unless a limit buy is held in another. Tokens bought by hand into a second wallet do not count. The app trades each chain from one Sigma wallet, so this does not come up today.
 - **What an owner sells by hand it does not see either.** A limit buy whose tokens were sold that way is over once a page says so, or once the wallet is found to hold none of the token. Sold beside others of the same token and never told, it stays open until a page puts it away, and its two exits with it. (Before Sigma sells for such an exit by itself, it reads the wallet's own history: section 8.)
 - **A fill is not held to the order's level.** It meets the market with the usual slippage, as a market trade does. That is right for a slide the owner makes looking at the price. A trade that nobody is watching has a tighter rule (section 8).

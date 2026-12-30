@@ -26,7 +26,8 @@
 //    hold up every other order being watched. A reader that has not answered
 //    in its time is "could not be read" too; its work is left to finish by
 //    itself and its late answer is dropped. That is safe because no reader
-//    writes anything.
+//    writes anything of an order's. (What the one for a stock has the rail
+//    settle, the rail settles under its own guards: stockRail.ts.)
 // 3. A SOURCE THAT JUST RAN OUT OF TIME IS LEFT ALONE FOR A MOMENT. One look
 //    of the watcher asks about every slide in flight, one after another. If
 //    a node has stopped answering, each of those would wait out the whole

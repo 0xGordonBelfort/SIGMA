@@ -11,11 +11,11 @@
 // made after the slide and marked FILLED; nothing a browser sends can make
 // one. (A stock that is sold by hand has a row too. No order sells one.)
 //
-// WHAT THIS DEPENDS ON: somebody asking for that settlement. The page that made
-// the buy asks until it is over, the account's next trade does, and the watcher
-// does (scripts/intent-watcher.ts). While none of them has, a buy that landed
-// stays "on its way" in its row and the order waits on it; it is never called a
-// fill early, and never called "no such trade" either.
+// WHO ASKS FOR THAT SETTLEMENT: the page that made the buy, until it is over, and
+// both readers here, before they read (stockRail.ts). So an order whose owner closed
+// the app right after the slide is settled as well, and nothing else has to run for
+// it. A buy that is still on its way after that is never called a fill early, and
+// never called "no such trade" either.
 //
 // ── ONE BUY, SEVERAL NAMES ──
 // A browser names a buy by its transaction; the server, finding it by
@@ -29,7 +29,8 @@
 // on, oldest first. The answer is the first that settled and that the service
 // takes for this order (evidenceMatch.ts `firstTaken`).
 //
-// Nothing here throws and nothing here writes.
+// Nothing here throws, and nothing here writes (what is asked of the rail is written
+// in its own books, by itself).
 
 import "server-only";
 import { prisma } from "@/lib/prisma";
@@ -46,6 +47,7 @@ import {
   type AcceptTrade,
   type StockIntentLike,
 } from "./evidenceMatch";
+import { settleStockBuys } from "./stockRail";
 
 const DATABASE_UNREAD: EvidenceResult = { ...SOURCE_UNREAD, why: "the database could not be read" };
 
@@ -78,6 +80,24 @@ function buyCaip2Of(order: EvidenceOrder): string | null {
   return (SIGMA_CHAINS as readonly string[]).includes(order.chain) ? caip2For(order.chain as SigmaChain) : null;
 }
 
+/** This account's buys of this stock begun since the slide, as the rail keeps them. Null
+ *  with no network or no slide time: there is nothing to look by then. */
+function buysSince(order: EvidenceOrder, buyCaip2: string | null) {
+  if (!buyCaip2 || !Number.isFinite(order.fillStartedAt)) return null;
+  return {
+    userId: order.userId,
+    buyCaip2,
+    // An EVM address is the same address in any case; a Solana mint is not.
+    buyToken: buyCaip2.startsWith("eip155:") ? { equals: order.address, mode: "insensitive" as const } : order.address,
+    createdAt: {
+      gte: new Date(order.fillStartedAt - FILL_EVIDENCE_SKEW_MS),
+      // The buys the owner makes by hand afterwards are not read at all:
+      // enough of them would hide the slide's own among those left out.
+      ...(order.notAfter === undefined ? {} : { lte: new Date(order.notAfter) }),
+    },
+  };
+}
+
 /**
  * Of these buys, the ids of those that already FILL another order, under any
  * name. Asked of `fillRef` alone, which nothing but a fill writes: what a
@@ -106,6 +126,8 @@ export async function checkStock(order: EvidenceOrder, ref: string): Promise<Evi
   const named = parseFillRef(ref);
   if (!named) return { state: "rejected", why: "that is not a trade's name" };
   const buyCaip2 = buyCaip2Of(order);
+  const buys = buysSince(order, buyCaip2);
+  if (buys) await settleStockBuys(buys);
 
   let intent: StockIntentLike | null;
   let held = false;
@@ -142,22 +164,12 @@ export async function discoverStock(order: EvidenceOrder, accept?: AcceptTrade):
   let intents: StockIntentLike[] = [];
   let held = new Set<string>();
   try {
-    // With no network or no slide time there is nothing to search by; the
-    // judge says which.
-    if (buyCaip2 && Number.isFinite(order.fillStartedAt)) {
+    // With nothing to search by, the judge says what is missing.
+    const buys = buysSince(order, buyCaip2);
+    if (buys) {
+      await settleStockBuys(buys);
       intents = await prisma.crossChainIntent.findMany({
-        where: {
-          userId: order.userId,
-          buyCaip2,
-          // An EVM address is the same address in any case; a Solana mint is not.
-          buyToken: buyCaip2.startsWith("eip155:") ? { equals: order.address, mode: "insensitive" } : order.address,
-          createdAt: {
-            gte: new Date(order.fillStartedAt - FILL_EVIDENCE_SKEW_MS),
-            // The buys the owner makes by hand afterwards are not read at all:
-            // enough of them would hide the slide's own among those left out.
-            ...(order.notAfter === undefined ? {} : { lte: new Date(order.notAfter) }),
-          },
-        },
+        where: buys,
         select: INTENT,
         orderBy: { createdAt: "asc" },
         // One more than are judged, to know when there were more.
