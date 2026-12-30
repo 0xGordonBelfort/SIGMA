@@ -65,6 +65,7 @@ import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { FILL_EVIDENCE_SKEW_MS } from "../constants";
 import { parseFillRef } from "../fill";
 import type { EvidenceOrder, EvidenceResult } from "../ports";
+import { inWhole } from "../units";
 import {
   NOT_RULED_OUT,
   SOURCE_UNREAD,
@@ -382,8 +383,9 @@ async function readAndJudge(
 
   const r = judgeEvmLaunchReceipt({ ...base, receipt, blockTimestamp: timestamp, pool, curveTrades, poolSwaps, transfers, heldBefore });
   if (r.state !== "confirmed" || !r.size) return inItsBlock(r, receipt.blockNumber);
-  const usd = quoteInUsd(r.quoteRaw, robinhoodChain.nativeCurrency.decimals, await ethUsd);
-  return { ...r, size: { ...r.size, usd } };
+  const { decimals } = robinhoodChain.nativeCurrency;
+  const usd = quoteInUsd(r.quoteRaw, decimals, await ethUsd);
+  return { ...r, size: { ...r.size, usd, coins: r.quoteRaw === null ? null : inWhole(r.quoteRaw, decimals) } };
 }
 
 /** Is the reported trade this order's fill? */

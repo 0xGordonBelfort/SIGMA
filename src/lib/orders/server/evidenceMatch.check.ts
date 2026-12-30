@@ -102,6 +102,7 @@ function sized(name: string, r: EvidenceResult, want: Omit<TradeSize, "shareLeft
       got.usd === want.usd &&
       got.tokens === want.tokens &&
       got.shareSold === want.shareSold &&
+      (want.coins === undefined || got.coins === want.coins) &&
       (left === null ? rest === null : rest !== null && Math.abs(rest - left) < 1e-12),
     show([r, left])
   );
@@ -219,6 +220,11 @@ const curveTradeLog = (mint: string, trader: string, buy: boolean, m?: Moved): s
     tradeEvent(mint, trader, buy, m),
   ]),
 ];
+/** ... whose record ends before its amounts. */
+const bareLog = (buy: boolean): string[] => {
+  const said = Buffer.from(tradeEvent(MINT, OWNER, buy).slice("Program data: ".length), "base64").subarray(0, 73);
+  return call(LAUNCHPAD, [`Program data: ${said.toString("base64")}`]);
+};
 const poolSwapLog = (pool: string, trader: string, buy: boolean, m?: Moved): string[] => [
   ...call(BUDGET_PROGRAM),
   ...call(DEX, [
@@ -398,13 +404,16 @@ is("solana: a slide with no time judges nothing", sol("buy", curveBuy(), { order
   check("solana: a sale of everything that closes the token account counts from what was held", closed.state === "confirmed" && closed.tokensRaw === 5_000_000n, show(closed));
   const edge = sol("buy", curveBuy({ blockTime: EARLIEST / 1000 }));
   is("solana: a trade exactly as old as the skew allows is still the slide's", edge, "confirmed");
-  const noFlow = sol("buy", curveBuy({ lamports: { [OWNER]: [1_000_000_000, 1_000_000_000] } }));
-  check("solana: what was paid is left empty when the wallet's change is the wrong way round", noFlow.state === "confirmed" && noFlow.quoteRaw === null, show(noFlow));
+  const noFlow = sol("sell", curveSell({ lamports: { [OWNER]: [1_000_000_000, 1_000_000_000 - 5_000] } }));
+  check("solana: what a sale brought in is left empty when the wallet's change is the wrong way round", noFlow.state === "confirmed" && noFlow.quoteRaw === null, show(noFlow));
   const sponsored = sol(
-    "buy",
-    curveBuy({ signers: [STRANGER, OWNER], lamports: { [STRANGER]: [9_000_000, 8_000_000], [OWNER]: [5_000_000_000, 4_000_000_000] } })
+    "sell",
+    curveSell({ signers: [STRANGER, OWNER], lamports: { [STRANGER]: [9_000_000, 8_000_000], [OWNER]: [1_000_000_000, 1_500_000_000] } })
   );
-  check("solana: when another account pays the network fee, only the owner's own change is what was paid", sponsored.state === "confirmed" && sponsored.quoteRaw === 1_000_000_000n, show(sponsored));
+  check("solana: when another account pays the network fee, only the owner's own change is what came in", sponsored.state === "confirmed" && sponsored.quoteRaw === 500_000_000n, show(sponsored));
+  // (It closes the account that the tokens were in, and has its rent back.)
+  const all = sol("sell", curveSell({ lamports: { [OWNER]: [1_000_000_000, 1_502_034_280] }, tokens: [{ mint: MINT, owner: OWNER, pre: "3000000", post: null }] }));
+  check("solana: a sale's is all that it has added to the wallet", all.state === "confirmed" && all.quoteRaw === 502_039_280n, show(all));
 }
 
 // ── NOT THIS ORDER'S FILL ──
@@ -776,10 +785,9 @@ is(
     { usd: null, tokens: 3_335_506.191154, shareSold: 3_335_506_191_154 / 16_337_173_181_169 },
     12_933_595_435_093 / 16_337_173_181_169
   );
-  const bare = Buffer.from(tradeEvent(MINT, OWNER, false).slice("Program data: ".length), "base64").subarray(0, 73).toString("base64");
   sized(
     "solana size: a record that ends before its amounts leaves what the balance lost",
-    sol("sell", curveSell({ logs: call(LAUNCHPAD, [`Program data: ${bare}`]) })),
+    sol("sell", curveSell({ logs: bareLog(false) })),
     { usd: null, tokens: 3, shareSold: 0.6 }
   );
 
@@ -810,9 +818,13 @@ is(
 
   // A one-dollar first buy at $200 a SOL. The wallet also pays the rent of the
   // accounts it opens and a tip: its whole change is no longer one dollar.
-  const small = curveBuy({ lamports: { [OWNER]: [5_000_000_000, 5_000_000_000 - 5_000_000 - 4_600_000 - 5_000] }, logs: curveTradeLog(MINT, OWNER, true, { lamports: 5_000_000n, tokens: 5_000_000n }) });
-  const r = sol("buy", small);
-  const whole = r.state === "confirmed" ? quoteInUsd(r.quoteRaw, 9, 200) : null;
+  const lamports = { [OWNER]: [5_000_000_000, 5_000_000_000 - 5_000_000 - 4_600_000 - 5_000] as [number, number] };
+  const small = curveBuy({ lamports, logs: curveTradeLog(MINT, OWNER, true, { lamports: 5_000_000n, tokens: 5_000_000n }) });
+  const paid = (r: EvidenceResult) => (r.state === "confirmed" ? r.quoteRaw : null);
+  check("solana: what a buy paid is what its venue took, and no rent nor tip", paid(sol("buy", small)) === 5_000_000n, show(sol("buy", small)));
+  const unsaid = paid(sol("buy", curveBuy({ lamports, logs: bareLog(true) })));
+  check("... and where the venue does not say, all that the wallet paid but for the network's fee", unsaid === 9_600_000n, show(unsaid));
+  const whole = quoteInUsd(unsaid, 9, 200);
   const traded = quoteInUsd(ownRecorded(judged("buy", small)).lamports, 9, 200);
   check("solana: a one-dollar first buy is worth one dollar, not what the wallet paid in all", traded === 1 && fitsUsd(1)({ usd: traded, tokens: null, shareSold: null }), show([traded, whole]));
   check("... which by the wallet's whole change would not have fitted its own order", whole !== null && !fitsUsd(1)({ usd: whole, tokens: null, shareSold: null }), show(whole));
@@ -1948,12 +1960,12 @@ async function readers(): Promise<void> {
   const [BUY, SELL] = [solOrder("buy"), solOrder("sell")];
   reset();
   land(1, curveBuy());
-  sized("reader, solana: a named buy, with its dollars at what a SOL is worth", await evidence.check(BUY, `sig:${sig(1)}`), { usd: 200, tokens: 5, shareSold: null });
+  sized("reader, solana: a named buy, with its dollars at what a SOL is worth, and the SOL", await evidence.check(BUY, `sig:${sig(1)}`), { usd: 200, coins: 1, tokens: 5, shareSold: null });
   land(2, curveSell());
-  sized("reader, solana: a named sell, with its share too", await evidence.check(SELL, `sig:${sig(2)}`), { usd: 100, tokens: 3, shareSold: 0.6 });
-  sized("reader, solana: the same buy when it is found", await evidence.discover(BUY), { usd: 200, tokens: 5, shareSold: null });
+  sized("reader, solana: a named sell, with its share too", await evidence.check(SELL, `sig:${sig(2)}`), { usd: 100, coins: 0.5, tokens: 3, shareSold: 0.6 });
+  sized("reader, solana: the same buy when it is found", await evidence.discover(BUY), { usd: 200, coins: 1, tokens: 5, shareSold: null });
   down.rate = true;
-  sized("reader, solana: with no rate the dollars are empty and the proof stands", await evidence.check(BUY, `sig:${sig(1)}`), { usd: null, tokens: 5, shareSold: null });
+  sized("reader, solana: with no rate the dollars are empty and the proof stands", await evidence.check(BUY, `sig:${sig(1)}`), { usd: null, coins: 1, tokens: 5, shareSold: null });
   sized("reader, solana: ... and so it does for a trade that was found", await evidence.discover(BUY), { usd: null, tokens: 5, shareSold: null });
 
   const { deriveDexPool } = loaded("@/lib/solana/dexPrograms") as typeof import("@/lib/solana/dexPrograms");
@@ -2220,7 +2232,7 @@ async function readers(): Promise<void> {
   const sale = (n: number, afterMs: number, tokens: bigint, over: Partial<EvmTrade> = {}) => evmTrade(n, afterMs, { buy: false, tokens, ...over });
   reset();
   evmTrade(1, 3_000);
-  sized("reader, robinhood: a named buy, with its dollars at what an ETH is worth", await evidence.check(E_BUY, `tx:${hashOf(1)}`), { usd: 300, tokens: 1, shareSold: null });
+  sized("reader, robinhood: a named buy, with its dollars at what an ETH is worth, and the ETH", await evidence.check(E_BUY, `tx:${hashOf(1)}`), { usd: 300, coins: 0.1, tokens: 1, shareSold: null });
   check("... asks for no balance: a buy has no share", !evmReads.includes("balanceOf"), show(evmReads));
   reset();
   sale(1, 3_000, ONE);

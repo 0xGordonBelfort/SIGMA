@@ -15,3 +15,6 @@ export function baseUnits(amount: number, decimals: number, up = false): bigint 
 
 /** Base units, as so many of it. */
 export const inWhole = (units: bigint, decimals: number): number => Number(units) / 10 ** decimals;
+
+/** The decimal places of a chain's own coin, where launches are: SOL's, and ETH's. */
+export const coinDecimals = (chain: string): number => (chain === "solana" ? 9 : 18);

@@ -66,6 +66,12 @@ const notice = (over: Partial<OrderNotice> = {}): OrderNotice => ({
   const over = orderNoticeLine(notice({ kind: "limit-buy", status: "expired", ended: true }));
   check("an order whose end date passed says so, and names its level", over === "— your limit buy on DOGE at $0.12 has ended. Its end date passed.", over);
   check("an older row of the same order still says that its level was reached", orderNoticeLine(notice({ kind: "limit-buy", status: "expired" })) === "— your limit buy on DOGE reached $0.12.");
+  // One that was to fill by itself, and found its money gone.
+  const spent = orderNoticeLine(notice({ kind: "limit-buy", spent: true }));
+  check("a buy whose money had left the wallet says so, and what there is to do", spent === "— your limit buy on DOGE reached $0.12, but the money set aside for it isn't enough any more. Slide to fill it.", spent);
+  for (const status of ORDER_STATUSES.filter((s) => s !== "triggered")) {
+    check(`... and only while there is something to do (${status})`, orderNoticeLine(notice({ kind: "limit-buy", status, spent: true })) === orderNoticeLine(notice({ kind: "limit-buy", status })));
+  }
   const unread = orderNoticeLine(notice({ kind: "limit-sell", status: "expired", ended: true, levelUsd: "0", label: " " }));
   check("a level that cannot be read is not printed as one", !unread.includes("$") && unread.includes("on this token") && /has ended/.test(unread), unread);
 }

@@ -13,9 +13,10 @@
 //   • the program or contract, always: a coin may be named like another's
 //   • the coin
 //   • on Solana, whose trade it is: this wallet's, and nobody else's beside it
-//   • what may be spent, and the fewest tokens to be had for it. That is an outer
+//   • what may be spent, which is what was set aside for the order (types.ts
+//     `payMostRaw`), and the fewest tokens to be had for it. That is an outer
 //     bound of the price of a buy: the order is in dollars and this in the chain's
-//     coin, with room for that to move (constants.ts `PERMIT_COIN_ROOM`). Sigma's
+//     coin, with room for that to fall (constants.ts `PERMIT_COIN_FALL`). Sigma's
 //     own trades keep to the order's price (`OWN_PRICE_WITHIN_BPS`).
 //   • how many may be sold, where that is known
 //   • the moment after which nothing is allowed any more (on Robinhood the trade's

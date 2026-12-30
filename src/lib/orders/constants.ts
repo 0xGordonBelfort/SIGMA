@@ -9,12 +9,10 @@ import { DEFAULT_SLIPPAGE_BPS } from "@/lib/trading/slippage";
  *  (phoneTradeMath.ts MAX_ORDER_USD); the gate pins that the two agree. */
 export const MAX_ORDER_USD = 15_000;
 
-/** The least a dollar-sized order may be. Under this a venue's own floor
- *  refuses the trade anyway (0.001 SOL on the curve, $2 on a stock). */
-export const MIN_ORDER_USD = 1;
-
-/** A stock buy's own floor on the rail it fills through. */
-export const MIN_STOCK_ORDER_USD = 2;
+/** The least an order in dollars may be, and any trade in the app (founder,
+ *  2026-12-29). All of what is held can be sold however little it is worth: such an
+ *  order is a share, and not so many dollars. */
+export const MIN_ORDER_USD = 2;
 
 /** The largest level the order's column can keep: twelve whole digits. */
 export const MAX_LEVEL_USD = 1e11;
@@ -60,10 +58,60 @@ export const FEE_KEPT_BACK = { solana: 0.01, robinhood: 0.001 } as const;
 /** ... and beside a sell, which spends none of the coin but the fee itself: this
  *  part of it. */
 export const SELL_FEE_PART = 0.1;
+/** What the trade of one limit buy may cost its owner's wallet beside what it pays: the
+ *  network fee, and on Solana what the two accounts must hold that a first buy of a coin
+ *  opens (0.0036), and what a wallet has to keep (0.0009). So much is set aside for each of
+ *  them as it is placed, or the trades of the first would leave the last without. (On a day
+ *  when the network asks for many times its usual price they still may.) */
+export const EACH_TRADE = { solana: 0.005, robinhood: 0.0001 } as const;
 /** How far a wallet may fall short of what an order needs, as a part of it,
  *  and still be taken to have it. The page works its dollars out at the coin's
  *  rate as it read it, and the server at its own. */
 export const MONEY_SLACK = 0.02;
+
+// ── Dollars, and the chain's own coin ──
+
+/** An order is in dollars, and a launch is paid for in its chain's coin. Where the
+ *  wallet has too little of that, it is made of its owner's dollars as the order is
+ *  placed (dollars.ts). That takes a while, in which the coin's rate moves: such an
+ *  order is taken though its coin has lost this much of its worth by then. (It pays
+ *  what is there for it.) */
+export const SWAPPED_SLACK = 0.1;
+/** ... with no more than so many swaps. (One, nearly always.) */
+export const SWAPS_PER_ORDER = 3;
+/** ... and it is placed no later than this after its owner asked for it. No swap is on
+ *  its way for longer either: what one takes out of a wallet has left it by then. */
+export const SWAP_FOR_MS = 5 * 60_000;
+/** What has just come in may not be shown yet by a node that is a little behind: it
+ *  is asked again this often, for this long. */
+export const SWAP_SHOWN_WITHIN_MS = 12_000;
+export const SWAP_LOOK_EVERY_MS = 2_000;
+/** A wallet may have been read this long before the time that its chain gives the
+ *  reading: what has moved there since may not be in it. */
+export const SHOWN_AFTER_MS = 3_000;
+/** A page begins a swap this soon after it was told of it, or not at all. So one that
+ *  the app has never heard of by then never was, and never will be. */
+export const SWAP_BEGINS_WITHIN_MS = 30_000;
+export const SWAP_NEVER_AFTER_MS = 60_000;
+/** What came of a swap: the app says so by then, or nobody can tell yet. */
+export const SWAP_TOLD_WITHIN_MS = 15_000;
+/** An order that needs what another brings waits for it this long: longer than it takes
+ *  until one that nobody has heard of never was. */
+export const SWAP_WAITED_FOR_MS = 2 * 60_000;
+/** What was swapped for an order that was not placed after all waits this long for its
+ *  owner to try once more. Then it goes back into dollars, as what an order leaves does
+ *  (book.ts). */
+export const SWAPPED_WAITS_MS = 2 * 60_000;
+/** ... where it is worth this much: that is a trade like any other. */
+export const BACK_FROM_USD = MIN_ORDER_USD;
+/** What cannot go back just now is looked at again after this long, so many times; then
+ *  the next page, or the next change, sets it off. */
+export const BACK_AGAIN_MS = 2 * 60_000;
+export const BACK_AGAINS = 3;
+/** Of the orders that are over, so many are booked at a time. */
+export const BOOKED_AT_ONCE = 50;
+/** ... and a page tells of so many swaps. */
+export const SWAPS_AT_ONCE = 20;
 
 // ── How many ──
 
@@ -322,7 +370,9 @@ export const OVER_FIT_STEPS = 2;
 // ── Rate limits (per account) ──
 
 export const ORDER_LIMITS = {
-  place: { max: 30, windowMs: 10 * 60_000 },
+  /** One order may be asked for several times: again once its money has been swapped,
+   *  and until a node shows that (dollars.ts). */
+  place: { max: 60, windowMs: 10 * 60_000 },
   cancel: { max: 120, windowMs: 60_000 },
   /** Asking the watcher to look now, from an open page. */
   check: { max: 30, windowMs: 60_000 },
@@ -340,6 +390,9 @@ export const ORDER_LIMITS = {
    *  that is signed takes two for each wallet, and a page that is not answered
    *  leaves it after a few minutes (permit/browser.ts). */
   permission: { max: 45, windowMs: 60_000 },
+  /** What of the chain's coin goes back into dollars, and that it has: two for each
+   *  swap. And what is set aside of it, and what is gone: four for each trade by hand. */
+  back: { max: 120, windowMs: 60_000 },
 } as const;
 
 /** The longest a request may run (`maxDuration` of the routes). What it writes
@@ -371,8 +424,7 @@ export const SWEEP_LOOKED_NAME = "spot-orders-looked";
 export const OWN_PRICE_WITHIN_BPS = 300;
 /** ... and the fewest tokens that a buy's list at Privy lets it take are those that
  *  its dollars buy at this: a little looser, so that no trade is lost to a rounding.
- *  (What it may SPEND for them is in the chain's coin, with room in it:
- *  `PERMIT_COIN_ROOM`.) */
+ *  (And with room for its chain's coin to fall: `PERMIT_COIN_FALL`.) */
 export const PERMIT_PRICE_WITHIN_BPS = 500;
 /** A stop sells at the price there is: it takes what the market gives at that
  *  moment less this, and more on each next try, so that it gets out. */
@@ -401,16 +453,13 @@ export const TELL_AFTER_MS = 5 * 60_000;
 export const PERMIT_LASTS_MS = 90 * 24 * 60 * 60_000;
 /** ... once it is this much shorter than it could be. */
 export const PERMIT_RENEW_AFTER_MS = 15 * 24 * 60 * 60_000;
-/** A buy's permission is in the chain's coin and its order in dollars: room for
- *  the coin to fall while its owner is away, so that the same dollars are more of
- *  it. That room is also what the list itself leaves open on the price: Sigma's own
- *  trades keep to the order's, and the list alone would let half as much again be
- *  paid for the same tokens. */
-export const PERMIT_COIN_ROOM = 1.5;
-/** ... and it is written again when less than this much of the room is left, or
- *  when the coin has risen so far that there is this much more of it. */
-export const PERMIT_COIN_ROOM_LEFT = 1.15;
-export const PERMIT_COIN_ROOM_OVER = 1.2;
+/** A buy may spend what was set aside for it in its chain's coin, and that buys fewer
+ *  tokens once the coin has fallen. Its list lets it take as few as it gets when the
+ *  coin is down to one part in this many of what it was: from there on it is its
+ *  owner's to slide. That room is also what the list itself leaves open on the price:
+ *  Sigma's own trades keep to the order's, and the list alone would let half as much
+ *  again be paid for the same tokens. */
+export const PERMIT_COIN_FALL = 1.5;
 /** The longest a list may be, as it is sent. Privy take 128 KB of program
  *  descriptions on one, beside whatever else it says; here all of it together stays
  *  under that. */

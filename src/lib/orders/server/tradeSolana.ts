@@ -74,7 +74,8 @@ import {
   readLaunchSplit,
 } from "@/lib/solana/programs";
 import { PACKET_DATA_SIZE_BYTES, wireSize } from "@/lib/solana/txSize";
-import { SELL_FEE_PART } from "../constants";
+import { EACH_TRADE, SELL_FEE_PART } from "../constants";
+import { MONEY_SPENT } from "../copy";
 import { makeFillRef, parseFillRef } from "../fill";
 import { cannot, offerOf, toSpend, unitsToSell, unsigned } from "../hand/decide";
 import type { Cannot, Offer, Signed, TradeAsk, Trader } from "../hand/ports";
@@ -87,7 +88,7 @@ import { chainReadingTime, clockSeconds, decideSolanaLaunch, forEachLimited, set
 import { accountsFor, launchFacts, solRate, solanaHere, type Account } from "./pricesSolana";
 import { solanaAsAsked, toBeSigned } from "./signedBack";
 import { solanaNode } from "./solanaNode";
-import { feeKeptBack, feeOfOwnTrade } from "./switches";
+import { WALLET_KEEPS, feeBesideOrders } from "./switches";
 
 const SOL_DECIMALS = 9;
 /** Where a token account keeps its amount: after its mint and its owner. */
@@ -118,9 +119,7 @@ const COMPUTE_ROOM = 1.3;
 const COMPUTE_SPARE = 10_000;
 /** Where a node does not say what it took. */
 const COMPUTE_GUESS = 600_000;
-/** What a wallet has to keep to be there at all, and what its one signature costs, in
- *  lamports. */
-const WALLET_KEEPS = 890_880;
+/** What its one signature costs, in lamports. */
 const SIGNATURE_COSTS = 5_000;
 
 /** How many of a token account's movements are read back at the most, and how
@@ -256,12 +255,12 @@ export function createSolanaTrader({ door, connection = solanaNode, rate = solRa
     if (g.program !== m.program.toBase58() || (m.pool ? g.pool !== "dex" : !g.curve)) return cannot("permit", "its list is not for where the coin trades now");
 
     let pays: bigint;
-    const keeps = lamportsOf(buying ? feeOfOwnTrade("solana") : feeKeptBack("solana") * SELL_FEE_PART);
+    const keeps = lamportsOf(buying ? EACH_TRADE.solana : feeBesideOrders("solana") * SELL_FEE_PART);
     if (buying) {
       if (!("usd" in sizing)) return cannot("owner", "a buy that is not in dollars");
       if (!m.pool && m.launch.launchMode === BY_A_LIST) return cannot("owner", "the launch asks its buyers for proof");
-      const spends = toSpend(baseUnits(sizing.usd / m.payUsd, SOL_DECIMALS), m.lamports, keeps);
-      if (spends === null) return cannot("owner", "there is not enough SOL in the wallet");
+      const spends = toSpend(baseUnits(sizing.usd / m.payUsd, SOL_DECIMALS), order.payMostRaw, m.lamports, keeps);
+      if (spends === null) return cannot("owner", MONEY_SPENT);
       const room = m.pool ? null : maxUsefulSolIn(m.launch, m.feeBps);
       if (room !== null && room < spends) return cannot("price", "the launch market has less left than this buys");
       pays = spends;

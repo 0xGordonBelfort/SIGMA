@@ -104,6 +104,7 @@ function services(): Services {
     purses: createPurseReader(),
     evidence: createFillEvidence(),
     executor: orderExecutor({ announce: broadcastNotification, away: fillsHere }),
+    // (`witness`, others to ask about a stock's price: there are none yet.)
     // Handed over with the switch off as well: a trade that is out by then is seen
     // to its end, and one that came to nothing is known by its name. None is begun.
     // (Where its table is not there, none ever was.)

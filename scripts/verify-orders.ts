@@ -220,6 +220,7 @@ function sampleOrder(): OrderRecord {
     triggeredAt: null, triggeredPriceUsd: null, triggerCount: 0, lastNotifiedAt: null, fillClaimId: null, fillWallet: null, fillStartedAt: null,
     fillEndedAt: null, fillAttempts: 0, fillReportedAt: null, fillReportedRef: null, fillSearchedAt: null, fillRef: null, attention: null, filledAt: null, filledPriceUsd: null,
     fillTokens: null, filledTokensRaw: null, filledQuoteRaw: null, filledTokens: null, filledUsd: null, filledWallet: null, soldAll: false, putAwayAt: null, closedAt: null, closeReason: null, askedAt: 0, createdAt: 0, updatedAt: 0,
+    payMostRaw: null, swappedRaw: null, filledAway: false, bookedAt: null,
   };
 }
 

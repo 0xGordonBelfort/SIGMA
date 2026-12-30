@@ -88,7 +88,7 @@ export function autofillSwitch(): { on: boolean; asked: boolean; signerId: strin
  * what the ticket's own MAX leaves behind.
  *
  * (A trade that Sigma makes by itself is paid for by its owner's wallet, also
- * where Sigma pays for a slide: `feeOfOwnTrade`.)
+ * where Sigma pays for a slide: `feeBesideOrders`.)
  */
 export function feeKeptBack(chain: string): number {
   const solana = chain === "solana";
@@ -99,5 +99,8 @@ export function feeKeptBack(chain: string): number {
   return evmSponsorshipEnabled() ? 0 : FEE_KEPT_BACK.robinhood;
 }
 
-/** What a buy that Sigma makes by itself leaves in the wallet for its fee. */
-export const feeOfOwnTrade = (chain: keyof typeof FEE_KEPT_BACK): number => feeKeptBack(chain) || FEE_KEPT_BACK[chain];
+/** Solana lets no wallet keep fewer lamports than this, but none at all. */
+export const WALLET_KEEPS = 890_880;
+
+/** ... beside the orders that wait: never nothing where they fill by themselves. */
+export const feeBesideOrders = (chain: keyof typeof FEE_KEPT_BACK): number => feeKeptBack(chain) || (autofillSwitch().on ? FEE_KEPT_BACK[chain] : 0);

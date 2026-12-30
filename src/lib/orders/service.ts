@@ -24,8 +24,10 @@
 // the hand (hand/hand.ts), from `sweep` and from nowhere else, so that no
 // request of anybody's can make any account trade.
 
+import { countCoin, goesBack, inPassing, networkIn, swappedFor, type Counted } from "./book";
 import { assetRefusal, exitsRefusal, gapRefusal } from "./capability";
 import {
+  BOOKED_AT_ONCE,
   FILL_CHECK_EVERY_MS,
   FILL_CLAIM_TTL_MS,
   FILL_DISCOVER_EVERY_MS,
@@ -66,6 +68,7 @@ import {
   SETTLE_BUDGET_MS,
   SETTLE_ROOM_MS,
   SOLD_BY_HAND_AFTER_MS,
+  SWAPS_AT_ONCE,
   SWEEP_MAX_ORDERS,
   SWEEP_PAGE,
   TRANSFER_CUT_MOST,
@@ -84,13 +87,29 @@ import {
 } from "./copy";
 import { evaluateOrder, inShares, isSplit, levelReached, nearerTo, splitInto, usablePrice } from "./evaluate";
 import { boughtBy, boughtTokens, carriedExits, countOf, leftNothing, ofEverything, sellsAll, setAside } from "./exits";
-import { makeFillRef, metOf, planFill, tokensOf } from "./fill";
-import { cannotPay, cannotSell, ownTokens } from "./funds";
+import { makeFillRef, metOf, paysUsd, planFill, tokensOf } from "./fill";
+import { canPay, canPayFee, cannotPay, cannotSell, ownTokens, type Short } from "./funds";
 import { wasTold } from "./hand/decide";
 import { runHand } from "./hand/hand";
 import type { HandCalls, HandJob, OwnLeft } from "./hand/ports";
 import { isOwnClaim } from "./machine";
-import type { EvidenceOrder, EvidenceResult, ListFilter, MetTrade, MoveGuard, NetworkScope, NewOrder, OrderServiceDeps, PricedAsset, Purse, TradeVerdict } from "./ports";
+import type {
+  CoinBook,
+  CoinPlace,
+  CoinSwap,
+  EvidenceOrder,
+  EvidenceResult,
+  ListFilter,
+  MetTrade,
+  MoveGuard,
+  NetworkScope,
+  NewOrder,
+  OrderServiceDeps,
+  PlaceArgs,
+  PricedAsset,
+  Purse,
+  TradeVerdict,
+} from "./ports";
 import {
   askedAgain,
   asksForExits,
@@ -100,8 +119,10 @@ import {
   checkSide,
   isPlacementKey,
   readAsset,
+  readCoinWords,
   readKind,
   walletOn,
+  type CoinSaid,
 } from "./rules";
 import {
   LIVE_STATUSES,
@@ -119,11 +140,14 @@ import {
   type OrderKind,
   type OrderRecord,
   type OrderRefusal,
+  type OrderSide,
   type OrderStatus,
   type OrderSystemView,
   type PriceObservation,
   type PriceRead,
   type SpotOrderView,
+  type SwapAsked,
+  type SwapOpen,
   type TradeSize,
 } from "./types";
 import { systemView, toView as viewOf } from "./view";
@@ -149,6 +173,15 @@ export interface BegunFill {
    *  trade itself. */
   claimExpiresAt: string;
   order: SpotOrderView;
+}
+
+export interface CoinsBack {
+  /** So much of the coin in one of the account's wallets is to be made dollars now. */
+  swap: SwapAsked | null;
+  /** The swaps of which nobody has said yet what came of them. */
+  open: SwapOpen[];
+  /** There may be more in a minute or two. */
+  later: boolean;
 }
 
 export interface SweepResult {
@@ -226,6 +259,14 @@ export interface OrderService {
    *  on the way) is the same slide, never a second one. */
   beginFill(userId: string, id: string, body?: unknown): Promise<Result<BegunFill>>;
   reportFill(userId: string, id: string, body: unknown): Promise<Result<SpotOrderView>>;
+  /** What of the coin in this account's wallets no order has, and is to go back into
+   *  dollars now (book.ts). `came`: what has come of the swaps that its page was asked
+   *  for. `onlyLooks`: what is gone of it is written down, and nothing goes back yet. */
+  back(userId: string, came?: CoinSaid["came"], onlyLooks?: boolean): Promise<CoinsBack>;
+  /** How much of its chain's coin in this wallet waits for this account's limit buys, or
+   *  is on its way for one, in base units: what is bought by hand is to leave that alone.
+   *  `but`: one of them that is being paid for right now. */
+  aside(userId: string, chain: string, wallet: string, but?: string | null): Promise<bigint>;
   /** One look at every live order. The watcher's. `withinMs`: it has about
    *  this long. `after`: where the last look stopped (its `next`). */
   sweep(opts?: { withinMs?: number; after?: string | null }): Promise<SweepResult>;
@@ -261,6 +302,26 @@ function evidenceOrder(o: OrderRecord): EvidenceOrder {
     fillStartedAt: o.fillStartedAt ?? o.updatedAt,
   };
 }
+
+/** The money for an order is there, and this much of its chain's coin is the order's: then
+ *  this is what its wallet's book is from now on. Or it is not, and `lacks` says how much
+ *  of that coin is missing for it. */
+type Money =
+  | { ok: true; payMostRaw: bigint | null; swappedRaw: bigint | null; coin?: PlaceArgs["coin"] }
+  | { ok: false; refusal: OrderRefusal; lacks?: Pick<Short, "missing" | "needs"> & NonNullable<PlaceArgs["coin"]> & { book: CoinBook } };
+
+/** The swaps of which nobody has said yet what came of them: the last ones, as many as a
+ *  page tells of at a time. */
+const openOf = (book: CoinBook, now: number, askKey: string | null = null): SwapOpen[] =>
+  book.swaps
+    .filter((s) => s.moved === null)
+    .slice(-SWAPS_AT_ONCE)
+    .map((s) => ({ key: s.key, ago: Math.max(0, now - s.begunAt), ...(askKey !== null && s.askKey === askKey ? { its: true } : {}) }));
+const askedOf = ({ chain, wallet }: CoinPlace, s: CoinSwap): SwapAsked => ({ key: s.key, chain, wallet, units: s.units.toString() });
+
+/** Is this a buy whose money is still to be spent? One whose trade has gone out has been
+ *  paid for already. */
+const toPay = (o: OrderRecord): boolean => ORDER_SIDE[o.kind] === "buy" && !(o.status === "filling" && o.fillReportedAt !== null);
 
 /** When an order's last slide was over, as far as the record can say. One
  *  whose browser has said nothing was over when the server stopped waiting for
@@ -536,6 +597,16 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     // told them of.
     const isDue = (o: OrderRecord, priceUsd: number | null): boolean =>
       o.status === "triggered" && (o.executor === "signer" || !wasTold(o)) && priceUsd !== null && levelReached(o.kind, priceUsd, o.levelUsd);
+    // Others are asked about a stock's price before an order is ready by it, once for
+    // all of its orders on one side (ports.ts `StockWitness`).
+    const said = new Map<OrderSide, Promise<boolean>>();
+    const borneOut = (o: OrderRecord): Promise<boolean> | boolean => {
+      if (o.assetKind !== "stock" || !deps.witness || !told) return true;
+      const side = ORDER_SIDE[o.kind];
+      const is = said.get(side) ?? deps.witness.agrees(pricedAsset(o), side, told.priceUsd).then((yes) => yes === true, () => false);
+      said.set(side, is);
+      return is;
+    };
 
     for (const listed of orders) {
       if (listed.status !== "open" && listed.status !== "triggered") continue;
@@ -568,6 +639,11 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
             see(order.id, d.priceUsd);
             break;
           case "trigger": {
+            // (Not borne out: it stays sighted, and is asked about at the next look.)
+            if (!(await borneOut(order))) {
+              see(order.id, d.priceUsd);
+              break;
+            }
             const effects = executor.onTrigger(order, now);
             // Guarded on the first sighting this decision confirmed. The
             // order was read at the start of the look; if another look has
@@ -782,7 +858,9 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       const at = priceUsd ?? order.triggeredPriceUsd ?? order.levelUsd;
       const usd = known(size.usd) ? size.usd : known(size.tokens) ? size.tokens * at : null;
       if (!known(usd)) return unknown;
-      const ratio = usd / order.sizeUsd;
+      // (What a buy pays can be less than its dollars: `payMostRaw`.)
+      const coinUsd = known(size.usd) && known(size.coins) && size.coins > 0 ? size.usd / size.coins : undefined;
+      const ratio = usd / paysUsd(order, coinUsd);
       if (allThereWas && ratio < 1) return { fit: "fits", off: 0 };
       const off = Math.abs(ratio - 1);
       const [least, most] =
@@ -1182,6 +1260,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     until?: number
   ): Promise<"filled" | "used" | "moved"> {
     const late = !isLive(order.status);
+    const away = await madeAway(order, proof);
     const out = await store.move(
       order.id,
       {
@@ -1195,6 +1274,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         usd: proof.size?.usd ?? null,
         wallet: proof.wallet ?? null,
         ...(sellsAll(order, proof.size) ? { soldAll: true as const } : {}),
+        ...(away ? { away: true as const } : {}),
         ...(late ? { late: true as const } : {}),
       },
       now,
@@ -1207,6 +1287,18 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       return "filled";
     }
     return out.tradeUsed ? "used" : "moved";
+  }
+
+  /** Did Sigma make this trade of the order's? The hand writes down the name of each of
+   *  its own before it is sent, on the order and beside it (hand/hand.ts, rule 2). Where
+   *  neither says so, it did not. (Where that cannot be read just now, nothing is written
+   *  down of the fill either: this throws.) */
+  async function madeAway(order: OrderRecord, proof: Extract<EvidenceResult, { state: "confirmed" }>): Promise<boolean> {
+    const names = [proof.ref, ...(proof.names ?? [])];
+    if (isOwnClaim(order) && order.fillReportedRef !== null && names.includes(order.fillReportedRef)) return true;
+    if (!deps.hand || order.fillAttempts === 0) return false;
+    const sent = (await deps.hand.tries.of([order.id])).get(order.id)?.sent;
+    return !!sent && names.includes(sent.ref);
   }
 
   /**
@@ -1723,49 +1815,108 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     );
   }
 
+  /** What the coin in one wallet is for (book.ts), by its chain, its book and these of the
+   *  account's orders. */
+  function countIn(
+    place: CoinPlace,
+    held: { units: bigint; at: number },
+    book: CoinBook,
+    live: readonly OrderRecord[],
+    over: readonly OrderRecord[],
+    now: number
+  ): Counted {
+    const its = (o: OrderRecord) => o.assetKind === "launch" && o.chain === place.chain && o.wallet === place.wallet;
+    const buys = live.filter((o) => its(o) && ORDER_SIDE[o.kind] === "buy");
+    return countCoin(held, purses.each(place.chain), book, buys, over.filter(its), (o) => inDoubt(o, live, now), now);
+  }
+
   /**
-   * Is the money for this order there, or what it is to sell? Null: it is. What
-   * the account's other orders are to spend or to sell of the same is not
-   * (funds.ts), less the ones whose place this one takes.
+   * Is the money for this order there, and how much of it is the order's; or what it
+   * is to sell? What the account's other orders are to spend or to sell of the same
+   * is not (funds.ts), less the ones whose place this one takes. `askKey`: this very
+   * placement, for which some of the coin may have been swapped (book.ts `swappedFor`).
    */
-  async function shortOf(
+  async function moneyFor(
     o: Pick<OrderRecord, "userId" | "kind" | "assetKind" | "chain" | "address" | "levelUsd" | "sizeUsd" | "wallet">,
+    askKey: string,
     purse: Purse | null,
     replaces: readonly OrderRecord[],
     now: number
-  ): Promise<OrderRefusal | null> {
-    if (!purse) return refusal("BALANCE_UNAVAILABLE");
+  ): Promise<Money> {
+    const not = (r: OrderRefusal): Money => ({ ok: false, refusal: r });
+    const fine: Money = { ok: true, payMostRaw: null, swappedRaw: null };
+    if (!purse) return not(refusal("BALANCE_UNAVAILABLE"));
+    const { userId, chain, wallet } = o;
+    const { coin, balance, tokens } = purse;
     const buying = ORDER_SIDE[o.kind] === "buy";
-    const live = await store.listForUser(o.userId, {
-      scope: deps.scope,
-      ...(buying ? {} : { asset: { chain: o.chain, address: o.address } }),
-      statuses: LIVE_STATUSES,
-      limit: LIST_LIMIT,
-    });
+    const network = networkIn(chain, deps.scope);
+    const place = coin && wallet !== null && network !== null ? { userId, chain, network, wallet } : null;
+    // (The book before the orders: whatever is written there after this has a later turn,
+    // and then nothing that rests on this is.)
+    const book = place && (await store.readBook(place, now));
+    const live = await store.listForUser(userId, { scope: deps.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT });
     // One of those may have traded with nobody knowing it yet (`inDoubt`). What it
-    // sold, or spent, is out of the wallet then, and still set aside. And a wallet
-    // may have been read before what is set aside there had come in. Where that is
+    // sold, or spent, is out of the wallet then, and still set aside. Where that is
     // all that stands in the way, it is known in a moment.
     const soon = refusal("BUSY", { message: SLIDE_CHECKING });
+    const doubted = (w: OrderRecord) => inDoubt(w, live, now);
     if (!buying) {
-      const why = cannotSell(purse, o, setAside(live, o.wallet));
-      if (!why) return null;
-      const doubted = new Set(live.filter((w) => inDoubt(w, live, now)).map((w) => w.parentId));
-      const without = live.filter((w) => !doubted.has(w.parentId));
-      if (!cannotSell(purse, o, setAside(without, o.wallet))) return soon;
-      return (await tradedSince(purse, o)) ? soon : why;
+      const onIt = live.filter((w) => w.chain === chain && w.address === o.address);
+      const why = cannotSell(tokens ?? 0, o, setAside(onIt, wallet));
+      if (why) {
+        const theirs = new Set(onIt.filter(doubted).map((w) => w.parentId));
+        const without = onIt.filter((w) => !theirs.has(w.parentId));
+        if (!cannotSell(tokens ?? 0, o, setAside(without, wallet))) return not(soon);
+        return not((await tradedSince(purse, o)) ? soon : why);
+      }
     }
-    const waiting = live.filter(
-      (w) =>
-        ORDER_SIDE[w.kind] === "buy" &&
-        w.assetKind === o.assetKind &&
-        (o.assetKind === "stock" || (w.chain === o.chain && w.wallet === o.wallet)) &&
-        // One whose trade has gone out has been paid for already.
-        !(w.status === "filling" && w.fillReportedAt !== null) &&
-        !replaces.some((r) => r.id === w.id)
-    );
-    const why = cannotPay(purse, o, waiting);
-    return why && !cannotPay(purse, o, waiting.filter((w) => !inDoubt(w, live, now))) ? soon : why;
+    if (balance) {
+      const waiting = live.filter((w) => toPay(w) && w.assetKind === o.assetKind && !replaces.some((r) => r.id === w.id));
+      const why = cannotPay(balance, o, waiting);
+      return why ? not(cannotPay(balance, o, waiting.filter((w) => !doubted(w))) ? why : soon) : fine;
+    }
+    if (!coin || !place || !book) return not(refusal("BALANCE_UNAVAILABLE"));
+
+    // (After the ones that stand: one that ends in between is in both, and stands.)
+    const ended = await store.listForUser(userId, { scope: deps.scope, statuses: ENDED_STATUSES, latest: "ended", limit: LIST_LIMIT });
+    const over = ended.filter((e) => !live.some((w) => w.id === e.id));
+    const without = (gone: readonly OrderRecord[]) => countIn(place, { units: coin.units, at: purse.at }, book, live.filter((w) => !gone.includes(w)), [...over, ...gone], now);
+    const counted = without(live.filter((w) => replaces.some((r) => r.id === w.id)));
+    const changeTo = ({ rest, booked, lowered }: Counted) => ({ turn: book.turn, rest, booked, lowered });
+    const lacks = ({ missing, needs, soon: which, message }: Short): Money => {
+      const mayBePaid = which === "doubt" || which === "perhaps";
+      const why = mayBePaid ? soon : which !== null ? refusal("BALANCE_UNAVAILABLE") : refusal("NOT_ENOUGH_FUNDS", { message });
+      if (which === "doubt" || which === "moved") return not(why);
+      // (Until it is placed, the one whose place it takes stands.)
+      return { ok: false, refusal: why, lacks: { missing, needs, place, change: changeTo(without([])), book } };
+    };
+    if (!buying) {
+      const fee = canPayFee(coin, counted);
+      return fee.ok ? fine : lacks(fee);
+    }
+    const paid = canPay(coin, { chain, sizeUsd: o.sizeUsd ?? 0 }, counted, swappedFor(askKey, book, now));
+    if (!paid.ok) return lacks(paid);
+    const { payMostRaw, swappedRaw } = paid;
+    return { ok: true, payMostRaw, swappedRaw: swappedRaw || null, coin: { place, change: changeTo({ ...counted, rest: counted.rest - swappedRaw }) } };
+  }
+
+  /**
+   * An order is not placed, for its wallet has too little of its chain's coin; and its page
+   * can make that of its owner's dollars. It is told how much, and that is written down
+   * first: whichever page is there next can find out what came of it (book.ts). But while
+   * nobody has said what came of an earlier one, that is found out before another begins.
+   * `left`: the ones of which its page cannot say so yet. (What they may bring in is still
+   * not this order's.)
+   */
+  async function asksForCoin(money: Extract<Money, { ok: false }>, askKey: string, left: readonly string[]): Promise<OrderRefusal> {
+    if (!money.lacks) return money.refusal;
+    const { missing, needs, place, change, book } = money.lacks;
+    const now = deps.now();
+    const open = openOf(book, now, askKey).filter((s) => !left.includes(s.key));
+    if (open.length > 0) return { ...money.refusal, open };
+    const begins = { back: false, units: missing, needs, askKey };
+    const swap = await store.keepBook(place, { ...change, begins }, now);
+    return swap ? { ...money.refusal, swap: askedOf(place, swap) } : refusal("BALANCE_UNAVAILABLE");
   }
 
   /**
@@ -1819,7 +1970,10 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     // claim: the order is not held with nobody able to report on it, and no
     // second slide is made of it.
     if (token && order.status === "filling" && order.fillClaimId === token) {
-      return yes({ claimId: token, plan: planFill(order, order.triggeredPriceUsd ?? order.levelUsd), began: order.fillStartedAt ?? now, order });
+      // (What its money comes to by now, if that can be read: `payMostRaw`.)
+      const is = order.payMostRaw === null ? undefined : (await prices.read([pricedAsset(order)])).get(assetKey(order));
+      const plan = planFill(order, order.triggeredPriceUsd ?? order.levelUsd, is?.ok ? is.observation.coinUsd : undefined);
+      return yes({ claimId: token, plan, began: order.fillStartedAt ?? now, order });
     }
     if (order.status !== "triggered") return no(stateRefusal(order));
     // A trade from a wallet that is not on the account's record would prove
@@ -2087,7 +2241,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       attention: order.attention,
     });
     if (!out.ok) return no(out.current ? stateRefusal(out.current) : refusal("NOT_FOUND"));
-    return yes({ claimId, plan: planFill(out.order, fresh.priceUsd), began, order: out.order });
+    return yes({ claimId, plan: planFill(out.order, fresh.priceUsd, read.observation.coinUsd), began, order: out.order });
   }
 
   // ─────────────────────────── filling by itself ───────────────────────────
@@ -2156,6 +2310,9 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
     async place(userId, body, opts = {}) {
       if (!body || typeof body !== "object") return no(refusal("INVALID_BODY"));
       const now = deps.now();
+      // Kept whatever becomes of the order: what of the coin was made of dollars.
+      const said = readCoinWords((body as { coin?: unknown }).coin);
+      if (said && said.came.length > 0) await store.endSwaps(userId, said.came, now);
 
       // A key that already placed an order answers with that order, whatever
       // the price has done since: a retry is the same order, never a second.
@@ -2300,7 +2457,7 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       await nudgesDone();
       const sold = onePer ? await store.soldAllSince(userId, { ...its, kind: p.kind }, asked) : null;
 
-      const order: NewOrder = {
+      const asks = {
         userId,
         assetKind: resolved.kind,
         chain: resolved.chain,
@@ -2326,28 +2483,41 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
         // Not before there were clocks, and not later than it is.
         askedAt: Math.max(0, Math.min(now, p.askedAt ?? p.sentAt ?? now)),
       };
-      const short = await shortOf(order, purse, olds, now);
-      const write = () =>
-        store.place({
+      const judge = () => moneyFor(asks, p.idempotencyKey, purse, olds, now);
+      let money = await judge();
+      const inCoin = p.kind === "limit-buy" && resolved.kind === "launch";
+      // Nobody waits for this answer any more (PLACE_ANSWER_WITHIN_MS).
+      const late = () => deps.now() - Math.min(now, p.sentAt ?? now) > PLACE_ANSWER_WITHIN_MS;
+      const write = () => {
+        // (Where the money is not there, the order is asked about and not written.)
+        const { payMostRaw, swappedRaw, coin } = money.ok ? money : { payMostRaw: inCoin ? 1n : null, swappedRaw: null, coin: undefined };
+        const order: NewOrder = { ...asks, payMostRaw, swappedRaw };
+        return store.place({
           order,
           idempotencyKey: `${userId}:${p.idempotencyKey}`,
           replaces: [...olds.map((o) => o.id), ...(sold === null ? [] : [sold])],
           sliding,
-          // Or nobody waits for this answer any more (PLACE_ANSWER_WITHIN_MS).
-          askOnly: soon || deps.now() - Math.min(now, p.sentAt ?? now) > PLACE_ANSWER_WITHIN_MS,
-          short: short !== null,
+          askOnly: soon || late(),
+          short: !money.ok,
+          coin,
           caps: { perUser: MAX_LIVE_ORDERS_PER_USER, limitsPerAsset: deps.limitsPerAsset ?? MAX_LIMIT_ORDERS_PER_ASSET },
           scope: deps.scope,
           now,
         });
+      };
       let out = await write();
       if (!out.ok && out.held) {
         const buys = await endSoldBuys(out.held, now);
         if (buys === "unread") return no(refusal("BALANCE_UNAVAILABLE"));
         if (buys === "ended") out = await write();
       }
+      if (!out.ok && out.code === "BALANCE_UNAVAILABLE") {
+        // (Something else was written of its wallet's coin meanwhile: another order.)
+        money = await judge();
+        out = await write();
+      }
       if (!out.ok) {
-        if (out.code === "BUSY" && !soon && short) return no(short);
+        if (out.code === "BUSY" && !soon && !money.ok) return no(p.coin && !late() ? await asksForCoin(money, p.idempotencyKey, p.coin.left) : money.refusal);
         const message =
           out.code === "ALREADY_FILLED" && onePer
             ? soldBefore(out.by ?? p.kind)
@@ -2453,6 +2623,69 @@ export function createOrderService(deps: OrderServiceDeps): OrderService {
       await lookAfter(out.cancelledExits, now);
       await nudgesDone();
       return yes(toView(out.order));
+    },
+
+    // Switched off, this goes on: it is about orders that are over.
+    async back(userId, came = [], onlyLooks = false) {
+      const now = deps.now();
+      if (came.length > 0) await store.endSwaps(userId, came, now);
+      // Which orders have left something comes before the books: what another page books in
+      // between is in one of the two. Then the wallets, and the orders themselves last. What
+      // is written in a book after it was read has a later turn, and what an order has traded
+      // since its wallet was is known.
+      const unbooked = await store.listUnbooked(userId, deps.scope, BOOKED_AT_ONCE);
+      const books = await store.listBooks(userId, deps.scope, now);
+      const all: CoinsBack = { swap: null, open: books.flatMap(({ book }) => openOf(book, now)), later: false };
+      if (books.length === 0 && unbooked.length === 0) return all;
+      const which = { scope: deps.scope, limit: LIST_LIMIT };
+      const standing = () => store.listForUser(userId, { ...which, statuses: LIVE_STATUSES });
+      const isOn = ({ chain, wallet }: CoinPlace) => (o: OrderRecord) => o.chain === chain && o.wallet === wallet;
+      for (const { chain, wallet } of unbooked) {
+        const network = networkIn(chain, deps.scope);
+        if (wallet === null || network === null || books.some(({ place }) => place.chain === chain && place.wallet === wallet)) continue;
+        books.push({ place: { userId, chain, network, wallet }, book: { turn: 0, rest: 0n, swaps: [] } });
+      }
+      // (Its owner may have spent what an order that waits was swapped for: that wallet is
+      // looked at too.)
+      const some = [...unbooked, ...(await standing()).filter((o) => o.swappedRaw !== null)];
+      const due = books.filter(({ place, book }) => book.rest > 0n || some.some(isOn(place)));
+      if (due.length === 0) return all;
+      const has = await Promise.all(due.map(({ place }) => purses.coin(place.chain, place.wallet)));
+      const live = await standing();
+      const ended = await store.listForUser(userId, { ...which, statuses: ENDED_STATUSES, latest: "ended" });
+      const older = await Promise.all(unbooked.filter((o) => !ended.some((e) => e.id === o.id)).map((o) => store.get(o.id)));
+      const over = [...ended, ...older.flatMap((o) => o ?? [])].filter((o) => !live.some((w) => w.id === o.id));
+      // (Another page has just seen to one of them: what it was asked to make of that, the
+      // books may not have said yet.)
+      all.later = over.some((o) => o.bookedAt !== null && unbooked.some((u) => u.id === o.id));
+      for (const [i, { place, book }] of due.entries()) {
+        const held = has[i];
+        if (!held) {
+          all.later = true;
+          continue;
+        }
+        const counted = countIn(place, held, book, live, over, now);
+        const { units, later } = goesBack(counted, held, book, place.chain, now);
+        all.later ||= later;
+        // (One at a time: the page asks again once it can say what came of it.)
+        const begins = units > 0n && all.swap === null && !onlyLooks ? { back: true, units, needs: null, askKey: null } : undefined;
+        const { rest, booked, lowered } = counted;
+        if (!begins && booked.length === 0 && lowered.length === 0 && rest === book.rest) continue;
+        const change = { turn: book.turn, rest: rest - (begins ? units : 0n), booked, lowered, begins };
+        const swap = await store.keepBook(place, change, now);
+        if (swap === false) all.later = true;
+        else if (swap) all.swap = askedOf(place, swap);
+      }
+      return all;
+    },
+
+    async aside(userId, chain, wallet, but = null) {
+      const now = deps.now();
+      const network = networkIn(chain, deps.scope);
+      const book = network === null ? null : await store.readBook({ userId, chain, network, wallet }, now);
+      const live = await store.listForUser(userId, { scope: deps.scope, statuses: LIVE_STATUSES, limit: LIST_LIMIT });
+      const its = live.filter((o) => toPay(o) && o.assetKind === "launch" && o.chain === chain && o.wallet === wallet && o.id !== but);
+      return its.reduce((sum, o) => sum + (o.payMostRaw ?? 0n) + purses.each(chain), book ? inPassing(book, now) : 0n);
     },
 
     async check(userId, asset) {

@@ -17,6 +17,7 @@ import {
   fromAnotherSite,
   isOrderId,
   parseJsonObject,
+  readBackRequest,
   readBodyText,
   readCheckAsset,
   readFlag,
@@ -31,6 +32,7 @@ import {
   JUDGE_LEAST_MS,
   ORDER_LIMITS,
   SETTLE_ROOM_MS,
+  SWAPS_AT_ONCE,
   SWEEP_EVERY_MS,
   SWEEP_JITTER_MS,
   SWEEP_LEASE_NAME,
@@ -75,9 +77,10 @@ function check(name: string, ok: boolean, got?: unknown): void {
     return;
   }
   failed += 1;
-  console.log(`FAIL  ${name}${got === undefined ? "" : `\n      got: ${JSON.stringify(got)}`}`);
+  console.log(`FAIL  ${name}${got === undefined ? "" : `\n      got: ${text(got)}`}`);
 }
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const text = (v: unknown) => JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? `${x}n` : x));
+const same = (a: unknown, b: unknown) => text(a) === text(b);
 
 // ─────────────────────────── the switches ───────────────────────────
 
@@ -274,6 +277,59 @@ function permission(): void {
   check("nothing else is read as one", taken.length === 0, taken);
 }
 
+// ─────────────────────────── what goes back into dollars ───────────────────────────
+
+function goingBack(): void {
+  const swap = { key: "cm0000000000000000000swap", units: "510000000" };
+  const read = { key: swap.key, units: 510_000_000n };
+  const [solana, robinhood] = ["WaLLet1111111111111111111111111111111111111", "0x00000000000000000000000000000000000000Aa"];
+  const order = "cm00000000000000000000001";
+  const good: [Record<string, unknown>, unknown][] = [
+    [{ do: "back" }, { do: "back", came: [] }],
+    [{ do: "back", came: [], userId: "somebody", left: "?" }, { do: "back", came: [] }],
+    [{ do: "back", came: [{ ...swap, wallet: solana, userId: "somebody" }] }, { do: "back", came: [read] }],
+    [{ do: "back", came: [swap, { key: "other_swap-1", units: "0" }] }, { do: "back", came: [read, { key: "other_swap-1", units: 0n }] }],
+    [{ do: "back", came: Array(SWAPS_AT_ONCE).fill(swap) }, { do: "back", came: Array(SWAPS_AT_ONCE).fill(read) }],
+    [{ do: "look" }, { do: "look", came: [] }],
+    [{ do: "look", came: [{ ...swap, swap: "?" }], userId: "somebody" }, { do: "look", came: [read] }],
+    [{ do: "aside", chain: "robinhood", wallet: robinhood, userId: "bob" }, { do: "aside", chain: "robinhood", wallet: robinhood.toLowerCase(), but: null }],
+    [{ do: "aside", chain: "solana", wallet: solana, but: order }, { do: "aside", chain: "solana", wallet: solana, but: order }],
+  ];
+  const misread = good.filter(([sent, want]) => !same(readBackRequest(sent), want));
+  check("what a page says and asks of the coin that is left is read as it was sent, and nothing beside it", misread.length === 0, misread);
+  const odd: unknown[] = [
+    null,
+    "swap",
+    {},
+    ...["short", "", undefined, 7, "with a space in it", "a".repeat(65), "../../../etc/passwd"].map((key) => ({ ...swap, key })),
+    ...["-1", "1.5", "", "0x10", 510_000_000, "9".repeat(31), null, undefined].map((units) => ({ ...swap, units })),
+  ];
+  const none: Record<string, unknown>[] = [
+    {},
+    { do: "" },
+    { do: ["back"] },
+    { do: "undo", came: [swap] },
+    { do: "looks", came: [swap] },
+    { do: "look", came: "swap" },
+    { do: "look", came: Array(SWAPS_AT_ONCE + 1).fill(swap) },
+    { do: "back", came: null },
+    { do: "back", came: swap },
+    { do: "back", came: "swap" },
+    { do: "back", came: Array(SWAPS_AT_ONCE + 1).fill(swap) },
+    // (One that cannot be read: its page would take the others for heard.)
+    ...odd.map((it) => ({ do: "back", came: [swap, it] })),
+    { do: "aside" },
+    { do: "aside", chain: "solana" },
+    { do: "aside", wallet: solana },
+    { do: "aside", chain: "solana", wallet: robinhood },
+    { do: "aside", chain: "base", wallet: robinhood },
+    { do: "aside", chain: "solana", wallet: solana, but: "short" },
+    { do: "aside", chain: "solana", wallet: solana, but: 5 },
+  ];
+  const taken = none.filter((b) => readBackRequest(b) !== null);
+  check("nothing else is read as one", taken.length === 0, taken);
+}
+
 // ─────────────────────────── a request's body ───────────────────────────
 
 const post = (body: BodyInit | null, headers: Record<string, string> = {}): Request =>
@@ -432,6 +488,11 @@ function answers(): void {
   const moved = refusal("PRICE_MOVED", { priceUsd: 74.5 });
   check("a price that is another one than the chart showed is said, with what it is now", moved.status === 422 && same(refusalBody(moved), { error: "PRICE_MOVED", message: "The price has moved since you set this. Check it and set it again.", priceUsd: 74.5 }), refusalBody(moved));
   check("a price of 0 would still be sent: only a missing one is left out", same(Object.keys(refusalBody({ code: "LEVEL_NOT_REACHED", status: 409, message: "m", priceUsd: 0 })), ["error", "message", "priceUsd"]));
+  const swap = { key: "cm0000000000000000000swap", chain: "solana", wallet: "w", units: "710000000" };
+  const open = [{ key: "cm000000000000000000other", ago: 12_000 }, { key: "cm0000000000000000000mine", ago: 3_000, its: true }];
+  const poor = [{ swap }, { open }, {}].map((of) => refusalBody(refusal("NOT_ENOUGH_FUNDS", { message: "m", ...of })));
+  const said = { error: "NOT_ENOUGH_FUNDS", message: "m" };
+  check("a refusal about money says what its page is to swap, or to find out first, where there is such a thing", same(poor, [{ ...said, swap }, { ...said, open }, said]), poor);
   check("a truer sentence than the table's is passed on as it is", refusalBody(refusal("STOCK_SELL_NOT_AVAILABLE", { message: "Selling NVDAX isn't available from Sigma yet." })).message === "Selling NVDAX isn't available from Sigma yet.");
   check("the HTTP answer is the refusal's own, and is not repeated in the body", !("status" in refusalBody(refusal("NOT_FOUND"))) && refusal("NOT_FOUND").status === 404);
   check(
@@ -1114,6 +1175,7 @@ function sources(): void {
     ["[id]/fill/report/route.ts", ["POST"]],
     ["check/route.ts", ["POST"]],
     ["permission/route.ts", ["POST"]],
+    ["back/route.ts", ["POST"]],
   ];
   const offPath: string[] = [];
   for (const [path, methods] of routes) {
@@ -1163,7 +1225,7 @@ function sources(): void {
   // Those say how long they may run, and it is longer than the page waits.
   const sources = ["evidence.ts", "pricesDecide.ts"].map((name) => readFileSync(join(__dirname, name), "utf8")).join("\n");
   const figure = (name: string) => Number((new RegExp(`^(?:export )?const ${name} = ([\\d_]+);$`, "m").exec(sources)?.[1] ?? "NaN").replace(/_/g, ""));
-  const reading = ["route.ts", "[id]/route.ts", "[id]/fill/route.ts", "[id]/fill/report/route.ts", "check/route.ts", "permission/route.ts"];
+  const reading = ["route.ts", "[id]/route.ts", "[id]/fill/route.ts", "[id]/fill/report/route.ts", "check/route.ts", "permission/route.ts", "back/route.ts"];
   const mayRun = (p: string) => Number(/^export const maxDuration = (\d+);$/m.exec(read(p))?.[1] ?? "0") * 1000;
   const short = reading.filter((p) => !(mayRun(p) > Math.max(...Object.values(REQUEST_LIMIT_MS))));
   check("every route that reads a chain may run longer than its page waits for it", short.length === 0, short);
@@ -1194,6 +1256,7 @@ async function main(): Promise<void> {
   leaseName();
   orderIds();
   permission();
+  goingBack();
   await bodies();
   assets();
   origins();

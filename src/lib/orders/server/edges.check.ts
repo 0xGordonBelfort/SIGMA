@@ -20,6 +20,7 @@ import { createHash, generateKeyPairSync } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import type { PublicKey as Key } from "@solana/web3.js";
+import { MONEY_SPENT } from "../copy";
 import type { EvidenceOrder, PricedAsset, Purse } from "../ports";
 import type { OrderSystemView, PriceRead } from "../types";
 
@@ -1275,14 +1276,21 @@ async function whatIsThere(): Promise<void> {
   Object.assign(oracle, { solana: 200, ethereum: 4_000 });
   const held = made(33);
   const wallet = made(34);
-  const about = (p: Purse | null) => (p === null ? null : { usd: Math.round(p.usd * 1e6) / 1e6, keep: Math.round(p.keep * 1e6) / 1e6, tokens: p.tokens });
+  const micro = (usd: number) => Math.round(usd * 1e6) / 1e6;
+  /** In dollars: what is in the wallet, and what stays there; and its tokens. */
+  const about = (p: Purse | null, decimals = 9) => p?.coin && p.balance === null ? { usd: micro((Number(p.coin.units) / 10 ** decimals) * p.coin.usd), keep: micro((Number(p.coin.keep) / 10 ** decimals) * p.coin.usd), tokens: p.tokens } : null;
   let read = reader();
   const own = solanaAsset(held);
 
   putInWallet(wallet, 1.5, held, { token: 2_500_000n });
   solanaNode.asked = [];
   let got = about(await read.read("ann", own, wallet, "buy"));
-  check("a launch on Solana, to buy: the wallet's own SOL in dollars, less what the ticket leaves for the fee, and nothing else is asked but the chain's own time", eq(got, { usd: 300, keep: 2, tokens: null }) && eq(solanaNode.asked, [{ commitment: "confirmed", addresses: [wallet, SOLANA_CLOCK] }]), [got, solanaNode.asked]);
+  check("a launch on Solana, to buy: the wallet's own SOL, what the ticket leaves for the fee, and nothing else is asked but the chain's own time", eq(got, { usd: 300, keep: 2, tokens: null }) && eq(solanaNode.asked, [{ commitment: "confirmed", addresses: [wallet, SOLANA_CLOCK] }]), [got, solanaNode.asked]);
+  solanaNode.accounts.set(made(38), { owner: "11111111111111111111111111111111", data: Buffer.alloc(0), lamports: 1_234_567_891 });
+  check("... to the last lamport, and at what one is worth", eq((await read.read("ann", own, made(38), "buy"))?.coin, { units: 1_234_567_891n, usd: 200, keep: 10_000_000n }));
+  solanaNode.asked = [];
+  const alone = await read.coin("solana", made(38));
+  check("... and that alone, where nobody buys: the same, as of the same moment, in one call", eq(alone, { at: solanaNode.said * 1000, units: 1_234_567_891n, usd: 200, keep: 10_000_000n }) && eq(solanaNode.asked, [{ commitment: "confirmed", addresses: [made(38), SOLANA_CLOCK] }]), [alone, solanaNode.asked]);
   got = about(await read.read("ann", own, wallet, "sell"));
   check("... to sell: its tokens too, in one call with the SOL", eq(got, { usd: 300, keep: 0.2, tokens: 2.5 }) && solanaNode.asked.length === 2 && solanaNode.asked[1].addresses.length === 4, [got, solanaNode.asked.at(-1)]);
   putInWallet(wallet, 1.5, held, { token2022: 4_000_000n });
@@ -1301,13 +1309,15 @@ async function whatIsThere(): Promise<void> {
   got = about(await noPauses(() => read.read("ann", own, wallet, "sell")));
   check("... once, and then there are none", got?.tokens === 0 && solanaNode.asked.length === 2, [got, solanaNode.asked.length]);
   got = about(await read.read("ann", own, made(35), "buy"));
-  check("a wallet that is not on the chain yet holds nothing", eq(got, { usd: 0, keep: 2, tokens: null }), got);
+  check("a wallet that is not on the chain yet holds nothing", eq(got, { usd: 0, keep: 2, tokens: null }) && (await read.coin("solana", made(35)))?.units === 0n, got);
   check("a launch, and no wallet: nothing can be said", (await read.read("ann", own, null, "buy")) === null);
   for (const how of ["refuses", "lost", "short"] as const) {
     solanaNode.how = how;
     // (An answer that is cut short has no tokens in it: that is asked again, and is no answer the second time.)
     const said = await noPauses(() => read.read("ann", own, wallet, "buy")).catch((e: unknown) => String(e));
     check(`a node that ${how === "short" ? "sends only a part" : how === "lost" ? "cannot be reached" : "refuses"}: nothing is said of the wallet, and nothing is thrown`, said === null || (how === "short" && about(said as never)?.usd === 0), said);
+    const bare = await noPauses(() => read.coin("solana", wallet)).catch((e: unknown) => String(e));
+    check("... nor of its coin alone", bare === null || (how === "short" && (bare as { units: bigint }).units === 0n), bare);
   }
   solanaNode.how = "well";
   // Every reading says when it is from, by the chain's own clock. One from a node that is too far behind, or with no
@@ -1318,7 +1328,7 @@ async function whatIsThere(): Promise<void> {
     check(`a node that is ${behind} seconds behind: the reading is of that moment`, is?.at === solanaNode.said * 1000, [is?.at, solanaNode.said]);
   }
   solanaNode.behind = 90;
-  check("... and one that is a minute and a half behind says nothing of the wallet", (await noPauses(() => read.read("ann", own, wallet, "sell"))) === null);
+  check("... and one that is a minute and a half behind says nothing of the wallet", (await noPauses(() => read.read("ann", own, wallet, "sell"))) === null && (await noPauses(() => read.coin("solana", wallet))) === null);
   solanaNode.behind = 0;
   solanaNode.clockOwner = made(37);
   check("... nor does one whose time is not the chain's own", (await noPauses(() => read.read("ann", own, wallet, "sell"))) === null);
@@ -1330,7 +1340,7 @@ async function whatIsThere(): Promise<void> {
   check("the app's oracle turns us away: what a SOL is worth is what its dollar pool says", eq(got, { usd: 300.75, keep: 2.005, tokens: null }), got);
   read = reader();
   feed.how = "refuses";
-  check("... and so does that: nothing can be said of what the wallet's SOL is worth", (await noPauses(() => read.read("ann", own, wallet, "buy"))) === null);
+  check("... and so does that: nothing can be said of what the wallet's SOL is worth", (await noPauses(() => read.read("ann", own, wallet, "buy"))) === null && (await noPauses(() => read.coin("solana", wallet))) === null);
   feed.how = "well";
   oracle.solana = 200;
 
@@ -1340,9 +1350,11 @@ async function whatIsThere(): Promise<void> {
   robinhoodNode.coins.set(evmWallet, ETH / 4n);
   robinhoodNode.tokens.set(`${TOKEN} ${evmWallet}`, 1_250n * ETH);
   const its = robinhoodAsset(TOKEN);
-  got = about(await read.read("ann", its, evmWallet, "buy"));
-  check("a launch on Robinhood, to buy: the wallet's own ETH in dollars, less what the ticket leaves for the fee", eq(got, { usd: 1_000, keep: 4, tokens: null }), got);
-  got = about(await read.read("ann", its, evmWallet, "sell"));
+  got = about(await read.read("ann", its, evmWallet, "buy"), 18);
+  check("a launch on Robinhood, to buy: the wallet's own ETH, and what the ticket leaves for the fee", eq(got, { usd: 1_000, keep: 4, tokens: null }), got);
+  robinhoodNode.coins.set(evm(0xabcdf), ETH / 3n + 1n);
+  check("... to the last wei, and its coin alone the same", eq((await read.read("ann", its, evm(0xabcdf), "buy"))?.coin, { units: ETH / 3n + 1n, usd: 4_000, keep: ETH / 1_000n }) && eq(await read.coin("robinhood", evm(0xabcdf)), { at: robinhoodNode.said * 1000, units: ETH / 3n + 1n, usd: 4_000, keep: ETH / 1_000n }), await read.coin("robinhood", evm(0xabcdf)));
+  got = about(await read.read("ann", its, evmWallet, "sell"), 18);
   check("... to sell: its tokens too", eq(got, { usd: 1_000, keep: 0.4, tokens: 1_250 }), got);
   for (const behind of [0, 7, 59]) {
     robinhoodNode.behind = behind;
@@ -1355,7 +1367,7 @@ async function whatIsThere(): Promise<void> {
   robinhoodNode.behind = 0;
   oracle.ethereum = null;
   read = reader();
-  got = about(await read.read("ann", its, evmWallet, "buy"));
+  got = about(await read.read("ann", its, evmWallet, "buy"), 18);
   check("... and by ETH's own dollar pool where the oracle does not answer", eq(got, { usd: 1_002.5, keep: 4.01, tokens: null }), got);
   oracle.ethereum = 4_000;
   read = reader();
@@ -1364,10 +1376,13 @@ async function whatIsThere(): Promise<void> {
   robinhoodNode.how = "well";
 
   // What is kept back for the fee is the operator's to say, at each call.
-  const kept = async (asset: PricedAsset, w: string) => (await read.read("ann", asset, w, "buy"))?.keep;
+  const kept = async (asset: PricedAsset, w: string, side: "buy" | "sell" = "buy") => about(await read.read("ann", asset, w, side), asset.chain === "solana" ? 9 : 18)?.keep;
+  // (A wallet on Solana may not be left with less than what the chain has it keep: 890,880
+  // lamports, some eighteen cents here.)
+  const least = 0.178176;
   for (const [what, set, solana, robinhood] of [
     ["said for both", { SPOT_ORDERS_FEE_SOL: "0.02", SPOT_ORDERS_FEE_ETH: "0.002" }, 4, 8],
-    ["Sigma pays for both", { SPOT_ORDERS_FEE_SOL: "0", SPOT_ORDERS_FEE_ETH: " 0 " }, 0, 0],
+    ["Sigma pays for both", { SPOT_ORDERS_FEE_SOL: "0", SPOT_ORDERS_FEE_ETH: " 0 " }, least, 0],
     ["no amount at all", { SPOT_ORDERS_FEE_SOL: "none", SPOT_ORDERS_FEE_ETH: "" }, 2, 4],
     ["more than any fee", { SPOT_ORDERS_FEE_SOL: "50", SPOT_ORDERS_FEE_ETH: "-1" }, 2, 4],
     ["the app has Robinhood's fees paid", { NEXT_PUBLIC_EVM_SPONSOR: "1" }, 2, 0],
@@ -1376,8 +1391,35 @@ async function whatIsThere(): Promise<void> {
     Object.assign(process.env, set);
     const is = [await kept(own, wallet), await kept(its, evmWallet)];
     check(`kept back for the network fee: ${what}`, is[0] === solana && is[1] === robinhood, is);
+    // What the trade of one order costs is no share of that: nothing, or all of it.
+    const each = [read.each("solana"), read.each("robinhood")];
+    check("... and what the trade of each order that waits costs beside it", each[0] === (solana === least ? 0n : 5_000_000n) && each[1] === (robinhood === 0 ? 0n : ETH / 10_000n), each);
+    const alike = [(await read.coin("solana", wallet))?.keep === (await read.read("ann", own, wallet, "buy"))?.coin?.keep, (await read.coin("robinhood", evmWallet))?.keep === (await read.read("ann", its, evmWallet, "buy"))?.coin?.keep];
+    check("... and as much of it stays where coin goes back into dollars", alike.every(Boolean), alike);
+    const sells = [await kept(own, wallet, "sell"), await kept(its, evmWallet, "sell")];
+    check("... and a sell needs a tenth of that", sells[0] === micro((solana === least ? 0 : solana) / 10) && sells[1] === micro(robinhood / 10), sells);
     for (const name of Object.keys(set)) delete process.env[name];
   }
+
+  // Orders that fill by themselves are paid for by their owner's wallet, whoever pays for a slide.
+  const [BY_ITSELF, PAID] = [{ SPOT_ORDERS_ENABLED: "1", SPOT_ORDERS_WATCH_ENABLED: "1", SPOT_ORDERS_AUTOFILL_ENABLED: "1" }, { SPOT_ORDERS_FEE_SOL: "0", SPOT_ORDERS_FEE_ETH: "0" }];
+  for (const [what, set, solana, robinhood] of [
+    ["Sigma pays for slides, and orders fill by themselves: as much as ever", { ...PAID, ...BY_ITSELF }, 2, 4],
+    ["... the app has them paid", { NEXT_PUBLIC_EVM_SPONSOR: "1", ...BY_ITSELF }, 2, 4],
+    ["... and so much is kept where nothing else is said", BY_ITSELF, 2, 4],
+    ["... and more, where that is said", { SPOT_ORDERS_FEE_SOL: "0.02", SPOT_ORDERS_FEE_ETH: "0.002", ...BY_ITSELF }, 4, 8],
+    ["... which only a server that is switched on does", { ...PAID, ...BY_ITSELF, SPOT_ORDERS_WATCH_ENABLED: "0" }, least, 0],
+  ] as const) {
+    Object.assign(process.env, set);
+    const [is, sells] = [[await kept(own, wallet), await kept(its, evmWallet)], [await kept(own, wallet, "sell"), await kept(its, evmWallet, "sell")]];
+    check(what, eq(is, [solana, robinhood]) && eq(sells, [solana === least ? 0 : micro(solana / 10), micro(robinhood / 10)]) && read.each("solana") === (solana === least ? 0n : 5_000_000n) && read.each("robinhood") === (robinhood === 0 ? 0n : ETH / 10_000n), [is, sells, read.each("solana"), read.each("robinhood")]);
+    for (const name of Object.keys(set)) delete process.env[name];
+  }
+  // A setting of next to nothing: a buy's own trade is still to be paid for beside it, and a sell's fee is what is said.
+  Object.assign(process.env, { SPOT_ORDERS_FEE_SOL: "0.002", SPOT_ORDERS_FEE_ETH: "0.00001" });
+  const little = [await kept(own, wallet), await kept(its, evmWallet), await kept(own, wallet, "sell"), await kept(its, evmWallet, "sell")];
+  check("next to nothing is said: no less stays beside a buy than its trade costs", eq(little, [1, 0.4, 0.04, 0.004]), little);
+  for (const name of ["SPOT_ORDERS_FEE_SOL", "SPOT_ORDERS_FEE_ETH"]) delete process.env[name];
 
   // A stock is paid from the account's balance, with Sigma's fee on top as the ticket's own MAX counts it.
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -1392,14 +1434,15 @@ async function whatIsThere(): Promise<void> {
       const purse = await read.read("ann", stock, null, "buy");
       const most = maxStockNotionalUsdFor(chain, balances[0].balanceMicroUsd as bigint);
       if (most === 0) continue;
-      if (purse === null || Math.abs(purse.usd - usd) > 1e-9 || purse.keep !== 0 || purse.tokens !== null) refused.push(`${chain} ${usd}: ${show(about(purse))}`);
-      else if (purse.cost(most, chain) > usd + 1e-9 || purse.cost(most + 0.02, chain) <= usd) refused.push(`${chain} ${usd}: ${most} costs ${purse.cost(most, chain)}`);
+      const has = purse?.balance;
+      if (!has || Math.abs(has.usd - usd) > 1e-9 || purse.coin !== null || purse.tokens !== null) refused.push(`${chain} ${usd}: ${show(purse)}`);
+      else if (has.cost(most, chain) > usd + 1e-9 || has.cost(most + 0.02, chain) <= usd) refused.push(`${chain} ${usd}: ${most} costs ${has.cost(most, chain)}`);
     }
   }
   check("a stock: the account's balance to spend, its own and no other's, and what the ticket offers as the most is what it can pay for", refused.length === 0, refused);
   check("... and no node is asked", solanaNode.asked.length + robinhoodNode.requests === nodesAsked);
   const poor = await read.read("nobody", stockAsset("solana", made(36)), null, "buy");
-  check("an account with no balance has none", poor?.usd === 0, poor);
+  check("an account with no balance has none", poor?.balance?.usd === 0, poor);
   check("... as of now", poor !== null && Math.abs(Date.now() - poor.at) < 5 * SEC, poor?.at);
   base.down = "ledgerAccount";
   check("a database that does not answer is not an empty balance", (await read.read("ann", stockAsset("solana", made(36)), null, "buy")) === null);
@@ -1612,7 +1655,7 @@ async function bellAndWiring(): Promise<void> {
     event("n5", { order: null })
   );
   const got = await ordersForNotifications(["n1", "n2", "n3", "n4", "n5", "n6", "n1"]);
-  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, carried: false }), got.get("n1"));
+  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, carried: false, spent: false }), got.get("n1"));
   check("whether the row is about its end, and whether a buy had exits of its own", got.get("n2")?.ended === true && got.get("n2")?.status === "expired" && got.get("n3")?.carried === true && got.get("n3")?.kind === "limit-buy", [got.get("n2"), got.get("n3")]);
   check("an order that is somebody else's is not told of, nor one that is not there", eq([...got.keys()], ["n1", "n2", "n3"]), [...got.keys()]);
   const kinds = { LIMIT_BUY: "limit-buy", LIMIT_SELL: "limit-sell", TAKE_PROFIT: "take-profit", STOP_LOSS: "stop-loss" };
@@ -1622,6 +1665,16 @@ async function bellAndWiring(): Promise<void> {
   const named = await ordersForNotifications(every.map((e) => e.id));
   const misnamed = every.filter((e) => `${named.get(e.id)?.kind} ${named.get(e.id)?.status}` !== e.want).map((e) => [e.id, named.get(e.id)]);
   check(`each of the ${every.length} kinds and states is told as itself`, every.length === Object.keys(SpotOrderKind).length * Object.keys(SpotOrderStatus).length && misnamed.length === 0, misnamed);
+  // (The line that a move writes is `machine.ts`'s own words, and the hand's, who it is
+  // for before them.)
+  events.push(
+    event("gone", { type: "handed-back", detail: `handed: ${MONEY_SPENT}` }, { kind: "LIMIT_BUY" }),
+    event("else", { type: "handed-back", detail: "handed: the launch asks its buyers for proof" }, { kind: "LIMIT_BUY" }),
+    event("none", { type: "handed-back", detail: null }, { kind: "LIMIT_BUY" }),
+    event("another", { type: "triggered", detail: MONEY_SPENT }, { kind: "LIMIT_BUY" })
+  );
+  const spent = await ordersForNotifications(["gone", "else", "none", "another"]);
+  check("a buy whose money had left the wallet says so, and only as it was handed back for that", eq(["gone", "else", "none", "another"].map((e) => spent.get(e)?.spent), [true, false, false, false]), [...spent.values()].map((o) => o.spent));
   events.push(event("tp", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50) }), event("sl", {}, { kind: "LIMIT_BUY", slPct: new Prisma.Decimal(20) }), event("both", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50), slPct: new Prisma.Decimal(20) }), event("neither", {}, { kind: "LIMIT_BUY" }));
   const carried = await ordersForNotifications(["tp", "sl", "both", "neither"]);
   check("a buy with a take profit, a stop or both has exits of its own, and one with neither has none", eq([...carried.values()].map((o) => o.carried), [true, true, true, false]), [...carried.values()].map((o) => o.carried));
@@ -1791,7 +1844,7 @@ function loadRoutes() {
   });
   const load = (path: string) => require(`@/app/api/orders${path}/route`) as Record<string, Handler>;
   /* eslint-enable @typescript-eslint/no-require-imports */
-  return { list: load(""), one: load("/[id]"), fill: load("/[id]/fill"), report: load("/[id]/fill/report"), look: load("/check"), permission: load("/permission"), sweep: load("/cron/sweep") };
+  return { list: load(""), one: load("/[id]"), fill: load("/[id]/fill"), report: load("/[id]/fill/report"), look: load("/check"), permission: load("/permission"), back: load("/back"), sweep: load("/cron/sweep") };
 }
 
 const ID = "cm00000000000000000000001";
@@ -1823,6 +1876,7 @@ async function routes(): Promise<void> {
     return { status: out.status, body: JSON.parse(said) as Record<string, unknown>, kept: out.headers.get("cache-control"), after: out.headers.get("retry-after"), said, log, asked: [...asked], counted: edge.counted };
   };
   const order = { id: ID };
+  const left = { swap: { key: ID, chain: "solana", wallet: MINT, units: "510000000" }, open: [{ key: "cm0000000000000000000swap", ago: 12_000 }], later: true };
   const place = { asset: { chain: "solana", address: MINT }, kind: "limit-buy" };
   const every: [string, () => ReturnType<typeof call>, string][] = [
     ["the list", () => call(r.list.GET, "GET", ""), "list"],
@@ -1833,6 +1887,8 @@ async function routes(): Promise<void> {
     ["its report", () => call(r.report.POST, "POST", `/${ID}/fill/report`, { body: { claimId: "c" } }), "report"],
     ["a look", () => call(r.look.POST, "POST", "/check", { body: place.asset }), "check"],
     ["the permission", () => call(r.permission.POST, "POST", "/permission", { body: { do: "ask", rules: 1 } }), "permission"],
+    ["what is left", () => call(r.back.POST, "POST", "/back", { body: { do: "back" } }), "back"],
+    ["what waits for orders", () => call(r.back.POST, "POST", "/back", { body: { do: "aside", chain: "solana", wallet: MINT } }), "back"],
   ];
   permitSays = { state: "on", wallets: [], sign: [], remove: [], later: false };
   const all = async (what: string, want: (a: Awaited<ReturnType<typeof call>>, action: string) => boolean) => {
@@ -1844,7 +1900,7 @@ async function routes(): Promise<void> {
     check(`every route: ${what}`, wrong.length === 0, wrong);
   };
 
-  says = (name: string) => (name === "placeable" ? ["limit-buy"] : { ok: true, value: name === "list" || name === "check" ? [order] : name === "place" ? { order, replayed: false, replacedId: null } : name === "beginFill" ? { claimId: "c", plan: { side: "buy" }, claimExpiresAt: "t", order, more: "not sent" } : order });
+  says = (name: string) => (name === "placeable" ? ["limit-buy"] : name === "aside" ? 20_000_000_000_000_000_001n : name === "back" ? left : { ok: true, value: name === "list" || name === "check" ? [order] : name === "place" ? { order, replayed: false, replacedId: null } : name === "beginFill" ? { claimId: "c", plan: { side: "buy" }, claimExpiresAt: "t", order, more: "not sent" } : order });
   await all("asks the service for the account that is signed in, once its limit has let it by", (a, action) => (a.status === 200 || a.status === 201) && a.asked[0][1] === "ann" && eq(a.counted, [`orders:${action}:ann`]));
   edge.user = null;
   await all("nobody signed in: 401, and nothing is asked", (a) => a.status === 401 && eq(a.body, { error: "UNAUTHORIZED" }) && a.asked.length === 0 && a.counted.length === 0);
@@ -1859,7 +1915,7 @@ async function routes(): Promise<void> {
   serviceBreaks = false;
   const answers = says;
   says = NOT_FOUND;
-  await all("the service's refusal is passed on: its code, its words, its number", (a, action) => action === "permission" || (a.status === 404 && eq(a.body, { error: "NOT_FOUND", message: "No such order." })));
+  await all("the service's refusal is passed on: its code, its words, its number", (a, action) => action === "permission" || action === "back" || (a.status === 404 && eq(a.body, { error: "NOT_FOUND", message: "No such order." })));
   says = answers;
 
   // Another site's page may read nothing it could not anyway, and may change
@@ -1875,6 +1931,7 @@ async function routes(): Promise<void> {
       ["its report", await call(r.report.POST, "POST", `/${ID}/fill/report`, { body: {}, ...from })],
       ["a look", await call(r.look.POST, "POST", "/check", { body: place.asset, ...from })],
       ["the permission", await call(r.permission.POST, "POST", "/permission", { body: { do: "on", rules: 1 }, ...from })],
+      ["what is left", await call(r.back.POST, "POST", "/back", { body: { do: "done", id: ID }, ...from })],
     ] as const) {
       if (a.status !== 403 || a.asked.length > 0 || a.counted.length > 0 || a.kept !== "private, no-store") wrong.push([name, a.status, a.asked, a.counted]);
     }
@@ -1943,6 +2000,20 @@ async function routes(): Promise<void> {
   const nowhere = await call(r.look.POST, "POST", "/check", { body: { chain: "solana" } });
   check("... and at half of one: refused", nowhere.status === 400 && nowhere.body.error === "INVALID_ASSET" && nowhere.asked.length === 0, nowhere);
 
+  // What orders that are over have left, and what came of the swaps that their page made.
+  const swap = { key: "cm0000000000000000000swap", units: "510000000" };
+  const back = (body: unknown) => call(r.back.POST, "POST", "/back", { body });
+  const asksBack = await back({ do: "back", came: [{ ...swap, more: "?" }, { key: ID, units: "0" }], userId: "bob" });
+  check("what is left: what came of the swaps as it was sent, and what is to be swapped next, in figures that a page can read", asksBack.status === 200 && eq(asksBack.asked, [["back", "ann", [{ key: swap.key, units: 510_000_000n }, { key: ID, units: 0n }], false]]) && eq(asksBack.body, left), asksBack);
+  const looks = await back({ do: "look", came: [swap], userId: "bob" });
+  check("... and a page that only looks says so", looks.status === 200 && eq(looks.asked, [["back", "ann", [{ key: swap.key, units: 510_000_000n }], true]]) && eq(looks.body, left), looks);
+  const waits = await back({ do: "aside", chain: "solana", wallet: MINT, but: ID, userId: "bob" });
+  check("... and how much of it waits, but for one of them: to the last unit", waits.status === 200 && eq(waits.asked, [["aside", "ann", "solana", MINT, ID]]) && eq(waits.body, { units: "20000000000000000001" }), waits);
+  for (const odd of [{}, { do: "done", id: ID }, { do: "aside", chain: "solana" }, { do: "back", came: swap }, { do: "back", came: [swap, { ...swap, units: 5 }] }]) {
+    const a = await back(odd);
+    check(`... and nothing for ${JSON.stringify(odd)}`, a.status === 400 && a.body.error === "INVALID_BODY" && a.asked.length === 0, a);
+  }
+
   // The permission: what was sent and nothing else, for the account that is signed in.
   const permission = (body: unknown) => call(r.permission.POST, "POST", "/permission", { body });
   const says1 = permitSays;
@@ -1982,7 +2053,7 @@ async function routes(): Promise<void> {
   says = answers;
 
   // Until both SQL files are applied.
-  anew("./ready", "@/app/api/orders/_lib", "@/app/api/orders/route", "@/app/api/orders/[id]/route", "@/app/api/orders/[id]/fill/route", "@/app/api/orders/[id]/fill/report/route", "@/app/api/orders/check/route", "@/app/api/orders/permission/route");
+  anew("./ready", "@/app/api/orders/_lib", "@/app/api/orders/route", "@/app/api/orders/[id]/route", "@/app/api/orders/[id]/fill/route", "@/app/api/orders/[id]/fill/report/route", "@/app/api/orders/check/route", "@/app/api/orders/permission/route", "@/app/api/orders/back/route");
   Object.assign(r, loadRoutes());
   applied.bell = false;
   await all("the tables are not all there: 503, and nothing is asked", (a) => a.status === 503 && a.body.error === "ORDERS_NOT_READY" && a.asked.length === 0);

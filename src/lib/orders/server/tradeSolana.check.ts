@@ -37,6 +37,7 @@ import bs58 from "bs58";
 import nacl from "tweetnacl";
 
 import { refusedBy, readSolana, solanaSubjects, type ImitationRule } from "../../../../scripts/lib/orders/privyRules";
+import { MONEY_SPENT } from "../copy";
 import type { Cannot, Signed, TradeAsk } from "../hand/ports";
 import type { PrivyDoor, Said } from "../permit/ports";
 import type { Grant } from "../permit/types";
@@ -366,7 +367,7 @@ async function main() {
   });
 
   const orderOf = (kind: OrderKind, mint: PublicKey, over: Partial<OrderRecord> = {}) =>
-    ({ id: "o", kind, chain: "solana", cluster: "devnet", address: mint.toBase58(), levelUsd: 1, wallet: ME.toBase58(), fillRef: null, ...over }) as OrderRecord;
+    ({ id: "o", kind, chain: "solana", cluster: "devnet", address: mint.toBase58(), levelUsd: 1, wallet: ME.toBase58(), payMostRaw: kind === "limit-buy" ? 400_000_000_000n : null, fillRef: null, ...over }) as OrderRecord;
   function askOf(kind: OrderKind, coin: Coin, sizing: FillSizing, o: { grant?: Partial<Grant>; order?: Partial<OrderRecord>; tries?: number; levelUsd?: number } = {}): TradeAsk {
     const order = orderOf(kind, coin.mint, { levelUsd: o.levelUsd ?? (kind === "limit-buy" ? 1 : 1e-9), ...o.order });
     const buying = kind === "limit-buy";
@@ -464,9 +465,9 @@ async function main() {
     return isCannot(o) ? o.cannot : o;
   };
   /** The trader says no, and why, as one word. */
-  async function will(what: string, no: Cannot["cannot"], ask: TradeAsk): Promise<void> {
+  async function will(what: string, no: Cannot["cannot"], ask: TradeAsk, why?: string): Promise<void> {
     const o = await trader.offer(ask);
-    check(what, isCannot(o) && o.cannot === no, o);
+    check(what, isCannot(o) && o.cannot === no && (why === undefined || o.why === why), o);
   }
   const BUY = { usd: 100 };
   const ALL = { pct: 100 };
@@ -477,6 +478,9 @@ async function main() {
     const where = c === coin ? "on the launch market" : "in the pool";
     const buy = await trader.offer(askOf("limit-buy", c, BUY));
     if (!isCannot(buy)) check(`a buy ${where} spends its dollars, and not a lamport more`, buy.pays === BigInt(Math.floor((100 / payUsd) * 1e9)), buy);
+    const aside = BigInt(Math.floor((90 / payUsd) * 1e9));
+    const fallen = await trader.offer(askOf("limit-buy", c, BUY, { order: { payMostRaw: aside } }));
+    check(`... and no more of the coin than was set aside for it ${where}`, !isCannot(fallen) && fallen.pays === aside, fallen);
     const all = await trader.offer(askOf("stop-loss", c, ALL));
     check(`a sale of all of it ${where} sells all of it`, !isCannot(all) && all.pays === 1_000_000_000_000n && all.meets, all);
     const worth = isCannot(all) ? 0 : (Number(all.brings) / 1e9) * payUsd;
@@ -584,21 +588,27 @@ async function main() {
 
   // What there is in the wallet.
   purse(0.02);
-  await will("a buy is not made with money that is not there", "owner", askOf("limit-buy", coin, BUY));
-  purse(100 / payUsd + 0.0099);
+  await will("a buy is not made with money that is not there", "owner", askOf("limit-buy", coin, BUY), MONEY_SPENT);
+  purse(100 / payUsd + 0.0049);
   const nearly = await trader.offer(askOf("limit-buy", coin, BUY));
-  check("one that is short by next to nothing buys with what there is, and leaves the fee", !isCannot(nearly) && nearly.pays === BigInt(Math.round((100 / payUsd + 0.0099) * 1e9)) - 10_000_000n, nearly);
-  // (Sigma's own trades are paid for by the wallet, also where Sigma pays for a slide.)
-  for (const [said, stays] of [["0", 0.01], ["0.002", 0.002], [undefined, 0.01]] as const) {
+  check("one that is short by next to nothing buys with what there is, and leaves the fee", !isCannot(nearly) && nearly.pays === BigInt(Math.round((100 / payUsd + 0.0049) * 1e9)) - 5_000_000n, nearly);
+  // (What one trade costs, and not all that a wallet keeps for a fee: so much is there
+  // beside each order that waits. And Sigma's own trades are paid for by the wallet, also
+  // where Sigma pays for a slide.)
+  for (const said of ["0", "0.002", undefined]) {
     if (said !== undefined) process.env.SPOT_ORDERS_FEE_SOL = said;
     const there = Math.round((1_000 / payUsd) * 0.995 * 1e9);
     purse(there / 1e9);
     const tightly = await trader.offer(askOf("limit-buy", coin, { usd: 1_000 }));
-    check(`a buy that takes all there is leaves its fee there, with ${said ?? "nothing"} set`, !isCannot(tightly) && tightly.pays === BigInt(there) - BigInt(Math.round(stays * 1e9)), [there, tightly]);
+    check(`a buy that takes all there is leaves what its trade costs, with ${said ?? "nothing"} set`, !isCannot(tightly) && tightly.pays === BigInt(there) - 5_000_000n, [there, tightly]);
     delete process.env.SPOT_ORDERS_FEE_SOL;
   }
   purse(0.0001);
   await will("a sale needs its network fee", "owner", askOf("stop-loss", coin, ALL));
+  const paid = { SPOT_ORDERS_FEE_SOL: "0", SPOT_ORDERS_ENABLED: "1", SPOT_ORDERS_WATCH_ENABLED: "1", SPOT_ORDERS_AUTOFILL_ENABLED: "1" };
+  Object.assign(process.env, paid);
+  await will("... also where Sigma pays for a slide", "owner", askOf("stop-loss", coin, ALL), "there is no SOL for the network fee");
+  for (const name of Object.keys(paid)) delete process.env[name];
   purse(500);
   const nobodys = await coinOf(plain, { holds: null });
   const began = Date.now();

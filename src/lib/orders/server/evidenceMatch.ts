@@ -604,8 +604,7 @@ function recordedTrades(args: SolanaLaunchJudgeArgs): RecordedTrade[] {
  * can lose more in the same transaction:
  *   its SOL     also pays the rent of the accounts a first buy opens, and the
  *               tip some trades give a block builder. Beside a one-dollar buy
- *               that is most of another dollar. (The proof's `quoteRaw` is
- *               that whole change, so the dollars are not worked from it.)
+ *               that is most of another dollar.
  *   its tokens  also pay the tax on selling a launch's airdrop too soon. With
  *               it counted in, a sale of seven tenths of a position would
  *               read as nearly nine.
@@ -702,7 +701,8 @@ export function judgeSolanaLaunchTx(args: SolanaLaunchJudgeArgs): EvidenceResult
   }
 
   const moved = buying ? change : -change;
-  const venue = ownRecorded(args).tokens ?? moved;
+  const recorded = ownRecorded(args);
+  const venue = recorded.tokens ?? moved;
   // A buy is what arrived (of a token that keeps a cut, less than was sent),
   // and never more than the venue sent: the rest came in for another reason.
   // A sale is what the venue took in, where it says.
@@ -712,7 +712,9 @@ export function judgeSolanaLaunchTx(args: SolanaLaunchJudgeArgs): EvidenceResult
     ref: args.ref,
     at,
     tokensRaw: moved,
-    quoteRaw: ownedLamportFlow(tx, owners, buying),
+    // What a buy paid its venue, where that says so: the rent is none of what was set
+    // aside for it. And all that a sale has added to the wallet. (book.ts)
+    quoteRaw: (buying ? recorded.lamports : null) ?? ownedLamportFlow(tx, owners, buying),
     wallet: theOne(trades.filter((t) => t.ours && t.buy === buying).map((t) => t.trader)),
     size: {
       // The reader's to add: it needs what a SOL is worth.

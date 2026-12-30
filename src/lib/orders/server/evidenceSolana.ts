@@ -65,6 +65,7 @@ import { SOLANA_NETWORK } from "@/lib/solanaConfig";
 import { FILL_EVIDENCE_SKEW_MS } from "../constants";
 import { parseFillRef } from "../fill";
 import type { EvidenceOrder, EvidenceResult } from "../ports";
+import { inWhole } from "../units";
 import {
   NOT_A_SIGMA_TRADE,
   NOT_RULED_OUT,
@@ -228,8 +229,9 @@ async function readAndJudge(
   const asked: SolanaLaunchJudgeArgs = { tx, order, ...ready.told, ref: `sig:${signature}` };
   const r = judgeSolanaLaunchTx(asked);
   if (r.state !== "confirmed" || !r.size) return r;
-  const usd = quoteInUsd(ownRecorded(asked).lamports, SOL_DECIMALS, await solUsd);
-  return { ...r, size: { ...r.size, usd } };
+  const { lamports } = ownRecorded(asked);
+  const usd = quoteInUsd(lamports, SOL_DECIMALS, await solUsd);
+  return { ...r, size: { ...r.size, usd, coins: lamports === null ? null : inWhole(lamports, SOL_DECIMALS) } };
 }
 
 /**

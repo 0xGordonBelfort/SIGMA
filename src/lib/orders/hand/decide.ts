@@ -127,9 +127,11 @@ export function unsigned({ trouble, said }: Extract<Said<never>, { ok: false }>)
   return cannot(trouble === "wrong" ? "owner" : "refused", `Privy: ${said}`);
 }
 
-/** What a buy spends: what it is for, or what there is, where that is short of
- *  it by next to nothing. Null: it is not there. */
-export function toSpend(wants: bigint, has: bigint, keeps: bigint): bigint | null {
+/** What a buy spends of its chain's coin: what its dollars come to, and never more
+ *  than was set aside for it (`most`, types.ts `payMostRaw`); or what there is, where
+ *  that is short of it by next to nothing. Null: it is not there. */
+export function toSpend(dollars: bigint, most: bigint | null, has: bigint, keeps: bigint): bigint | null {
+  const wants = most === null || dollars < most ? dollars : most;
   const there = has - keeps;
   if (there >= wants) return wants;
   return there > 0n && Number(wants - there) <= Number(wants) * MONEY_SLACK ? there : null;

@@ -38,7 +38,7 @@
 //     promise is that nothing is left to round), NOT NULL, the defaults, the
 //     three enums;
 //   • the tables' RULES, read from the same file and run as they are written
-//     there, NULLs and all: the nine CHECKs, the unique keys, the two partial
+//     there, NULLs and all: the ten CHECKs, the unique keys, the two partial
 //     unique indexes. (The foreign keys are written down here by hand.);
 //   • a transaction: its writes undone by a throw; every statement after a
 //     failed one refused; its rows shown to nobody else until it commits; and
@@ -58,14 +58,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
-import type { SpotOrder } from "@prisma/client";
+import type { SpotOrder, SpotOrderCoin, SpotOrderSwap } from "@prisma/client";
 import { Decimal, PrismaClientKnownRequestError, PrismaClientUnknownRequestError } from "@prisma/client/runtime/library";
 
+import { SWAP_FOR_MS } from "../constants";
 import type { InShares } from "../evaluate";
 import { isHeld, outlives } from "../exits";
 import { MOVES, MOVE_EVENT, canMove, isLate, movePatch, type MoveInput, type MoveName } from "../machine";
 import { createMemoryOrderStore, type MemoryOrderStore } from "../memoryStore";
-import type { MoveGuard, NetworkScope, NewOrder, OrderStore, PlaceArgs } from "../ports";
+import type { BookChange, CoinBook, CoinPlace, CoinSwap, MoveGuard, NetworkScope, NewOrder, OrderStore, PlaceArgs } from "../ports";
 import { askedAgain } from "../rules";
 import {
   LIVE_STATUSES,
@@ -99,6 +100,7 @@ import {
   askedSince,
   assetWhere,
   attentionOf,
+  booksWhere,
   buysEndedBy,
   checkedRow,
   closeReasonOf,
@@ -119,15 +121,18 @@ import {
   partnerKinds,
   patchToRow,
   pendingRow,
+  placeRow,
   placedPrice,
   rawAmount,
   rawOf,
   rowToRecord,
+  rowsToBook,
   salesAskedAgain,
   salesThatTook,
   scopeWhere,
   seenPrice,
   sharesText,
+  swapsWhere,
   takeOf,
   timeOf,
   toUnits,
@@ -258,6 +263,9 @@ function enumValues(name: string): string[] {
 
 const ORDER_COLUMNS = tableColumns("SpotOrder");
 const EVENT_COLUMNS = tableColumns("SpotOrderEvent");
+/** What a wallet's coin is for, and the swaps of it. */
+const BOOK_COLUMNS = { SpotOrderCoin: tableColumns("SpotOrderCoin"), SpotOrderSwap: tableColumns("SpotOrderSwap") };
+type BookTable = keyof typeof BOOK_COLUMNS;
 const ENUMS: Record<string, string[]> = {
   SpotOrderKind: enumValues("SpotOrderKind"),
   SpotOrderStatus: enumValues("SpotOrderStatus"),
@@ -383,14 +391,17 @@ function sqlTerm(text: string): Term {
   return whole;
 }
 
-/** The nine CHECKs. */
-const CHECK_RULES = [...FLAT.matchAll(/ALTER TABLE "SpotOrder" ADD CONSTRAINT "(\w+)" CHECK \((.+?)\);/g)].map((m) => ({
-  name: m[1],
-  holds: sqlTerm(m[2]),
+/** The CHECKs, by the table they are on. */
+const CHECKS = [...FLAT.matchAll(/ALTER TABLE "(\w+)" ADD CONSTRAINT "(\w+)" CHECK \((.+?)\);/g)].map((m) => ({
+  table: m[1],
+  name: m[2],
+  holds: sqlTerm(m[3]),
 }));
+/** The ten that an order is held to. */
+const CHECK_RULES = CHECKS.filter((c) => c.table === "SpotOrder");
 
 /** The CHECK a row breaks, by name. Broken is FALSE: NULL is let by. */
-const brokenCheck = (row: Row): string | null => CHECK_RULES.find((c) => c.holds(row) === false)?.name ?? null;
+const brokenCheck = (row: Row, table = "SpotOrder"): string | null => CHECKS.find((c) => c.table === table && c.holds(row) === false)?.name ?? null;
 
 interface UniqueRule {
   name: string;
@@ -420,13 +431,17 @@ function keyParts(text: string): string[] {
 }
 
 /** Every unique index of the file, in the order they are made (which is the
- *  order the server asks them in). */
-const UNIQUE_RULES: UniqueRule[] = [...FLAT.matchAll(/CREATE UNIQUE INDEX "(\w+)" ON "(\w+)" ?\((.+?)\)(?: WHERE ([^;]+))?;/g)].map((m) => ({
-  name: m[1],
-  table: m[2],
-  keyText: m[3].replace(/"([a-z_]+)"/g, "$1").replace(/''/g, "''::text"),
-  key: keyParts(m[3]).map(sqlTerm),
-  counts: m[4] === undefined ? null : sqlTerm(m[4]),
+ *  order the server asks them in); and before them the primary key of the one
+ *  table whose key is several columns. (An id is made anew for every row.) */
+const UNIQUE_RULES: UniqueRule[] = [
+  ...[...FLAT.matchAll(/CONSTRAINT "(\w+)_pkey" PRIMARY KEY \(("\w+"(?:, ?"\w+")+)\)/g)].map((m): [string, string, string, undefined] => [`${m[1]}_pkey`, m[1], m[2].replace(/, ?/g, ", "), undefined]),
+  ...[...FLAT.matchAll(/CREATE UNIQUE INDEX "(\w+)" ON "(\w+)" ?\((.+?)\)(?: WHERE ([^;]+))?;/g)].map((m): [string, string, string, string | undefined] => [m[1], m[2], m[3], m[4]]),
+].map(([name, table, key, counts]) => ({
+  name,
+  table,
+  keyText: key.replace(/"([a-z_]+)"/g, "$1").replace(/''/g, "''::text"),
+  key: keyParts(key).map(sqlTerm),
+  counts: counts === undefined ? null : sqlTerm(counts),
 }));
 
 /** What an index holds of a row: its key, or null when the index does not
@@ -670,6 +685,9 @@ class FakeDatabase {
   readonly orders: Stored[] = [];
   readonly events: Stored[] = [];
   readonly bells: Stored[] = [];
+  /** What a wallet's coin is for, and the swaps of it. (A book has no id of its
+   *  own: the one it has here is this stand-in's, and nobody is shown it.) */
+  readonly books: Record<BookTable, Stored[]> = { SpotOrderCoin: [], SpotOrderSwap: [] };
   readonly users = new Set<string>();
   readonly transactions: { options: unknown; log: string[]; lines: string[]; committed: boolean }[] = [];
   /** What the store did that a real database or client would not forgive, and
@@ -724,7 +742,7 @@ class FakeDatabase {
   }
   /** Everything in the tables, as text: what "nothing was written" is asked of. */
   dump(): string {
-    return print([this.orders, this.events, this.bells]);
+    return print([this.orders, this.events, this.bells, this.books]);
   }
 
   private problem(what: string): Error {
@@ -838,13 +856,13 @@ class FakeDatabase {
     }
   }
 
-  /** The orders as this connection sees them. Its own writes; and of anybody
+  /** The rows as this connection sees them. Its own writes; and of anybody
    *  else's, only what is committed: a row another open transaction has
    *  written is still, to everyone but it, the row it was. */
-  private seen(conn: Connection): Stored[] {
-    if (this.rowLocks.size === 0) return this.orders;
+  private seen(conn: Connection, rows: Stored[] = this.orders): Stored[] {
+    if (this.rowLocks.size === 0) return rows;
     const out: Stored[] = [];
-    for (const row of this.orders) {
+    for (const row of rows) {
       const lock = this.rowLocks.get(row.id);
       if (!lock || lock.by === conn) out.push(row);
       else if (lock.was) out.push(lock.was);
@@ -879,6 +897,8 @@ class FakeDatabase {
 
   private facade(tx: Connection | null): unknown {
     type Args = { where?: Where; data?: Row; orderBy?: unknown; take?: number; select?: unknown };
+    /** A book as the store is shown it. */
+    const shown = (row: Stored): Row => Object.fromEntries(Object.entries(row).filter(([name]) => name !== "id"));
     /** `takes`: what this call may be given. Anything else (a `skip`, a
      *  `cursor`) would be left out here in silence, and is refused instead. */
     const on =
@@ -913,6 +933,22 @@ class FakeDatabase {
           const orders = this.seen(c).filter((row) => matches(row, order as Where));
           return this.events.find((line) => matches(line, its) && orders.some((row) => row.id === line.orderId)) ?? null;
         }),
+      }),
+      spotOrderCoin: this.guarded("spotOrderCoin", {
+        findUnique: on("spotOrderCoin.findUnique", ["where"], (c, a) => {
+          const row = this.bookAt(c, a.where ?? {});
+          return row ? shown(row) : null;
+        }),
+        findMany: on("spotOrderCoin.findMany", ["where"], (c, a) => this.findMany(c, a, this.books.SpotOrderCoin).map(shown)),
+        create: on("spotOrderCoin.create", ["data"], (c, a) => shown(this.insertBookOn(c, "SpotOrderCoin", a.data ?? {}))),
+        updateMany: on("spotOrderCoin.updateMany", ["where", "data"], (c, a) => ({ count: this.updateBooksOn(c, "SpotOrderCoin", a.where ?? {}, a.data ?? {}).length })),
+        update: on("spotOrderCoin.update", ["where", "data"], (c, a) => shown(this.theOne(this.updateBooksOn(c, "SpotOrderCoin", this.bookKey(a.where ?? {}), a.data ?? {})))),
+      }),
+      spotOrderSwap: this.guarded("spotOrderSwap", {
+        findUnique: on("spotOrderSwap.findUnique", ["where"], (c, a) => this.findMany(c, { where: this.idOnly(a.where ?? {}) }, this.books.SpotOrderSwap)[0] ?? null),
+        findMany: on("spotOrderSwap.findMany", ["where", "orderBy"], (c, a) => this.findMany(c, a, this.books.SpotOrderSwap)),
+        create: on("spotOrderSwap.create", ["data"], (c, a) => this.insertBookOn(c, "SpotOrderSwap", a.data ?? {})),
+        update: on("spotOrderSwap.update", ["where", "data"], (c, a) => this.theOne(this.updateBooksOn(c, "SpotOrderSwap", this.idOnly(a.where ?? {}), a.data ?? {}))),
       }),
       notification: this.guarded("notification", {
         create: on("notification.create", ["data", "select"], (c, a) => this.insertBellOn(c, a.data ?? {})),
@@ -960,12 +996,11 @@ class FakeDatabase {
     return row ? { ...row } : null;
   }
 
-  private findMany(conn: Connection, args: { where?: Where; orderBy?: unknown; take?: number }): Stored[] {
+  private findMany(conn: Connection, args: { where?: Where; orderBy?: unknown; take?: number }, table: Stored[] = this.orders): Stored[] {
     const where = args.where ?? {};
-    let rows = sorted(
-      this.seen(conn).filter((r) => matches(r, where)),
-      args.orderBy
-    );
+    const those = this.seen(conn, table).filter((r) => matches(r, where));
+    // (Where no order is asked for, a database promises none: here the last comes first.)
+    let rows = args.orderBy ? sorted(those, args.orderBy) : those.reverse();
     if (args.take !== undefined) {
       if (!Number.isInteger(args.take) || args.take < 0) throw this.problem(`a list was asked for ${String(args.take)} rows`);
       rows = rows.slice(0, args.take);
@@ -1063,6 +1098,91 @@ class FakeDatabase {
     return targets.length;
   }
 
+  // ── the books, and the swaps in them ──
+
+  /** The four columns a book is found by, all of them, as text. */
+  private bookKey(where: Where): Where {
+    const { userId_chain_network_wallet: key, ...more } = where;
+    const its = (typeof key === "object" && key !== null ? key : {}) as Where;
+    if (Object.keys(more).length > 0 || Object.keys(its).sort().join() !== "chain,network,userId,wallet" || !Object.values(its).every((v) => typeof v === "string")) {
+      throw this.problem(`a wallet's book was asked for by ${print(where)}`);
+    }
+    return its;
+  }
+  private bookAt(conn: Connection, where: Where): Stored | null {
+    return this.findMany(conn, { where: this.bookKey(where) }, this.books.SpotOrderCoin)[0] ?? null;
+  }
+  private idOnly(where: Where): Where {
+    if (Object.keys(where).join() !== "id" || typeof where.id !== "string") throw this.problem(`a swap was asked for by ${print(where)}`);
+    return where;
+  }
+  /** `update` is of one row that is there, and throws where there is none. */
+  private theOne(rows: Stored[]): Stored {
+    if (rows.length !== 1) throw new PrismaClientKnownRequestError("An operation failed because it depends on one or more records that were required but not found. Record to update not found.", { code: "P2025", clientVersion: CLIENT_VERSION });
+    return rows[0];
+  }
+
+  /** Every write of a book is made in a transaction, behind its account's lock.
+   *  (But for a check's own, straight at the table.) */
+  private behindItsLock(conn: Connection, table: BookTable, row: Stored): void {
+    if (conn.log.length === 0) return;
+    if (this.accountLocks.get(`orders:place:${String(row.userId)}`) !== conn) this.problem(`a row of "${table}" was written without its account's lock`);
+  }
+
+  private insertBookOn(conn: Connection, table: BookTable, data: Row): Stored {
+    const columns = BOOK_COLUMNS[table];
+    for (const name of Object.keys(data)) {
+      if (!columns.some((c) => c.name === name)) throw this.problem(`the store wrote "${name}", which is not a column of "${table}"`);
+    }
+    const row = { id: this.nextId(table === "SpotOrderCoin" ? "c" : "s") } as Stored;
+    for (const column of columns) {
+      let value = data[column.name];
+      if (column.name === "id") {
+        if (value !== undefined) throw this.problem("a swap was given an id of the store's own");
+        continue;
+      }
+      if (value === undefined) {
+        if (column.fallback === DATABASE_CLOCK || column.name === "updatedAt") {
+          this.problem(`a new row of "${table}" left "${column.name}" to a clock that is not the service's`);
+          value = new Date(0);
+        } else if (column.fallback !== undefined) throw this.problem(`a new row of "${table}" does not say its "${column.name}"`);
+        else value = null;
+      }
+      row[column.name] = this.cell(table, column, value);
+    }
+    const broken = brokenCheck(row, table);
+    if (broken) throw pgError("23514", `new row for relation "${table}" violates check constraint "${broken}"`);
+    const refused = this.taken(conn, table, this.books[table], row, null);
+    if (refused) throw refused;
+    if (!this.users.has(row.userId as string)) throw foreignKeyError(table, `${table}_userId_fkey`);
+    this.behindItsLock(conn, table, row);
+    this.holdRow(conn, row.id, null);
+    this.books[table].push(row);
+    conn.undo.push(() => void this.books[table].splice(this.books[table].indexOf(row), 1));
+    return { ...row };
+  }
+
+  private updateBooksOn(conn: Connection, table: BookTable, where: Where, data: Row): Stored[] {
+    const columns = BOOK_COLUMNS[table];
+    if (columns.some((c) => c.name === "updatedAt") && data.updatedAt === undefined) this.problem(`an update left "updatedAt" to the client's own clock`);
+    return this.seen(conn, this.books[table]).filter((r) => matches(r, where)).map((was) => {
+      const next: Stored = { ...was };
+      for (const [name, value] of Object.entries(data)) {
+        if (value === undefined) continue;
+        const column = columns.find((c) => c.name === name);
+        if (!column || ["id", "userId", "chain", "network", "wallet", "back", "unitsRaw", "begunAt"].includes(name)) throw this.problem(`the store wrote "${name}" anew in a row of "${table}"`);
+        next[name] = this.cell(table, column, value);
+      }
+      const broken = brokenCheck(next, table);
+      if (broken) throw pgError("23514", `new row for relation "${table}" violates check constraint "${broken}"`);
+      this.behindItsLock(conn, table, was);
+      this.holdRow(conn, was.id, was);
+      this.books[table][this.books[table].indexOf(was)] = next;
+      conn.undo.push(() => void (this.books[table][this.books[table].indexOf(next)] = was));
+      return { ...next };
+    });
+  }
+
   private insertEventOn(conn: Connection, data: Row): Stored {
     for (const name of Object.keys(data)) {
       if (!EVENT_COLUMNS.some((c) => c.name === name)) throw this.problem(`the store wrote "${name}", which is not a column of a history line`);
@@ -1126,6 +1246,12 @@ class FakeDatabase {
   insertEvent(data: Row): Stored {
     return this.direct((c) => this.insertEventOn(c, data));
   }
+  insertBook(table: BookTable, data: Row): Stored {
+    return this.direct((c) => this.insertBookOn(c, table, data));
+  }
+  updateBooks(table: BookTable, where: Where, data: Row): number {
+    return this.direct((c) => this.updateBooksOn(c, table, where, data).length);
+  }
   row(id: string): Stored | undefined {
     return this.orders.find((r) => r.id === id);
   }
@@ -1188,6 +1314,9 @@ function newOrder(userId: string, asset: Asset, kind: OrderKind, more: Partial<N
     kind,
     levelUsd: kind === "limit-buy" || kind === "stop-loss" ? 0.5 : 2,
     ...size,
+    // What pays for it, in its chain's coin: only a launch's limit buy says so.
+    payMostRaw: kind === "limit-buy" && asset.assetKind === "launch" ? 500_000_000n : null,
+    swappedRaw: null,
     sizeTokens: null,
     tpPct: null,
     slPct: null,
@@ -1233,9 +1362,10 @@ function names(): void {
 
   // What the SQL file holds, so that a column, a rule or an index that comes
   // or goes there is met here and not by the store in production.
-  check("the tables were read from the SQL file: 59 columns and 7", ORDER_COLUMNS.length === 59 && EVENT_COLUMNS.length === 7, [ORDER_COLUMNS.length, EVENT_COLUMNS.length]);
+  check("the tables were read from the SQL file: 63 columns and 7", ORDER_COLUMNS.length === 63 && EVENT_COLUMNS.length === 7, [ORDER_COLUMNS.length, EVENT_COLUMNS.length]);
+  check("... and 8 of a book, and 12 of a swap", BOOK_COLUMNS.SpotOrderCoin.length === 8 && BOOK_COLUMNS.SpotOrderSwap.length === 12, [BOOK_COLUMNS.SpotOrderCoin.length, BOOK_COLUMNS.SpotOrderSwap.length]);
   check(
-    "and its nine CHECKs",
+    "and its ten CHECKs",
     same(
       CHECK_RULES.map((c) => c.name).sort(),
       [
@@ -1245,6 +1375,7 @@ function names(): void {
         "SpotOrder_level_check",
         "SpotOrder_placed_price_check",
         "SpotOrder_put_away_check",
+        "SpotOrder_set_aside_check",
         "SpotOrder_shares_check",
         "SpotOrder_size_check",
         "SpotOrder_slippage_check",
@@ -1252,11 +1383,13 @@ function names(): void {
     ),
     CHECK_RULES.map((c) => c.name)
   );
+  check("... and one on a wallet's swaps", same(CHECKS.filter((c) => c.table !== "SpotOrder").map((c) => `${c.table} ${c.name}`), ["SpotOrderSwap SpotOrderSwap_moved_check"]), CHECKS.map((c) => c.table));
   check(
-    "and its four unique indexes, each on what it says it is on",
+    "and its four unique indexes and the books' own key, each on what it says it is on",
     same(
       UNIQUE_RULES.map((r) => `${r.name} (${r.keyText})${r.counts ? " of some rows" : ""}`),
       [
+        'SpotOrderCoin_pkey ("userId", chain, network, wallet)',
         'SpotOrder_idempotencyKey_key ("idempotencyKey")',
         'SpotOrderEvent_notificationId_key ("notificationId")',
         `SpotOrder_one_live_exit_uq ("userId", chain, address, kind, COALESCE("evmChainId", 0), COALESCE(cluster, ''::text)) of some rows`,
@@ -1267,18 +1400,19 @@ function names(): void {
   );
   check(
     "the SQL file writes no CHECK, no unique rule and no foreign key that is not read or modelled here",
-    (SQL.match(/\bCHECK\b/g) ?? []).length === CHECK_RULES.length &&
-      (SQL.match(/\bUNIQUE\b/g) ?? []).length === UNIQUE_RULES.length &&
-      same([...SQL.matchAll(/ADD CONSTRAINT "(\w+)" FOREIGN KEY/g)].map((m) => m[1]).sort(), ["SpotOrderEvent_notificationId_fkey", "SpotOrderEvent_orderId_fkey", "SpotOrder_userId_fkey"])
+    (SQL.match(/\bCHECK\b/g) ?? []).length === CHECKS.length &&
+      (SQL.match(/\bUNIQUE\b/g) ?? []).length === UNIQUE_RULES.length - 1 &&
+      (SQL.match(/\bPRIMARY KEY\b/g) ?? []).length === 4 &&
+      same([...SQL.matchAll(/ADD CONSTRAINT "(\w+)" FOREIGN KEY/g)].map((m) => m[1]).sort(), ["SpotOrderCoin_userId_fkey", "SpotOrderEvent_notificationId_fkey", "SpotOrderEvent_orderId_fkey", "SpotOrderSwap_userId_fkey", "SpotOrder_userId_fkey"])
   );
 
-  // Two of the foreign keys lock a table that is in use, and a lock is kept
+  // Four of the foreign keys lock a table that is in use, and a lock is kept
   // until COMMIT: whatever the file does after them, the app waits for.
   const statements = SQL.split(";").map((s) => s.trim()).filter(Boolean);
   check(
     "the foreign keys are the last thing the SQL file does before it commits",
-    statements.length > 20 && statements[statements.length - 1] === "COMMIT" && statements.slice(-4, -1).every((s) => /FOREIGN KEY/.test(s)) && !/FOREIGN KEY|REFERENCES/.test(statements.slice(0, -4).join(";")),
-    statements.slice(-5)
+    statements.length > 20 && statements[statements.length - 1] === "COMMIT" && statements.slice(-6, -1).every((s) => /FOREIGN KEY/.test(s)) && !/FOREIGN KEY|REFERENCES/.test(statements.slice(0, -6).join(";")),
+    statements.slice(-7)
   );
 
   // The index that holds "one live exit per asset" must count exactly the
@@ -1572,6 +1706,30 @@ async function rows(): Promise<void> {
   const carrier = db.insert(newOrderRow(carrying, `${U1}:carrying`, null, T0) as Row);
   const twinCarrier = await twin.place({ order: carrying, idempotencyKey: `${U1}:carrying`, caps: ROOMY, scope: SCOPE, now: T0 });
   check("a buy that carries a take profit and a stop comes back as the reference keeps it", twinCarrier.ok && same(read(carrier.id), { ...twinCarrier.order, id: carrier.id }) && read(carrier.id).slPct === -12.5, read(carrier.id));
+  const swapped = askedBy(T0, newOrder(U1, RH, "limit-buy", { payMostRaw: 10n ** 40n + 7n, swappedRaw: 10n ** 40n + 1n }));
+  const swappedRow = db.insert(newOrderRow(swapped, `${U1}:swapped`, null, T0) as Row);
+  check("what is set aside for a buy, and what was swapped for it, come back to the last unit", read(swappedRow.id).payMostRaw === 10n ** 40n + 7n && read(swappedRow.id).swappedRaw === 10n ** 40n + 1n && !read(swappedRow.id).filledAway && read(swappedRow.id).bookedAt === null, read(swappedRow.id));
+  // A wallet's book, and the swaps in it.
+  const book: CoinPlace = { userId: U1, chain: "robinhood", network: "46630", wallet: "0xAbC" };
+  const paged = db.insertBook("SpotOrderCoin", { ...book, turn: 3, restRaw: String(10n ** 77n + 1n), createdAt: new Date(T0), updatedAt: new Date(T0) });
+  const told = db.insertBook("SpotOrderSwap", { ...book, back: true, unitsRaw: String(10n ** 77n + 3n), needsRaw: null, askKey: null, begunAt: new Date(T0), endedAt: new Date(T0 + 5), movedRaw: "0" });
+  const goes = db.insertBook("SpotOrderSwap", { ...book, back: false, unitsRaw: "7", needsRaw: String(10n ** 60n + 9n), askKey: "ask-1", begunAt: new Date(T0 + 1) });
+  const kept = rowsToBook(paged as unknown as SpotOrderCoin, [told, goes] as unknown as SpotOrderSwap[]);
+  check(
+    "a wallet's book and its swaps come back to the last unit, and a swap that nobody has told the end of as one",
+    same(kept, {
+      turn: 3,
+      rest: 10n ** 77n + 1n,
+      swaps: [
+        { key: told.id, back: true, units: 10n ** 77n + 3n, needs: null, askKey: null, begunAt: T0, endedAt: T0 + 5, moved: 0n },
+        { key: goes.id, back: false, units: 7n, needs: 10n ** 60n + 9n, askKey: "ask-1", begunAt: T0 + 1, endedAt: null, moved: null },
+      ],
+    }),
+    kept
+  );
+  check("... and what an order was counted on before anybody told of it, with its sign", rowsToBook({ ...paged, restRaw: new Decimal(String(-(10n ** 77n) - 1n)) } as unknown as SpotOrderCoin, []).rest === -(10n ** 77n) - 1n);
+  check("one that nobody has written in is its first page", same(rowsToBook(null, []), { turn: 0, rest: 0n, swaps: [] }));
+  check("where it is, and nothing else of whoever asks", same(placeRow({ ...book, more: 1 } as CoinPlace), book));
   check("... the loss is written with its sign, and both exact", newOrderRow(carrying, "k", null, T0).slPct === "-12.50" && newOrderRow(carrying, "k", null, T0).tpPct === "50.00", [carrier.tpPct, carrier.slPct]);
   const begun = askedBy(T0, newOrder(U1, MEME, "stop-loss", { sizePct: null, sizeTokens: 0.277777777777777778, parentId: carrier.id }));
   const exitRow = db.insert(newOrderRow(begun, `exit:${carrier.id}:stop-loss`, "link-9", T0) as Row);
@@ -1636,12 +1794,12 @@ async function rows(): Promise<void> {
   check("and the warning about the first stands through it, for the slide was told that it does", read(buy).status === "filling" && read(buy).attention === "unconfirmed-attempt");
   said(buy, "sig:said");
   const saidAt = now;
-  step(buy, { type: "fill", ref: "sig:second", at: now - 4_000, priceUsd: 0.48, tokensRaw: 2n ** 200n, quoteRaw: 123_456_789n, tokens: 1234.000000000000000001, usd: null, wallet: "wallet-1" }, "filled, from proof");
+  step(buy, { type: "fill", ref: "sig:second", at: now - 4_000, priceUsd: 0.48, tokensRaw: 2n ** 200n, quoteRaw: 123_456_789n, tokens: 1234.000000000000000001, usd: null, wallet: "wallet-1", away: true }, "filled, from proof");
   check(
     "a filled row names its trade and its time, keeps the raw amounts whole, and warns of nothing",
     read(buy).fillRef === "sig:second" && read(buy).filledAt !== null && read(buy).filledTokensRaw === 2n ** 200n && read(buy).filledQuoteRaw === 123_456_789n && read(buy).filledTokens === 1234 && read(buy).attention === null
   );
-  check("... and which wallet made it. A buy never sold everything", read(buy).filledWallet === "wallet-1" && read(buy).soldAll === false);
+  check("... and which wallet made it, and that nobody had slid for it. A buy never sold everything", read(buy).filledWallet === "wallet-1" && read(buy).filledAway === true && read(buy).soldAll === false);
   db.update({ id: exitRow.id }, { expiresAt: new Date(now), updatedAt: new Date(now) });
   step(exitRow.id, { type: "expire" }, "a buy's own exit, over with its buy");
   check("it says that its buy is over, and not that a date had come", read(exitRow.id).status === "expired" && read(exitRow.id).closeReason === "partner-filled");
@@ -1691,7 +1849,7 @@ async function rows(): Promise<void> {
     check(`a slide taken back keeps its warning until it is settled (${name})`, read(o).attention === "unconfirmed-attempt");
   }
   step(proved, { type: "fill", ref: "sig:taken-back", at: now - 9_000, priceUsd: null, tokensRaw: null, quoteRaw: null, tokens: null, usd: null, wallet: null, soldAll: true }, "taken back, and filled by its proof");
-  check("a sale that left nothing says so; and a wallet that nobody could name is none", read(proved).soldAll === true && read(proved).filledWallet === null);
+  check("a sale that left nothing says so; and a wallet that nobody could name is none; and it was its owner's own", read(proved).soldAll === true && read(proved).filledWallet === null && read(proved).filledAway === false);
   check("filled, and still says when its slide was over", read(proved).status === "filled" && read(proved).fillEndedAt === overAt[proved]);
   said(tp, "sig:never-found");
   step(tp, { type: "fail", reason: "unconfirmed", endedAt: now }, "ended unconfirmed");
@@ -1720,7 +1878,7 @@ async function rows(): Promise<void> {
 
   // What a move may and may not write.
   const sample = read(buy);
-  const FIXED = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "placedPriceUsd", "sharesPerToken", "createdAt"] as const;
+  const FIXED = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "payMostRaw", "swappedRaw", "placedPriceUsd", "sharesPerToken", "createdAt"] as const;
   check(
     "an order has a field for every column but the key it was placed under, and no field without a column",
     same(Object.keys(sample).sort(), ORDER_COLUMNS.map((c) => c.name).filter((c) => c !== "idempotencyKey").sort()),
@@ -1730,7 +1888,7 @@ async function rows(): Promise<void> {
   const written = (Object.keys(sample) as (keyof OrderRecord)[]).filter((f) => !(FIXED as readonly string[]).includes(f));
   check(
     `every other field of an order has a column it is written to (${written.length} of them)`,
-    written.length === 37 && written.every((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() === f),
+    written.length === 39 && written.every((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() === f),
     written.filter((f) => Object.keys(patchToRow({ [f]: sample[f] })).join() !== f)
   );
   check("a field no column is written for is refused, never dropped", throws(() => patchToRow({ mystery: 1 } as unknown as Partial<OrderRecord>)));
@@ -1742,6 +1900,8 @@ async function rows(): Promise<void> {
     "an order whose figures its columns cannot hold is refused before any statement",
     throws(() => newOrderRow({ ...good, levelUsd: 1e12 }, "k", null, T0)) &&
       throws(() => newOrderRow({ ...good, sizeUsd: 1e14 }, "k", null, T0)) &&
+      throws(() => newOrderRow({ ...good, payMostRaw: 10n ** 78n }, "k", null, T0)) &&
+      throws(() => newOrderRow({ ...good, swappedRaw: 10n ** 78n }, "k", null, T0)) &&
       throws(() => newOrderRow(good, "k", null, Number.NaN))
   );
   // What the table's own checks would turn away: refused here, and by the
@@ -1781,6 +1941,13 @@ async function rows(): Promise<void> {
     ["a stock whose token stands for no share", { ...stockBuy, sharesPerToken: 0 }],
     ["a stock whose shares are no number", { ...stockBuy, sharesPerToken: Number.NaN }],
     ["a launch that says it has shares", { ...good, sharesPerToken: 8 }],
+    ["a launch's buy with nothing set aside for it", { ...good, payMostRaw: null }],
+    ["... with none of it set aside", { ...good, payMostRaw: 0n }],
+    ["a sell that sets some of the coin aside", { ...sell, payMostRaw: 1n }],
+    ["a buy that none was swapped for, and says so", { ...good, swappedRaw: 0n }],
+    ["a buy that more was swapped for than it sets aside", { ...good, payMostRaw: 5n, swappedRaw: 6n }],
+    ["a stock's buy that some of a coin was swapped for", { ...stockBuy, swappedRaw: 1n }],
+    ["a sell that some was swapped for", { ...sell, swappedRaw: 1n }],
   ];
   const refusedByTwin = (order: NewOrder): Promise<boolean> => rejects(() => twin.place({ order, idempotencyKey: `${U1}:unkeepable`, caps: ROOMY, scope: SCOPE, now: T0 }));
   for (const [what, order] of unkeepable) {
@@ -1859,13 +2026,38 @@ async function rows(): Promise<void> {
   }
   check(`over ${tried} sizes in tokens and otherwise, of a buy's or of nobody's, the ${taken} the table would keep are the ones the store and the reference keep`, apart.length === 0 && tried === 160 && taken === 9, apart.length ? apart.slice(0, 4) : taken);
   check("the gains a buy may carry are the same to all three, and to the rule in words", carried.length === 0, carried.slice(0, 4));
+  const units = (n: bigint | null): Decimal | null => (n === null ? null : new Decimal(n.toString()));
+  const amiss: unknown[] = [];
+  let [weighed, lawfulOnes] = [0, 0];
+  for (const asset of [MEME, RH, NVDA]) {
+    for (const kind of ORDER_KINDS) {
+      for (const payMostRaw of [null, -1n, 0n, 1n, 10n ** 60n]) {
+        for (const swappedRaw of [null, -1n, 0n, 1n, 10n ** 60n, 10n ** 61n]) {
+          const order = askedBy(T0, newOrder(U1, asset, kind, { payMostRaw, swappedRaw }));
+          const answers = [
+            brokenCheck({ ...bare, assetKind: ASSET_KIND_TO_ROW[asset.assetKind], sharesPerToken: figure(order.sharesPerToken), kind: KIND_TO_ROW[kind], sizeUsd: figure(order.sizeUsd), sizePct: figure(order.sizePct), payMostRaw: units(payMostRaw), swappedRaw: units(swappedRaw) }) !== null,
+            throws(() => newOrderRow(order, "k", null, T0)),
+            await rejects(() => createMemoryOrderStore().place({ order, idempotencyKey: `${U1}:aside`, caps: ROOMY, scope: SCOPE, now: T0 })),
+          ];
+          // In words: a launch's limit buy sets some aside, nothing that sells does, and
+          // only of what is set aside can some have been swapped for it.
+          const some = (n: bigint | null) => n !== null && n > 0n;
+          const lawful = (payMostRaw === null ? kind !== "limit-buy" || asset.assetKind === "stock" : kind === "limit-buy" && some(payMostRaw)) && (swappedRaw === null || (payMostRaw !== null && some(swappedRaw) && swappedRaw <= payMostRaw));
+          weighed += 1;
+          if (lawful) lawfulOnes += 1;
+          if (answers.some((a) => a === lawful)) amiss.push({ asset: asset.label, kind, payMostRaw, swappedRaw, lawful, answers });
+        }
+      }
+    }
+  }
+  check(`over ${weighed} amounts set aside and swapped, the ${lawfulOnes} the table would keep are the ones the store and the reference keep, and the rule in words`, amiss.length === 0 && weighed === 360 && lawfulOnes === 25, amiss.length ? amiss.slice(0, 4) : lawfulOnes);
   const uneven: unknown[] = [];
   for (const asset of [MEME, RH, NVDA]) {
     for (const sharesPerToken of [null, -1, 0, 0.5, 8]) {
       const order = askedBy(T0, newOrder(U1, asset, "limit-buy", { sharesPerToken }));
       const lawful = asset === NVDA ? sharesPerToken !== null && sharesPerToken > 0 : sharesPerToken === null;
       const answers = [
-        brokenCheck({ ...bare, assetKind: ASSET_KIND_TO_ROW[asset.assetKind], sharesPerToken: figure(sharesPerToken) }) === null,
+        brokenCheck({ ...bare, assetKind: ASSET_KIND_TO_ROW[asset.assetKind], sharesPerToken: figure(sharesPerToken), payMostRaw: units(order.payMostRaw) }) === null,
         !throws(() => newOrderRow(order, "k", null, T0)),
         !(await rejects(() => createMemoryOrderStore().place({ order, idempotencyKey: `${U1}:shares`, caps: ROOMY, scope: SCOPE, now: T0 }))),
       ];
@@ -1902,6 +2094,25 @@ function wheres(): void {
     "and it is the same set the rule in words gives, for every deployment",
     [SCOPE, OTHER_SCOPE, NO_ROBINHOOD].every((s) => nets.every((n) => owns(n, s) === ours({ ...n, assetKind: n.assetKind === "STOCK" ? "stock" : "launch" }, s)))
   );
+
+  // The books of a deployment are the ones of the networks that are here.
+  const nets2 = [["solana", "devnet"], ["solana", "mainnet-beta"], ["robinhood", "46630"], ["robinhood", "4663"], ["base", "8453"], ["solana", "46630"], ["robinhood", "devnet"]];
+  const booksOf = (scope: NetworkScope): string => nets2.filter(([chain, network]) => matches({ chain, network }, booksWhere(scope) as Where)).map((n) => n.join(" ")).join(", ");
+  check(
+    "a book is of this deployment where its network is, by its chain and its name together",
+    booksOf(SCOPE) === "solana devnet, robinhood 46630" && booksOf(OTHER_SCOPE) === "solana mainnet-beta, robinhood 4663" && booksOf(NO_ROBINHOOD) === "solana devnet",
+    [SCOPE, OTHER_SCOPE, NO_ROBINHOOD].map(booksOf)
+  );
+  // And the swaps it is read with: said here in words.
+  const minute = 60_000;
+  const times = [0, 1, 5 * minute, 10 * minute - 1, 10 * minute, 10 * minute + 1, 7 * 86_400_000 - 1, 7 * 86_400_000, 8 * 86_400_000];
+  const misread = times.flatMap((begun) =>
+    [null, ...times.filter((t) => t <= begun)].filter((ended) => {
+      const row = { begunAt: new Date(T0 - begun), endedAt: ended === null ? null : new Date(T0 - ended) };
+      return matches(row, swapsWhere(T0) as Where) !== (ended === null || ended < 10 * minute);
+    }).map((ended) => [begun, ended])
+  );
+  check("a swap is read however long ago it began while nobody has told its end, and for ten minutes once it is told", misread.length === 0, misread);
 
   // "This asset" to the store's lookups is "this asset" to the index.
   const networks: [number | null, string | null][] = [[null, null], [null, "devnet"], [null, "mainnet-beta"], [46630, null], [4663, null]];
@@ -2149,7 +2360,7 @@ function refusals(): void {
   const others = UNIQUE_RULES.filter((r) => r !== TRADE_RULE);
   check(
     "no other unique rule of the tables is taken for the trade's, in either shape that says which it was",
-    others.length === 3 && others.every((r) => !violatesUnique(uniqueError("known", r), "fillRef") && !violatesUnique(uniqueError("unclassified", r), "fillRef"))
+    others.length === 4 && others.every((r) => !violatesUnique(uniqueError("known", r), "fillRef") && !violatesUnique(uniqueError("unclassified", r), "fillRef"))
   );
   check(
     "what is not a unique refusal is not read as one",
@@ -2284,6 +2495,37 @@ async function standIn(): Promise<void> {
   db.update({ id: first.id }, { attention: null });
   check("the stand-in: a write that leaves updatedAt to another clock is written down against the store", db.problems.length === noted + 1 && /updatedAt/.test(db.problems[noted]), db.problems);
 
+  // The books, and the swaps in them.
+  const page: Row = { userId: U1, chain: "solana", network: "devnet", wallet: "w1", turn: 1, restRaw: "5", createdAt: at, updatedAt: at };
+  const swap: Row = { userId: U1, chain: "solana", network: "devnet", wallet: "w1", back: true, unitsRaw: "5", needsRaw: null, askKey: null, begunAt: at };
+  db.insertBook("SpotOrderCoin", page);
+  const open = db.insertBook("SpotOrderSwap", swap);
+  check(
+    "the stand-in: one book to a wallet, on each network and of each account",
+    refusedWith(() => db.insertBook("SpotOrderCoin", page), /P2002|Unique constraint/) && [{ wallet: "w2" }, { network: "mainnet-beta" }, { chain: "robinhood" }, { userId: U2 }].every((other) => !throws(() => db.insertBook("SpotOrderCoin", { ...page, ...other })))
+  );
+  const swaps: unknown[] = [];
+  for (const unitsRaw of ["-1", "0", "1"]) for (const endedAt of [null, at]) for (const movedRaw of [null, "-1", "0", "1"]) {
+    const lawful = unitsRaw === "1" && (endedAt === null) === (movedRaw === null) && movedRaw !== "-1";
+    if (throws(() => db.insertBook("SpotOrderSwap", { ...swap, unitsRaw, endedAt, movedRaw })) === lawful) swaps.push([unitsRaw, endedAt, movedRaw]);
+  }
+  check("the stand-in: a swap is of some of the coin, and over exactly where it is known how much of it moved", swaps.length === 0, swaps);
+  check("the stand-in: both only for an account that exists", (["SpotOrderCoin", "SpotOrderSwap"] as const).every((t) => refusedWith(() => db.insertBook(t, { ...(t === "SpotOrderCoin" ? page : swap), userId: "stranger" }), /Foreign key/)));
+  const books = db.problems.length;
+  check("the stand-in: what a swap is does not change", throws(() => db.updateBooks("SpotOrderSwap", { id: open.id }, { unitsRaw: "6" })) && db.problems.length === books + 1);
+  type Books = { spotOrderCoin: Record<"findUnique" | "update" | "updateMany", (args: unknown) => Promise<unknown>>; spotOrderSwap: Record<"findUnique" | "update" | "create", (args: unknown) => Promise<unknown>>; $transaction: (fn: (tx: Books) => Promise<unknown>, options: unknown) => Promise<unknown>; $executeRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> };
+  const clerk = db.client() as Books;
+  const key = { userId_chain_network_wallet: { userId: U1, chain: "solana", network: "devnet", wallet: "w1" } };
+  const found = (await clerk.spotOrderCoin.findUnique({ where: key })) as Row;
+  check("the stand-in: a book is found by its wallet, and has no id", found.turn === 1 && !("id" in found) && (await clerk.spotOrderCoin.findUnique({ where: { userId_chain_network_wallet: { ...key.userId_chain_network_wallet, wallet: "w8" } } })) === null);
+  const unlocked = db.problems.length;
+  await clerk.spotOrderCoin.updateMany({ where: key.userId_chain_network_wallet, data: { turn: 2, updatedAt: at } });
+  await clerk.$transaction(async (tx) => tx.spotOrderSwap.create({ data: swap }), {});
+  await clerk.$transaction(async (tx) => void [await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`orders:place:${U2}`}))`, await tx.spotOrderSwap.create({ data: swap })], {});
+  await clerk.$transaction(async (tx) => void [await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`orders:place:${U1}`}))`, await tx.spotOrderSwap.create({ data: swap })], {});
+  check("the stand-in: a write in one without its account's lock is written down, and one behind it is not", db.problems.length === unlocked + 3 && db.problems.slice(unlocked).every((p) => /without its account's lock/.test(p)), db.problems.slice(unlocked));
+  check("the stand-in: an update of one row that is not there is refused", await rejects(() => clerk.spotOrderSwap.update({ where: { id: "nobody" }, data: { movedRaw: "1" } })));
+
   // What a filter means, for the ones the store writes.
   const row: Row = { id: "o5", linkId: null, pendingSince: at, cluster: null };
   check(
@@ -2414,6 +2656,8 @@ interface Side {
   ids: string[];
   names: Map<string, string>;
   links: Map<string, string>;
+  /** A swap's ordinal (the order they were begun in) to its key on this side. */
+  swaps: string[];
 }
 
 interface World {
@@ -2434,6 +2678,8 @@ interface World {
    *  history that each wrote (`lineKey`). The line does not say all that the
    *  move did. */
   moved: Map<string, MoveInput>;
+  /** ... and when a look last ended an order's warning, of which no line says anything. */
+  settled: Map<string, number>;
 }
 
 let createStore: () => OrderStore = () => {
@@ -2447,10 +2693,11 @@ function world(): World {
   for (const user of [U1, U2, U3]) db.users.add(user);
   door.prisma = db.client();
   const twin = createMemoryOrderStore();
-  const side = (label: Side["label"], store: OrderStore): Side => ({ label, store, ids: [], names: new Map(), links: new Map() });
+  const side = (label: Side["label"], store: OrderStore): Side => ({ label, store, ids: [], names: new Map(), links: new Map(), swaps: [] });
   // Heard at the door of both of the database's stores: every scene's moves,
   // and those that were cut into them.
   const moved = new Map<string, MoveInput>();
+  const settled = new Map<string, number>();
   const heard = (store: OrderStore): OrderStore => ({
     ...store,
     move: async (orderId, input, now, guard) => {
@@ -2458,17 +2705,24 @@ function world(): World {
       if (out.ok && (input.type === "claim" || input.type === "recover" || input.type === "release" || input.type === "fail")) moved.set(lineKey(orderId, MOVE_EVENT[input.type], now), input);
       return out;
     },
+    stampSearched: async (orderId, now, none) => {
+      const warned = (): boolean => (db.row(orderId)?.attention ?? null) !== null;
+      const was = warned();
+      await store.stampSearched(orderId, now, none);
+      if (was && !warned()) settled.set(orderId, now);
+    },
   });
-  return { db, twin, reference: side("reference", twin), database: side("database", heard(createStore())), other: heard(createStore()), now: T0, keys: 0, wroteAfterNo: [], misrung: [], moved };
+  return { db, twin, reference: side("reference", twin), database: side("database", heard(createStore())), other: heard(createStore()), now: T0, keys: 0, wroteAfterNo: [], misrung: [], moved, settled };
 }
 
 const isOrder = (v: Record<string, unknown>): boolean => typeof v.levelUsd === "number" && typeof v.status === "string" && typeof v.id === "string";
+const isSwap = (v: Record<string, unknown>): boolean => typeof v.key === "string" && typeof v.back === "boolean" && typeof v.units === "bigint";
 
 /**
  * An answer with the only things that legitimately differ between the two
- * stores taken out: an order's id and its link's id become the order they
- * were first seen in, and a bell row's id becomes whether there is one.
- * Everything else is compared as it stands, `updatedAt` included.
+ * stores taken out: an order's id, its link's id and a swap's key become the
+ * order they were first seen in, and a bell row's id becomes whether there is
+ * one. Everything else is compared as it stands, `updatedAt` included.
  */
 function shown(side: Side, value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
@@ -2484,15 +2738,17 @@ function shown(side: Side, value: unknown): unknown {
     }
     return copy;
   }
+  if (isSwap(o)) return { ...o, key: `swap ${side.swaps.indexOf(o.key as string) + 1}` };
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(o)) out[k] = k === "notificationId" ? v !== null : shown(side, v);
   return out;
 }
 
 /** An order an answer is the first to name: one that was placed, or that a
- *  buy's fill has started. */
+ *  buy's fill has started. And a swap that has just been begun. */
 function register(side: Side, value: unknown): void {
-  const v = value as { ok?: boolean; replayed?: boolean; order?: OrderRecord; startedExits?: OrderRecord[] } | null;
+  const v = value as { ok?: boolean; replayed?: boolean; order?: OrderRecord; startedExits?: OrderRecord[]; key?: string } | null;
+  if (v && typeof v === "object" && isSwap(v as Record<string, unknown>) && !side.swaps.includes(v.key as string)) side.swaps.push(v.key as string);
   if (!v || typeof v !== "object" || v.ok !== true) return;
   for (const o of [...(v.replayed === false && v.order ? [v.order] : []), ...(v.startedExits ?? [])]) {
     if (side.names.has(o.id)) continue;
@@ -2568,10 +2824,21 @@ interface PlaceOptions {
   askOnly?: boolean;
   /** The money for it is not there. */
   short?: boolean;
+  /** What is written of its wallet's coin with it. (The orders by their turn.) */
+  coin?: { place: CoinPlace; change: Page };
   caps?: { perUser: number; limitsPerAsset: number };
   /** The deployment asked. By default the one whose network the order is on. */
   scope?: NetworkScope;
 }
+
+/** What is to be written in a book, with the orders by this side's ids. */
+/** A page as it is written here: orders by their numbers. */
+type Page = Omit<BookChange, "booked" | "lowered"> & { booked?: number[]; lowered?: [n: number, has: bigint][] };
+const changeOn = (s: Side, { booked = [], lowered, ...change }: Page): BookChange => ({
+  ...change,
+  booked: booked.map((n) => id(s, n)),
+  ...(lowered ? { lowered: lowered.map(([n, swappedRaw]) => ({ id: id(s, n), swappedRaw })) } : {}),
+});
 
 async function place(w: World, label: string, draft: Draft, opts: PlaceOptions = {}): Promise<{ n: number; out: Answer }> {
   const now = tick(w);
@@ -2583,8 +2850,14 @@ async function place(w: World, label: string, draft: Draft, opts: PlaceOptions =
     scope: opts.scope ?? scopeFor(order),
     now,
   };
-  const { replaces, sliding: slid, askOnly, short } = opts;
-  const byId = (s: Side) => ({ ...(replaces ? { replaces: replaces.map((n) => id(s, n)) } : {}), ...(slid ? { sliding: slid.map((n) => id(s, n)) } : {}), ...(askOnly ? { askOnly } : {}), ...(short ? { short } : {}) });
+  const { replaces, sliding: slid, askOnly, short, coin } = opts;
+  const byId = (s: Side) => ({
+    ...(replaces ? { replaces: replaces.map((n) => id(s, n)) } : {}),
+    ...(slid ? { sliding: slid.map((n) => id(s, n)) } : {}),
+    ...(askOnly ? { askOnly } : {}),
+    ...(short ? { short } : {}),
+    ...(coin ? { coin: { place: coin.place, change: changeOn(s, coin.change) } } : {}),
+  });
   const out = answerOf(await both(w, label, (s) => s.store.place({ ...args, ...byId(s) })));
   return { n: ordinalOf(out.order), out };
 }
@@ -2688,6 +2961,15 @@ async function reckon(w: World, label: string): Promise<void> {
     if (same(x, y)) histories += 1;
     else if (wrong.length < 2) wrong.push({ order: n, reference: x, database: y });
   }
+  // Every book there is, with every swap that was ever begun: read as of a time
+  // when none of them had been over for long.
+  for (const user of [U1, U2, U3]) {
+    for (const scope of [SCOPE, OTHER_SCOPE]) {
+      const [a, b] = [shown(w.reference, await w.reference.store.listBooks(user, scope, T0)), shown(w.database, await w.database.store.listBooks(user, scope, T0))];
+      if (!same(a, b)) wrong.push({ books: user, reference: a, database: b });
+    }
+  }
+  check(`${label}: the same books on both sides, and the same swaps in them`, wrong.length === 0 && w.db.books.SpotOrderSwap.length === w.reference.swaps.length, wrong.slice(0, 2));
   const total = w.reference.ids.length;
   check(`${label}: the same ${total} orders on both sides, each as the other has it`, w.database.ids.length === total && orders === total, wrong);
   check(`${label}: and the same history for each, line for line`, histories === total, wrong);
@@ -2750,11 +3032,17 @@ async function reckon(w: World, label: string): Promise<void> {
   // The same of its last slide. It began when the last claim said, and was over
   // when the first "released" after that was told it was, or the "failed" that
   // gave it up: taken back and let go again, it was over when it first was. The
-  // warning is what the last of a claim and a release said, and a fill leaves
-  // none. (Taken back on an order that never had a slide, which only the
-  // generator does, it begins there and then.)
+  // warning is what the last of a claim and a release said, unless a look for its
+  // trade has settled that since, and a fill leaves none. (Taken back on an order
+  // that never had a slide, which only the generator does, it begins there and then.)
   type Slide = { began: number | null; over: number | null; warned: unknown };
-  const slideOf = (orderId: string): Slide =>
+  const slideOf = (orderId: string): Slide => {
+    const word = w.db.events.filter((e) => e.orderId === orderId && (e.type === "claimed" || e.type === "released")).pop();
+    const since = word !== undefined && (w.settled.get(orderId) ?? 0) >= (word.createdAt as Date).getTime();
+    const slide = told(orderId);
+    return since ? { ...slide, warned: null } : slide;
+  };
+  const told = (orderId: string): Slide =>
     w.db.events.reduce<Slide>((slide, e) => {
       if (e.orderId !== orderId) return slide;
       const at = (e.createdAt as Date).getTime();
@@ -2799,7 +3087,7 @@ async function reckon(w: World, label: string): Promise<void> {
   // the other waits for. A fill and a slide let go both take it: they are the
   // two ways a pair's other half is closed, and each must see the other. A
   // cancel does, for a placement reads what an owner has taken down.
-  const WRITES = ["spotOrder.create", "spotOrder.updateMany", "spotOrderEvent.create", "spotOrderEvent.createMany", "notification.create"];
+  const WRITES = ["spotOrder.create", "spotOrder.updateMany", "spotOrderEvent.create", "spotOrderEvent.createMany", "notification.create", "spotOrderCoin.create", "spotOrderCoin.updateMany", "spotOrderCoin.update", "spotOrderSwap.create", "spotOrderSwap.update"];
   const lockAt = (t: Told): number => t.log.findIndex((s) => LOCK.test(s));
   const writeAt = (t: Told): number => t.log.findIndex((s) => WRITES.includes(s));
   all("wherever a lock is taken, nothing was written before it", w.db.transactions.filter((t) => lockAt(t) !== -1), (t) => writeAt(t) === -1 || lockAt(t) < writeAt(t));
@@ -3335,6 +3623,217 @@ async function changed(): Promise<void> {
 
 /** The asset's own take profit and stop are for the position: a sale that left
  *  nothing of it ends them, whichever of the account's orders made it. */
+/** What a wallet's coin is for: a book to each wallet, and each page of it written by
+ *  whoever has read the last one. */
+async function booksKept(): Promise<void> {
+  const w = world();
+  const at = (userId = U1, asset: Asset = MEME, wallet = "w1"): CoinPlace => ({ userId, chain: asset.chain, network: asset.cluster ?? String(asset.evmChainId), wallet });
+  const HERE = at();
+  const read = async (label: string, where = HERE, now = w.now): Promise<CoinBook> => (await both(w, label, (s) => s.store.readBook(where, now))) as CoinBook;
+  const write = (label: string, page: Page, where = HERE): Promise<unknown> => {
+    const now = tick(w);
+    return both(w, label, (s) => s.store.keepBook(where, changeOn(s, page), now));
+  };
+  const tell = async (label: string, ends: [number, bigint][], user = U1): Promise<void> => {
+    const now = tick(w);
+    await both(w, label, (s) => s.store.endSwaps(user, ends.map(([n, units]) => ({ key: s.swaps[n] ?? `no-swap-${n}`, units })), now));
+  };
+  const HUGE = 10n ** 40n + 1n;
+  const into = (units: bigint, askKey = "ask-1"): Page["begins"] => ({ back: false, units, needs: units + 3n, askKey });
+  const outOf = (units: bigint): Page["begins"] => ({ back: true, units, needs: null, askKey: null });
+
+  check("a wallet that nobody has written of: its first page, with nothing on it", same(await read("a wallet nobody has written of"), { turn: 0, rest: 0n, swaps: [] }));
+  check("... and none is listed", same(await both(w, "an account with no book", (s) => s.store.listBooks(U1, SCOPE, w.now)), []));
+  check("a page that is not the next one is not written", (await write("a second page before the first", { turn: 1, rest: 5n })) === false && w.db.books.SpotOrderCoin.length === 0);
+  check("the first page is", (await write("the first page", { turn: 0, rest: HUGE })) === null && same(await read("the first page, read"), { turn: 1, rest: HUGE, swaps: [] }));
+  check("... once", (await write("the first page again", { turn: 0, rest: 1n })) === false && (await write("a page after the next", { turn: 2, rest: 1n })) === false && same(await read("as it was"), { turn: 1, rest: HUGE, swaps: [] }));
+  const elsewhere = at(U1, MEME, "w7");
+  check("a book can hold less than nothing, to the last unit", (await write("less than nothing", { turn: 0, rest: -HUGE }, elsewhere)) === null && (await read("(it does)", elsewhere)).rest === -HUGE);
+
+  // A swap into the coin, from before it begins until it is told what came of it.
+  const asked = (await write("a swap into the coin", { turn: 1, rest: HUGE, begins: into(HUGE + 2n) })) as CoinSwap;
+  check("a swap has a key of its own, and begins now; what comes of it nobody knows yet", same(asked, { key: "swap 1", back: false, units: HUGE + 2n, needs: HUGE + 5n, askKey: "ask-1", begunAt: w.now, endedAt: null, moved: null }), asked);
+  const open = await read("with a swap that is on its way");
+  check("it is in the book", same(open, { turn: 2, rest: HUGE, swaps: [asked] }), open);
+  await tell("somebody else's word on it", [[0, 7n]], U2);
+  await tell("a word on one there is not", [[9, 7n]]);
+  await tell("no word at all", []);
+  check("nothing comes of any of these", same(await read("as it was before them"), open));
+  check("nor is a swap of nothing begun", answerOf(await write("a swap of nothing", { turn: 2, rest: 0n, begins: into(0n) })).threw === true && same(await read("as it was before that"), open));
+  await tell("what came in", [[0, HUGE + 4n]]);
+  const over = await read("with a swap that is over");
+  check("all that came in is in the rest, also where it is more than was missing", same(over, { turn: 3, rest: 2n * HUGE + 4n, swaps: [{ ...asked, endedAt: w.now, moved: HUGE + 4n }] }), over);
+  await tell("another word on it", [[0, 1n]]);
+  await tell("that none came", [[0, 0n]]);
+  check("the first word stands, and no page is turned for another", same(await read("after another word"), over));
+
+  // ... and one back.
+  await write("one back: what is to go is off the rest", { turn: 3, rest: 60n, begins: outOf(40n) });
+  await write("(and one more)", { turn: 4, rest: 35n, begins: outOf(25n) });
+  await tell("one went in part, and of the other nothing", [[1, 30n], [2, 0n]]);
+  const back = await read("both told");
+  check("what did not go is in the rest again", back.rest === 35n + 10n + 25n && back.turn === 7 && back.swaps.length === 3 && back.swaps[1].moved === 30n && back.swaps[2].moved === 0n, back);
+  await tell("it went after all", [[2, 99n]]);
+  const late = await read("that one told once more");
+  check("one that was said to have come to nothing may be told again; and no more went than was to go", late.rest === 45n && late.turn === 8 && late.swaps[2].moved === 25n, late);
+  await write("(nothing is left there)", { turn: 8, rest: 0n, begins: into(5n, "ask-2") });
+  await tell("that none came in, and at once that some did", [[3, 0n], [3, 5n]]);
+  check("the same of one into the coin, in one telling", (await read("told twice at once")).rest === 5n);
+
+  // Which swaps a book is read with.
+  const began = await write("(a swap nobody tells the end of)", { turn: (await read("(the last page)")).turn, rest: 5n, begins: into(1n, "ask-3") }) as CoinSwap;
+  const withIt = async (label: string, now: number): Promise<string[]> => (await read(label, HERE, now)).swaps.map((s) => s.key);
+  const ended = (await read("(the ones that are over)")).swaps[3].endedAt as number;
+  check("one that is over is read for ten minutes", (await withIt("just before", ended + 2 * SWAP_FOR_MS - 1)).includes("swap 4") && !(await withIt("ten minutes after", ended + 2 * SWAP_FOR_MS)).includes("swap 4"));
+  check("one that nobody tells the end of, for as long as that is so", same(await withIt("two months on", began.begunAt + 60 * 86_400_000), ["swap 5"]));
+  await tell("... and told of after that all the same", [[4, 1n]]);
+  check("it is the book's then", (await read("with that one")).rest === 6n);
+
+  // A book to each wallet, each network and each account.
+  for (const [where, rest] of [[at(U1, MEME, "w2"), 21n], [at(U1, RH), 22n], [at(U1, MEME_MAIN), 23n], [at(U2), 24n], [at(U1, RH_MAIN), 25n]] as const) await write(`(a page of ${where.wallet} on ${where.network})`, { turn: 0, rest }, where);
+  await write("(a swap in one of them)", { turn: 1, rest: 1n, begins: outOf(20n) }, at(U1, MEME, "w2"));
+  type Listed = { place: CoinPlace; book: CoinBook }[];
+  const list = async (label: string, user: string, scope: NetworkScope): Promise<[string, string, bigint, number][]> => ((await both(w, label, (s) => s.store.listBooks(user, scope, w.now))) as Listed).map(({ place: p, book }) => [p.network, p.wallet, book.rest, book.swaps.length]);
+  const here = await list("all of an account's here", U1, SCOPE);
+  check("an account's books on the networks that are here, each with its own swaps", same(here, [["46630", "w1", 22n, 0], ["devnet", "w1", 6n, 5], ["devnet", "w2", 1n, 1], ["devnet", "w7", -HUGE, 0]]), here);
+  check("... on the others", same(await list("all of them there", U1, OTHER_SCOPE), [["4663", "w1", 25n, 0], ["mainnet-beta", "w1", 23n, 0]]));
+  check("... where there is no Robinhood network, none of one", same((await list("without Robinhood", U1, NO_ROBINHOOD)).map(([net]) => net), ["devnet", "devnet", "devnet"]));
+  check("... and no other account's", same(await list("another's", U2, SCOPE), [["devnet", "w1", 24n, 0]]));
+
+  // The orders that are over and are to be put in it.
+  const buys = (more: Partial<NewOrder> = {}, user = U1, asset: Asset = MEME) => newOrder(user, asset, "limit-buy", more);
+  const unbooked = async (label: string, user = U1, scope = SCOPE, limit = 50): Promise<number[]> => ((await both(w, label, (s) => s.store.listUnbooked(user, scope, limit))) as { id: string }[]).map(ordinalOf);
+  const first = (await place(w, "a buy that some was swapped for", buys({ swappedRaw: 100n }))).n;
+  const plain = (await place(w, "one that none was swapped for", buys())).n;
+  check("while they stand there is nothing to be put in", same(await unbooked("while they stand"), []));
+  const second = (await place(w, "one in the place of the first", buys({ swappedRaw: 7n }), { replaces: [first] })).n;
+  await move(w, "(the plain one is taken down)", plain, { type: "cancel", reason: "user" });
+  const abroad = (await place(w, "(one on the other network)", buys({ swappedRaw: 9n }, U1, MEME_MAIN))).n;
+  await move(w, "(... taken down)", abroad, { type: "cancel", reason: "user" });
+  await move(w, "(and the second)", second, { type: "cancel", reason: "user" });
+  check("those that some was swapped for, the ones that ended first first", same(await unbooked("what is over"), [first, second]));
+  check("... as many as are asked for", same(await unbooked("one of them", U1, SCOPE, 1), [first]) && same(await unbooked("none of them", U1, SCOPE, 0), []));
+  check("... of the account that asks, on the networks that are here", same(await unbooked("another account's", U2), []) && same(await unbooked("on the other networks", U1, OTHER_SCOPE), [abroad]));
+
+  const page = async (): Promise<number> => (await read("(the page it is at)")).turn;
+  const standing = (await place(w, "one that stands", buys({ swappedRaw: 3n }, U1, RH))).n;
+  await write("a page that names one that stands, and one that is not there", { turn: await page(), rest: 50n, booked: [standing, 77] });
+  check("the one that stands is not marked", rowOf(w, standing).bookedAt === null);
+  await write("a page of somebody else's that names one", { turn: 1, rest: 1n, booked: [first] }, at(U2));
+  check("nor is one that is not theirs", rowOf(w, first).bookedAt === null && same(await unbooked("as many as before"), [first, second]));
+  await write("a page that has gone by, and names it", { turn: 0, rest: 1n, booked: [first] });
+  check("nor on a page that is not written", rowOf(w, first).bookedAt === null);
+  await write("the next page, that names both", { turn: await page(), rest: 51n, booked: [first, second] });
+  const when = w.now;
+  check("both are marked with it", [first, second].every((n) => (rowOf(w, n).bookedAt as Date | null)?.getTime() === when && (rowOf(w, n).updatedAt as Date).getTime() === when) && same(await unbooked("none any more"), []));
+  await write("a page that names one of them again", { turn: await page(), rest: 51n, booked: [first] });
+  check("each once, at the time it first was", (rowOf(w, first).bookedAt as Date).getTime() === when);
+
+  // What the ones that wait have of their owner's dollars, where some of it was spent.
+  const had = (n: number) => (rowOf(w, n).swappedRaw as Decimal | null)?.toFixed() ?? null;
+  const [beside, lines] = [(await place(w, "another one that stands", buys({ payMostRaw: HUGE, swappedRaw: HUGE }))).n, w.db.events.length];
+  const at60 = { rest: 60n, lowered: [[beside, 12n]] as [number, bigint][] };
+  await write("a page that has gone by, on which one that waits has less", { turn: 0, ...at60 });
+  await write("a page of somebody else's on which it has", { turn: 2, ...at60 }, at(U2));
+  check("neither is what it has now", had(beside) === HUGE.toString(), [had(beside), had(standing), rowOf(w, beside).status]);
+  await write("the next page, on which it has less", { turn: await page(), ...at60 });
+  check("so much is what it has from then on, and nothing else of it is another", had(beside) === "12" && had(standing) === "3" && (rowOf(w, beside).updatedAt as Date).getTime() === w.now && rowOf(w, beside).status === "OPEN" && rowOf(w, beside).bookedAt === null, [had(beside), had(standing), rowOf(w, beside).status, rowOf(w, beside).bookedAt]);
+  await write("... and none of it any more, and of another less", { turn: await page(), rest: 61n, lowered: [[beside, 0n], [standing, 1n]] });
+  check("none is no figure at all", had(beside) === null && had(standing) === "1");
+  check("... and it is no line in the history of either", w.db.events.length === lines);
+
+  // A sale: only one that Sigma made itself. A buy that Sigma made is seen to for what
+  // was swapped for it, and for nothing else.
+  const BESIDE: Asset = { ...MEME, address: "MemeMint2222", label: "BESIDE" };
+  const fills = async (label: string, kind: OrderKind, away: boolean, asset: Asset = BESIDE): Promise<number> => {
+    const { n } = await place(w, `${label}: placed`, newOrder(U1, asset, kind, kind === "limit-buy" ? {} : { sizePct: 100 }));
+    await move(w, `${label}: ready`, n, TRIGGER);
+    await move(w, `${label}: taken up`, n, aClaim(`${away ? "auto:" : "claim-"}${label}`));
+    await move(w, `${label}: filled`, n, { ...proof(`sig:${label}`, w), ...(away ? { away: true as const } : {}) });
+    return n;
+  };
+  const own = await fills("a sale of its owner's", "limit-sell", false);
+  const sold = await fills("a sale of Sigma's", "take-profit", true);
+  const got = await fills("a buy of Sigma's", "limit-buy", true, RH);
+  const is = await unbooked("what is over with those");
+  check("what a sale of Sigma's brought in is to be put in, and no other's", same(is, [sold]), [own, sold, got, is]);
+
+  // An order, and the page of its wallet's book that it was worked out on.
+  const old = (await place(w, "a buy to be changed", buys({ swappedRaw: 100n }))).n;
+  const was = await read("(its wallet's book)");
+  const refused = await place(w, "changed, on a page that has gone by", buys({ levelUsd: 0.4 }), { replaces: [old], coin: { place: HERE, change: { turn: was.turn - 1, rest: 1n, booked: [old] } } });
+  check("it is not placed, and the old one stands", refused.out.code === "BALANCE_UNAVAILABLE" && rowOf(w, old).status === "OPEN" && rowOf(w, old).bookedAt === null && same(await read("(the same page)"), was), refused.out);
+  const asksOnly = await place(w, "one that only asks, on that page", buys(), { askOnly: true, coin: { place: HERE, change: { turn: was.turn - 1, rest: 1n } } });
+  const shortOne = await place(w, "one that is short of its money, on that page", buys(), { short: true, coin: { place: HERE, change: { turn: was.turn - 1, rest: 1n } } });
+  check("one that would not be placed anyway is told that", asksOnly.out.code === "BUSY" && shortOne.out.code === "BUSY", [asksOnly.out, shortOne.out]);
+  const spent = (await place(w, "(one that stands beside it)", buys({ swappedRaw: 40n }))).n;
+  await place(w, "one on a page that has gone by, where that one has less", buys(), { coin: { place: HERE, change: { turn: was.turn - 1, rest: 1n, lowered: [[spent, 4n]] } } });
+  check("nor has another less by it", had(spent) === "40");
+  const change = { place: HERE, change: { turn: was.turn, rest: 77n, booked: [old], lowered: [[spent, 4n]] as [number, bigint][] } };
+  const changed = await place(w, "changed, on the page as it is", buys({ levelUsd: 0.4, swappedRaw: 60n }), { replaces: [old], key: `${U1}:changed`, coin: change });
+  const next = await read("(the page after)");
+  check(
+    "it is placed, the page is turned with it, and what the old one left is on it",
+    changed.out.ok === true && ordinalOf(changed.out.replaced) === old && next.turn === was.turn + 1 && next.rest === 77n && (rowOf(w, old).bookedAt as Date | null)?.getTime() === w.now && changed.out.order?.bookedAt === null,
+    [changed.out, next]
+  );
+  check("... with what another has left", had(spent) === "4");
+  const replay = await place(w, "the same request again", buys({ levelUsd: 0.4 }), { replaces: [old], key: `${U1}:changed`, coin: change });
+  check("a replay turns none", replay.out.replayed === true && same(await read("(as it was)"), next), replay.out);
+  const firstOf = await place(w, "the first there ever was of a wallet", buys({ wallet: "w9" }), { coin: { place: at(U1, MEME, "w9"), change: { turn: 0, rest: 0n } } });
+  check("the first page may be an order's", firstOf.out.ok === true && (await read("(that wallet's)", at(U1, MEME, "w9"))).turn === 1);
+  const sell = await place(w, "one that has no page to turn", newOrder(U1, MEME, "limit-sell"));
+  check("one that says nothing of any book is placed whatever is in them", sell.out.ok === true && same(await read("(as it was, still)"), next));
+  await reckon(w, "the books");
+}
+
+/** Two at once, in the same book. */
+async function booksRaced(): Promise<void> {
+  const w = world();
+  const HERE: CoinPlace = { userId: U1, chain: "solana", network: "devnet", wallet: "w1" };
+  const turn = async (): Promise<number> => ((await both(w, "(the page it is at)", (s) => s.store.readBook(HERE, w.now))) as CoinBook).turn;
+  const rest = (): string => (w.db.books.SpotOrderCoin[0]?.restRaw as Decimal | undefined)?.toFixed() ?? "none";
+  const write = (label: string, page: Omit<BookChange, "booked">): Promise<unknown> => {
+    const now = tick(w);
+    return both(w, label, (s) => s.store.keepBook(HERE, { ...page, booked: [] }, now));
+  };
+  const swap: BookChange["begins"] = { back: true, units: 4n, needs: null, askKey: null };
+
+  let now = tick(w);
+  let cut = meanwhile(w, "keepBook", "lock", null, (store) => store.keepBook(HERE, { turn: 0, rest: 5n, booked: [] }, now));
+  let out = await write("two write the first page at once", { turn: 0, rest: 6n, begins: swap });
+  check("the second is told so, and begins no swap", out === false && asLeft(w, cut) && rest() === "5" && w.db.books.SpotOrderSwap.length === 0, out);
+  const page = await turn();
+  now = tick(w);
+  cut = meanwhile(w, "keepBook", "lock", null, (store) => store.keepBook(HERE, { turn: page, rest: 7n, begins: swap, booked: [] }, now));
+  out = await write("two would send the same coin back at once", { turn: page, rest: 7n, begins: swap });
+  check("one does", out === false && asLeft(w, cut) && w.db.books.SpotOrderSwap.length === 1, out);
+
+  // Its end, told by two tabs; and told as somebody writes a page.
+  const its = (s: Side, units: bigint) => [{ key: s.swaps[0], units }];
+  now = tick(w);
+  cut = meanwhile(w, "endSwaps", "lock", null, (store, s) => store.endSwaps(U1, its(s, 4n), now));
+  const then = tick(w);
+  await both(w, "two tell the end of one swap at once", (s) => s.store.endSwaps(U1, its(s, 1n), then));
+  check("the first word is the one that is written", asLeft(w, cut) && rest() === "7" && (w.db.books.SpotOrderSwap[0].movedRaw as Decimal).toFixed() === "4");
+  const before = await turn();
+  await write("(a swap)", { turn: before, rest: 3n, begins: swap });
+  now = tick(w);
+  cut = meanwhile(w, "keepBook", "lock", null, (store, s) => store.endSwaps(U1, [{ key: s.swaps[1], units: 0n }], now));
+  out = await write("a page worked out from before a swap's end was told", { turn: before + 1, rest: 0n });
+  check("it is not written over what that swap gave back", out === false && asLeft(w, cut) && rest() === "7", out);
+
+  // An order, worked out on a page that is turned as it is being placed.
+  const old = (await place(w, "(a buy to be changed)", newOrder(U1, MEME, "limit-buy"))).n;
+  const read = await turn();
+  now = tick(w);
+  cut = meanwhile(w, "place", "lock", null, (store) => store.keepBook(HERE, { turn: read, rest: 1n, booked: [] }, now));
+  const got = await place(w, "an order whose wallet's book is written in as it is placed", newOrder(U1, MEME, "limit-buy"), { replaces: [old], coin: { place: HERE, change: { turn: read, rest: 0n } } });
+  check("it is not placed: it was worked out on what is not so any more", got.out.code === "BALANCE_UNAVAILABLE" && rowOf(w, old).status === "OPEN", got.out);
+  wroteNothing(w, "and nothing of it is kept, not even the old one's end", got.out, cut);
+  await reckon(w, "two at once in one book");
+}
+
 async function soldOut(): Promise<void> {
   const w = world();
   /** An order for a price sells: everything or not, `ago` before it is written
@@ -3934,7 +4433,7 @@ interface Cut {
 }
 
 /** The calls another request is cut into. */
-type Raced = "move" | "place" | "putAway" | "putInShares" | "setPending" | "clearPending" | "stampChecked" | "stampSearched" | "keepReport" | "handTo";
+type Raced = "move" | "place" | "putAway" | "putInShares" | "setPending" | "clearPending" | "stampChecked" | "stampSearched" | "keepReport" | "handTo" | "keepBook" | "endSwaps";
 
 /**
  * The same thing done by another request on both sides: before the
@@ -5262,6 +5761,7 @@ async function allOrNothing(): Promise<void> {
     if (!out.ok || out.startedExits.length !== 2) throw new Error("the check could not fill a buy that carries exits");
     return { buy, exits: out.startedExits.map((o) => o.id) };
   };
+  const HERE: CoinPlace = { userId: U1, chain: "solana", network: "devnet", wallet: "w1" };
   const placing = (kind: OrderKind) => (store: OrderStore, _made: unknown, now: number) =>
     store.place({ order: askedBy(now, newOrder(U1, MEME, kind, { levelUsd: 0.75 })), idempotencyKey: `${U1}:under-test`, caps: ROOMY, scope: SCOPE, now });
 
@@ -5342,8 +5842,28 @@ async function allOrNothing(): Promise<void> {
       return orderId;
     }, (store, o, now) => store.stampSearched(o, now, 1))],
     ["a line of history", scene(anOrder, (store, o, now) => store.note(o, "reported", "said", now))],
+    ["a buy in another's place, with what that one left in its wallet's book", scene(async (w) => {
+      await w.database.store.keepBook(HERE, { turn: 0, rest: 9n, booked: [] }, tick(w));
+      return (await put(w, newOrder(U1, MEME, "limit-buy", { swappedRaw: 100n }))).id;
+    }, (store, old, now) => store.place({ order: askedBy(now, newOrder(U1, MEME, "limit-buy", { swappedRaw: 5n })), idempotencyKey: `${U1}:under-test`, replaces: [old], coin: { place: HERE, change: { turn: 1, rest: 104n, booked: [old] } }, caps: ROOMY, scope: SCOPE, now }))],
+    ["a book's first page, with what an order left, and a swap back that begins", scene(async (w) => {
+      const old = (await put(w, newOrder(U1, MEME, "limit-buy", { swappedRaw: 100n }))).id;
+      await w.database.store.move(old, { type: "cancel", reason: "user" }, tick(w));
+      return old;
+    }, (store, old, now) => store.keepBook(HERE, { turn: 0, rest: 1n, booked: [old], begins: { back: true, units: 99n, needs: null, askKey: null } }, now))],
+    ["what came of two swaps, told", scene(async (w) => {
+      const begun: string[] = [];
+      for (const [turn, back] of [[0, false], [1, true]] as const) {
+        const swap = await w.database.store.keepBook(HERE, { turn, rest: 5n, booked: [], begins: { back, units: 3n, needs: null, askKey: null } }, tick(w));
+        if (!swap) throw new Error("the check could not begin a swap");
+        begun.push(swap.key);
+      }
+      return begun;
+    }, async (store, begun, now) => {
+      await store.endSwaps(U1, begun.map((key) => ({ key, units: 2n })), now);
+    })],
   ];
-  const seenByAnother = async (w: World): Promise<string> => print(await w.other.listForUser(U1, { scope: SCOPE, limit: 100 }));
+  const seenByAnother = async (w: World): Promise<string> => print([await w.other.listForUser(U1, { scope: SCOPE, limit: 100 }), await w.other.listBooks(U1, SCOPE, w.now)]);
 
   let tried = 0;
   for (const [what, make] of SCENES) {
@@ -5568,6 +6088,35 @@ async function databaseOnly(): Promise<void> {
     check(`a slide let go on an old copy, naming none, leaves ${what} as it stands`, !late.ok && late.current?.fillClaimId === "slide-2" && stands !== "" && print(w.db.row(f.id)) === stands, late);
   }
 
+  // A wallet's book, written in by somebody who was not in this account's line: a page
+  // names the one that it is the next of as it is written, and not only before.
+  const where: CoinPlace = { userId: U2, chain: MEME.chain, network: MEME.cluster as string, wallet: "w-in-line" };
+  const turned = (turn: number) => w.db.between("spotOrderCoin.updateMany", () => void w.db.updateBooks("SpotOrderCoin", { wallet: where.wallet }, { turn, restRaw: "77", updatedAt: new Date(w.now) }));
+  const stands = async (turn: number): Promise<boolean> => same(await store.readBook(where, w.now), { turn, rest: 77n, swaps: [] });
+  await store.keepBook(where, { turn: 0, rest: 5n, booked: [] }, tick(w));
+  turned(2);
+  const over = await store.keepBook(where, { turn: 1, rest: 6n, booked: [], begins: { back: true, units: 5n, needs: null, askKey: null } }, tick(w));
+  check("a book's page that was turned in that very moment is not written over, and no swap begins on it", over === false && (await stands(2)), over);
+  const g = await put(w, newOrder(U2, MEME, "limit-buy"), `${U2}:on-a-page`);
+  turned(3);
+  const now4 = tick(w);
+  const on = await store.place({ order: askedBy(now4, newOrder(U2, MEME, "limit-buy")), idempotencyKey: `${U2}:in-its-place`, replaces: [g.id], coin: { place: where, change: { turn: 2, rest: 6n, booked: [g.id] } }, caps: ROOMY, scope: SCOPE, now: now4 });
+  check("... nor is an order placed on it, and the one it was to replace stands", !on.ok && on.code === "BALANCE_UNAVAILABLE" && (await stands(3)) && w.db.row(g.id)?.status === "OPEN" && w.db.row(g.id)?.bookedAt === null, on);
+
+  // A swap begins in it between the two statements that a book is read by: either it is in
+  // there, or the turn is the one from before it, and nothing that rests on that is written.
+  const reads: [string, () => Promise<CoinBook | undefined>][] = [
+    ["by itself", () => store.readBook(where, w.now)],
+    ["among the others", async () => (await store.listBooks(U2, SCOPE, w.now)).find((b) => b.place.wallet === where.wallet)?.book],
+  ];
+  for (const [how, read] of reads) {
+    const { turn } = await store.readBook(where, w.now);
+    const begun: { key?: string } = {};
+    w.db.between("*", async () => void Object.assign(begun, await w.other.keepBook(where, { turn, rest: 70n, booked: [], begins: { back: true, units: 7n, needs: null, askKey: null } }, tick(w))), 1);
+    const is = await read();
+    check(`a book read ${how} as a swap begins in it: that is in there, or its turn is over`, w.db.armed() === 0 && begun.key !== undefined && !!is && (is.turn === turn || is.swaps.some((s) => s.key === begun.key)), [turn, is, begun]);
+  }
+
   // The tables' unique rules, however their refusal is worded.
   for (const shape of SHAPES) {
     w.db.uniqueShape = shape;
@@ -5689,7 +6238,7 @@ async function databaseOnly(): Promise<void> {
 
 /** A call the generator has drawn: the same thing to ask of either store. */
 interface Drawn {
-  kind: MoveName | "place" | "put away" | "handed over" | "report" | "sighting" | "drop" | "look" | "split" | "gone back and ready" | "a slide that came and went" | "a slide taken back and let go";
+  kind: MoveName | "place" | "put away" | "handed over" | "report" | "sighting" | "drop" | "look" | "split" | "gone back and ready" | "a slide that came and went" | "a slide taken back and let go" | "page" | "told";
   what: string;
   /** The account whose lock it takes, if it takes one. */
   locks: string | null;
@@ -5699,6 +6248,9 @@ interface Drawn {
 async function generated(seed: number, calls: number): Promise<void> {
   const w = world();
   const rnd = rng(seed);
+  /** (What pays for an order, and the books: with numbers of their own.) */
+  const coin = rng(seed ^ 0x5bd1e995);
+  const draw = <T>(items: readonly T[]): T => items[Math.floor(coin() * items.length)];
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rnd() * items.length)];
   const chance = (p: number): boolean => rnd() < p;
   const before = failed;
@@ -5805,6 +6357,7 @@ async function generated(seed: number, calls: number): Promise<void> {
         usd: chance(0.3) ? null : Number((rnd() * 1e5).toFixed(6)),
         wallet: beside && chance(0.75) ? (beside.filledWallet === "w1" ? "w2" : "w1") : pick([null, "w1", "w1", "w1", "w2"]),
         ...(o && ORDER_SIDE[o.kind] === "sell" && chance(0.8) ? { soldAll: true as const } : {}),
+        ...(coin() < 0.4 ? { away: true as const } : {}),
         ...(late ? { late: true as const } : {}),
       };
     } else if (type === "fail") input = { type, reason: "unconfirmed", endedAt: now - pick([0, 1_000, 90_000]) };
@@ -5846,7 +6399,74 @@ async function generated(seed: number, calls: number): Promise<void> {
     return { kind: type, what: `${type} #${n + 1}`, locks, input, guard, run: (s) => s.store.move(id(s, n), input, now, guard) };
   };
 
-  const aPlacement = (now: number): Drawn & { args: PlaceArgs; names: number[]; slid: number[] } => {
+  // ── What the wallets' coin is for ──
+  type Page = Omit<BookChange, "booked" | "lowered"> & { booked: number[]; lowered?: [n: number, has: bigint][] };
+  const RESTS = [0n, 1n, 40n, 100n, 10n ** 30n, -40n, -(10n ** 30n)];
+  /** One of an account's wallets, and a page for its book: mostly the next one there
+   *  is, with some of its orders that are over. (And now and then one that is not.) */
+  const aPage = async (user: string, on: Asset, now: number, wallet = coin() < 0.8 ? "w1" : "w2"): Promise<{ place: CoinPlace; change: Page }> => {
+    const place = { userId: user, chain: on.chain, network: on.cluster ?? String(on.evmChainId), wallet };
+    const { turn } = await w.twin.readBook(place, now);
+    const over = w.twin.all().flatMap((o, n) => (o.userId === user && !isLive(o.status) ? [n] : [])).slice(-6);
+    const booked = Array.from({ length: Math.floor(coin() * 3) }, () => (over.length > 0 && coin() < 0.85 ? draw(over) : Math.floor(coin() * (w.reference.ids.length + 1))));
+    return { place, change: { turn: coin() < 0.85 ? turn : Math.max(0, turn + draw([-1, 1, 2])), rest: draw(RESTS), booked } };
+  };
+  const LAUNCHED = ASSETS.filter((a) => a.assetKind === "launch");
+  const aWriting = async (now: number, user: string = draw([U1, U2]), place?: CoinPlace): Promise<Drawn & { place: CoinPlace }> => {
+    const it = await aPage(user, place ? (LAUNCHED.find((a) => a.chain === place.chain && (a.cluster ?? String(a.evmChainId)) === place.network) as Asset) : draw(LAUNCHED), now, place?.wallet);
+    const back = coin() < 0.5;
+    const begins = coin() < 0.55 ? { back, units: draw([1n, 40n, 10n ** 30n]), needs: back ? null : draw([null, 41n, 10n ** 31n]), askKey: back ? null : draw([null, "ask-1", "ask-2"]) } : undefined;
+    return { kind: "page", what: `a page of ${user}'s ${it.place.network} ${it.place.wallet}`, locks: user, place: it.place, run: (s) => s.store.keepBook(it.place, { ...changeOn(s, it.change), ...(begins ? { begins } : {}) }, now) };
+  };
+  /** What came of a swap or two, mostly told by its own account, and mostly of the last
+   *  ones there are. */
+  const aTelling = (now: number): Drawn & { ends: { n: number; units: bigint }[]; user: string } => {
+    const all = w.db.books.SpotOrderSwap;
+    const some = (): number => (all.length > 0 && coin() < 0.7 ? Math.max(0, all.length - 1 - Math.floor(coin() * 4)) : Math.floor(coin() * (all.length + 1)));
+    const ends = Array.from({ length: 1 + Math.floor(coin() * 2) }, () => ({ n: some(), units: draw([0n, 0n, 1n, 40n, 41n, 10n ** 30n]) }));
+    const its = all[ends[0].n]?.userId as string | undefined;
+    const user = coin() < 0.9 ? (its ?? U1) : its === U1 ? U2 : U1;
+    return { kind: "told", what: `what came of ${ends.map((e) => `swap ${e.n + 1}`).join(" and ")}`, locks: user, ends, user, run: (s) => s.store.endSwaps(user, ends.map(({ n, units }) => ({ key: s.swaps[n] ?? "no-swap", units })), now) };
+  };
+  const pagesOf = (): number => w.db.books.SpotOrderCoin.reduce((sum, row) => sum + (row.turn as number), 0);
+
+  /** The books' own calls: a page written, a swap told, and what each of the lists says. */
+  const books = async (): Promise<void> => {
+    made += 1;
+    const now = tick(w);
+    const r = coin();
+    const pages = pagesOf();
+    if (r < 0.5) {
+      const call = await aWriting(now);
+      const cut = coin() < 0.35 ? (coin() < 0.6 ? await aWriting(now, call.place.userId, call.place) : aTelling(now)) : null;
+      const marked = w.twin.all().filter((o) => o.bookedAt !== null).length;
+      const { got, cutOut } = await make(call, "keepBook", null, "lock", cut);
+      if (got === false) met.add(cut?.kind === "page" && !saidNo(cutOut) ? "a page turned by another in that moment" : cut?.kind === "told" ? "a page turned by a swap's end in that moment" : "a page that was not the next one");
+      else met.add(got === null ? "a page written" : "a swap begun");
+      if (cut === null) check(label("a page written turns one, and one that is not turns none"), pagesOf() - pages === (got === false ? 0 : 1), [got, pages, pagesOf()]);
+      if (got !== false && w.twin.all().filter((o) => o.bookedAt !== null).length > marked) met.add("what an order left, put in a book");
+    } else if (r < 0.8) {
+      const call = aTelling(now);
+      const known = call.ends.map(({ n }) => w.db.books.SpotOrderSwap[n]?.movedRaw as Decimal | null | undefined);
+      const cut = coin() < 0.35 ? (coin() < 0.5 ? { ...aTelling(now), what: "the same swaps told by another", locks: call.user, run: (s: Side) => s.store.endSwaps(call.user, call.ends.map(({ n }) => ({ key: s.swaps[n] ?? "no-swap", units: 2n })), now) } : await aWriting(now, call.user)) : null;
+      await make(call, "endSwaps", null, "lock", cut);
+      const turned = pagesOf() - pages;
+      if (cut !== null) return void met.add("the end of a swap, as another writes there");
+      if (turned === 0) met.add("nothing new of a swap");
+      else met.add(known.some((k) => k !== null && k !== undefined && k.isZero()) ? "a swap that had come to something after all" : "the end of a swap");
+    } else {
+      const [user, scope, most] = [draw([U1, U2]), draw(SCOPES), draw([0, 1, 3, 50, 50])];
+      // (As of now, and now and then of a time when more of the swaps were read, or fewer.)
+      const as = now + draw([0, 0, 0, -400_000, 400_000, 700_000_000]);
+      const there = (await both(w, label("an account's books"), (s) => s.store.listBooks(user, scope, as))) as { place: CoinPlace; book: CoinBook }[];
+      for (const { place, book } of there) check(label("a book is read alike by itself and among the others"), same(await both(w, label("one of them"), (s) => s.store.readBook(place, as)), book));
+      const list = (await both(w, label("what is not in a book yet"), (s) => s.store.listUnbooked(user, scope, most))) as unknown[];
+      if (there.some(({ book }) => book.swaps.length > 0)) met.add("a book with swaps in it");
+      if (list.length > 0) met.add("something that an order left");
+    }
+  };
+
+  const aPlacement = async (now: number): Promise<Drawn & { args: PlaceArgs; names: number[]; slid: number[]; page: { place: CoinPlace; change: Page } | null }> => {
     const user = pick([U1, U2] as const);
     const asset = pick(ASSETS);
     const kind = chance(0.25) ? "limit-buy" : pick(ORDER_KINDS);
@@ -5858,10 +6478,13 @@ async function generated(seed: number, calls: number): Promise<void> {
     const key = replay ? pick(own) : `${user}:g${(serial += 1)}`;
     if (!replay) keys.push(key);
     const carries = kind === "limit-buy" && chance(0.75) ? { tpPct: pick([null, 5, 50.25]), slPct: pick([null, -5, -33.33]) } : {};
-    const order = newOrder(user, asset, kind, { ...size, ...carries, levelUsd: pick(LEVELS), placedPriceUsd: pick(PRICES), slippageBps: pick([10, 100, 500]), expiresAt: chance(0.3) ? now + 3_600_000 : null });
+    const most = draw([7n, 500_000_000n, 10n ** 30n]);
+    const paid = kind === "limit-buy" && asset.assetKind === "launch" ? { payMostRaw: most, swappedRaw: draw([null, 1n, 7n, ...(most > 7n ? [40n, 100n, most] : [])]), wallet: coin() < 0.85 ? "w1" : draw(["w2", null]) } : {};
+    const order = newOrder(user, asset, kind, { ...size, ...carries, ...paid, levelUsd: pick(LEVELS), placedPriceUsd: pick(PRICES), slippageBps: pick([10, 100, 500]), expiresAt: chance(0.3) ? now + 3_600_000 : null });
     // Asked for just now, mostly; and now and then a while ago.
     const asked = askedBy(chance(0.8) ? now : now - pick([1_500, 5_000, 30_000, 600_000]), order);
     const args: PlaceArgs = { order: asked, idempotencyKey: key, caps: { ...CAPS, limitsPerAsset: pick([1, 2, CAPS.limitsPerAsset]) }, scope: chance(0.9) ? scopeFor(asset) : pick(SCOPES), now, ...(chance(0.06) ? { askOnly: true } : {}), ...(chance(0.05) ? { short: true } : {}) };
+    const page = asset.assetKind === "launch" && coin() < 0.6 ? await aPage(user, asset, now, order.wallet ?? "w1") : null;
     // The one it is to take the place of: mostly one of its own kind there, as
     // it stands or as it once stood, and now and then any order at all. (A take
     // profit or a stop names any that sells there, in nobody's place.)
@@ -5877,8 +6500,14 @@ async function generated(seed: number, calls: number): Promise<void> {
       args,
       names,
       slid,
+      page,
       run: (s) =>
-        s.store.place({ ...args, ...(names.length > 0 ? { replaces: names.map((n) => id(s, n)) } : {}), ...(slid.length > 0 ? { sliding: slid.map((n) => id(s, n)) } : {}) }),
+        s.store.place({
+          ...args,
+          ...(names.length > 0 ? { replaces: names.map((n) => id(s, n)) } : {}),
+          ...(slid.length > 0 ? { sliding: slid.map((n) => id(s, n)) } : {}),
+          ...(page ? { coin: { place: page.place, change: changeOn(s, page.change) } } : {}),
+        }),
     };
   };
 
@@ -5970,7 +6599,8 @@ async function generated(seed: number, calls: number): Promise<void> {
 
   /** Something another request does to this order, or near it: more often than
    *  not the very thing that the call it is cut into has to notice. */
-  const aCut = async (n: number, o: OrderRecord | null, into: Drawn & { input?: MoveInput; guard?: MoveGuard }, now: number): Promise<Drawn & { against?: string }> => {
+  const aCut = async (n: number, o: OrderRecord | null, into: Drawn & { input?: MoveInput; guard?: MoveGuard; page?: { place: CoinPlace } | null }, now: number): Promise<Drawn & { against?: string }> => {
+    if (into.page && coin() < 0.4) return { ...(await aWriting(now, into.page.place.userId, into.page.place)), against: "another page" };
     if ((into.kind === "sighting" || into.kind === "look") && chance(0.5)) return aNewerLook(n, now);
     if (into.kind === "split" && chance(0.7)) return chance(0.5) ? { ...aSplit(n, o, now), against: "the same split" } : aNewerLook(n, now);
     if (into.kind === "drop" && chance(0.5)) {
@@ -6171,7 +6801,7 @@ async function generated(seed: number, calls: number): Promise<void> {
     const now = tick(w);
     const r = rnd();
     if (r < 0.2 || w.reference.ids.length === 0) {
-      const call = aPlacement(now);
+      const call = await aPlacement(now);
       const { order, idempotencyKey } = call.args;
       // Where the call will get to, asked of the reference before it is made:
       // a replay, and a refusal for a fill in progress, end before the counts.
@@ -6214,7 +6844,15 @@ async function generated(seed: number, calls: number): Promise<void> {
         // named, the cap or the slide. `placements` holds that one, by itself.
         else if (op === "spotOrder.count" && (cut.kind === "claim" || cut.kind === "recover")) cut = null;
       }
-      const { out } = await make(call, "place", null, op, cut);
+      const [pages, swaps] = [pagesOf(), w.db.books.SpotOrderSwap.length];
+      const { out, cutOut } = await make(call, "place", null, op, cut);
+      const placed = out.ok === true && !out.replayed;
+      if (cut === null) check(label("an order that is placed turns its wallet's page, and one that is not turns none"), pagesOf() - pages === (placed && call.page ? 1 : 0) && w.db.books.SpotOrderSwap.length === swaps, [out, pages, pagesOf()]);
+      if (call.page && placed) met.add(out.replaced ? "an order with its page, in another's place" : "an order with its page");
+      if (out.code === "BALANCE_UNAVAILABLE") {
+        met.add(cut?.kind === "page" && !saidNo(cutOut) ? "an order whose page was turned in that moment" : "an order on a page that has gone by");
+        if (cut === null) check(label("such a one leaves the others as they were"), call.names.every((n) => same(all[n] ?? null, w.twin.all()[n] ?? null)));
+      }
       met.add(out.ok ? (out.replayed ? "replayed" : out.replaced ? "replaced" : "placed") : (out.code ?? "a placement that failed"));
       if (out.by) met.add("a take profit or a stop for what had been sold");
       if (onePer && out.ok && !out.replayed) {
@@ -6344,7 +6982,9 @@ async function generated(seed: number, calls: number): Promise<void> {
       const { got } = await make(call, "keepReport", n, "spotOrder.updateMany", chance(0.35) ? await aCut(n, o, call, now) : null);
       met.add(got === true ? "a report kept" : "a report not kept");
     } else if (r < 0.905) {
-      const n = anOrder();
+      // (Often one whose last slide left a warning: a look may settle it.)
+      const warned = w.twin.all().flatMap((o, m) => (o.attention !== null ? [m] : []));
+      const n = warned.length > 0 && coin() < 0.4 ? draw(warned) : anOrder();
       const detail = chance(0.5) ? null : "from the browser";
       await both(w, label("note"), (s) => s.store.note(id(s, n), "reported", detail, now));
       const o = await standingAt(n);
@@ -6397,6 +7037,7 @@ async function generated(seed: number, calls: number): Promise<void> {
   try {
     while (made < calls && failed - before < 5) {
       await step();
+      if (coin() < 0.12) await books();
       if (chance(0.008)) await story();
       if (w.reference.ids.length > 10 && chance(0.01)) {
         // A look of the watcher's, with drawn calls between its pages.
@@ -6429,6 +7070,9 @@ async function generated(seed: number, calls: number): Promise<void> {
     ...["nobody's to hand over", "one handed over", "several handed over"],
     ...["a look at one order, mid-fill", "a look at several, one of them mid-fill", "a look for a trade stamped", "a look for a trade that stamps nothing", "a look that ended a warning"],
     ...["a buy's own exits begun", "a buy sold by its own exit", "buys ended by a sale of everything", "a buy that was over as it filled", "a buy's tokens sold as it was being written", "a buy put away", "a buy put away again", "a buy put away, one of its exits mid-slide", "an exit that moved as its buy was put away", "not a buy that filled"],
+    ...["a page written", "a page that was not the next one", "a page turned by another in that moment", "a page turned by a swap's end in that moment", "a swap begun", "the end of a swap", "a swap that had come to something after all", "nothing new of a swap", "the end of a swap, as another writes there"],
+    ...["an order with its page", "an order with its page, in another's place", "an order on a page that has gone by", "an order whose page was turned in that moment"],
+    ...["something that an order left", "what an order left, put in a book", "a book with swaps in it"],
     "a look of several pages",
   ];
   // A short run, asked for by hand, need not have come through everything.
@@ -6486,6 +7130,8 @@ async function main(): Promise<void> {
   await scripted();
   await changed();
   await oneToAChart();
+  await booksKept();
+  await booksRaced();
   await soldOut();
   await outlived();
   await askedLater();

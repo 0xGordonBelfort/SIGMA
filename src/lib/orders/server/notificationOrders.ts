@@ -20,6 +20,7 @@
 import "server-only";
 import type { SpotOrderKind, SpotOrderStatus } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { MONEY_SPENT } from "../copy";
 import { MOVE_EVENT } from "../machine";
 import type { OrderNotice } from "../notice";
 import type { OrderKind, OrderStatus } from "../types";
@@ -64,6 +65,7 @@ export async function ordersForNotifications(notificationIds: readonly string[])
       select: {
         notificationId: true,
         type: true,
+        detail: true,
         notification: { select: { recipientId: true } },
         order: {
           select: {
@@ -90,6 +92,7 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         levelUsd: row.order.levelUsd.toFixed(),
         ended: row.type === MOVE_EVENT.expire,
         carried: row.order.tpPct !== null || row.order.slPct !== null,
+        spent: row.type === MOVE_EVENT["hand-back"] && row.detail?.endsWith(MONEY_SPENT) === true,
       });
     }
     return out;

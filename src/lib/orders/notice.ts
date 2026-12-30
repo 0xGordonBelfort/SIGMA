@@ -30,6 +30,9 @@ export interface OrderNotice {
   ended?: boolean;
   /** It is a limit buy with a take profit or a stop of its own. */
   carried?: boolean;
+  /** It was to fill by itself, and there was not enough of what was set aside for it as
+   *  this row was written. */
+  spent?: boolean;
 }
 
 /**
@@ -51,7 +54,8 @@ export function orderLevelText(levelUsd: string | number): string | null {
  *
  *   ready (triggered)   "— your stop loss on DOGE reached $0.12. Slide to fill
  *                        it." (also after a slide that came to nothing: the
- *                        line says what there is to do)
+ *                        line says what there is to do; and where the money of one
+ *                        that fills by itself had been spent, that too)
  *   filled              "— your stop loss on DOGE filled."
  *   failed              "— your stop loss on DOGE at $0.12 has ended." (of a
  *                        limit buy that carried its own exits, also that they
@@ -70,7 +74,7 @@ export function orderNoticeLine(n: OrderNotice): string {
   const levelText = orderLevelText(n.levelUsd) ?? "its price";
   if (n.status === "failed") return endedLine({ kind: n.kind, label, levelText, carried: n.carried });
   if (n.ended && n.status === "expired") return endedLine({ kind: n.kind, label, levelText, date: true });
-  if (n.status === "triggered") return readyLine({ kind: n.kind, label, levelText });
+  if (n.status === "triggered") return readyLine({ kind: n.kind, label, levelText, spent: n.spent });
   return `— your ${what} on ${label} reached ${levelText}.`;
 }
 

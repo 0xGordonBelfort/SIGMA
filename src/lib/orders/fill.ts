@@ -14,17 +14,29 @@
 import { FOUND_TRADE_ALL_OF_IT } from "./constants";
 import type { EvidenceResult, MetTrade } from "./ports";
 import { ORDER_SIDE, type FillPlan, type FillSizing, type OrderAssetKind, type OrderRecord } from "./types";
+import { coinDecimals, inWhole } from "./units";
 
 /** So many whole tokens, where that is what a sell's slide sells: what the server
  *  counted out for that slide, or its order's own size. Null where it is sized
  *  another way. */
 export const tokensOf = (order: Pick<OrderRecord, "sizeTokens" | "fillTokens">): number | null => order.fillTokens ?? order.sizeTokens;
 
+/** What a limit buy pays, in dollars: its own, or what was set aside for it in its
+ *  chain's coin, where that is worth less by now (types.ts `payMostRaw`). `coinUsd`:
+ *  what one of that coin is worth; left out, nobody can say. */
+export function paysUsd(order: Pick<OrderRecord, "chain" | "sizeUsd" | "payMostRaw">, coinUsd: number | undefined): number {
+  const usd = order.sizeUsd ?? 0;
+  if (order.payMostRaw === null || coinUsd === undefined) return usd;
+  return Math.min(usd, inWhole(order.payMostRaw, coinDecimals(order.chain)) * coinUsd);
+}
+
 /** The trade to prepare for an order whose level was reached. `priceUsd`: what
- *  the asset trades at NOW, by the server's own reading. */
+ *  the asset trades at NOW, by the server's own reading, and `coinUsd` its chain's
+ *  coin in the same one (a launch's). */
 export function planFill(
-  order: Pick<OrderRecord, "kind" | "levelUsd" | "sizeUsd" | "sizePct" | "sizeTokens" | "fillTokens" | "slippageBps">,
-  priceUsd: number
+  order: Pick<OrderRecord, "kind" | "chain" | "levelUsd" | "sizeUsd" | "payMostRaw" | "sizePct" | "sizeTokens" | "fillTokens" | "slippageBps">,
+  priceUsd: number,
+  coinUsd?: number
 ): FillPlan {
   const side = ORDER_SIDE[order.kind];
   const tokens = tokensOf(order);
@@ -32,7 +44,7 @@ export function planFill(
   if (side === "buy") {
     // A buy is always dollars (rules.ts refuses any other).
     if (order.sizeUsd === null) throw new Error("a buy order with no dollar size");
-    sizing = { usd: order.sizeUsd };
+    sizing = { usd: paysUsd(order, coinUsd) };
   } else if (tokens !== null) {
     // What one buy brought in, or what there is beside another plan's, in
     // tokens: in dollars it would be more of them, or fewer, by the time the

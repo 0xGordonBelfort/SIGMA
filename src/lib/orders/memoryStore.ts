@@ -38,10 +38,15 @@
 //
 // No clock and no timer: time is always the `now` a call is given.
 
+import { endedAs, networkIn, swapsSince, toBook } from "./book";
 import { splitLine } from "./evaluate";
 import { exitKey, exitsOf, goneWith, isHeld, outlives, overMeanwhile, overWith, salesToAskAgain, wasBought, type ExitKind } from "./exits";
 import { MOVE_EVENT, canMove, endsWithSlide, isLate, movePatch, moveRings, placedAfterSlide, type MoveInput, type MoveName, type OrderEventType } from "./machine";
 import type {
+  BookChange,
+  CoinBook,
+  CoinPlace,
+  CoinSwap,
   ListFilter,
   MoveGuard,
   MoveOutcome,
@@ -86,6 +91,8 @@ export type MemoryMethod = keyof OrderStore;
 export interface MemoryOrderStore extends OrderStore {
   /** Every order, in the order they were placed. Copies. */
   all(): OrderRecord[];
+  /** Every swap of a wallet's coin, oldest first. Copies. */
+  swapsOf(wallet: string): CoinSwap[];
   /** Every history line, oldest first. */
   readonly events: readonly MemoryEvent[];
   /** Every bell row, oldest first. */
@@ -166,6 +173,9 @@ function refuseUnkeepable(n: NewOrder): void {
   if (!positive(n.levelUsd)) throw new Error(`memory store: a level of ${String(n.levelUsd)} cannot be kept`);
   if (!sized) throw new Error(`memory store: a ${n.kind} cannot be kept with that size`);
   if (!exits) throw new Error(`memory store: a ${n.kind} cannot be kept with those exits`);
+  const buys = n.kind === "limit-buy";
+  const setAside = n.payMostRaw === null ? n.swappedRaw === null && !(buys && n.assetKind === "launch") : buys && n.payMostRaw > 0n && (n.swappedRaw === null || (n.swappedRaw > 0n && n.swappedRaw <= n.payMostRaw));
+  if (!setAside) throw new Error(`memory store: a ${n.kind} cannot be kept with that much set aside`);
   if (!positive(n.placedPriceUsd)) throw new Error(`memory store: an order is placed against a price, and ${String(n.placedPriceUsd)} is not one`);
   if (n.assetKind === "stock" ? !positive(n.sharesPerToken) : n.sharesPerToken !== null) {
     throw new Error("memory store: a stock's order says how many shares a token stands for, and no other does");
@@ -214,6 +224,8 @@ export function createMemoryOrderStore(): MemoryOrderStore {
   const byKey = new Map<string, string>();
   const events: MemoryEvent[] = [];
   const notifications: MemoryNotification[] = [];
+  /** What is written of each wallet's coin, and of the swaps there. */
+  const books = new Map<string, { place: CoinPlace; turn: number; rest: bigint; swaps: CoinSwap[] }>();
   let serial = 0;
 
   const failures: { method: MemoryMethod; orderId?: string; times: number }[] = [];
@@ -267,6 +279,36 @@ export function createMemoryOrderStore(): MemoryOrderStore {
     return !rows.some((buy) => buy.userId === sale.userId && sameAsset(buy, sale) && outlives(buy, sale));
   }
 
+  const placeKey = (p: CoinPlace) => [p.userId, p.chain, p.network, p.wallet].join(" ");
+
+  function read(place: CoinPlace, now: number): CoinBook {
+    const { turn, rest, swaps } = books.get(placeKey(place)) ?? { turn: 0, rest: 0n, swaps: [] };
+    const known = swaps.filter((s) => s.endedAt === null || s.endedAt > swapsSince(now));
+    return { turn, rest, swaps: known.map((s) => Object.freeze({ ...s })) };
+  }
+
+  /** Write in it, or nothing where it is not as it was read. */
+  function keepIn(place: CoinPlace, change: BookChange, now: number): CoinSwap | null | false {
+    const book = books.get(placeKey(place)) ?? { place: { ...place }, turn: 0, rest: 0n, swaps: [] };
+    if (book.turn !== change.turn) return false;
+    // (The table's own checks.)
+    if (change.begins && change.begins.units <= 0n) throw new Error("memory store: a swap is of some of the coin");
+    Object.assign(book, { turn: book.turn + 1, rest: change.rest });
+    books.set(placeKey(place), book);
+    for (const o of rows) {
+      if (!change.booked.includes(o.id) || o.userId !== place.userId || isLive(o.status) || o.bookedAt !== null) continue;
+      Object.assign(o, { bookedAt: now, updatedAt: now });
+    }
+    for (const { id, swappedRaw } of change.lowered ?? []) {
+      const o = rows.find((o) => o.id === id && o.userId === place.userId);
+      if (o) Object.assign(o, { swappedRaw: swappedRaw > 0n ? swappedRaw : null, updatedAt: now });
+    }
+    if (!change.begins) return null;
+    const swap: CoinSwap = { key: nextId("swp"), ...change.begins, begunAt: now, endedAt: null, moved: null };
+    book.swaps.push(swap);
+    return Object.freeze({ ...swap });
+  }
+
   /** Keep a new order, with its first history line. */
   function keep(n: NewOrder, idempotencyKey: string, linkId: string | null, now: number): OrderRecord {
     const order: OrderRecord = {
@@ -288,6 +330,8 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       parentId: n.parentId,
       slippageBps: n.slippageBps,
       wallet: n.wallet,
+      payMostRaw: n.payMostRaw,
+      swappedRaw: n.swappedRaw,
       placedPriceUsd: n.placedPriceUsd,
       sharesPerToken: n.sharesPerToken,
       status: "open",
@@ -322,7 +366,9 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       filledUsd: null,
       filledWallet: null,
       soldAll: false,
+      filledAway: false,
       putAwayAt: null,
+      bookedAt: null,
       closedAt: null,
       closeReason: null,
       askedAt: n.askedAt,
@@ -422,7 +468,7 @@ export function createMemoryOrderStore(): MemoryOrderStore {
 
     async place(args: PlaceArgs): Promise<PlaceOutcome> {
       await enter("place", []);
-      const { order: n, idempotencyKey, replaces = [], sliding = [], askOnly = false, short = false, caps, scope, now } = args;
+      const { order: n, idempotencyKey, replaces = [], sliding = [], askOnly = false, short = false, coin, caps, scope, now } = args;
       refuseUnkeepable(n);
       if (n.parentId !== null) throw new Error("memory store: a limit buy's own exit is kept by that buy's fill, and is never placed");
 
@@ -495,11 +541,10 @@ export function createMemoryOrderStore(): MemoryOrderStore {
         }
       }
       if (short) return { ok: false, code: "BUSY" };
-      let replaced: OrderRecord | null = null;
-      for (const old of standing) {
-        apply(old, { type: "cancel", reason: "replaced" }, now, null);
-        replaced = copy(old);
-      }
+      if (coin && (books.get(placeKey(coin.place))?.turn ?? 0) !== coin.change.turn) return { ok: false, code: "BALANCE_UNAVAILABLE" };
+      for (const old of standing) apply(old, { type: "cancel", reason: "replaced" }, now, null);
+      const replaced = standing.length > 0 ? copy(standing[standing.length - 1]) : null;
+      if (coin) keepIn(coin.place, coin.change, now);
 
       // 4. A take profit and a stop loss on one asset share a link. The live
       //    partner's link is the one kept (so a second take profit still
@@ -725,6 +770,46 @@ export function createMemoryOrderStore(): MemoryOrderStore {
       return its.length;
     },
 
+    async readBook(place, now) {
+      await enter("readBook", []);
+      return read(place, now);
+    },
+
+    async listBooks(userId, scope, now) {
+      await enter("listBooks", []);
+      return [...books.values()]
+        .map((b) => b.place)
+        .filter((p) => p.userId === userId && p.network === networkIn(p.chain, scope))
+        .sort((a, b) => (placeKey(a) < placeKey(b) ? -1 : 1))
+        .map((place) => ({ place: { ...place }, book: read(place, now) }));
+    },
+
+    async listUnbooked(userId, scope, limit) {
+      await enter("listUnbooked", []);
+      return rows
+        .filter((o) => o.userId === userId && inScope(o, scope) && !isLive(o.status) && toBook(o))
+        .sort((a, b) => (a.closedAt ?? 0) - (b.closedAt ?? 0) || (a.id < b.id ? -1 : 1))
+        .slice(0, takeOf(limit))
+        .map(copy);
+    },
+
+    async keepBook(place, change, now) {
+      await enter("keepBook", change.booked);
+      return keepIn(place, change, now);
+    },
+
+    async endSwaps(userId, ends, now) {
+      await enter("endSwaps", []);
+      for (const { key, units } of ends) {
+        const book = [...books.values()].find((b) => b.place.userId === userId && b.swaps.some((s) => s.key === key));
+        const swap = book?.swaps.find((s) => s.key === key);
+        const is = book && swap ? endedAs(swap, units, book.rest) : null;
+        if (!book || !swap || !is) continue;
+        Object.assign(swap, { moved: is.moved, endedAt: now });
+        Object.assign(book, { turn: book.turn + 1, rest: is.rest });
+      }
+    },
+
     async note(id, type, detail, now) {
       await enter("note", [id]);
       // A history line belongs to an order (the table's foreign key).
@@ -743,6 +828,9 @@ export function createMemoryOrderStore(): MemoryOrderStore {
 
     all() {
       return rows.map(copy);
+    },
+    swapsOf(wallet) {
+      return [...books.values()].flatMap((b) => (b.place.wallet === wallet ? b.swaps.map((s) => ({ ...s })) : []));
     },
     get events() {
       return events;

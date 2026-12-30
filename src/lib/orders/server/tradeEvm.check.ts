@@ -40,6 +40,7 @@ import {
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { ethereumSubject, refusedBy, type ImitationRule } from "../../../../scripts/lib/orders/privyRules";
+import { MONEY_SPENT } from "../copy";
 import type { Cannot, Signed, TradeAsk } from "../hand/ports";
 import type { PrivyDoor, RobinhoodTx, Said } from "../permit/ports";
 import type { Grant } from "../permit/types";
@@ -450,7 +451,7 @@ async function main() {
   const trader: typeof built = { ...built, make: (ask, offer) => ((sells = offer.pays), built.make(ask, offer)) };
 
   const orderOf = (kind: OrderKind, token: string, over: Partial<OrderRecord> = {}) =>
-    ({ id: "o", kind, chain: "robinhood", evmChainId: EVM_LAUNCHPAD_CHAIN_ID, cluster: null, address: token, levelUsd: 1, wallet: ME, fillRef: null, ...over }) as OrderRecord;
+    ({ id: "o", kind, chain: "robinhood", evmChainId: EVM_LAUNCHPAD_CHAIN_ID, cluster: null, address: token, levelUsd: 1, wallet: ME, payMostRaw: kind === "limit-buy" ? 400n * ETH : null, fillRef: null, ...over }) as OrderRecord;
   function askOf(kind: OrderKind, coin: Coin, sizing: FillSizing, o: { grant?: Partial<Grant>; order?: Partial<OrderRecord>; tries?: number; levelUsd?: number } = {}): TradeAsk {
     const order = orderOf(kind, coin.token, { levelUsd: o.levelUsd ?? (kind === "limit-buy" ? 1 : 1e-12), ...o.order });
     const buying = kind === "limit-buy";
@@ -528,9 +529,9 @@ async function main() {
     const o = await trader.offer(ask);
     return isCannot(o) ? o.cannot : o;
   };
-  async function will(what: string, no: Cannot["cannot"], ask: TradeAsk): Promise<void> {
+  async function will(what: string, no: Cannot["cannot"], ask: TradeAsk, why?: string): Promise<void> {
     const o = await trader.offer(ask);
-    check(what, isCannot(o) && o.cannot === no, o);
+    check(what, isCannot(o) && o.cannot === no && (why === undefined || o.why === why), o);
   }
   const coin = coinOf(false, { holds: 100_000n * ETH });
   const graduated = coinOf(true, { holds: 100_000n * ETH });
@@ -538,6 +539,9 @@ async function main() {
     const where = c === coin ? "on the launch market" : "in the pool";
     const buy = await trader.offer(askOf("limit-buy", c, BUY));
     check(`a buy ${where} spends its dollars, and not more`, !isCannot(buy) && Number(buy.pays) / 1e18 <= 100 / payUsd && Number(buy.pays) / 1e18 > (100 / payUsd) * 0.999999, buy);
+    const aside = eth(90 / payUsd);
+    const fallen = await trader.offer(askOf("limit-buy", c, BUY, { order: { payMostRaw: aside } }));
+    check(`... and no more of the coin than was set aside for it ${where}`, !isCannot(fallen) && fallen.pays === aside, fallen);
     const all = await trader.offer(askOf("stop-loss", c, ALL));
     check(`a sale of all of it ${where} sells all of it`, !isCannot(all) && all.pays === 100_000n * ETH && all.meets, all);
     const some = await trader.offer(askOf("take-profit", c, { tokens: 1_234.5 }));
@@ -588,12 +592,16 @@ async function main() {
     chain.down.clear();
   }
   purse(0.002);
-  await will("a buy is not made with money that is not there", "owner", askOf("limit-buy", coin, BUY));
-  purse(100 / payUsd + 0.00099);
+  await will("a buy is not made with money that is not there", "owner", askOf("limit-buy", coin, BUY), MONEY_SPENT);
+  purse(100 / payUsd + 0.00009);
   const nearly = await trader.offer(askOf("limit-buy", coin, BUY));
-  check("one that is short by next to nothing buys with what there is, and leaves the fee", !isCannot(nearly) && nearly.pays === eth(100 / payUsd + 0.00099) - ETH / 1_000n, nearly);
+  check("one that is short by next to nothing buys with what there is, and leaves the fee", !isCannot(nearly) && nearly.pays === eth(100 / payUsd + 0.00009) - ETH / 10_000n, nearly);
   purse(0.00001);
   await will("a sale needs its network fee", "owner", askOf("stop-loss", coin, ALL));
+  const paid = { SPOT_ORDERS_FEE_ETH: "0", SPOT_ORDERS_ENABLED: "1", SPOT_ORDERS_WATCH_ENABLED: "1", SPOT_ORDERS_AUTOFILL_ENABLED: "1" };
+  Object.assign(process.env, paid);
+  await will("... also where Sigma pays for a slide", "owner", askOf("stop-loss", coin, ALL), "there is no ETH for the network fee");
+  for (const name of Object.keys(paid)) delete process.env[name];
   purse(900);
   const nobodys = coinOf(false, { holds: 0n });
   await will("a sale of what is not there any more is over", "gone", askOf("stop-loss", nobodys, ALL));
@@ -676,7 +684,8 @@ async function main() {
     chain.coins.set(ME, (all.pays * 995n) / 1000n);
     const tightly = await trader.offer(askOf("limit-buy", coin, BUY));
     purse(900);
-    const leaves = "SPOT_ORDERS_FEE_ETH" in settings && settings.SPOT_ORDERS_FEE_ETH !== "0" ? ETH / 100_000n : ETH / 1_000n;
+    // (What one trade costs, whatever a wallet keeps for a fee.)
+    const leaves = ETH / 10_000n;
     check(`... and a buy that takes all there is leaves its fee there (${how})`, isCannot(tightly) ? tightly.cannot === "owner" && (all.pays * 5n) / 1000n + leaves > all.pays / 50n : tightly.pays === (all.pays * 995n) / 1000n - leaves, [all.pays, tightly]);
     for (const name of Object.keys(settings)) delete process.env[name];
   }

@@ -361,12 +361,19 @@ async function main() {
   const nowMs = NOW * 1000;
   const DAY = 86_400_000;
   type Of = Parameters<typeof grantsFor>[0];
-  const order = (over: Partial<Of>): Of => ({ id: "o", parentId: null, kind: "limit-buy", address: mint.toBase58(), levelUsd: 0.01, sizeUsd: 50, sizeTokens: null, tpPct: null, slPct: null, expiresAt: nowMs + 30 * DAY, createdAt: nowMs, ...over });
+  // ($50 of a coin that was at $200 as it was placed.)
+  const order = (over: Partial<Of>): Of => {
+    const its = { id: "o", parentId: null, kind: "limit-buy" as const, address: mint.toBase58(), levelUsd: 0.01, sizeUsd: 50, sizeTokens: null, tpPct: null, slPct: null, expiresAt: nowMs + 30 * DAY, createdAt: nowMs, ...over };
+    return { payMostRaw: its.kind === "limit-buy" ? 250_000_000n : null, ...its };
+  };
   const facts = { decimals: 6, payDecimals: 9, payUsd: 200, curve: true, buys: true, pool: "dex", program: token2022.toBase58() };
   const [plain] = grantsFor(order({}), facts, nowMs);
-  check("a buy: its dollars in the chain's coin, with room for that to fall", plain.most === String((50 / 200) * 1.5 * 1e9), plain.most);
-  check("... the fewest tokens at a hair over its own price", BigInt(plain.least ?? 0) === BigInt(Math.floor((50 / (0.01 * 1.05)) * 1e6)), plain.least);
+  const { PERMIT_COIN_FALL: fall } = constants;
+  check("a buy may spend what was set aside for it in the chain's coin, and not a unit more", plain.most === "250000000", plain.most);
+  check("... whatever the coin is worth by now", ["100", "200", "5000"].every((usd) => grantsFor(order({}), { ...facts, payUsd: Number(usd) }, nowMs)[0].most === "250000000"));
+  check("... for no fewer tokens than that buys at a hair over its own price, once the coin has fallen as far as it may", BigInt(plain.least ?? 0) === BigInt(Math.floor((50 / fall / (0.01 * 1.05)) * 1e6)) && fall === 1.5, plain.least);
   check("... and until its own end date", plain.until === NOW + 30 * 86_400);
+  check("one that nothing was set aside for is asked for on no list", grantsFor(order({ payMostRaw: null }), facts, nowMs).length === 0);
   check("what the hand asks of a buy is inside what the list allows", 50 / (0.01 * (1 + constants.OWN_PRICE_WITHIN_BPS / 10_000)) > Number(plain.least) / 1e6);
   const carrying = grantsFor(order({ tpPct: 50, slPct: null }), facts, nowMs);
   check("a buy that carries a take profit or a stop may sell what it brings in", carrying.length === 2 && carrying[1].side === "sell" && carrying[1].most === null && carrying[1].order === "o" && carrying[1].until === longestEnd(nowMs));
@@ -384,20 +391,17 @@ async function main() {
   const has = needs([order({ tpPct: 50 })]);
   const right = (o: Of[], f = facts, at = nowMs) => stillRight(has, needs(o, f, at), at);
   check("the list stands while nothing has changed", right([order({ tpPct: 50 })]));
-  check("... while the coin moves a little", right([order({ tpPct: 50 })], { ...facts, payUsd: 230 }) && right([order({ tpPct: 50 })], { ...facts, payUsd: 170 }));
-  check("... and not when it has fallen so far that the order may not fit", !right([order({ tpPct: 50 })], { ...facts, payUsd: 150 }));
-  check("... nor when it allows twice what it should", !right([order({ tpPct: 50 })], { ...facts, payUsd: 420 }));
+  check("... wherever the coin goes: what was set aside is so much of it, and stays that", [1, 150, 230, 420, 9_000].every((payUsd) => right([order({ tpPct: 50 })], { ...facts, payUsd })));
+  check("... and not for another amount, more or less", !right([order({ tpPct: 50, payMostRaw: 250_000_001n })]) && !right([order({ tpPct: 50, payMostRaw: 249_999_999n })]) && !right([order({ tpPct: 50, sizeUsd: 51 })]));
   {
-    // Room for the coin's own price, above and below: how far it may move before the
-    // list is written anew, and how far before a trade that is due does not fit.
     const [buy1] = needs([order({})]);
     const at = (payUsd: number) => ({ ...facts, payUsd });
     const does = (payUsd: number) => doesNow(buy1, order({}), at(payUsd), nowMs);
-    const stands = (payUsd: number) => stillRight([buy1], needs([order({})], at(payUsd)), nowMs);
-    const { PERMIT_COIN_ROOM: room, PERMIT_COIN_ROOM_LEFT: left, PERMIT_COIN_ROOM_OVER: over } = constants;
-    check("a buy fits as long as its dollars are no more of the coin than it may spend", does(200) && does(400) && does((200 / room) * 1.001) && !does((200 / room) * 0.999));
-    check("its list is written anew well before that", stands(((200 * left) / room) * 1.001) && !stands(((200 * left) / room) * 0.999) && left > 1);
-    check("and when it would allow much more than it should", stands(200 * over * 0.999) && !stands(200 * over * 1.001) && over < 1.3);
+    check("a buy fits as long as what was set aside for it still buys as many tokens as its list asks for", does(200) && does(4_000) && does((200 / fall) * 1.001) && !does((200 / fall) * 0.999));
+    // (What the hand takes at the least, OWN_PRICE_WITHIN_BPS, of a coin that has
+    // fallen just so far.)
+    const leastOfHand = (50 / fall / (0.01 * (1 + constants.OWN_PRICE_WITHIN_BPS / 10_000))) * 1e6;
+    check("... so what the hand takes there is inside the list", leastOfHand > Number(buy1.least));
     const [sell1] = needs([order({ kind: "limit-sell", sizeUsd: 90 })]);
     const sells = (f: typeof facts) => doesNow(sell1, order({ kind: "limit-sell", sizeUsd: 90 }), f, nowMs);
     check("a sell fits whatever the coin is worth", sells(at(1)) && sells(at(100_000)));

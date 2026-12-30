@@ -216,6 +216,8 @@ model User {
   alerts                Alert[]
   spotOrders            SpotOrder[]
   spotOrderPermits      SpotOrderPermit[]
+  spotOrderCoins        SpotOrderCoin[]
+  spotOrderSwaps        SpotOrderSwap[]
 
   // Admin-controlled point gifts (see PointGift model below).
   pointGiftsSent     PointGift[] @relation("PointGiftSender")
@@ -6154,7 +6156,7 @@ model EvmIndexCursor {
 // can trade from a chart. docs/spot-orders-design-2026-12-23.md is the design;
 // src/lib/orders is the code.
 //
-// ⚠️ NOT YET APPLIED. prisma/sql/2026-12-23-spot-orders.sql creates these two
+// ⚠️ NOT YET APPLIED. prisma/sql/2026-12-23-spot-orders.sql creates these four
 // tables and their three enums, and needs the founder's explicit yes before it
 // runs against any database. NEVER via `prisma db push`: three of the rules
 // below are a partial unique index and CHECKs that Prisma cannot declare, and a
@@ -6244,6 +6246,13 @@ model SpotOrder {
   // The owner's wallet that the order is for: it is to pay for it, or holds what
   // it is to sell. NULL on a stock, which the balance pays for.
   wallet         String?
+  // A launch's limit buy: how much of its chain's own coin its dollars came to as
+  // it was placed, in base units. So much is set aside for it, and it never pays
+  // more. And how much of that was made of its owner's dollars: what it does not spend
+  // of it is its wallet's to use, or goes back into dollars (`SpotOrderCoin`). NULL on
+  // every other order.
+  payMostRaw     Decimal?      @db.Decimal(78, 0)
+  swappedRaw     Decimal?      @db.Decimal(78, 0)
   // What the server saw the asset trade at when the order was placed.
   placedPriceUsd Decimal       @db.Decimal(30, 18)
   // A stock's only: how many shares one token stands for, as the prices on this
@@ -6322,9 +6331,14 @@ model SpotOrder {
   // also where its own proof comes later.
   filledWallet    String?
   soldAll         Boolean   @default(false)
+  // Sigma made the trade that filled it, and not a page of its owner's.
+  filledAway      Boolean   @default(false)
   // When a filled limit buy stopped being shown as a trade that is held: one of
   // its exits sold it, or its owner put it away.
   putAwayAt       DateTime?
+  // When what an order that is over had left of its chain's coin was put in its
+  // wallet's book (`SpotOrderCoin`).
+  bookedAt        DateTime?
 
   closedAt    DateTime?
   closeReason String?
@@ -6348,8 +6362,9 @@ model SpotOrder {
   //                                 limit buys carried (PARTIAL unique);
   //   "SpotOrder_fillRef_uq"        one trade proves one order (PARTIAL unique);
   //   the CHECKs on the level, the placed price, a stock's shares, the size
-  //   for the kind, the exits a buy carries, the slippage, that FILLED has its
-  //   proof and FILLING its claim, and that only a filled buy is put away.
+  //   for the kind, what is set aside for a buy, the exits it carries, the
+  //   slippage, that FILLED has its proof and FILLING its claim, and that only
+  //   a filled buy is put away.
   // Do not "simplify" either unique into an @@unique here: both predicates are
   // load-bearing (a cancelled take profit must not block the next one).
 
@@ -6385,8 +6400,67 @@ model SpotOrderEvent {
   @@index([orderId, createdAt])
 }
 
+// What the chain's own coin in ONE of an owner's wallets is for, as far as their orders
+// go (src/lib/orders/book.ts). An order is in dollars and a launch is paid for in its
+// chain's coin, so the owner's page makes the one of the other as an order is placed, and
+// dollars again of what it leaves. Nothing here holds any money: that is in the wallet.
+model SpotOrderCoin {
+  userId  String
+  // "solana" or "robinhood", and which network of it: the cluster, or the
+  // network's id as text.
+  chain   String
+  network String
+  // The wallet: a bare address, an EVM one in lower case.
+  wallet  String
+
+  // How much of the coin, in base units, was made of dollars or brought in by a sale
+  // that Sigma made, and no order has. It pays for the next one, or goes back. (Less than
+  // nothing while an order has some of a swap that nobody has told the end of yet.)
+  restRaw Decimal @default(0) @db.Decimal(78, 0)
+  // Goes up with everything that is written here, and with each buy that is placed on
+  // this wallet: what was worked out from an older one is not written.
+  turn    Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, chain, network, wallet])
+}
+
+// One swap between an owner's dollars and that coin, that their page was asked to make.
+// Written before it begins, so that whichever of their devices they open next can find
+// out what came of it. (The swap itself is the app's own, and goes by this id there.)
+model SpotOrderSwap {
+  id      String @id @default(cuid())
+  userId  String
+  chain   String
+  network String
+  wallet  String
+
+  // Out of the coin and into dollars.
+  back     Boolean
+  // How much of the coin was missing, or goes.
+  unitsRaw Decimal  @db.Decimal(78, 0)
+  // Of one into the coin: how much of it the order needed then, all in all, and the
+  // placement that asked, by its caller's own key.
+  needsRaw Decimal? @db.Decimal(78, 0)
+  askKey   String?
+
+  begunAt  DateTime
+  // When it was told what came of it, and how much of the coin came in, or went.
+  // NULL: nobody has said so yet.
+  endedAt  DateTime?
+  movedRaw Decimal?  @db.Decimal(78, 0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, endedAt])
+}
+
 // ──────────────────────────────────────────────────────────
-// Orders that fill by themselves. Two small tables beside the two above, and
+// Orders that fill by themselves. Two small tables beside the four above, and
 // off unless SPOT_ORDERS_AUTOFILL_ENABLED says so: with that switch off they are
 // read only for a trade that was already out, and for an owner who takes Sigma's
 // key off their wallet.

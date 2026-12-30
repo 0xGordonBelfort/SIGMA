@@ -14,13 +14,13 @@ import {
   MAX_TAKE_PROFIT_PCT,
   MIN_LEVEL_USD,
   MIN_ORDER_USD,
-  MIN_STOCK_ORDER_USD,
   MIN_STOP_LOSS_PCT,
   MIN_TAKE_PROFIT_PCT,
+  SWAPS_AT_ONCE,
 } from "./constants";
 import { EXIT_COPY, SIZE_COPY, WALLET_NOT_YOURS, refusal } from "./copy";
 import { exitLevel } from "./exits";
-import { askedAgain, asksForExits, asksForSameExits, asksForSize, changedSince, type CheckedPlacement, checkPlacement, checkSide, isSellKind, MAX_EXPIRY_AHEAD_MS, MIN_EXPIRY_AHEAD_MS, readAsset, readKind, sideProblem, walletOn } from "./rules";
+import { askedAgain, asksForExits, asksForSameExits, asksForSize, changedSince, type CheckedPlacement, checkPlacement, checkSide, MAX_EXPIRY_AHEAD_MS, MIN_EXPIRY_AHEAD_MS, readAsset, readKind, sideProblem, walletOn } from "./rules";
 import { ORDER_KINDS, ORDER_SIDE, ORDER_WAITS_ABOVE, type OrderAssetKind, type OrderKind, type OrderRecord, type OrderRefusalCode } from "./types";
 
 let pass = 0;
@@ -119,7 +119,7 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
   ];
   for (const [what, body] of notKinds) check(`no kind is read from ${what}`, readKind(body) === null, String(readKind(body)));
 
-  for (const kind of ORDER_KINDS) check(`${kind} ${ORDER_SIDE[kind] === "sell" ? "sells" : "buys"}`, isSellKind(kind) === (kind !== "limit-buy"));
+  for (const kind of ORDER_KINDS) check(`${kind} ${ORDER_SIDE[kind] === "sell" ? "sells" : "buys"}`, (ORDER_SIDE[kind] === "sell") === (kind !== "limit-buy"));
 }
 
 // ─────────────────────────── A whole placement, each kind ───────────────────────────
@@ -138,6 +138,7 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
         tpPct: null,
         slPct: null,
         wallet: WALLET,
+        coin: null,
         expiresAt: NOW + LIMIT_ORDER_LASTS_MS,
         replaces: null,
         sentAt: null,
@@ -160,6 +161,7 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
         tpPct: null,
         slPct: null,
         wallet: WALLET,
+        coin: null,
         expiresAt: NOW + LIMIT_ORDER_LASTS_MS,
         replaces: null,
         sentAt: null,
@@ -168,6 +170,38 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
       } satisfies CheckedPlacement),
     show(s)
   );
+
+  // What its page says of the swaps that it was asked for: base units, as text.
+  const key = "cm0000000000000000000swap";
+  const says = (came: unknown, left: unknown = []) => ({ coin: { came, left } });
+  kept("a page that can swap says so", buy(says([])), { coin: { came: [], left: [] } });
+  kept("... what came of a swap, and of which it cannot say that yet", buy(says([{ key, units: "160000000" }, { key: "other_swap-1", units: "0" }], ["cm00000001"])), {
+    coin: { came: [{ key, units: 160_000_000n }, { key: "other_swap-1", units: 0n }], left: ["cm00000001"] },
+  });
+  kept("... and no more than that of either", buy({ coin: { came: [{ key, units: "7", back: true }], left: [], rest: "9" } }), { coin: { came: [{ key, units: 7n }], left: [] } });
+  for (const coin of [null, undefined]) kept("one that cannot swap says nothing", buy({ coin }), { coin: null });
+  kept("a sell needs its network fee of it", sell(says([{ key, units: "1000" }])), { coin: { came: [{ key, units: 1_000n }], left: [] } });
+  kept("a stock is paid for in dollars, and its page says as much", buy(says([])), { coin: { came: [], left: [] } }, "stock");
+  const many = (n: number) => Array(n).fill(0);
+  kept("so many at once", buy(says(many(SWAPS_AT_ONCE).map(() => ({ key, units: "1" })), many(SWAPS_AT_ONCE).map(() => key))), { coin: { came: many(SWAPS_AT_ONCE).map(() => ({ key, units: 1n })), left: many(SWAPS_AT_ONCE).map(() => key) } });
+  refused("... and no more", buy(says(many(SWAPS_AT_ONCE + 1).map(() => ({ key, units: "1" })))), "INVALID_BODY");
+  refused("... nor more of the others", buy(says([], many(SWAPS_AT_ONCE + 1).map(() => key))), "INVALID_BODY");
+  for (const [what, units] of [
+    ["a number", 160_000_000],
+    ["less than nothing", "-1"],
+    ["a part of a unit", "1.5"],
+    ["words", "all"],
+    ["nothing at all", ""],
+    ["more digits than any coin has", "1".repeat(31)],
+    ["nothing", undefined],
+  ] as const) {
+    refused(`so many units that are ${what}`, buy(says([{ key, units: "5" }, { key, units }])), "INVALID_BODY");
+  }
+  for (const odd of ["short", "a".repeat(65), "with a space in it", "../../../etc/passwd", "", 7, null, undefined, { key }]) {
+    refused(`a swap that is called ${show(odd)}`, buy(says([{ key: odd, units: "5" }])), "INVALID_BODY");
+    refused(`... or one of which nobody can say more`, buy(says([], [key, odd])), "INVALID_BODY");
+  }
+  for (const coin of ["all of it", 7, [], {}, { came: [] }, { left: [] }, { came: {}, left: [] }, { came: [], left: key }, { came: [null], left: [] }, { came: ["5"], left: [] }]) refused(`words that cannot be read: ${show(coin)}`, buy({ coin }), "INVALID_BODY");
   kept("a limit sell by dollars", sell({ sizePct: undefined, sizeUsd: 250 }), { sizeUsd: 250, sizePct: null });
   kept("a take profit sells all of it unless less is asked", exit("take-profit"), { kind: "take-profit", sizeUsd: null, sizePct: 100, levelUsd: 150 });
   kept("a stop loss sells all of it unless less is asked", exit("stop-loss"), { kind: "stop-loss", sizeUsd: null, sizePct: 100, levelUsd: 80 });
@@ -175,13 +209,13 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
 
   // What a request carries beyond the placement is not carried into it.
   const extra = checkPlacement(
-    buy({ userId: "someone-else", status: "filled", label: "FAKE", priceUsd: 1, linkId: "x", executor: "auto", parentId: "someone-elses-buy", sizeTokens: 1e9, putAwayAt: 1, slippageBps: 9_999, fillTokens: 1 }),
+    buy({ userId: "someone-else", status: "filled", label: "FAKE", priceUsd: 1, linkId: "x", executor: "auto", parentId: "someone-elses-buy", sizeTokens: 1e9, putAwayAt: 1, slippageBps: 9_999, fillTokens: 1, payMostRaw: "9", swappedRaw: "9", bookedAt: 1, filledAway: true }),
     "launch",
     NOW
   );
   check(
     "fields a placement does not have are not kept",
-    extra.ok && eq(Object.keys(extra.value).sort(), ["askedAt", "asset", "expiresAt", "idempotencyKey", "kind", "levelUsd", "replaces", "seenPriceUsd", "sentAt", "sizePct", "sizeUsd", "slPct", "tpPct", "wallet"]),
+    extra.ok && eq(Object.keys(extra.value).sort(), ["askedAt", "asset", "coin", "expiresAt", "idempotencyKey", "kind", "levelUsd", "replaces", "seenPriceUsd", "sentAt", "sizePct", "sizeUsd", "slPct", "tpPct", "wallet"]),
     extra.ok ? Object.keys(extra.value).join() : ""
   );
 
@@ -292,13 +326,13 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
   refused("a buy whose share is text", buy({ sizePct: "50" }), "INVALID_SIZE", GENERIC);
 
   kept("the smallest order, exactly", buy({ sizeUsd: MIN_ORDER_USD }), { sizeUsd: MIN_ORDER_USD });
-  refused("a cent under the smallest order", buy({ sizeUsd: MIN_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_ORDER_USD));
-  refused("a buy of nothing", buy({ sizeUsd: 0 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_ORDER_USD));
-  refused("a buy of less than nothing", buy({ sizeUsd: -25 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_ORDER_USD));
+  refused("a cent under the smallest order", buy({ sizeUsd: MIN_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall);
+  refused("a buy of nothing", buy({ sizeUsd: 0 }), "INVALID_SIZE", SIZE_COPY.tooSmall);
+  refused("a buy of less than nothing", buy({ sizeUsd: -25 }), "INVALID_SIZE", SIZE_COPY.tooSmall);
   kept("the largest order, exactly", buy({ sizeUsd: MAX_ORDER_USD }), { sizeUsd: MAX_ORDER_USD });
   refused("a cent over the largest order", buy({ sizeUsd: MAX_ORDER_USD + 0.01 }), "INVALID_SIZE", SIZE_COPY.tooLarge);
   refused("a buy of a million", buy({ sizeUsd: 1_000_000 }), "INVALID_SIZE", SIZE_COPY.tooLarge);
-  check("the smallest order is said in dollars", SIZE_COPY.tooSmall(MIN_ORDER_USD) === "The smallest order is $1." && SIZE_COPY.tooSmall() === SIZE_COPY.tooSmall(MIN_ORDER_USD));
+  check("the smallest order is said in dollars", MIN_ORDER_USD === 2 && SIZE_COPY.tooSmall === "The smallest order is $2.", SIZE_COPY.tooSmall);
   check("the largest order is said in dollars", SIZE_COPY.tooLarge === "The largest order is $15,000.", SIZE_COPY.tooLarge);
 
   // Dollars are kept to the millionth, and a bound is judged on what was
@@ -306,14 +340,12 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
   kept("dollars are kept to the millionth", buy({ sizeUsd: 25.1234567 }), { sizeUsd: 25.123457 });
   kept("... and a figure that is already one is kept as it is", buy({ sizeUsd: 12.5 }), { sizeUsd: 12.5 });
   kept("a hair over the smallest order rounds down onto it", buy({ sizeUsd: MIN_ORDER_USD + 0.0000004 }), { sizeUsd: MIN_ORDER_USD });
-  refused("a hair UNDER the smallest order is not rounded up into it", buy({ sizeUsd: MIN_ORDER_USD - 0.0000004 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_ORDER_USD));
+  refused("a hair UNDER the smallest order is not rounded up into it", buy({ sizeUsd: MIN_ORDER_USD - 0.0000004 }), "INVALID_SIZE", SIZE_COPY.tooSmall);
   refused("a hair OVER the largest order is not rounded down into it", buy({ sizeUsd: MAX_ORDER_USD + 0.0000004 }), "INVALID_SIZE", SIZE_COPY.tooLarge);
 
-  // A stock's own floor is its rail's.
-  kept("a stock buy at the stock's floor", buy({ sizeUsd: MIN_STOCK_ORDER_USD }), { sizeUsd: MIN_STOCK_ORDER_USD }, "stock");
-  refused("a stock buy a cent under it", buy({ sizeUsd: MIN_STOCK_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_STOCK_ORDER_USD), "stock");
-  refused("a stock buy of the launch's floor", buy({ sizeUsd: MIN_ORDER_USD }), "INVALID_SIZE", "The smallest order is $2.", "stock");
-  kept("the same buy on a launch", buy({ sizeUsd: MIN_ORDER_USD }), { sizeUsd: MIN_ORDER_USD }, "launch");
+  // A stock's bounds are the same.
+  kept("the smallest order is the same on a stock", buy({ sizeUsd: MIN_ORDER_USD }), { sizeUsd: MIN_ORDER_USD }, "stock");
+  refused("... and a cent under it is refused there too", buy({ sizeUsd: MIN_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall, "stock");
   kept("the largest order is the same on a stock", buy({ sizeUsd: MAX_ORDER_USD }), { sizeUsd: MAX_ORDER_USD }, "stock");
   refused("... and a cent over it is refused there too", buy({ sizeUsd: MAX_ORDER_USD + 0.01 }), "INVALID_SIZE", SIZE_COPY.tooLarge, "stock");
 
@@ -324,7 +356,8 @@ function refused(name: string, body: unknown, code: OrderRefusalCode, message?: 
   kept("a sell in dollars with its share null", sell({ sizeUsd: 250, sizePct: null }), { sizeUsd: 250, sizePct: null });
   kept("a sell by share with its dollars null", sell({ sizeUsd: null }), { sizeUsd: null, sizePct: 25 });
   kept("a sell in dollars at the smallest order", sell({ sizePct: undefined, sizeUsd: MIN_ORDER_USD }), { sizeUsd: MIN_ORDER_USD });
-  refused("a sell in dollars a cent under it", sell({ sizePct: undefined, sizeUsd: MIN_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall(MIN_ORDER_USD));
+  refused("a sell in dollars a cent under it", sell({ sizePct: undefined, sizeUsd: MIN_ORDER_USD - 0.01 }), "INVALID_SIZE", SIZE_COPY.tooSmall);
+  kept("... and all that is held is a share, whatever it is worth", sell({ sizePct: 100 }), { sizeUsd: null, sizePct: 100 });
   kept("a sell in dollars at the largest order", sell({ sizePct: undefined, sizeUsd: MAX_ORDER_USD }), { sizeUsd: MAX_ORDER_USD });
   refused("a sell in dollars a cent over it", sell({ sizePct: undefined, sizeUsd: MAX_ORDER_USD + 0.01 }), "INVALID_SIZE", SIZE_COPY.tooLarge);
   refused("a sell whose dollars are text", sell({ sizePct: undefined, sizeUsd: "250" }), "INVALID_SIZE", GENERIC);

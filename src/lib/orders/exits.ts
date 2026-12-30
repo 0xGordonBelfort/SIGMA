@@ -266,6 +266,8 @@ export function exitsOf(filled: OrderRecord): NewOrder[] {
     kind,
     levelUsd,
     sizeUsd: null,
+    payMostRaw: null,
+    swappedRaw: null,
     sizePct: null,
     sizeTokens: tokens,
     tpPct: null,

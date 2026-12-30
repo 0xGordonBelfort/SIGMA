@@ -17,16 +17,15 @@ import {
   MAX_TAKE_PROFIT_PCT,
   MIN_LEVEL_USD,
   MIN_ORDER_USD,
-  MIN_STOCK_ORDER_USD,
   MIN_STOP_LOSS_PCT,
   MIN_TAKE_PROFIT_PCT,
+  SWAPS_AT_ONCE,
 } from "./constants";
 import { EXIT_COPY, SIZE_COPY, WALLET_NOT_YOURS, refusal } from "./copy";
 import { carriedExits } from "./exits";
 import {
   ONE_PER_ASSET,
   ORDER_KINDS,
-  ORDER_SIDE,
   ORDER_WAITS_ABOVE,
   type OrderAsset,
   type OrderAssetKind,
@@ -34,6 +33,12 @@ import {
   type OrderRecord,
   type OrderRefusal,
 } from "./types";
+
+/** What a page says that can swap (types.ts `CoinWords`). */
+export interface CoinSaid {
+  came: { key: string; units: bigint }[];
+  left: string[];
+}
 
 /** A placement with every figure checked and in its kept form. */
 export interface CheckedPlacement {
@@ -50,6 +55,8 @@ export interface CheckedPlacement {
   slPct: number | null;
   /** The wallet it is for, as its chain's record spells one; null on a stock. */
   wallet: string | null;
+  /** Null: its page cannot swap. */
+  coin: CoinSaid | null;
   /** Milliseconds, or null: good until cancelled. */
   expiresAt: number | null;
   /** The id of the order it takes the place of, or null. */
@@ -81,6 +88,30 @@ const ORDER_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
  *  nothing a request sent reaches the database unread. */
 export function isPlacementKey(v: unknown): v is string {
   return typeof v === "string" && KEY_RE.test(v);
+}
+
+/** So much of a coin, in base units. */
+const UNITS_RE = /^\d{1,30}$/;
+const SWAP_KEY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const isSwapKey = (v: unknown): v is string => typeof v === "string" && SWAP_KEY_RE.test(v);
+
+/**
+ * What a page says of the swaps that it was asked for, or null: it cannot swap.
+ * Undefined: that cannot be read.
+ *
+ * It is its owner's own word about their own money. It says how much of the coin in their
+ * wallet was made of dollars, and so is made dollars again when no order needs it. That is
+ * never more than the wallet holds (book.ts).
+ */
+export function readCoinWords(v: unknown): CoinSaid | null | undefined {
+  if (!given(v)) return null;
+  const { came, left } = (v ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(came) || !Array.isArray(left) || came.length > SWAPS_AT_ONCE || left.length > SWAPS_AT_ONCE || !left.every(isSwapKey)) return undefined;
+  const ends = came.flatMap((it) => {
+    const { key, units } = (it ?? {}) as Record<string, unknown>;
+    return isSwapKey(key) && typeof units === "string" && UNITS_RE.test(units) ? { key, units: BigInt(units) } : [];
+  });
+  return ends.length === came.length ? { came: ends, left } : undefined;
 }
 
 const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
@@ -168,8 +199,8 @@ export function sideProblem(
  * Everything about a placement that needs no price and no database: its
  * shape, its level, its size for its kind, the exits it carries, the wallet it
  * is for, its end date and its key. (What it may slip by is Sigma's to set: a
- * request that names a figure is not heard.) `assetKind` is known by now (the
- * asset was resolved first) because a stock's smallest order is its rail's own.
+ * request that names a figure is not heard.) `assetKind` is known by now: the
+ * asset was resolved first.
  */
 export function checkPlacement(body: unknown, assetKind: OrderAssetKind, now: number): Checked<CheckedPlacement> {
   if (!body || typeof body !== "object") return no(refusal("INVALID_BODY"));
@@ -214,9 +245,8 @@ export function checkPlacement(body: unknown, assetKind: OrderAssetKind, now: nu
   const pctIn = hasPct ? finite(b.sizePct) : null;
   if ((hasUsd && usdIn === null) || (hasPct && pctIn === null)) return no(refusal("INVALID_SIZE"));
 
-  const minUsd = assetKind === "stock" ? MIN_STOCK_ORDER_USD : MIN_ORDER_USD;
   const usdProblem = (usd: number): OrderRefusal | null => {
-    if (!(usd >= minUsd)) return refusal("INVALID_SIZE", { message: SIZE_COPY.tooSmall(minUsd) });
+    if (!(usd >= MIN_ORDER_USD)) return refusal("INVALID_SIZE", { message: SIZE_COPY.tooSmall });
     if (!(usd <= MAX_ORDER_USD)) return refusal("INVALID_SIZE", { message: SIZE_COPY.tooLarge });
     return null;
   };
@@ -292,6 +322,9 @@ export function checkPlacement(body: unknown, assetKind: OrderAssetKind, now: nu
     if (wallet === null) return no(refusal("WALLET_NOT_LINKED", { message: WALLET_NOT_YOURS }));
   }
 
+  const coin = readCoinWords(b.coin);
+  if (coin === undefined) return no(refusal("INVALID_BODY"));
+
   // ── End date ──
   // A limit order that is given none ends by itself after a while; a take
   // profit and a stop loss stand until they are cancelled.
@@ -314,7 +347,7 @@ export function checkPlacement(body: unknown, assetKind: OrderAssetKind, now: nu
 
   return {
     ok: true,
-    value: { asset, kind, levelUsd, seenPriceUsd, sizeUsd, sizePct, tpPct, slPct, wallet, expiresAt, replaces, sentAt, askedAt, idempotencyKey: b.idempotencyKey },
+    value: { asset, kind, levelUsd, seenPriceUsd, sizeUsd, sizePct, tpPct, slPct, wallet, coin, expiresAt, replaces, sentAt, askedAt, idempotencyKey: b.idempotencyKey },
   };
 }
 
@@ -355,8 +388,3 @@ export function checkSide(kind: OrderKind, levelUsd: number, priceUsd: number): 
   return code ? refusal(code, { priceUsd }) : null;
 }
 
-/** Does this kind sell? (A stock has no sell rail; capability.ts refuses
- *  these on one.) */
-export function isSellKind(kind: OrderKind): boolean {
-  return ORDER_SIDE[kind] === "sell";
-}

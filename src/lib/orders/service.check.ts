@@ -19,6 +19,8 @@
 // after every one of them.
 import { isDeepStrictEqual } from "node:util";
 import {
+  BACK_AGAIN_MS,
+  BACK_FROM_USD,
   CONFIRM_AFTER_MS,
   CONFIRM_WITHIN_MS,
   FILL_CHECK_EVERY_MS,
@@ -46,7 +48,7 @@ import {
   MAX_PRICE_AGE_MS,
   MAX_SLIDES_IN_FLIGHT,
   MAX_TRIGGERS_PER_ORDER,
-  MIN_STOCK_ORDER_USD,
+  MIN_ORDER_USD,
   NUDGES_AT_ONCE,
   ORDER_SLIPPAGE_BPS,
   PLACE_ANSWER_WITHIN_MS,
@@ -65,6 +67,10 @@ import {
   SWEEP_MAX_ORDERS,
   SWEEP_PAGE,
   LIMIT_ORDER_LASTS_MS,
+  SHOWN_AFTER_MS,
+  SWAPPED_WAITS_MS,
+  SWAPS_AT_ONCE,
+  SWAP_FOR_MS,
 } from "./constants";
 import { BUY_IS_OPEN, CHANGED_BEFORE, EXIT_COPY, FUNDS_COPY, LEVEL_LEFT_WAITING, SLIDE_CHECKING, SLIDE_PAUSED, SLIDE_TOO_MANY, WALLET_NOT_YOURS, refusal } from "./copy";
 import { orderExecutor } from "./executor";
@@ -74,6 +80,9 @@ import { MOVES, MOVE_EVENT, type MoveInput, type MoveName } from "./machine";
 import { createMemoryOrderStore, type MemoryMethod, type MemoryOrderStore } from "./memoryStore";
 import type {
   AssetResolver,
+  BookChange,
+  CoinBook,
+  CoinSwap,
   EvidenceOrder,
   EvidenceResult,
   FillEvidence,
@@ -85,16 +94,18 @@ import type {
   PriceReader,
   PurseReader,
   ResolvedAsset,
+  StockWitness,
 } from "./ports";
 import { MIN_EXPIRY_AHEAD_MS } from "./rules";
 import { firstTaken } from "./server/evidenceMatch";
-import { createOrderService, type BegunFill, type OrderService, type PlacedOrder, type Result, type SweepResult } from "./service";
+import { LIST_LIMIT, createOrderService, type BegunFill, type CoinsBack, type OrderService, type PlacedOrder, type Result, type SweepResult } from "./service";
 import {
   ORDER_KINDS,
   ORDER_SIDE,
   ORDER_WAITS_ABOVE,
   assetKey,
   isLive,
+  type CoinWords,
   type OrderAsset,
   type OrderKind,
   type OrderRecord,
@@ -104,6 +115,8 @@ import {
   type PriceGap,
   type PriceRead,
   type SpotOrderView,
+  type SwapAsked,
+  type SwapOpen,
   type TradeSize,
 } from "./types";
 import { chartOrders, toView } from "./view";
@@ -305,7 +318,13 @@ interface WorldOptions {
   /** Limit orders to an asset: `ROOM`, unless a scene is about the figure. Null:
    *  nothing said, as on the server, which leaves Sigma's own. */
   limitsPerAsset?: number | null;
+  /** Who else is asked about a stock's price. Nobody, unless a scene says so. */
+  witness?: StockWitness;
 }
+
+/** Dollars, counted out in the coin that a launch on this chain is paid with; and back. */
+const inCoin = (usd: number, chain = "solana", coinUsd = 100): bigint => BigInt(Math.round((usd / coinUsd) * 1e9)) * (chain === "solana" ? 1n : 10n ** 9n);
+const inUsd = (units: bigint, chain = "solana", coinUsd = 100): number => (Number(units) / (chain === "solana" ? 1e9 : 1e18)) * coinUsd;
 
 function world(opts: WorldOptions = {}) {
   const clock = opts.beside?.clock ?? { now: T0 };
@@ -405,7 +424,7 @@ function world(opts: WorldOptions = {}) {
               priceUsd: q.priceUsd,
               observedAt: q.observedAt ?? clock.now,
               source: a.assetKind === "stock" ? "stock-venue" : a.chain === "solana" ? "solana-curve" : "robinhood-curve",
-              ...(a.assetKind === "stock" ? { sharesPerToken: market.shares.get(assetKey(a)) ?? 1 } : {}),
+              ...(a.assetKind === "stock" ? { sharesPerToken: market.shares.get(assetKey(a)) ?? 1 } : { coinUsd: purse.coinUsd }),
             },
           });
         }
@@ -528,8 +547,14 @@ function world(opts: WorldOptions = {}) {
   const purse = {
     /** Dollars there are to spend: plenty, unless a scene says otherwise. */
     usd: 1_000_000,
-    /** ... of which this much is kept for the network fee. */
+    /** ... in a chain's own coin, where one of these wallets has not as much as the others. */
+    of: new Map<string, number>(),
+    /** What one of that coin is worth in them. (A stock is paid for with dollars, and has
+     *  none.) */
+    coinUsd: 100,
+    /** ... of which this much is kept for the network fee; and what the trade of one costs. */
     keep: 0,
+    each: 0,
     /** Tokens of an asset (its key, or its key and a wallet's): plenty of any
      *  that no scene named. */
     tokens: new Map<string, number>(),
@@ -542,7 +567,14 @@ function world(opts: WorldOptions = {}) {
     asked: [] as { userId: string; asset: string; wallet: string | null; side: OrderSide }[],
     /** What happens while the next one is being read (once). */
     during: null as null | (() => void | Promise<void>),
+    /** ... and right after each has been. */
+    after: null as null | (() => Promise<void>),
   };
+  const coinOf = (chain: string, wallet: string | null) => ({
+    units: inCoin(purse.of.get(wallet ?? "") ?? purse.usd, chain, purse.coinUsd),
+    usd: purse.coinUsd,
+    keep: inCoin(purse.keep, chain, purse.coinUsd),
+  });
   const purses: PurseReader = {
     async read(userId, asset, wallet, side) {
       const key = assetKey(asset);
@@ -553,8 +585,17 @@ function world(opts: WorldOptions = {}) {
         await happens();
       }
       if (purse.down) return null;
-      return { at: purse.asOf ?? clock.now, usd: purse.usd, keep: purse.keep, cost: (usd) => usd, tokens: side === "sell" ? inWallet(asset, wallet) : null };
+      const [stock, usd] = [asset.assetKind === "stock", purse.usd];
+      const is = { at: purse.asOf ?? clock.now, coin: stock ? null : coinOf(asset.chain, wallet), balance: stock ? { usd, cost: (n: number) => n } : null, tokens: side === "sell" ? inWallet(asset, wallet) : null };
+      await purse.after?.();
+      return is;
     },
+    async coin(chain, wallet) {
+      const is = purse.down ? null : { at: purse.asOf ?? clock.now, ...coinOf(chain, wallet) };
+      await purse.after?.();
+      return is;
+    },
+    each: (chain) => inCoin(purse.each, chain, purse.coinUsd),
   };
   /** Tokens of this asset in this wallet. */
   const inWallet = (asset: OrderAsset, wallet: string | null) => purse.tokens.get(`${assetKey(asset)} ${wallet}`) ?? purse.tokens.get(assetKey(asset)) ?? 1e9;
@@ -595,6 +636,7 @@ function world(opts: WorldOptions = {}) {
     get limitsPerAsset() {
       return room.limits ?? undefined;
     },
+    ...(opts.witness ? { witness: opts.witness } : {}),
     scope: opts.scope ?? SCOPE,
     now: () => clock.now,
     newToken: () => {
@@ -766,13 +808,15 @@ async function theStore() {
     parentId: null,
     slippageBps: 2_000,
     wallet: WALLET_1,
+    payMostRaw: 250_000_000n,
+    swappedRaw: null,
     placedPriceUsd: 100,
     sharesPerToken: null,
     placedPriceAt: T0 - 1_000,
     executor: "notify",
     expiresAt: null,
   };
-  const exit = (kind: "take-profit" | "stop-loss", over: Partial<NewOrder> = {}): Partial<NewOrder> => ({ kind, levelUsd: kind === "take-profit" ? 150 : 80, sizeUsd: null, sizePct: 100, ...over });
+  const exit = (kind: "take-profit" | "stop-loss", over: Partial<NewOrder> = {}): Partial<NewOrder> => ({ kind, levelUsd: kind === "take-profit" ? 150 : 80, sizeUsd: null, sizePct: 100, payMostRaw: null, ...over });
   const fires = (priceUsd = 1, notify = false): MoveInput => ({ type: "trigger", priceUsd, notify });
   const fillBy = (ref: string, at = T0): MoveInput => ({ type: "fill", ref, at, priceUsd: null, tokensRaw: null, quoteRaw: null, tokens: null, usd: null, wallet: null });
   let n = 0;
@@ -833,8 +877,10 @@ async function theStore() {
         filledTokens: null,
         filledUsd: null,
         filledWallet: null,
+        filledAway: false,
         soldAll: false,
         putAwayAt: null,
+        bookedAt: null,
         closedAt: null,
         closeReason: null,
         createdAt: T0,
@@ -847,7 +893,7 @@ async function theStore() {
     check("no such id, no such key: nothing", (await store.get("nope")) === null && (await store.getByKey("ann:nope")) === null);
 
     // Step 1: the same key again, whatever else is asked with it.
-    const again = await store.place({ order: { ...first, levelUsd: 55, kind: "limit-sell", sizeUsd: null, sizePct: 10 }, idempotencyKey: "ann:first", caps, scope: SCOPE, now: T0 + 5_000 });
+    const again = await store.place({ order: { ...first, levelUsd: 55, kind: "limit-sell", sizeUsd: null, sizePct: 10, payMostRaw: null }, idempotencyKey: "ann:first", caps, scope: SCOPE, now: T0 + 5_000 });
     check("the same key again is the same order, said to be a replay", again.ok && again.replayed && again.replaced === null && eq(again.order, o), show(again));
     check("... and nothing was written for it", store.all().length === 1 && store.events.length === 1);
     // A replay is answered before the caps are even counted.
@@ -868,21 +914,75 @@ async function theStore() {
       ["a level that is not a number", { levelUsd: Number.NaN }],
       ["a buy with no dollars", { sizeUsd: null }],
       ["a buy sized as a share", { sizeUsd: null, sizePct: 50 }],
-      ["a limit sell sized both ways", { kind: "limit-sell", levelUsd: 110, sizeUsd: 25, sizePct: 25 }],
-      ["a limit sell with no size", { kind: "limit-sell", levelUsd: 110, sizeUsd: null, sizePct: null }],
-      ["a take profit in dollars", { kind: "take-profit", levelUsd: 150, sizeUsd: 25, sizePct: null }],
+      ["a limit sell sized both ways", { kind: "limit-sell", levelUsd: 110, sizeUsd: 25, sizePct: 25, payMostRaw: null }],
+      ["a limit sell with no size", { kind: "limit-sell", levelUsd: 110, sizeUsd: null, sizePct: null, payMostRaw: null }],
+      ["a take profit in dollars", { kind: "take-profit", levelUsd: 150, sizeUsd: 25, sizePct: null, payMostRaw: null }],
+      ["a launch's buy that sets none of its coin aside", { payMostRaw: null }],
+      ["a sell that does", { kind: "limit-sell", levelUsd: 110, sizeUsd: null, sizePct: 25 }],
+      ["a sell that some was swapped for", { ...exit("stop-loss"), swappedRaw: 5n }],
+      ["a buy that none was swapped for, and says so", { swappedRaw: 0n }],
+      ["... or more than it sets aside", { payMostRaw: 5n, swappedRaw: 6n }],
       ["a stop loss on more than all of it", exit("stop-loss", { sizePct: 101 })],
       ["a network of 0", { chain: "robinhood", evmChainId: 0, cluster: null }],
       ["a cluster of nothing", { cluster: "" }],
       ["no price it was placed against", { placedPriceUsd: 0 }],
-      ["a stock that does not say how many shares a token stands for", { assetKind: "stock", cluster: null }],
-      ["... or says none", { assetKind: "stock", cluster: null, sharesPerToken: 0 }],
+      ["a stock that does not say how many shares a token stands for", { assetKind: "stock", cluster: null, payMostRaw: null }],
+      ["... or says none", { assetKind: "stock", cluster: null, payMostRaw: null, sharesPerToken: 0 }],
       ["a launch that says it has shares", { sharesPerToken: 8 }],
     ];
     for (const [what, over] of refused) {
       check(`${what} is not kept: the call fails`, (await rejection(() => put(store, over))) !== null);
     }
     check("... and none of them left anything behind", store.all().length === 0 && store.events.length === 0);
+  });
+
+  await scene("the store: what the coin in a wallet is for", async () => {
+    const store = createMemoryOrderStore();
+    const HERE = { userId: "ann", chain: "solana", network: "devnet", wallet: WALLET_1 };
+    const book = (now = T0) => store.readBook(HERE, now);
+    const keeps = (turn: number, rest: bigint, more: Partial<BookChange> = {}, place = HERE) => store.keepBook(place, { turn, rest, booked: [], ...more }, T0);
+    const into = { back: false, units: 40n, needs: 50n, askKey: "ask-1" };
+    check("a wallet of which nobody has written: its first page", eq(await book(), { turn: 0, rest: 0n, swaps: [] }) && eq(await store.listBooks("ann", SCOPE, T0), []));
+    const swap = (await keeps(0, 5n, { begins: into })) as CoinSwap;
+    check("a swap is written down as it begins, with a name of its own", eq(swap, { ...into, key: swap.key, begunAt: T0, endedAt: null, moved: null }) && eq(await book(), { turn: 1, rest: 5n, swaps: [swap] }), show(await book()));
+    check("what was worked out from a page that has been turned is not written", (await keeps(0, 9n, { begins: into })) === false && (await keeps(2, 9n)) === false && eq(await book(), { turn: 1, rest: 5n, swaps: [swap] }));
+    await store.endSwaps("bob", [{ key: swap.key, units: 41n }], T0);
+    check("nobody else says what came of it", (await book()).turn === 1);
+    await store.endSwaps("ann", [{ key: swap.key, units: 41n }, { key: swap.key, units: 7n }, { key: "there-is-none", units: 7n }], T0 + 9);
+    check("what came in is the rest's, once; and that turns the page", eq(await book(), { turn: 2, rest: 46n, swaps: [{ ...swap, endedAt: T0 + 9, moved: 41n }] }), show(await book()));
+    const back = (await keeps(2, 6n, { begins: { back: true, units: 40n, needs: null, askKey: null } })) as CoinSwap;
+    await store.endSwaps("ann", [{ key: back.key, units: 0n }], T0 + 9);
+    check("what did not go back is in it again", (await book()).rest === 46n && (await book()).turn === 4);
+    check("a rest can be less than nothing, and a swap is of something", (await keeps(4, -7n)) === null && (await book()).rest === -7n && (await rejection(() => keeps(5, 0n, { begins: { ...into, units: 0n } }))) !== null && (await book()).turn === 5);
+    const late = T0 + 9 + 2 * SWAP_FOR_MS;
+    check("a book is read with the swaps that ended lately", (await book(late - 1)).swaps.length === 2 && (await book(late)).swaps.length === 0);
+
+    // Every wallet has its own, on the networks that are here.
+    for (const [place, rest] of [[{ ...HERE, wallet: WALLET_2 }, 1n], [{ ...HERE, network: "mainnet-beta" }, 2n], [{ ...HERE, chain: "robinhood", network: "46630", wallet: EVM_WALLET }, 3n], [{ ...HERE, userId: "bob" }, 4n]] as const) await keeps(0, rest, {}, place);
+    const listed = async (who: string, scope: NetworkScope) => (await store.listBooks(who, scope, T0)).map((b) => b.book.rest).sort((a, b) => Number(a - b));
+    check("an account's books: a wallet each, of these networks only", eq([await listed("ann", SCOPE), await listed("ann", MAIN_SCOPE), await listed("bob", SCOPE)], [[-7n, 1n, 3n], [2n], [4n]]), show(await listed("ann", SCOPE)));
+
+    // Which orders are to be put in: the ones that are over, that had some or that Sigma sold.
+    const has = async (over: Partial<NewOrder>) => (await must(store, over)).id;
+    const [one, two, none] = [await has({ swappedRaw: 9n }), await has({ swappedRaw: 8n }), await has({})];
+    for (const id of [one, none]) await store.move(id, { type: "cancel", reason: "user" }, T0);
+    const left = async (userId = "ann", scope: NetworkScope = SCOPE, limit = 50) => (await store.listUnbooked(userId, scope, limit)).map((o) => o.id);
+    check("of the ones that are over, those that had some of its owner's dollars", eq(await left(), [one]) && eq([await left("bob"), await left("ann", MAIN_SCOPE), await left("ann", SCOPE, 0)], [[], [], []]), show(await left()));
+    await keeps(0, 0n, { booked: [one] }, { ...HERE, userId: "bob", wallet: WALLET_2 });
+    await keeps(5, 1n, { booked: [one, two] });
+    check("put in with that page, by its own account, and not before it is over", eq(await left(), []) && (await store.get(one))?.bookedAt === T0 && (await store.get(two))?.bookedAt === null);
+    for (const away of [false, true]) {
+      const o = await slid(store, `claim-${away}`, exit("take-profit"));
+      await store.move(o.id, { ...fillBy(`sig:${away}`), ...(away ? { away: true as const } : {}) }, T0);
+      check(away ? "what a sale of Sigma's own brought in is to be put in" : "a sale of its owner's is not", (await left()).includes(o.id) === away && (await store.get(o.id))?.filledAway === away);
+    }
+
+    // An order and the page that it was worked out on are written together, or neither is.
+    const asks = (turn: number, over: Partial<NewOrder> = {}) => store.place({ order: { ...base, askedAt: T0, ...over }, idempotencyKey: `ann:on-page-${(n += 1)}`, replaces: [two], coin: { place: HERE, change: { turn, rest: 0n, booked: [two] } }, caps, scope: SCOPE, now: T0 });
+    const stale = await asks(5);
+    check("an order that was worked out on a page that has been turned is not placed, and what it was to replace stands", !stale.ok && stale.code === "BALANCE_UNAVAILABLE" && (await store.get(two))?.status === "open" && (await book()).turn === 6, show(stale));
+    const fresh = await asks(6, { swappedRaw: 8n });
+    check("... and on the last one it is: that page is turned, and the one before it is in the book", fresh.ok && fresh.replaced?.id === two && (await book()).turn === 7 && (await store.get(two))?.bookedAt === T0, show(fresh));
   });
 
   await scene("the store: the caps", async () => {
@@ -1598,10 +1698,10 @@ async function placing() {
     const stockKept = await record(w, nvda.order.id);
     check("a limit buy on a stock is kept as a stock's, on no network of its own", nvda.order.asset.kind === "stock" && nvda.order.asset.label === "NVDAX" && stockKept.evmChainId === null && stockKept.cluster === null);
     check("a stock on Base too", (await place(w, "ann", STOCK_BASE, "limit-buy", 90)).order.asset.label === "TSLAX");
-    const floor = await w.svc.place("ann", body(STOCK, "limit-buy", 90, { sizeUsd: MIN_STOCK_ORDER_USD - 0.01 }));
-    check("a stock buy under the stock's own floor is refused, in the floor's own words", !floor.ok && floor.refusal.code === "INVALID_SIZE" && floor.refusal.message === "The smallest order is $2.", show(floor));
-    check("... and at the floor it is kept", (await w.svc.place("ann", body(STOCK, "limit-buy", 90, { sizeUsd: MIN_STOCK_ORDER_USD }))).ok);
-    check("the same dollars on a launch are fine", (await w.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: MIN_STOCK_ORDER_USD - 0.01 }))).ok);
+    for (const asset of [STOCK, MEME]) {
+      refusedWith(`a cent under the smallest order, on ${asset.address}`, await w.svc.place("ann", body(asset, "limit-buy", 90, { sizeUsd: MIN_ORDER_USD - 0.01 })), "INVALID_SIZE", "The smallest order is $2.");
+      check("... and the smallest is kept", (await w.svc.place("ann", body(asset, "limit-buy", 90, { sizeUsd: MIN_ORDER_USD }))).ok);
+    }
 
     const until = T0 + 30 * MIN;
     const dated = await place(w, "ann", MEME, "limit-buy", 85, { expiresAt: iso(until), slippageBps: 150 });
@@ -5862,6 +5962,7 @@ async function filling() {
       const one = await sliding(w, "ann", RH, "limit-buy", 90);
       w.lands(`tx:${hash(1)}`, worth(25), { asset: RH, side: "buy" });
       check("(a buy, filled)", value(await sent(w, "ann", one, hash(1)), "the report").status === "filled");
+      w.advance(SEC);
       w.market.live(RH, 100);
       const two = await sliding(w, "ann", RH, "limit-buy", 90);
       w.proofs.ofRef.set(`tx:${hash(2)}`, failed);
@@ -7174,6 +7275,10 @@ async function auditedProofs() {
       ["a cent less", "limit-buy", { sizeUsd: usd }, worth(least - 0.01), "another size"],
       [`$${most} spent, the most that fits it`, "limit-buy", { sizeUsd: usd }, worth(most), "fits"],
       ["a cent more", "limit-buy", { sizeUsd: usd }, worth(most + 0.01), "another size"],
+      // It pays what was set aside for it (two of the coin here), and no more.
+      ["what was set aside, of a coin that has fallen to $70", "limit-buy", { sizeUsd: usd }, { ...worth(140), coins: 2 }, "fits"],
+      ["... and as many dollars, of one that has not", "limit-buy", { sizeUsd: usd }, { ...worth(140), coins: 1.4 }, "another size"],
+      ["its dollars, of one that has risen to $160", "limit-buy", { sizeUsd: usd }, { ...worth(usd), coins: 1.25 }, "fits"],
       // The price slips under a sale, and a long way on a small curve.
       ["a sell sized in dollars, by its dollars", "limit-sell", inDollars, worth(usd), "fits"],
       [`$${lowest} brought in, the least that fits a sell for $${usd}`, "limit-sell", inDollars, worth(lowest), "fits"],
@@ -10618,7 +10723,8 @@ async function theMoney() {
       "beside another that waits for the same money",
       await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100 })),
       "NOT_ENOUGH_FUNDS",
-      "Your other limit orders have $100.00 set aside. This one needs $102.00, and you have $150.00."
+      // (All there was, less its fee.)
+      "Your other limit orders have $98.00 set aside. This one needs $102.00, and you have $150.00."
     );
     check("... another wallet of theirs has its own", (await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100, wallet: WALLET_2 }))).ok);
     check("... and so has another chain's", (await w.svc.place("ann", body(RH, "limit-buy", 90, { sizeUsd: 100 }))).ok);
@@ -10642,7 +10748,7 @@ async function theMoney() {
     check("... and the old one stands as it was", peek(w, more.value.order.id).status === "open" && peek(w, more.value.order.id).sizeUsd === 140);
   });
 
-  await scene("the money: a buy whose trade has gone out has been paid for already", async () => {
+  await scene("the money: a buy that is being filled may have been paid for already", async () => {
     const w = world();
     w.purse.usd = 210;
     const s = await sliding(w, "ann", MEME, "limit-buy", 90, { sizeUsd: 100 });
@@ -10657,7 +10763,11 @@ async function theMoney() {
     w.proofs.ofRef.set(`sig:${sig(41)}`, LISTED_NOT_SHOWN);
     value(await sent(w, "ann", s, sig(41)), "the report");
     check("sent, and not proved yet", peek(w, s.id).status === "filling" && peek(w, s.id).fillReportedAt !== null);
-    check("... what is there now is what is left after it", (await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100 }))).ok);
+    refusedWith("... whether it is out of the wallet by now cannot be told: that is known in a moment too", await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100 })), "BUSY", SLIDE_CHECKING);
+    w.proofs.ofRef.set(`sig:${sig(41)}`, proved(`sig:${sig(41)}`, w.clock.now, boughtFor(100, 1.1)));
+    w.advance(SHOWN_AFTER_MS + FILL_CHECK_EVERY_MS);
+    await look(w);
+    check("... and once it is, what is there is what is left after it", peek(w, s.id).status === "filled" && (await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100 }))).ok, peek(w, s.id).status);
   });
 
   await scene("the money: a sell is placed only where there is something to sell", async () => {
@@ -10671,7 +10781,7 @@ async function theMoney() {
     refusedWith("dollars of it that are not there at its level", await w.svc.place("ann", body(MEME, "limit-sell", 120, { sizePct: undefined, sizeUsd: 200 })), "NOT_ENOUGH_FUNDS", "What you hold here is worth $120.00 at that price. Enter less.");
     check("... at its level they are", (await w.svc.place("ann", body(MEME, "limit-sell", 200, { sizePct: undefined, sizeUsd: 200 }))).ok);
     w.purse.keep = 6;
-    refusedWith("nothing left for the network", await w.svc.place("ann", body(MEME, "stop-loss", 80)), "NOT_ENOUGH_FUNDS", "Your wallet has too little left for the network fee. Add some funds to set this order.");
+    refusedWith("nothing left for the network", await w.svc.place("ann", body(MEME, "stop-loss", 80)), "NOT_ENOUGH_FUNDS", "Your wallet has too little left for this order's network fee.");
     w.purse.keep = 5;
     check("... just enough", (await w.svc.place("ann", body(MEME, "stop-loss", 80))).ok);
   });
@@ -10710,6 +10820,1070 @@ async function theMoney() {
     x.switches.placing = false;
     refusedWith("orders are paused", await x.svc.place("ann", body(MEME, "limit-buy", 90)), "ORDERS_DISABLED");
     check("... and no wallet was read for that", x.purse.asked.length === 0);
+  });
+}
+
+// ─────────────────────────── in dollars, out of the chain's own coin ───────────────────────────
+
+/** What a page says of its coin as it asks for an order: what came of these swaps, and of
+ *  which ones it cannot say that yet. */
+const says = (came: readonly (readonly [string, bigint])[] = [], left: readonly string[] = []) => ({ coin: { came: came.map(([key, units]) => ({ key, units: units.toString() })), left } });
+/** The book of a wallet, as the store has it. */
+const bookOf = (w: World, asset: Pick<OrderAsset, "chain"> = MEME, which: string = walletsOn(asset)[0], userId = "ann", now = w.clock.now): Promise<CoinBook> =>
+  w.store.readBook({ userId, chain: asset.chain, network: asset.chain === "solana" ? (SCOPE.cluster as string) : String(SCOPE.evmChainId), wallet: which }, now);
+/** So much more of a chain's coin is in a wallet, in its base units. */
+const moves = (w: World, chain: string, units: bigint) => void (w.purse.usd = Number((w.purse.usd + inUsd(units, chain, w.purse.coinUsd)).toFixed(9)));
+const refusedFor = (r: Result<unknown>) => (r.ok ? null : { code: r.refusal.code, swap: r.refusal.swap ?? null, open: r.refusal.open?.map((s) => s.key) ?? null });
+/** ... and nothing is asked of its page. */
+const NOTHING_ASKED = { swap: null, open: null };
+
+/** Too little of the coin is there for this buy, and its page makes what is missing of its
+ *  owner's dollars. What it asks for the order with then. (Whatever moved there before has
+ *  been shown by now.) */
+async function bringsFor(w: World, asset: OrderAsset, levelUsd: number, over: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+  w.advance(5 * SEC);
+  const its = { idempotencyKey: newKey(), ...over };
+  const swap = refusedFor(await w.svc.place("ann", body(asset, "limit-buy", levelUsd, { ...its, ...says() })))?.swap;
+  if (!swap) throw new Error("no swap is asked for");
+  moves(w, asset.chain, BigInt(swap.units));
+  return { ...its, ...says([[swap.key, BigInt(swap.units)]]) };
+}
+/** What their page is told of what orders have left, once it has said this. */
+async function leftOf(w: World, userId = "ann", came: readonly (readonly [string, bigint])[] = []) {
+  const { swap, open, later } = await w.svc.back(userId, came.map(([key, units]) => ({ key, units })));
+  return { swap, open: open.map((s) => s.key), later };
+}
+const NOTHING_LEFT = { swap: null, open: [] as string[], later: false };
+/** Nothing yet: it is asked about again in a while. */
+const LEFT_LATER = { ...NOTHING_LEFT, later: true };
+/** ... and their page does all of it. What went, one after the other. */
+async function goesHome(w: World, userId = "ann"): Promise<bigint[]> {
+  const went: bigint[] = [];
+  let came: [string, bigint][] = [];
+  for (;;) {
+    const { swap } = await leftOf(w, userId, came);
+    if (!swap) return went;
+    went.push(BigInt(swap.units));
+    moves(w, swap.chain, -BigInt(swap.units));
+    came = [[swap.key, BigInt(swap.units)]];
+  }
+}
+
+async function inDollars() {
+  await scene("in dollars: what a wallet is short of is made of its owner's dollars, for the order that asked", async () => {
+    for (const asset of [MEME, RH]) {
+      const w = world();
+      const [most, least] = [inCoin(100, asset.chain), inCoin(12, asset.chain)];
+      Object.assign(w.purse, { usd: 90, keep: 2 });
+      const one = body(asset, "limit-buy", 90, { sizeUsd: 100 });
+      const plain = await w.svc.place("ann", one);
+      refusedWith(`$100 and its fee out of $90, on ${asset.chain}`, plain, "NOT_ENOUGH_FUNDS", "You need $102.00 for this order with its fee, and you have $90.00.");
+      check("... and a page that can swap nothing is asked for nothing", eq(refusedFor(plain), { code: "NOT_ENOUGH_FUNDS", ...NOTHING_ASKED }) && eq(await bookOf(w, asset), { turn: 0, rest: 0n, swaps: [] }));
+      const r = await w.svc.place("ann", { ...one, ...says() });
+      const swap = refusedFor(r)?.swap;
+      check("one that can is asked for what is missing", eq(refusedFor(r), { code: "NOT_ENOUGH_FUNDS", swap: { key: swap?.key, chain: asset.chain, wallet: one.wallet, units: String(least) }, open: null }), show(r));
+      refusedWith("... and what its owner is told is the same", r, "NOT_ENOUGH_FUNDS", plain.ok ? "" : plain.refusal.message);
+      if (!swap) return;
+      const begun = { key: swap.key, back: false, units: least, needs: inCoin(102, asset.chain), askKey: one.idempotencyKey as string, begunAt: w.clock.now, endedAt: null, moved: null };
+      check("it is in that wallet's book from before it begins", eq(await bookOf(w, asset), { turn: 1, rest: 0n, swaps: [begun] }), show(await bookOf(w, asset)));
+
+      w.advance(5 * SEC);
+      w.purse.usd = 102;
+      const again = { ...one, ...says([[swap.key, least]]) };
+      const placed = value(await w.svc.place("ann", again), "placing it");
+      const o = peek(w, placed.order.id);
+      check("with that it is placed, and all of its dollars are counted out in the coin", !placed.replayed && o.payMostRaw === most && o.swappedRaw === least, show([o.payMostRaw, o.swappedRaw]));
+      const after = { turn: 3, rest: 0n, swaps: [{ ...begun, endedAt: w.clock.now, moved: least }] };
+      check("... and what came in is its own, by the book", eq(await bookOf(w, asset), after), show(await bookOf(w, asset)));
+      check("asked for once more, it is the same order", value(await w.svc.place("ann", again), "the retry").replayed && value(await w.svc.place("ann", one), "the retry").replayed && w.store.all().length === 1 && eq(await bookOf(w, asset), after));
+    }
+
+    // What is paid for in dollars has nothing to swap, and nor has what sells.
+    const w = world();
+    Object.assign(w.purse, { usd: 20, keep: 2 });
+    const stock = await w.svc.place("ann", body(STOCK, "limit-buy", 90, { sizeUsd: 100, ...says() }));
+    check("a stock is paid for in dollars: nothing of any coin is missing", eq(refusedFor(stock), { code: "NOT_ENOUGH_FUNDS", ...NOTHING_ASKED }), show(stock));
+    w.purse.usd = 102;
+    const bought = value(await w.svc.place("ann", body(STOCK, "limit-buy", 90, { sizeUsd: 100, ...says([["a-swap-there-is-not", 500n]]) })), "a stock").order.id;
+    check("... and nothing that a page says of one is its own", peek(w, bought).payMostRaw === null && peek(w, bought).swappedRaw === null);
+    w.purse.usd = 0.5;
+    const stop = body(MEME, "stop-loss", 80);
+    const fee = await w.svc.place("ann", { ...stop, ...says() });
+    refusedWith("a sell whose wallet cannot pay its network fee", fee, "NOT_ENOUGH_FUNDS", FUNDS_COPY.noFee);
+    const short = refusedFor(fee)?.swap;
+    check("... is short of that, and of nothing else", short?.units === String(inCoin(1.5)), show(fee));
+    w.purse.usd = 2;
+    const sells = value(await w.svc.place("ann", { ...stop, ...says([[short?.key ?? "", inCoin(1.5)]]) }), "the stop").order.id;
+    check("... and with that there it is placed. It has none of it: it lies there for whichever trades first", peek(w, sells).payMostRaw === null && peek(w, sells).swappedRaw === null && (await bookOf(w)).rest === inCoin(1.5) && eq((await leftOf(w)).swap, null));
+    wallet(w, 2, 0, GRAD);
+    check("... and where there is nothing to sell, no coin would help", eq(refusedFor(await w.svc.place("ann", body(GRAD, "stop-loss", 80, says()))), { code: "NOTHING_TO_SELL", ...NOTHING_ASKED }));
+
+    w.purse.usd = 1_000;
+    for (const coin of ["", 7, {}, { came: "all", left: [] }, { came: [], left: ["no key"] }, { came: [{ key: "a-swap", units: 12 }], left: [] }, { came: [{ key: "a-swap", units: "-5" }], left: [] }, { came: [{ key: "a-swap", units: "1e9" }], left: [] }]) {
+      refusedWith(`${show(coin)} says nothing that can be read`, await w.svc.place("ann", body(MEME, "limit-buy", 90, { coin })), "INVALID_BODY");
+    }
+    const plenty = value(await w.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: 100, wallet: WALLET_2, ...says() })), "placing it").order.id;
+    check("where there is enough, nothing is swapped, and it has none of that", peek(w, plenty).payMostRaw === inCoin(100) && peek(w, plenty).swappedRaw === null);
+
+    // Its page waits for an answer so long and no longer: nobody would make that swap.
+    const slow = world();
+    Object.assign(slow.purse, { usd: 20, keep: 2 });
+    const sent = (ago: number) => slow.svc.place("ann", body(MEME, "limit-buy", 90, { sentAt: slow.clock.now - ago, ...says() }));
+    check("one that comes in when its page has stopped waiting is told of no swap, and none is written down", eq(refusedFor(await sent(PLACE_ANSWER_WITHIN_MS + 1)), { code: "NOT_ENOUGH_FUNDS", ...NOTHING_ASKED }) && eq(await bookOf(slow), { turn: 0, rest: 0n, swaps: [] }), show(await bookOf(slow)));
+    check("... which it is while it waits", !!refusedFor(await sent(PLACE_ANSWER_WITHIN_MS))?.swap && (await bookOf(slow)).swaps.length === 1);
+  });
+
+  await scene("in dollars: the coin is worth less by the time that it is there", async () => {
+    const at = async (coinUsd: number, mine = true) => {
+      const w = world();
+      Object.assign(w.purse, { usd: 72, keep: 2 });
+      const its = await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+      await leftOf(w, "ann", [[(await bookOf(w)).swaps[0].key, inCoin(30)]]);
+      w.advance(10 * SEC);
+      Object.assign(w.purse, { coinUsd, usd: 1.02 * coinUsd, keep: 0.02 * coinUsd });
+      const r = await w.svc.place("ann", body(MEME, "limit-buy", 90, mine ? its : { ...its, idempotencyKey: newKey() }));
+      return { r, o: r.ok ? peek(w, r.value.order.id) : null };
+    };
+    const near = await at(95);
+    check("a little less: it is placed on all of it but its fee", near.o?.payMostRaw === inCoin(100) && near.o.swappedRaw === inCoin(30), show(near.r));
+    check("... which another order is not, for that was not swapped for it", eq(refusedFor((await at(95, false)).r)?.code, "NOT_ENOUGH_FUNDS"));
+    const far = refusedFor((await at(85)).r);
+    check("a lot less: that is not what its owner asked for, and some more is", far?.code === "NOT_ENOUGH_FUNDS" && far.swap?.units === String(inCoin(15, "solana", 85) + 1n), show(far));
+    const more = await at(125);
+    check("more: its dollars of it, and what it does not need stays the rest's", more.o?.payMostRaw === inCoin(100, "solana", 125) && more.o.swappedRaw === inCoin(30));
+  });
+
+  await scene("in dollars: an order pays its dollars at that moment's rate, and never more of the coin than was set aside", async () => {
+    const w = world();
+    const id = await ready(w, "ann", MEME, "limit-buy", 90, { sizeUsd: 100 });
+    const pays = async (coinUsd: number) => {
+      w.purse.coinUsd = coinUsd;
+      const claimId = `slide-at-${coinUsd}-dollars-each`;
+      const { plan } = value(await w.svc.beginFill("ann", id, { claimId }), "the slide");
+      const again = value(await w.svc.beginFill("ann", id, { claimId }), "the same slide").plan;
+      value(await w.svc.reportFill("ann", id, { claimId, outcome: "nothing-sent" }), "the report");
+      return eq(plan, again) && "usd" in plan.sizing ? plan.sizing.usd : null;
+    };
+    check("the coin as it was: its dollars", (await pays(100)) === 100);
+    check("the coin has risen: its dollars, and less of the coin", (await pays(125)) === 100);
+    check("the coin has fallen: what was set aside is worth less, and it buys for that", (await pays(90)) === 90);
+    // The others count at what they take themselves.
+    w.purse.usd = 140;
+    check("beside another order it leaves what it does not take", (await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 50 }))).ok);
+    refusedWith("... and no more than that", await w.svc.place("ann", body(GRAD, "limit-buy", 80, { sizeUsd: 5 })), "NOT_ENOUGH_FUNDS");
+  });
+
+  await scene("in dollars: what waits for orders is told, so that a trade by hand can leave it alone", async () => {
+    const w = world();
+    const waits = (but?: string, wallet: string = WALLET_1, chain = "solana", who = "ann") => w.svc.aside(who, chain, wallet, but);
+    check("with no order, nothing", (await waits()) === 0n);
+    w.purse.usd = 1_000;
+    const one = (await place(w, "ann", MEME, "limit-buy", 90, { sizeUsd: 100 })).order.id;
+    const two = (await place(w, "ann", GRAD, "limit-buy", 90, { sizeUsd: 40 })).order.id;
+    await place(w, "ann", GRAD, "stop-loss", 80);
+    await place(w, "ann", STOCK, "limit-buy", 90, { sizeUsd: 70 });
+    await place(w, "ann", RH, "limit-buy", 90, { sizeUsd: 30 });
+    await place(w, "ann", GRAD, "limit-buy", 85, { sizeUsd: 20, wallet: WALLET_2 });
+    await place(w, "bob", MEME, "limit-buy", 90, { sizeUsd: 5 });
+    check("the limit buys of that wallet: no sell, no stock, no other wallet, and nobody else's", (await waits()) === inCoin(140), show(await waits()));
+    check("... each of the others has its own", (await waits(undefined, WALLET_2)) === inCoin(20) && (await waits(undefined, w.store.all().find((o) => o.address === RH.address)?.wallet as string, "robinhood")) === inCoin(30, "robinhood"));
+    check("... and a wallet is the one on its own chain", (await waits(undefined, WALLET_1, "robinhood")) === 0n && (await waits(undefined, WALLET_1, "base")) === 0n);
+    check("another account is told of its own", (await waits(undefined, WALLET_1, "solana", "bob")) === inCoin(5));
+    check("a trade for one of them leaves the other alone", (await waits(one)) === inCoin(40) && (await waits(two)) === inCoin(100));
+    w.market.live(MEME, 90);
+    await look(w);
+    await look(w);
+    check("one that is ready waits as ever", peek(w, one).status === "triggered" && (await waits()) === inCoin(140));
+    const s = await slideOn(w, "ann", one);
+    check("... and so does one that is being slid on", (await waits()) === inCoin(140));
+    w.proofs.ofRef.set(`sig:${sig(47)}`, LISTED_NOT_SHOWN);
+    value(await sent(w, "ann", s, sig(47)), "the report");
+    check("... until its trade has gone out: that is paid for", peek(w, one).status === "filling" && (await waits()) === inCoin(40), show(await waits()));
+    await w.svc.cancel("ann", two);
+    check("one that is taken down keeps nothing", (await waits()) === 0n);
+
+    // What is swapped for one that is about to be placed, and what goes back.
+    const x = world();
+    x.purse.usd = 30;
+    const theirs = () => x.svc.aside("ann", "solana", WALLET_1);
+    const its = await bringsFor(x, MEME, 90, { sizeUsd: 100 });
+    check("what is on its way in for an order is that one's", (await theirs()) === inCoin(70));
+    await leftOf(x, "ann", [[(await bookOf(x)).swaps[0].key, inCoin(70)]]);
+    check("... and so is what has just come in", (await theirs()) === inCoin(70));
+    x.advance(SWAPPED_WAITS_MS);
+    check("... for two minutes", (await theirs()) === 0n);
+    const placed = value(await x.svc.place("ann", body(MEME, "limit-buy", 90, its)), "placing it").order.id;
+    check("the order has it, and it is counted once", (await theirs()) === inCoin(100));
+    value(await x.svc.cancel("ann", placed), "the cancel");
+    const goes = (await leftOf(x)).swap;
+    check("what is on its way back is there for nothing else", goes?.units === String(inCoin(70)) && (await theirs()) === inCoin(70));
+    x.advance(SWAP_FOR_MS);
+    check("... for as long as it may be", (await theirs()) === 0n);
+  });
+
+  await scene("in dollars: an order that is changed", async () => {
+    const w = world();
+    Object.assign(w.purse, { usd: 32, keep: 2 });
+    const next = async (kind: OrderKind, level: number, over: Record<string, unknown>) => (w.advance(SWAPPED_WAITS_MS), value(await w.svc.place("ann", body(MEME, kind, level, over)), `a ${kind}`).order.id);
+    const has = (id: string) => peek(w, id).swappedRaw;
+    const first = await next("limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 90 }));
+    check("(what was swapped for it)", has(first) === inCoin(60) && w.purse.usd === 92);
+    const second = await next("limit-buy", 85, { sizeUsd: 90, replaces: first });
+    check("for as much as before: it has what the one before it had", has(second) === inCoin(60) && peek(w, first).bookedAt === w.clock.now && eq(await leftOf(w), NOTHING_LEFT), show([has(second), await leftOf(w)]));
+    const third = await next("limit-buy", 80, { sizeUsd: 40, replaces: second });
+    check("for less: what it needs of that", has(third) === inCoin(40) && (await bookOf(w)).rest === inCoin(20), show([has(third), await bookOf(w)]));
+    check("... and the rest goes back", eq(await goesHome(w), [inCoin(20)]) && (await bookOf(w)).rest === 0n);
+    const more = await next("limit-buy", 80, await bringsFor(w, MEME, 80, { sizeUsd: 80, replaces: third }));
+    check("for more: what is missing for it is swapped beside what the one before it had", has(more) === inCoin(50) && w.purse.usd === 82 && peek(w, third).status === "cancelled", show([has(more), w.purse.usd]));
+    w.advance(5 * SEC);
+    const is = await bookOf(w);
+    const refused = await w.svc.place("ann", body(MEME, "limit-buy", 80, { sizeUsd: 500, replaces: more }));
+    check("a change that is refused moves nothing", !refused.ok && peek(w, more).status === "open" && eq(await bookOf(w), is));
+    const asked = refusedFor(await w.svc.place("ann", body(MEME, "limit-buy", 80, { sizeUsd: 500, replaces: more, ...says() })));
+    check("... and while more is swapped for it, the one before it stands with what it has", asked?.swap?.units === String(inCoin(420)) && peek(w, more).status === "open" && has(more) === inCoin(50) && (await bookOf(w)).rest === 0n, show(asked));
+    await leftOf(w, "ann", [[asked?.swap?.key ?? "", 0n]]);
+    const sell = await next("limit-sell", 120, { replaces: more });
+    check("into a sell, which pays with none: all of it goes back", has(sell) === null && eq(await goesHome(w), [inCoin(50)]));
+
+    // From another wallet: what the one before it had stays in the one that it is in, and
+    // goes back from there.
+    w.purse.of.set(WALLET_1, 32).set(WALLET_2, 500);
+    w.advance(5 * SEC);
+    const swap = refusedFor(await w.svc.place("ann", body(MEME, "limit-buy", 80, { sizeUsd: 50, replaces: sell, idempotencyKey: "a-buy-for-fifty", ...says() })))?.swap;
+    w.purse.of.set(WALLET_1, 52);
+    const buy = await next("limit-buy", 80, { sizeUsd: 50, replaces: sell, idempotencyKey: "a-buy-for-fifty", ...says([[swap?.key ?? "", inCoin(20)]]) });
+    const other = await next("limit-buy", 80, { sizeUsd: 50, wallet: WALLET_2, replaces: buy });
+    const back = (await leftOf(w)).swap;
+    check("paid from another wallet now: that one's own coin", has(buy) === inCoin(20) && has(other) === null && back?.wallet === WALLET_1 && back.units === String(inCoin(20)), show(back));
+  });
+
+  await scene("in dollars: what an order leaves goes back once, and only what is free", async () => {
+    const w = world();
+    Object.assign(w.purse, { usd: 0, keep: 0 });
+    /** One that is all of its owner's dollars. */
+    const placed = async (asset: OrderAsset, sizeUsd = 100) => (await place(w, "ann", asset, "limit-buy", 90, await bringsFor(w, asset, 90, { sizeUsd }))).order.id;
+    const down = async (id: string) => (value(await w.svc.cancel("ann", id), "the cancel"), w.advance(SWAPPED_WAITS_MS));
+    const one = await placed(MEME);
+    check("nothing while it stands", eq(await leftOf(w), NOTHING_LEFT));
+    await down(one);
+    check("nobody else is told of it", eq(await leftOf(w, "bob"), NOTHING_LEFT));
+    const { swap, ...none } = await leftOf(w);
+    check("taken down: all that was swapped for it", eq(swap, { key: swap?.key, chain: "solana", wallet: WALLET_1, units: String(inCoin(100)) }) && eq(none, { open: [], later: false }), show(swap));
+    const key = swap?.key ?? "";
+    check("... which is written down before it goes, and the order is done with", eq((await bookOf(w)).swaps.at(-1), { key, back: true, units: inCoin(100), needs: null, askKey: null, begunAt: w.clock.now, endedAt: null, moved: null }) && (await bookOf(w)).rest === 0n && peek(w, one).bookedAt === w.clock.now);
+    check("whoever asks next is told that it is on its way, and does not send it once more", eq(await leftOf(w), { swap: null, open: [key], later: false }), show(await leftOf(w)));
+    const before = await bookOf(w);
+    await leftOf(w, "bob", [[key, inCoin(100)]]);
+    check("another account's word on it is none", eq(await bookOf(w), before));
+    w.purse.usd = 0;
+    check("back in dollars, it is done with; and told twice, it is told once", eq(await leftOf(w, "ann", [[key, inCoin(100)]]), NOTHING_LEFT) && eq(await leftOf(w, "ann", [[key, inCoin(7)]]), NOTHING_LEFT) && (await bookOf(w)).swaps.at(-1)?.moved === inCoin(100));
+
+    // It did not go.
+    await down(await placed(MEME));
+    const failed = (await leftOf(w)).swap?.key ?? "";
+    check("one that came to nothing is there again, and is made anew in a while", eq(await leftOf(w, "ann", [[failed, 0n]]), LEFT_LATER) && (await bookOf(w)).rest === inCoin(100));
+    w.advance(BACK_AGAIN_MS);
+    const anew = (await leftOf(w)).swap;
+    check("... under a name of its own", anew !== null && anew.key !== failed && anew.units === String(inCoin(100)), show(anew));
+    w.purse.usd = 40;
+    check("... and of one that went in part, the rest", eq((await leftOf(w, "ann", [[anew?.key ?? "", inCoin(60)]])).swap?.units ?? null, null) && (await bookOf(w)).rest === inCoin(40));
+    w.advance(5 * SEC);
+    check("... as soon as its wallet shows that", eq(await goesHome(w), [inCoin(40)]));
+
+    // Its owner has spent some of it since.
+    const spent = await placed(MEME);
+    await down(spent);
+    w.purse.usd = 30;
+    check("less is there than that: it is what is there", eq(await goesHome(w), [inCoin(30)]) && (await bookOf(w)).rest === 0n);
+    await down(await placed(MEME));
+    w.purse.usd = 1.99;
+    check("under two dollars is no trade: that stays there, for the next order", eq(await leftOf(w), NOTHING_LEFT) && (await bookOf(w)).rest === inCoin(1.99));
+    w.purse.usd = 1_000;
+    check("... and what its owner sends there is theirs", eq(await leftOf(w), NOTHING_LEFT) && (await bookOf(w)).rest === inCoin(1.99));
+    const has = peek(w, (await place(w, "ann", MEME, "limit-buy", 90, { sizeUsd: 100 })).order.id).swappedRaw;
+    check("... which has it first", has === inCoin(1.99), show(has));
+
+    // More have ended since than a list of them holds, and none that would have seen to it.
+    const later = world();
+    Object.assign(later.purse, { usd: 0, keep: 0 });
+    const old = value(await later.svc.place("ann", body(MEME, "limit-buy", 90, await bringsFor(later, MEME, 90, { sizeUsd: 100 }))), "the old one").order.id;
+    value(await later.svc.cancel("ann", old), "the cancel");
+    for (let i = 0; i < LIST_LIMIT + 1; i += 1) {
+      later.advance(SEC);
+      value(await later.svc.cancel("ann", (await place(later, "ann", STOCK, "limit-buy", 90, { sizeUsd: 5 })).order.id), "the cancel");
+    }
+    later.advance(SWAPPED_WAITS_MS);
+    const went = await goesHome(later);
+    check("what an old one left goes back too, however many have ended since", eq(went, [inCoin(100)]) && peek(later, old).bookedAt !== null, show(went));
+  });
+
+  await scene("in dollars: their owner spends some of what was swapped for an order that waits", async () => {
+    const swapped = async (w: World, asset: OrderAsset, sizeUsd: number, level = 90) => (await place(w, "ann", asset, "limit-buy", level, await bringsFor(w, asset, level, { sizeUsd }))).order.id;
+    const has = (w: World, id: string) => [peek(w, id).swappedRaw, peek(w, id).payMostRaw];
+    const w = world();
+    w.purse.usd = 0;
+    const id = await swapped(w, MEME, 100);
+    w.advance(SWAPPED_WAITS_MS);
+    const [lines, turn] = [w.store.events.length, (await bookOf(w)).turn];
+    w.purse.usd = 40;
+    check("a page of theirs looks: the order has so much less of their dollars, and is to pay what it was", eq(await leftOf(w), NOTHING_LEFT) && eq(has(w, id), [inCoin(40), inCoin(100)]), show(has(w, id)));
+    check("... which is written down as the book's own are, and its owner reads nothing of", (await bookOf(w)).turn === turn + 1 && w.store.events.length === lines && w.bell.rung.length === 0);
+    w.purse.usd = 540;
+    check("what comes in later is their own", eq(await leftOf(w), NOTHING_LEFT) && eq(has(w, id), [inCoin(40), inCoin(100)]) && (await bookOf(w)).turn === turn + 1);
+    value(await w.svc.cancel("ann", id), "the cancel");
+    check("... and never goes back into dollars", eq(await goesHome(w), [inCoin(40)]) && w.purse.usd === 500);
+
+    // All of it, and seen as the next order is placed. The one that was placed last had some.
+    const x = world();
+    x.purse.usd = 0;
+    const [one, two] = [await swapped(x, MEME, 100), await swapped(x, GRAD, 60)];
+    x.advance(SWAPPED_WAITS_MS);
+    x.purse.usd = 90;
+    const next = await swapped(x, GRAD, 50, 85);
+    check("the next one is short of its own, and is asked for no more than that", x.purse.usd === 140 && eq(has(x, next), [inCoin(50), inCoin(50)]), show([x.purse.usd, has(x, next)]));
+    check("... what is gone was of the one that was placed last, first", eq(has(x, one), [inCoin(90), inCoin(100)]) && eq(has(x, two), [null, inCoin(60)]), show([has(x, one), has(x, two)]));
+    x.purse.usd = 1_000;
+    for (const o of [one, two, next]) value(await x.svc.cancel("ann", o), "the cancel");
+    x.advance(SWAPPED_WAITS_MS);
+    check("... and all that is left of dollars goes back, once", eq(await goesHome(x), [inCoin(140)]), show(x.purse.usd));
+  });
+
+  await scene("in dollars: each limit buy that waits has what its trade costs beside it", async () => {
+    const w = world();
+    Object.assign(w.purse, { usd: 300.9, keep: 2, each: 0.5 });
+    const next = (asset: OrderAsset, level = 90) => w.svc.place("ann", body(asset, "limit-buy", level, { sizeUsd: 100 }));
+    const ids = [value(await next(MEME), "the first").order.id, value(await next(GRAD), "the second").order.id];
+    refusedWith("two wait, and the third needs what the first two trades cost too", await next(GRAD, 85), "NOT_ENOUGH_FUNDS", FUNDS_COPY.beside(201, 102, 300.9));
+    w.purse.usd = 303;
+    ids.push(value(await next(GRAD, 85), "the third").order.id);
+    check("... and none of it is a trade by hand's", (await w.svc.aside("ann", "solana", WALLET_1)) === inCoin(301.5) && (await w.svc.aside("ann", "solana", WALLET_1, ids[0])) === inCoin(201));
+    // (Each trade takes 100.5 out of the wallet: then the last one has its fee still.)
+    check("... nor is any of it said of one that stands by itself", ids.every((id) => peek(w, id).payMostRaw === inCoin(100)));
+
+    const x = world();
+    Object.assign(x.purse, { usd: 0, keep: 2, each: 0.5 });
+    const swapped = async (asset: OrderAsset) => (await place(x, "ann", asset, "limit-buy", 90, await bringsFor(x, asset, 90, { sizeUsd: 100 }))).order.id;
+    const [one] = [await swapped(MEME), await swapped(GRAD)];
+    check("the page of the second one swaps for both", x.purse.usd === 202.5, String(x.purse.usd));
+    value(await x.svc.cancel("ann", one), "the cancel");
+    x.advance(SWAPPED_WAITS_MS);
+    check("... and as one goes back, the other's fee stays with it, and the wallet's", eq(await goesHome(x), [inCoin(100)]) && x.purse.usd === 102.5, String(x.purse.usd));
+  });
+
+  await scene("in dollars: nobody has a page open for a week, and then says what came of a swap", async () => {
+    const w = world();
+    w.purse.usd = 5;
+    await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+    const key = (await bookOf(w)).swaps[0].key;
+    w.advance(8 * 24 * 60 * MIN);
+    check("it is asked about still", eq(await leftOf(w), { swap: null, open: [key], later: false }) && (await bookOf(w)).swaps.length === 1);
+    await leftOf(w, "ann", [[key, inCoin(95)]]);
+    w.advance(SWAPPED_WAITS_MS);
+    const back = (await leftOf(w)).swap;
+    check("... what came in goes back", back?.units === String(inCoin(95)), show(back));
+    // That one is not made either: its page was closed as it was asked for.
+    w.advance(8 * 24 * 60 * MIN);
+    check("... and one back that nobody made is asked about too", eq((await leftOf(w)).open, [back?.key]));
+    check("... then all of it goes", eq(await leftOf(w, "ann", [[back?.key ?? "", 0n]]), LEFT_LATER) && (w.advance(BACK_AGAIN_MS), eq(await goesHome(w), [inCoin(95)])) && w.purse.usd === 5);
+  });
+
+  await scene("in dollars: what is on its way back has left the wallet, and nobody has said so yet", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    const one = (await place(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }))).order.id;
+    value(await w.svc.cancel("ann", one), "the cancel");
+    w.advance(SWAPPED_WAITS_MS);
+    const { swap } = await leftOf(w);
+    check("(all of it is on its way)", swap?.units === String(inCoin(100)));
+    w.purse.usd = 60;
+    const its = body(GRAD, "limit-buy", 90, { sizeUsd: 60 });
+    const placed = await w.svc.place("ann", { ...its, ...says([], [swap?.key ?? ""]) });
+    check("what is there is less than went: it is their own, and pays for the next one", placed.ok && peek(w, placed.value.order.id).payMostRaw === inCoin(60) && peek(w, placed.value.order.id).swappedRaw === null, codeOf(placed));
+  });
+
+  await scene("in dollars: an order beside one that is being paid for", async () => {
+    // Its own was swapped for each: there is no more in the wallet than what they wait for.
+    const w = world();
+    w.purse.usd = 0;
+    await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+    await sliding(w, "ann", MEME, "limit-buy", 90, { sizeUsd: 100, ...says([[(await bookOf(w)).swaps[0].key, inCoin(100)]]) });
+    const next = body(GRAD, "limit-buy", 90, { sizeUsd: 100 });
+    refusedWith("a page that can swap nothing waits until that is known", await w.svc.place("ann", next), "BUSY", SLIDE_CHECKING);
+    const asked = refusedFor(await w.svc.place("ann", { ...next, ...says() }));
+    check("... and one that can is asked for what is missing at once: all that the first one is to pay is there", asked?.swap?.units === String(inCoin(100)) && asked.code === "BUSY", show(asked));
+    w.purse.usd = 200;
+    check("... with that it is placed", (await w.svc.place("ann", { ...next, ...says([[asked?.swap?.key ?? "", inCoin(100)]]) })).ok);
+
+    // Less is there than was: then that one has been paid, or somebody spent it.
+    const x = world();
+    x.purse.usd = 100;
+    await sliding(x, "ann", MEME, "limit-buy", 90, { sizeUsd: 100 });
+    x.purse.usd = 90;
+    check("less than that is there: it seems to have been paid, and what is there may be enough", eq(refusedFor(await x.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 90, ...says() }))), { code: "BUSY", ...NOTHING_ASKED }));
+  });
+
+  await scene("in dollars: more swaps than can be told of at once", async () => {
+    const w = world();
+    const at = { userId: "ann", chain: "solana", network: SCOPE.cluster as string, wallet: WALLET_1 };
+    const keys: string[] = [];
+    for (let i = 0; i < SWAPS_AT_ONCE + 5; i += 1) {
+      const { turn, rest } = await w.store.readBook(at, w.clock.now);
+      const swap = await w.store.keepBook(at, { turn, rest, booked: [], begins: { back: false, units: inCoin(5), needs: inCoin(5), askKey: newKey() } }, w.clock.now);
+      if (swap) keys.push(swap.key);
+      w.advance(SEC);
+    }
+    const [left, last] = [await leftOf(w), keys.slice(-SWAPS_AT_ONCE)];
+    check("a page is asked of the ones that began last, as many as it can answer for in one go", keys.length === SWAPS_AT_ONCE + 5 && eq([...left.open].sort(), [...last].sort()), show(left.open));
+    const placed = refusedFor(await ((w.purse.usd = 0), w.svc.place("ann", body(MEME, "limit-buy", 90, says()))));
+    check("... and so is one that places", eq([...(placed?.open ?? [])].sort(), [...last].sort()));
+    check("... then of the others", eq([...(await leftOf(w, "ann", last.map((key) => [key, 0n] as const))).open].sort(), keys.slice(0, 5).sort()));
+  });
+
+  await scene("in dollars: what goes back is not what another order is to pay with", async () => {
+    const w = world();
+    Object.assign(w.purse, { usd: 0, keep: 2 });
+    const placed = async (asset: OrderAsset) => (w.advance(5 * SEC), (await place(w, "ann", asset, "limit-buy", 90, await bringsFor(w, asset, 90, { sizeUsd: 100 }))).order.id);
+    const down = async (id: string) => (value(await w.svc.cancel("ann", id), "the cancel"), w.advance(SWAPPED_WAITS_MS));
+    const [one, two] = [await placed(MEME), await placed(GRAD)];
+    check("(each of them has its own, and there is one fee for both)", w.purse.usd === 202 && peek(w, one).swappedRaw === inCoin(100) && peek(w, two).swappedRaw === inCoin(100) && (await bookOf(w)).rest === inCoin(2));
+    await down(one);
+    check("beside one that stands: what it had, and the fee stays for the other", eq(await goesHome(w), [inCoin(100)]) && w.purse.usd === 102 && (await bookOf(w)).rest === inCoin(2));
+    const three = await placed(MEME);
+    await down(three);
+    w.purse.usd = 152;
+    check("its owner has spent some: that much less, and nothing of the other's", eq(await goesHome(w), [inCoin(50)]) && w.purse.usd === 102);
+    await down(two);
+    check("both over: all but what stays there for a network fee", eq(await goesHome(w), [inCoin(100)]) && w.purse.usd === 2);
+
+    // Each wallet by itself, and one swap at a time.
+    const x = world();
+    x.purse.of.set(WALLET_1, 0).set(EVM_WALLET, 0);
+    const ids: string[] = [];
+    for (const [asset, sizeUsd] of [[MEME, 70], [RH, 40]] as const) {
+      const its = body(asset, "limit-buy", 90, { sizeUsd });
+      const swap = refusedFor(await x.svc.place("ann", { ...its, ...says() }))?.swap;
+      x.purse.of.set(its.wallet as string, sizeUsd);
+      ids.push(value(await x.svc.place("ann", { ...its, ...says([[swap?.key ?? "", BigInt(swap?.units ?? 0)]]) }), "placing it").order.id);
+    }
+    for (const id of ids) value(await x.svc.cancel("ann", id), "the cancel");
+    x.advance(SWAPPED_WAITS_MS);
+    // (Paused, what orders that are over have left is seen to all the same.)
+    Object.assign(x.switches, { placing: false, watching: false });
+    const [first, gone] = [await leftOf(x), [] as string[]];
+    gone.push(`${first.swap?.wallet} ${first.swap?.units}`);
+    const second = await leftOf(x, "ann", [[first.swap?.key ?? "", BigInt(first.swap?.units ?? 0)]]);
+    gone.push(`${second.swap?.wallet} ${second.swap?.units}`);
+    check("each wallet's own, one at a time, and also while orders are paused", eq(gone.sort(), [`${WALLET_1} ${inCoin(70)}`, `${EVM_WALLET} ${inCoin(40, "robinhood")}`].sort()), show(gone));
+
+    // One that cannot be read.
+    const y = world();
+    y.purse.usd = 0;
+    const lost = (await place(y, "ann", MEME, "limit-buy", 90, await bringsFor(y, MEME, 90, { sizeUsd: 100 }))).order.id;
+    value(await y.svc.cancel("ann", lost), "the cancel");
+    y.purse.down = true;
+    const was = await bookOf(y);
+    check("a wallet that cannot be read is asked about again, and nothing is written of it", eq(await leftOf(y), LEFT_LATER) && peek(y, lost).bookedAt === null && eq(await bookOf(y), was));
+    y.purse.down = false;
+    y.advance(SWAPPED_WAITS_MS);
+    check("... and then it goes", eq(await goesHome(y), [inCoin(100)]));
+  });
+
+  await scene("in dollars: a wallet that was read before the last that moved its coin is not gone by", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    const s = await sliding(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }));
+    const { filledAt } = await landsOn(w, MEME, s, boughtFor(100, 1.1));
+    // (It has paid 0.025 of the coin.)
+    const [traded, shown] = [filledAt as number, SHOWN_AFTER_MS + 1];
+    w.advance(SWAPPED_WAITS_MS);
+    /** Another order for as much, on a reading of this moment. */
+    const asks = async (at: number, over: Record<string, unknown> = {}, asset = GRAD) => ((w.purse.asOf = at), codeOf(await w.svc.place("ann", body(asset, "limit-buy", 90, { sizeUsd: 100, ...over }))));
+    w.purse.usd = 100;
+    check("an order, and a wallet that may not show yet what a buy there took", (await asks(traded - SEC)) === "BALANCE_UNAVAILABLE" && (await asks(traded + shown - 1)) === "BALANCE_UNAVAILABLE");
+    check("... which is no matter in another wallet, nor to what is paid for in dollars", (await asks(traded, { wallet: WALLET_2 })) === "ok" && (await asks(traded, {}, STOCK)) === "ok");
+    w.purse.usd = 97.5;
+    check("... and read since, it is as it is", (await asks(traded + shown)) === "NOT_ENOUGH_FUNDS");
+    const left = async (at: number) => ((w.purse.asOf = at), leftOf(w));
+    w.purse.usd = 100;
+    const early = await left(traded + shown - 1);
+    check("what goes back is told by the same: what the buy took is not there", early.swap?.units === String(inCoin(97.5)), show(early));
+    w.advance(MIN);
+    await leftOf(w, "ann", [[early.swap?.key ?? "", inCoin(97.5)]]);
+    const back = w.clock.now;
+    w.advance(MIN);
+    w.purse.usd = 97.5;
+    check("nor may it show what has gone back into dollars", (await asks(back + shown - 1)) === "BALANCE_UNAVAILABLE" && (await asks(back + shown, { sizeUsd: 97 })) === "ok");
+  });
+
+  await scene("in dollars: what a buy that filled did not need goes back, and what a sale of Sigma's brought in", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    // (It pays 0.025 of the coin here, whatever it was to buy for.)
+    const s = await sliding(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }));
+    check("nothing while it is being filled", eq(await leftOf(w), NOTHING_LEFT));
+    await landsOn(w, MEME, s, boughtFor(100, 1.1));
+    w.purse.usd = 97.5;
+    w.advance(SWAPPED_WAITS_MS);
+    check("what it did not pay", eq(await goesHome(w), [inCoin(97.5)]));
+    w.purse.usd = 60;
+    const t = await sliding(w, "ann", GRAD, "limit-buy", 90, await bringsFor(w, GRAD, 90, { sizeUsd: 100 }));
+    await landsOn(w, GRAD, t, boughtFor(100, 1.1));
+    w.purse.usd = 97.5;
+    w.advance(SWAPPED_WAITS_MS);
+    check("... and never more than was swapped for it: the rest was its owner's own coin", eq(await goesHome(w), [inCoin(40)]) && w.purse.usd === 57.5);
+    w.purse.usd = 200;
+    const plain = await sliding(w, "ann", RH, "limit-buy", 90, { sizeUsd: 100 });
+    await landsOn(w, RH, plain, boughtFor(100, 1.1));
+    w.advance(5 * SEC);
+    check("one that nothing was swapped for leaves nothing", eq(await leftOf(w), NOTHING_LEFT) && peek(w, plain.id).bookedAt === null);
+
+    // A sale: only one that nobody slid for.
+    const x = world();
+    const tp = await sliding(x, "ann", MEME, "take-profit", 110);
+    await landsOn(x, MEME, tp, soldTokens(1, 50));
+    check("a sale that its owner slid is their page's to see to", eq(await leftOf(x), NOTHING_LEFT));
+    const sl = await sliding(x, "ann", RH, "stop-loss", 90);
+    await x.store.move(sl.id, { type: "fill", ref: "tx:own", at: x.clock.now, priceUsd: 90, tokensRaw: 1n, quoteRaw: inCoin(80, "robinhood"), tokens: 1, usd: 80, wallet: EVM_WALLET, away: true }, x.clock.now);
+    x.advance(5 * SEC);
+    const { swap } = await leftOf(x);
+    check("one that Sigma made is seen to", swap?.wallet === EVM_WALLET && swap.units === String(inCoin(80, "robinhood")) && peek(x, sl.id).bookedAt === x.clock.now, show(swap));
+  });
+
+  await scene("in dollars: a page that only looks, for something is being traded by hand", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    const id = (await place(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }))).order.id;
+    value(await w.svc.cancel("ann", id), "the cancel");
+    w.advance(SWAPPED_WAITS_MS);
+    const looks = async (came: { key: string; units: bigint }[] = []) => {
+      const { swap, open, later } = await w.svc.back("ann", came, true);
+      return { swap, open: open.map((s) => s.key), later };
+    };
+    const first = await looks();
+    check("what an order has left is written down, and none of it is asked for", eq(first, NOTHING_LEFT) && peek(w, id).bookedAt === w.clock.now && (await bookOf(w)).rest === inCoin(100) && (await bookOf(w)).swaps.every((s) => !s.back), show([first, await bookOf(w)]));
+    w.purse.usd = 30;
+    const [second, less] = [await looks(), (await bookOf(w)).rest];
+    check("... and what is gone since is written off", eq(second, NOTHING_LEFT) && less === inCoin(30), show([second, less]));
+    w.purse.usd = 330;
+    const { swap } = await leftOf(w);
+    check("once that trade is over, what is left of it is asked for, and none of what has come in", swap?.units === String(inCoin(30)), show(swap));
+    const key = swap?.key ?? "";
+    check("it is told which ones nobody has spoken for yet", eq(await looks(), { swap: null, open: [key], later: false }));
+    w.purse.usd = 300;
+    const said = await looks([{ key, units: inCoin(30) }]);
+    check("... and what it says of one is heard", eq(said, NOTHING_LEFT) && (await bookOf(w)).swaps.find((s) => s.key === key)?.moved === inCoin(30), show(said));
+  });
+
+  await scene("in dollars: an order whose last slide may have traded is not seen to before that is known", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    const s = await unsettledSlide(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }));
+    value(await w.svc.cancel("ann", s.id), "the cancel");
+    check("taken down with that open: nothing goes back yet", peek(w, s.id).status === "cancelled" && peek(w, s.id).attention !== null && eq(await leftOf(w), NOTHING_LEFT) && peek(w, s.id).bookedAt === null);
+    w.advance(PRIOR_SLIDE_SEARCH_MS + SEC);
+    check("... and once no trade can be found any more, it does", eq(await goesHome(w), [inCoin(100)]));
+
+    // What is gone from there meanwhile was that one's, before it was anybody else's: what
+    // comes in later is their own.
+    const y = world();
+    y.purse.usd = 0;
+    const dark = await unsettledSlide(y, "ann", MEME, "limit-buy", 90, await bringsFor(y, MEME, 90, { sizeUsd: 100 }));
+    const waits = (await place(y, "ann", GRAD, "limit-buy", 90, await bringsFor(y, GRAD, 90, { sizeUsd: 60 }))).order.id;
+    const has = () => [peek(y, dark.id).swappedRaw, peek(y, waits).swappedRaw];
+    value(await y.svc.cancel("ann", dark.id), "the cancel");
+    y.advance(SWAPPED_WAITS_MS);
+    y.purse.usd = 90;
+    check("some of it is spent: the one of which nobody knows yet has that much less, and the one that waits has all of its own", eq(await leftOf(y), NOTHING_LEFT) && eq(has(), [inCoin(30), inCoin(60)]) && peek(y, dark.id).bookedAt === null, show(has()));
+    y.purse.usd = 390;
+    y.advance(PRIOR_SLIDE_SEARCH_MS + SEC);
+    check("... and in the end only what it still had goes back", eq(await goesHome(y), [inCoin(30)]) && y.purse.usd === 360, show([y.purse.usd, has()]));
+
+    // One that ended because nobody ever could say so: it may have paid with all that it had.
+    const z = world();
+    z.purse.usd = 0;
+    const lost = await sliding(z, "ann", MEME, "limit-buy", 90, await bringsFor(z, MEME, 90, { sizeUsd: 100 }));
+    z.proofs.down = true;
+    value(await sent(z, "ann", lost, sig(4)), "the report");
+    z.advance(FILL_LONGEST_MS + 1);
+    await z.svc.sweep();
+    const status = peek(z, lost.id).status;
+    z.purse.usd = 300;
+    z.advance(PRIOR_SLIDE_SEARCH_MS + SEC);
+    const kept = await goesHome(z);
+    check("one that nobody ever could prove, or rule out, leaves nothing: what lies there may be its owner's own", status === "failed" && kept.length === 0 && z.purse.usd === 300, show([status, kept, z.purse.usd]));
+
+    // While one is being filled, nobody can tell whose coin has left the wallet.
+    const x = world();
+    x.purse.usd = 0;
+    const gone = (await place(x, "ann", MEME, "limit-buy", 90, await bringsFor(x, MEME, 90, { sizeUsd: 100 }))).order.id;
+    x.purse.usd = 200;
+    x.advance(SWAPPED_WAITS_MS);
+    const flying = await sliding(x, "ann", GRAD, "limit-buy", 90, { sizeUsd: 100 });
+    value(await x.svc.cancel("ann", gone), "the cancel");
+    x.purse.usd = 101;
+    check("beside one that is being filled: later, and nothing is written off", eq(await leftOf(x), LEFT_LATER) && (await bookOf(x)).rest === inCoin(100));
+    await landsOn(x, GRAD, flying, boughtFor(100, 1.1));
+    x.advance(5 * SEC);
+    check("... and then all of it", eq(await goesHome(x), [inCoin(100)]));
+  });
+
+  await scene("in dollars: a swap whose order was never placed", async () => {
+    const w = world();
+    w.purse.usd = 30;
+    await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+    const { swaps } = await bookOf(w);
+    const key = swaps[0].key;
+    check("its page was closed, and another one asks: it is told of the swap", eq(await leftOf(w), { swap: null, open: [key], later: false }));
+    check("... and says what came of it. An order may still be asked for with that, for two minutes", eq(await leftOf(w, "ann", [[key, inCoin(70)]]), LEFT_LATER));
+    w.advance(SWAPPED_WAITS_MS - 1);
+    check("(not yet)", eq(await leftOf(w), LEFT_LATER));
+    w.advance(1);
+    check("... and then all of it goes back, and nothing of their own", eq(await goesHome(w), [inCoin(70)]) && w.purse.usd === 30);
+
+    // Nobody can say what came of it.
+    const x = world();
+    x.purse.usd = 0;
+    const id = (await place(x, "ann", GRAD, "limit-buy", 90, await bringsFor(x, GRAD, 90, { sizeUsd: 40 }))).order.id;
+    await bringsFor(x, MEME, 90, { sizeUsd: 100 });
+    const open = (await bookOf(x)).swaps.filter((s) => s.moved === null).map((s) => s.key);
+    value(await x.svc.cancel("ann", id), "the cancel");
+    x.advance(SWAP_FOR_MS - 1);
+    check("while it may be on its way, nothing goes back: an order may be placed with it", eq(await leftOf(x), { swap: null, open, later: true }));
+    x.advance(1);
+    const now = await leftOf(x);
+    check("... and after that it holds up nothing else, and is asked about still", now.swap?.units === String(inCoin(40)) && eq(now.open, open), show(now));
+    await leftOf(x, "ann", [[now.swap?.key ?? "", inCoin(40)], [open[0], 0n]]);
+    check("one that never came in leaves nothing", eq(await leftOf(x), NOTHING_LEFT) && (await bookOf(x)).rest === 0n);
+  });
+
+  await scene("in dollars: what is on its way back is nobody's to count on", async () => {
+    const w = world();
+    w.purse.usd = 50;
+    const one = (await place(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }))).order.id;
+    value(await w.svc.cancel("ann", one), "the cancel");
+    w.advance(SWAPPED_WAITS_MS);
+    w.purse.usd = 150;
+    const goes = (await leftOf(w)).swap;
+    check("(half of what it had was swapped)", goes?.units === String(inCoin(50)));
+    const key = goes?.key ?? "";
+    const asks = async (over: Record<string, unknown>, asset = GRAD, kind: OrderKind = "limit-buy") => {
+      const r = await w.svc.place("ann", body(asset, kind, kind === "limit-buy" ? 90 : 80, kind === "limit-buy" ? { sizeUsd: 105, ...over } : over));
+      if (r.ok) value(await w.svc.cancel("ann", r.value.order.id), "the cancel");
+      return refusedFor(r);
+    };
+    check("an order that would count on it is short", eq(await asks({}), { code: "NOT_ENOUGH_FUNDS", ...NOTHING_ASKED }));
+    check("... and its page finds out first what came of that", eq(await asks(says()), { code: "NOT_ENOUGH_FUNDS", swap: null, open: [key] }));
+    const beside = await asks(says([], [key]));
+    check("... or cannot yet, and then what is missing beside it is swapped", beside?.swap?.units === String(inCoin(5)) && beside.open === null, show(beside));
+    await leftOf(w, "ann", [[beside?.swap?.key ?? "", 0n]]);
+    check("with enough beside it the order is placed", (await asks({ sizeUsd: 100, ...says() })) === null && (await asks({ ...says(), wallet: WALLET_2 })) === null);
+    Object.assign(w.purse, { usd: 51, keep: 2 });
+    check("nor does a sell pay its network fee with it", eq(await asks(says(), GRAD, "stop-loss"), { code: "NOT_ENOUGH_FUNDS", swap: null, open: [key] }));
+    w.purse.usd = 52;
+    check("... which is there with that beside it", (await asks(says(), GRAD, "stop-loss")) === null);
+    Object.assign(w.purse, { usd: 105, keep: 0 });
+    w.advance(SWAP_FOR_MS);
+    check("five minutes on it has gone, or never will: what is there is there", (await asks({})) === null);
+  });
+
+  await scene("in dollars: a sell's network fee is counted beside all that its wallet's coin is for, and not its own coin's orders alone", async () => {
+    // A buy of another coin, on its owner's dollars; and two of them that no order has.
+    const waits = async () => {
+      const w = world();
+      Object.assign(w.purse, { usd: 0, keep: 2 });
+      const { id } = (await place(w, "ann", GRAD, "limit-buy", 90, await bringsFor(w, GRAD, 90, { sizeUsd: 40 }))).order;
+      w.advance(5 * SEC);
+      return { w, id };
+    };
+    const sells = async (w: World) => refusedFor(await w.svc.place("ann", body(MEME, "stop-loss", 80, says())));
+    const { w } = await waits();
+    check("(two are left over)", (await bookOf(w)).rest === inCoin(2));
+    w.purse.usd = 1.5;
+    const short = await sells(w);
+    check("the owner has spent nearly all: what is there is that buy's, and what the fee is short of is swapped", short?.swap?.units === String(inCoin(0.5)) && (await bookOf(w)).rest === 0n, show([short, await bookOf(w)]));
+
+    const out = await waits();
+    out.w.market.live(GRAD, 90);
+    await look(out.w);
+    await look(out.w);
+    await slideOn(out.w, "ann", out.id);
+    out.w.purse.usd = 0;
+    const said = await sells(out.w);
+    check("... but while the trade of that buy may be out, that can be why: nothing is written off", said?.swap?.units === String(inCoin(2)) && (await bookOf(out.w)).rest === inCoin(2), show([said, await bookOf(out.w)]));
+  });
+
+  await scene("in dollars: what is swapped for one order is not another's while it is on its way", async () => {
+    const w = world();
+    w.purse.usd = 0;
+    const its = await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+    const key = (await bookOf(w)).swaps[0].key;
+    const other = body(GRAD, "limit-buy", 90, { sizeUsd: 100 });
+    const asks = async (more: Record<string, unknown> = {}) => refusedFor(await w.svc.place("ann", { ...other, ...more }));
+    check("it is in the wallet by now, and nobody has said so: whose it is, is to be found out", eq(await asks(), { code: "BALANCE_UNAVAILABLE", ...NOTHING_ASKED }) && eq(await asks(says()), { code: "BALANCE_UNAVAILABLE", swap: null, open: [key] }));
+    const own = await asks(says([], [key]));
+    check("... and where it cannot be, this one gets a swap of its own", own?.swap?.units === String(inCoin(100)) && own.swap.key !== key, show(own));
+    moves(w, "solana", inCoin(100));
+    check("... and is placed with that", (await asks(says([[own?.swap?.key ?? "", inCoin(100)]], [key]))) === null);
+    check("... beside which the first is too, once its page says what came in", (await w.svc.place("ann", body(MEME, "limit-buy", 90, its))).ok && (await bookOf(w)).rest === 0n);
+
+    // Told, it is the next one's, whoever tells it.
+    const x = world();
+    x.purse.usd = 0;
+    const late = await bringsFor(x, MEME, 90, { sizeUsd: 100 });
+    const came = (await bookOf(x)).swaps[0].key;
+    check("where somebody has said that it came in, it is whose order is placed first", (await x.svc.place("ann", { ...other, idempotencyKey: newKey(), ...says([[came, inCoin(100)]]) })).ok);
+    x.advance(5 * SEC);
+    const again = refusedFor(await x.svc.place("ann", body(MEME, "limit-buy", 90, late)));
+    check("... and the other one is short again", again?.code === "NOT_ENOUGH_FUNDS" && again.swap?.units === String(inCoin(100)), show(again));
+
+    // The same placement, whose answer got lost.
+    const y = world();
+    y.purse.usd = 0;
+    const lost = body(MEME, "limit-buy", 90, { sizeUsd: 100, ...says() });
+    await y.svc.place("ann", lost);
+    y.advance(3 * SEC);
+    const r = await y.svc.place("ann", lost);
+    check("asked for once more by a page that was told of no swap: that there is one of its own, and since when", !r.ok && eq(r.refusal.open, [{ key: (await bookOf(y)).swaps[0].key, ago: 3 * SEC, its: true }]) && r.refusal.swap === undefined && (await bookOf(y)).swaps.length === 1, show(r));
+    const elsewhere = await y.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100, ...says() }));
+    check("... which it is not of any other", !elsewhere.ok && elsewhere.refusal.open?.length === 1 && elsewhere.refusal.open[0].its === undefined);
+  });
+
+  await scene("in dollars: two orders at once, on the coin of one wallet", async () => {
+    for (const [usd, both] of [[100, false], [200, true]] as const) {
+      const w = world();
+      w.purse.usd = usd;
+      const beside: string[] = [];
+      w.store.beforeNext("place", async () => void beside.push(codeOf(await w.svc.place("ann", body(GRAD, "limit-buy", 90, { sizeUsd: 100 })))));
+      const mine = codeOf(await w.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: 100 })));
+      check(both ? "coin for both: both are placed" : "coin for one: it is one's, and the other is told so", eq([...beside, mine], ["ok", both ? "ok" : "NOT_ENOUGH_FUNDS"]) && w.store.all().length === (both ? 2 : 1), show([beside, mine]));
+    }
+  });
+
+  await scene("in dollars: an order that ends between two readings of one count is in it once", async () => {
+    // All that is there is its, but a network fee. It is read as one that waits, taken
+    // down, and read as one that is over too.
+    async function halfway() {
+      let armed = false;
+      let its = "";
+      const w: World = world({
+        between: (real) => ({
+          ...real,
+          async listForUser(userId, filter) {
+            if (armed && filter.latest === "ended") {
+              armed = false;
+              value(await w.svc.cancel("ann", its), "taking it down");
+            }
+            return real.listForUser(userId, filter);
+          },
+        }),
+      });
+      Object.assign(w.purse, { usd: 0, keep: 2 });
+      its = value(await w.svc.place("ann", body(MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 50 }))), "the first").order.id;
+      w.advance(5 * MIN);
+      armed = true;
+      return { w, over: () => !armed && peek(w, its).status === "cancelled" };
+    }
+    const next = await halfway();
+    const other = { idempotencyKey: newKey(), sizeUsd: 50 };
+    const swap = refusedFor(await next.w.svc.place("ann", body(GRAD, "limit-buy", 90, { ...other, ...says() })))?.swap;
+    check("an order for the same money, just then: it still waits", next.over() && swap?.units === String(inCoin(50)), show(swap));
+    next.w.advance(5 * SEC);
+    const second = value(await next.w.svc.place("ann", body(GRAD, "limit-buy", 90, { ...other, ...says([[swap?.key ?? "", 0n]]) })), "the second").order.id;
+    check("... and all that it left is the next one's", peek(next.w, second).swappedRaw === inCoin(50) && (await bookOf(next.w)).rest === inCoin(2), show([peek(next.w, second).swappedRaw, await bookOf(next.w)]));
+
+    const back = await halfway();
+    check("asked what is left, just then: nothing yet", eq(await leftOf(back.w), NOTHING_LEFT) && back.over());
+    const went = await goesHome(back.w);
+    check("... and all that it left goes back", eq(went, [inCoin(50)]), show(went));
+  });
+
+  await scene("in dollars: an order that stands on a swap of which nobody has said yet what came of it", async () => {
+    for (const cameIn of [true, false]) {
+      const w = world();
+      w.purse.usd = cameIn ? 0 : 100;
+      const has = async () => (await bookOf(w)).rest;
+      if (cameIn) await bringsFor(w, MEME, 90, { sizeUsd: 100 });
+      else {
+        w.purse.of.set(WALLET_1, 0);
+        await w.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: 100, ...says() }));
+        w.purse.of.clear();
+      }
+      const key = (await bookOf(w)).swaps[0].key;
+      w.advance(SWAP_FOR_MS);
+      // (Whether what lies there is its owner's own, or came of that one, cannot be told.)
+      const id = (await place(w, "ann", GRAD, "limit-buy", 90, { sizeUsd: 100 })).order.id;
+      check("it is counted to be of dollars, and so much is to come in", peek(w, id).swappedRaw === inCoin(100) && (await has()) === -inCoin(100), show([peek(w, id).swappedRaw, await has()]));
+      const units = cameIn ? inCoin(100) : 0n;
+      await leftOf(w, "ann", [[key, units]]);
+      check(
+        cameIn ? "somebody says that it did: that is this order's, and no more is there for another" : "somebody says that it never did: what the order has is its owner's own",
+        (await has()) === 0n && peek(w, id).swappedRaw === (cameIn ? units : null) && peek(w, id).payMostRaw === inCoin(100),
+        show([await has(), peek(w, id).swappedRaw])
+      );
+      w.advance(SWAPPED_WAITS_MS);
+      check("... nothing goes back while the order stands", eq(await leftOf(w), NOTHING_LEFT));
+      value(await w.svc.cancel("ann", id), "the cancel");
+      w.advance(5 * SEC);
+      check(cameIn ? "taken down, it leaves what came in" : "taken down, it leaves nothing: it was its owner's own coin", eq(await goesHome(w), cameIn ? [inCoin(100)] : []) && (await has()) === 0n && w.purse.usd === (cameIn ? 0 : 100));
+    }
+    // One that filled with its owner's own coin has none to give back.
+    const x = world();
+    x.purse.of.set(WALLET_1, 0);
+    await x.svc.place("ann", body(MEME, "limit-buy", 90, { sizeUsd: 100, ...says() }));
+    const key = (await bookOf(x)).swaps[0].key;
+    x.purse.of.clear();
+    x.purse.usd = 100;
+    x.advance(SWAP_FOR_MS);
+    const s = await sliding(x, "ann", GRAD, "limit-buy", 90, { sizeUsd: 100 });
+    await landsOn(x, GRAD, s, boughtFor(100, 1.1));
+    x.purse.usd = 97.5;
+    x.advance(5 * SEC);
+    await leftOf(x, "ann", [[key, 0n]]);
+    x.purse.usd = 0;
+    x.market.live(MEME, 100);
+    const next = (await place(x, "ann", MEME, "limit-buy", 90, await bringsFor(x, MEME, 90, { sizeUsd: 60 }))).order.id;
+    check("what is swapped for the next one is all its own", peek(x, next).swappedRaw === inCoin(60) && (await bookOf(x)).rest === 0n, show([peek(x, next).swappedRaw, await bookOf(x)]));
+  });
+
+  await scene("in dollars: whatever else happens in the middle of a count", async () => {
+    // Something is done right after the n-th answer that a request has from the store or of
+    // its wallet: for every n, for each of these things, and wherever the money stood before.
+    const KEEP = 1;
+    interface Run {
+      w: World;
+      /** The order that stands from before, and what of the coin its owner put there. */
+      its: string | null;
+      own: bigint;
+      came: bigint;
+      went: bigint;
+      paid: bigint;
+      /** The swaps of which nobody has said yet what came of them. */
+      untold: [string, bigint][];
+    }
+    const there = (r: Run) => inCoin(r.w.purse.usd);
+    const move = (r: Run, units: bigint) => moves(r.w, "solana", units);
+    /** Their page: it makes what it is told to, and asks again until it has an answer. */
+    async function placed(r: Run, asset: OrderAsset, kind: OrderKind, over: Record<string, unknown> = {}): Promise<string> {
+      const its = { idempotencyKey: newKey(), ...over };
+      const [came, left]: [[string, bigint][], string[]] = [[], []];
+      for (let i = 0; i < 20; i += 1) {
+        const it = await r.w.svc.place("ann", body(asset, kind, kind === "stop-loss" ? 80 : 90, { ...its, ...says(came, left) }));
+        if (it.ok) return "ok";
+        const { swap, open } = refusedFor(it) ?? {};
+        const { code } = it.refusal;
+        if (swap) {
+          move(r, BigInt(swap.units));
+          r.came += BigInt(swap.units);
+          came.push([swap.key, BigInt(swap.units)]);
+        } else if (open?.some((key) => !left.includes(key))) left.push(...open);
+        else if (code !== "BALANCE_UNAVAILABLE" && code !== "BUSY") return code;
+        r.w.advance(3 * SEC);
+      }
+      return "no answer";
+    }
+    /** ... and all that it is to make dollars again. */
+    async function errand(r: Run, tells = true): Promise<void> {
+      let came: [string, bigint][] = [];
+      for (let i = 0; i < 20; i += 1) {
+        const { swap, open, later } = await r.w.svc.back("ann", came.map(([key, units]) => ({ key, units })));
+        r.untold = r.untold.filter(([key]) => !came.some(([k]) => k === key));
+        came = r.untold.filter(([key]) => open.some((s) => s.key === key));
+        if (swap) {
+          const units = there(r) >= BigInt(swap.units) ? BigInt(swap.units) : 0n;
+          move(r, -units);
+          r.went += units;
+          r.untold.push([swap.key, units]);
+          came = [[swap.key, units]];
+        }
+        if ((!later && came.length === 0) || !tells) return;
+        r.w.advance(came.length > 0 ? 3 * SEC : 2 * MIN);
+      }
+      throw new Error("the way back has no end");
+    }
+    const standing = async (r: Run, over: Record<string, unknown> = {}) => {
+      r.w.market.live(MEME, 100);
+      const at = await placed(r, MEME, "limit-buy", { sizeUsd: 100, ...over });
+      if (at !== "ok") throw new Error(`the first order was not placed: ${at}`);
+      r.w.advance(5 * MIN);
+      return r.w.store.all().at(-1)?.id as string;
+    };
+    const stands = (r: Run) => r.its !== null && isLive(peek(r.w, r.its).status);
+    const puts = (r: Run, usd: number) => {
+      move(r, inCoin(usd));
+      r.own += inCoin(usd);
+    };
+    const BEFORE: [string, (r: Run) => Promise<void>][] = [
+      ["one that is all of dollars", async (r) => void (r.its = await standing(r))],
+      ["... beside its owner's own", async (r) => {
+        r.its = await standing(r);
+        puts(r, 500);
+      }],
+      ["... beside one that is over", async (r) => {
+        const old = await standing(r, { sizeUsd: 60 });
+        r.its = await standing(r);
+        value(await r.w.svc.cancel("ann", old), "the cancel");
+        r.w.advance(5 * MIN);
+      }],
+      ["its owner's own, for one order", async (r) => puts(r, 101)],
+      ["one that is all of dollars, and what is over is on its way back", async (r) => {
+        const old = await standing(r, { sizeUsd: 60 });
+        r.its = await standing(r);
+        value(await r.w.svc.cancel("ann", old), "the cancel");
+        r.w.advance(5 * MIN);
+        await errand(r, false);
+      }],
+    ];
+    const MAIN: [string, (r: Run) => Promise<unknown>][] = [
+      ["an order", (r) => placed(r, GRAD, "limit-buy", { sizeUsd: 100 })],
+      ["one in its place", (r) => placed(r, MEME, "limit-buy", { sizeUsd: 150, levelUsd: 85, ...(r.its ? { replaces: r.its } : {}) })],
+      ["a stop loss", (r) => placed(r, GRAD, "stop-loss")],
+      ["what goes back", (r) => errand(r)],
+    ];
+    const MEANWHILE: [string, (r: Run) => Promise<unknown>][] = [
+      ["another order", (r) => placed(r, GRAD, "limit-buy", { sizeUsd: 60, levelUsd: 85 })],
+      ["it is taken down", async (r) => stands(r) && value(await r.w.svc.cancel("ann", r.its as string), "the cancel")],
+      ["it trades", async (r) => {
+        if (!stands(r)) return;
+        await reach(r.w, MEME, r.its as string, 90);
+        const s = await slideOn(r.w, "ann", r.its as string);
+        // (What the proof of a trade here says that it paid.)
+        move(r, -inCoin(2.5));
+        r.paid += inCoin(2.5);
+        await landsOn(r.w, MEME, s, boughtFor(100, 1.1));
+        r.w.market.live(MEME, 100);
+      }],
+      ["what goes back, in another page", (r) => errand(r)],
+      ["... which has not said so yet", (r) => errand(r, false)],
+      ["its owner puts some there", async (r) => puts(r, 300)],
+      ["another page has it changed", (r) => (stands(r) ? placed(r, MEME, "limit-buy", { sizeUsd: 40, levelUsd: 85, replaces: r.its }) : Promise.resolve())],
+      ["money for another order comes in, which is then not placed", async (r) => {
+        const { swap } = refusedFor(await r.w.svc.place("ann", body(GRAD, "limit-buy", 80, { sizeUsd: 700, ...says() }))) ?? {};
+        if (!swap) return;
+        const units = BigInt(swap.units);
+        move(r, units);
+        r.came += units;
+        r.untold.push([swap.key, units]);
+      }],
+    ];
+    let runs = 0;
+    const wrong: string[] = [];
+    for (const [stood, before] of BEFORE) {
+      for (const [what, main] of MAIN) {
+        for (const [other, meanwhile] of MEANWHILE) {
+          for (let n = 1, met = true; met && n < 60; n += 1) {
+            let left = 0;
+            const run: { is?: Run } = {};
+            const step = async () => {
+              if (left === 0 || (left -= 1) > 0) return;
+              await meanwhile(run.is as Run);
+            };
+            const w = world({
+              between: (real) =>
+                new Proxy(real, {
+                  get: (of, name) => {
+                    const does = of[name as keyof typeof of] as unknown;
+                    if (typeof does !== "function") return does;
+                    return async (...args: unknown[]) => {
+                      const is = await (does as (...a: unknown[]) => unknown).apply(of, args);
+                      await step();
+                      return is;
+                    };
+                  },
+                }),
+            });
+            w.purse.after = step;
+            Object.assign(w.purse, { usd: 0, keep: KEEP });
+            const r: Run = { w, its: null, own: 0n, came: 0n, went: 0n, paid: 0n, untold: [] };
+            run.is = r;
+            const says = (it: string) => wrong.push(`${stood}, ${what}, ${other} (${n}): ${it}`);
+            try {
+              await before(r);
+              left = n;
+              const answer = await main(r);
+              met = left === 0;
+              left = 0;
+              runs += 1;
+              if (answer === "no answer") says("it had no answer");
+              w.advance(10 * MIN);
+              await errand(r);
+              const live = w.store.all().filter((o) => isLive(o.status));
+              const aside = live.reduce((sum, o) => sum + (o.payMostRaw ?? 0n), 0n);
+              if (there(r) < aside) says(`$${inUsd(there(r))} is there for orders of $${inUsd(aside)}`);
+              for (const o of live) value(await w.svc.cancel("ann", o.id), "the cancel");
+              w.advance(10 * MIN);
+              await errand(r);
+              const [over, none] = [there(r) - r.own, r.came - r.paid - r.went];
+              if (over < 0n || over > inCoin(KEEP + BACK_FROM_USD)) says(`in the end $${inUsd(over)} of dollars is there: $${inUsd(r.came)} came, $${inUsd(r.paid)} was paid, $${inUsd(r.went)} went back; ${none}`);
+            } catch (e) {
+              says((e as Error).message);
+            }
+          }
+        }
+      }
+    }
+    check(`in ${runs} moments: what stands has its money, what its owner put there stays, and the rest is dollars again`, wrong.length === 0 && runs > 500, `${wrong.length} of ${runs}: ${wrong.slice(0, 6).join(" | ")}`);
+  });
+
+  await scene("in dollars: two of their pages ask at once what is left", async () => {
+    // Whatever the other one does while this one is being answered: it goes back once, and
+    // whichever is still open asks again.
+    for (const method of ["listUnbooked", "listBooks", "listForUser", "keepBook"] as const) {
+      const w = world();
+      w.purse.usd = 0;
+      const id = (await place(w, "ann", MEME, "limit-buy", 90, await bringsFor(w, MEME, 90, { sizeUsd: 100 }))).order.id;
+      value(await w.svc.cancel("ann", id), "the cancel");
+      w.advance(SWAPPED_WAITS_MS);
+      const others: Awaited<ReturnType<typeof leftOf>>[] = [];
+      w.store.beforeNext(method, async () => void others.push(await leftOf(w)));
+      const mine = await leftOf(w);
+      const [other] = others;
+      const begun = (await bookOf(w)).swaps.filter((s) => s.back);
+      check(`(before ${method}) one of them is told to, and the other to ask again`, begun.length === 1 && begun[0].units === inCoin(100) && other?.swap?.key === begun[0].key && mine.swap === null && (mine.later || mine.open.length > 0), show([mine, other]));
+    }
+  });
+
+  await scene("a stock's price is borne out by others before an order is ready by it", async () => {
+    const noes: [string, () => Promise<boolean>][] = [
+      ["others do not bear it out", async () => false],
+      ["nobody can say", () => Promise.reject(new Error("down"))],
+      ["anything but a yes", async () => "yes" as unknown as boolean],
+    ];
+    for (const [what, answer] of noes) {
+      const asked: [string, OrderSide, number][] = [];
+      let says = answer;
+      const w = world({ witness: { agrees: (a, side, priceUsd) => (asked.push([assetKey(a), side, priceUsd]), says()) } });
+      const [one, two] = [(await place(w, "ann", STOCK, "limit-buy", 90)).order.id, (await place(w, "bob", STOCK, "limit-buy", 95)).order.id];
+      const meme = (await place(w, "ann", MEME, "limit-buy", 90)).order.id;
+      w.market.live(STOCK, 88);
+      w.market.live(MEME, 88);
+      const first = await look(w);
+      check("nobody is asked as it is placed, nor at the first look that finds it there", asked.length === 0 && first.errors === 0 && peek(w, one).pendingSince !== null);
+      let troubles = 0;
+      for (let ms = 0; ms < 90 * SEC; ms += SWEEP_EVERY_MS) troubles += (await look(w)).errors;
+      check(`${what}: neither is ready, and both stay sighted`, troubles === 0 && asked.length > 1 && statusesOf(w, [one, two]) === "open,open" && peek(w, one).pendingSince !== null && peek(w, two).pendingSince !== null, `${statusesOf(w, [one, two])} after ${asked.length}`);
+      check("... asked once in a look for both, of the price that they were judged by", eq(asked[0], [assetKey(STOCK), "buy", 88]) && asked.length <= 3);
+      check("a launch asks nobody", peek(w, meme).status === "triggered" && asked.every(([a]) => a === assetKey(STOCK)));
+      says = async () => true;
+      const before = asked.length;
+      await look(w);
+      check("borne out: both are ready at the next look", statusesOf(w, [one, two]) === "triggered,triggered" && asked.length === before + 1, statusesOf(w, [one, two]));
+      await look(w);
+      check("... and nobody is asked again of one that is ready", asked.length === before + 1);
+      // Its owner's page asks for a look by itself.
+      says = answer;
+      const three = (await place(w, "ann", STOCK_BASE, "limit-buy", 90)).order.id;
+      w.market.live(STOCK_BASE, 80);
+      for (let i = 0; i < 8; i += 1) {
+        w.advance(SWEEP_EVERY_MS);
+        await w.svc.check("ann", STOCK_BASE);
+      }
+      check("a look that a page asks for asks as well", peek(w, three).status === "open" && asked.at(-1)?.[0] === assetKey(STOCK_BASE));
+      w.market.live(STOCK_BASE, 100);
+      await look(w);
+      check("the price moves away before it is borne out: it is sighted no more", peek(w, three).status === "open" && peek(w, three).pendingSince === null);
+    }
+    const x = world();
+    check("nobody to ask: it is ready by its own reading", peek(x, await ready(x, "ann", STOCK, "limit-buy")).status === "triggered");
   });
 }
 
@@ -11639,7 +12813,7 @@ function prng(seed: number) {
   };
 }
 
-const FIXED: (keyof OrderRecord)[] = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "placedPriceUsd", "sharesPerToken", "executor", "createdAt"];
+const FIXED: (keyof OrderRecord)[] = ["id", "userId", "assetKind", "chain", "evmChainId", "cluster", "address", "label", "kind", "levelUsd", "sizeUsd", "sizePct", "sizeTokens", "tpPct", "slPct", "parentId", "slippageBps", "wallet", "payMostRaw", "placedPriceUsd", "sharesPerToken", "executor", "createdAt"];
 const ENDED: OrderStatus[] = ["filled", "failed", "cancelled", "expired"];
 /** Why an order in each status may say it ended. A filled order needs no reason. */
 const REASONS: Record<OrderStatus, readonly (string | null)[]> = {
@@ -11714,28 +12888,244 @@ function forOwnExits(all: readonly OrderRecord[], like: Pick<OrderRecord, "userI
 /** So little of it that it is none. */
 const crumb = (part: number, whole: number) => !(whole > 0) || part / whole <= 0.005;
 
-/** What a new order is told of the money, going by the figures alone, or null
- *  where it is there. (Worked out here a second time: funds.ts.) `all`: the
- *  orders there are beside it. */
-function moneyDue(w: World, o: OrderRecord, all: readonly OrderRecord[]): OrderRefusalCode | null {
-  if (w.purse.down) return "BALANCE_UNAVAILABLE";
-  if (o.kind === "limit-buy") {
-    const alike = all.filter(
-      (x) => x.id !== o.id && x.userId === o.userId && x.kind === "limit-buy" && isLive(x.status) && x.assetKind === o.assetKind && !(x.status === "filling" && x.fillReportedAt !== null) && (o.assetKind === "stock" || (x.chain === o.chain && x.wallet === o.wallet))
-    );
-    const needs = [o, ...alike].reduce((sum, x) => sum + (x.sizeUsd as number), 0) + w.purse.keep;
-    return w.purse.usd >= needs - (o.assetKind === "stock" ? 0 : (o.sizeUsd as number) * 0.02) - 0.0001 ? null : "NOT_ENOUGH_FUNDS";
+// ── The coin in a wallet, worked out here a second time (book.ts, funds.ts, service.ts) ──
+//
+// In dollars, with fractions: what is there, what of it is for what, and what an order that
+// is asked for is told of it, going by the orders and the books as they are.
+
+/** So much of a chain's coin, in dollars, as the purse has it now. */
+const coinIn = (w: World, chain: string, units: bigint | null): number => (Number(units ?? 0n) / (chain === "solana" ? 1e9 : 1e18)) * w.purse.coinUsd;
+const sameUsd = (a: number, b: number) => Math.abs(a - b) < 1e-6;
+/** What a placement asks for: the order that it would be, the name that it is asked under,
+ *  and what its page says of the coin. */
+type AskedOf = OrderRecord & { key: string; says: CoinWords | null };
+/** Whose wallet it is, on which chain. */
+type Whose = Pick<OrderRecord, "userId" | "chain"> & { wallet: string };
+const isIn = (o: OrderRecord, at: Whose) => o.userId === at.userId && o.assetKind === "launch" && o.chain === at.chain && o.wallet === at.wallet;
+/** Nobody has said what came of it, and it may still be under way. */
+const underWay = (s: CoinSwap, now: number) => s.moved === null && now - s.begunAt < SWAP_FOR_MS;
+/** May it have traded without anybody knowing it yet? */
+function mayHaveTraded(o: OrderRecord, all: readonly OrderRecord[], now: number): boolean {
+  if (o.status === "filling" || !isLive(o.status) || o.attention === null) return o.status === "filling";
+  const began = o.fillStartedAt as number;
+  const over = o.fillEndedAt ?? o.fillReportedAt ?? began + FILL_CLAIM_TTL_MS;
+  const beside = all.some((x) => x.id !== o.id && x.status === "filling" && spotOf(x) === spotOf(o) && ORDER_SIDE[x.kind] === ORDER_SIDE[o.kind]);
+  return now - began <= PRIOR_SLIDE_SEARCH_MS && (beside || now <= over + FILL_LANDING_MS[o.assetKind] + FILL_SHOWN_WITHIN_MS);
+}
+
+/** What an order that is over left of its chain's coin, by its own figures: what was
+ *  swapped for a buy, less what of it the buy paid. (A sale of Sigma's own is met by
+ *  hand.check.ts: here every one is slid.) Null: its last slide may have traded. */
+function leftIn(o: OrderRecord, now: number): bigint | null {
+  if ((o.attention !== null || o.status === "failed") && now <= (o.fillEndedAt ?? o.closedAt ?? now) + PRIOR_SLIDE_SEARCH_MS) return null;
+  // (Nobody ever could say whether that one had traded: then it paid with all that it had.)
+  if (o.kind !== "limit-buy" || o.swappedRaw === null || o.status === "failed") return 0n;
+  if (o.status !== "filled") return o.swappedRaw;
+  // (What had been there before the swap is paid first.)
+  const [most, swapped] = [o.payMostRaw as bigint, o.swappedRaw];
+  const before = most > swapped ? most - swapped : 0n;
+  const paid = o.filledQuoteRaw ?? most;
+  const ofIt = paid > before ? paid - before : 0n;
+  return swapped > ofIt ? swapped - ofIt : 0n;
+}
+
+/** One wallet's coin, in dollars. `gone`: orders whose place is just being taken. */
+function tally(w: World, at: Whose, book: CoinBook, orders: readonly OrderRecord[], gone: readonly string[] = []) {
+  const now = w.clock.now;
+  const usd = (units: bigint | null) => coinIn(w, at.chain, units);
+  const sum = <T>(xs: readonly T[], of: (x: T) => bigint | null) => xs.reduce((all, x) => all + usd(of(x)), 0);
+  /** So lately that the wallet, as it was read, may not show it. */
+  const hidden = (then: number | null) => then !== null && then >= now - SHOWN_AFTER_MS;
+  const its = orders.filter((o) => isIn(o, at));
+  const buys = its.filter((o) => isLive(o.status) && !gone.includes(o.id) && o.kind === "limit-buy");
+  const over = its.filter((o) => !isLive(o.status) || gone.includes(o.id));
+  const [flying, back] = [buys.filter((o) => mayHaveTraded(o, orders, now)), book.swaps.filter((s) => s.back)];
+  const paid = sum(over.filter((o) => o.kind === "limit-buy" && hidden(o.filledAt)), (o) => o.filledQuoteRaw ?? o.payMostRaw);
+  const there = Math.max(0, w.purse.usd - paid - sum(back.filter((s) => hidden(s.endedAt)), (s) => s.moved));
+  const moved = over.some((o) => hidden(o.filledAt)) || book.swaps.some((s) => s.moved && hidden(s.endedAt));
+  // (One of more than there is cannot be under way any more. By what the wallet shows: what
+  // has just gone may be off that already.)
+  const leaving = Math.min(there, sum(back.filter((s) => underWay(s, now) && usd(s.units) <= w.purse.usd + 1e-9), (s) => s.units));
+  // What had some of its owner's dollars and is over, gives back what it did not pay.
+  const had = over.filter((o) => o.bookedAt === null && o.swappedRaw !== null).map((o) => ({ o, id: o.id, left: leftIn(o, now) }));
+  // (Of these nobody can say yet whether they have paid.)
+  const dark = had.flatMap((h) => (h.left === null ? [h.o] : []));
+  const kept = sum(buys, (o) => o.swappedRaw);
+  const all = usd(book.rest) + sum(had, (h) => h.left);
+  const said = !had.some((h) => h.left === null) && !book.swaps.some((s) => s.moved === null);
+  // So much in all is of dollars: no more than is there, where nothing else can be why
+  // there is less than was counted (its owner has spent some); and not less than nothing,
+  // where everything has been said. That is the orders' that wait, the first that was
+  // placed first; what they have not is the rest; and what is over then have the ones that
+  // nobody can speak for, the first that ended first.
+  const counted = all + kept + sum(dark, (o) => o.swappedRaw);
+  let ofDollars = counted;
+  if (!moved && flying.length === 0 && !(leaving > 0)) ofDollars = Math.min(ofDollars, there);
+  if (said) ofDollars = Math.max(ofDollars, 0);
+  const rest = all < 0 ? (said ? 0 : all) : Math.max(0, Math.min(all, ofDollars - kept));
+  let still = ofDollars - rest;
+  const lowered: { id: string; has: number }[] = [];
+  const first = (a: OrderRecord, b: OrderRecord) => a.createdAt - b.createdAt || orders.indexOf(a) - orders.indexOf(b);
+  const ended = (o: OrderRecord) => o.closedAt ?? 0;
+  for (const o of [...buys.sort(first), ...dark.sort((a, b) => ended(a) - ended(b) || first(a, b))]) {
+    const has = Math.min(usd(o.swappedRaw), Math.max(0, still));
+    if (has < usd(o.swappedRaw)) lowered.push({ id: o.id, has });
+    still -= has;
   }
-  const beside = (these: readonly OrderRecord[]): OrderRefusalCode | null => {
-    const held = w.inWallet(o, o.wallet);
-    const own = held - forOwnExits(these, o, o.wallet);
-    if (!(own > 0) || crumb(own, held)) return "NOTHING_TO_SELL";
-    if (o.sizeUsd !== null && own * o.levelUsd < o.sizeUsd * 0.98 - 0.0001) return "NOT_ENOUGH_FUNDS";
-    return w.purse.usd < w.purse.keep ? "NOT_ENOUGH_FUNDS" : null;
+  const booked = had.flatMap((h) => (h.left === null ? [] : [h.id])).sort();
+  const each = w.purse.each;
+  return { there, aside: sum(buys, (o) => o.payMostRaw) + buys.length * each, fees: buys.length * each, doubt: sum(flying, (o) => o.payMostRaw) + flying.length * each, leaving, moved, rest, lowered, booked, spent: counted - ofDollars, unsure: moved || flying.length > 0 || leaving > 0 ? counted - there : 0 };
+}
+type Tally = ReturnType<typeof tally>;
+
+/** What a new order is told of the money, or null where it is there. */
+interface Due {
+  code: OrderRefusalCode | null;
+  /** So much of the coin is missing for it, in dollars, of so much that it needs; and its
+   *  page can do something about that. */
+  missing?: number;
+  needs?: number;
+  /** ... or it sets so much aside, so much of that counts as made of dollars, and some of
+   *  this on nobody's word yet. */
+  most?: number;
+  ofDollars?: number;
+  onTrust?: boolean;
+}
+function coinDue(w: World, o: AskedOf, book: CoinBook, t: Tally): Due {
+  const [{ now }, { keep }] = [w.clock, w.purse];
+  const usd = (units: bigint | null) => coinIn(w, o.chain, units);
+  const add = (xs: readonly number[]) => xs.reduce((all, x) => all + x, 0);
+  const free = t.there - t.leaving;
+  if (o.kind !== "limit-buy") {
+    if (free > keep - 1e-6) return { code: null };
+    return t.moved ? { code: "BALANCE_UNAVAILABLE" } : { code: "NOT_ENOUGH_FUNDS", missing: keep - free, needs: keep };
+  }
+  const size = o.sizeUsd as number;
+  const needs = size + keep;
+  const own = book.swaps.filter((s) => !s.back && s.askKey === o.key && (s.moved ?? 0n) > 0n);
+  const untold = book.swaps.filter((s) => s.moved === null);
+  // What is swapped for others, and may be there by now: theirs, where there is as much.
+  const isTheirs = (s: CoinSwap) => !s.back && s.askKey !== o.key && underWay(s, now);
+  const theirs = untold.filter(isTheirs).map((s) => usd(s.units));
+  const unknown = add(untold.filter((s) => !isTheirs(s) && !(s.back && underWay(s, now))).map((s) => usd(s.units)));
+  // Of what was swapped for it another may have had some since. (Where that one was counted
+  // on what nobody has told of, there may be as much of that instead.)
+  const came = add(own.map((s) => usd(s.moved)));
+  const rest = Math.min(t.rest < 0 ? Math.max(0, t.rest + (unknown + add(theirs)) * 1.1) : t.rest, free);
+  // (And what their trades cost lies in it, as far as it is not there beside that.)
+  const costs = (aside: number) => Math.min(t.fees, Math.max(0, aside - (free - rest)));
+  const has = (aside: number, others: readonly number[]) => {
+    const [left, brought] = [Math.max(0, free - aside), Math.min(came, Math.max(0, rest - costs(aside)))];
+    const fit = others.filter((x) => brought + x < left + 1e-6);
+    return { own: Math.max(brought, left - add(fit)), trust: unknown + add(others) - add(fit) };
   };
-  // (Not said over an exit that is being slid on, whose tokens may have gone.)
-  const flying = all.filter((x) => x.status === "filling").map((x) => x.parentId);
-  return beside(all) !== null && beside(all.filter((x) => x.parentId === null || !flying.includes(x.parentId))) === null ? "BUSY" : beside(all);
+  // (As much of the coin as it needed when that was swapped for is enough, where it has
+  // not lost more than a tenth of its worth since.)
+  const then = usd(own.at(-1)?.needs ?? 0n);
+  const least = (then < needs && then > needs * 0.9 - 1e-6 ? then : needs) - size * 0.02;
+  const enough = (is: number) => is > keep + 1e-9 && is > least - 1e-6;
+  const is = has(t.aside, theirs);
+  if (enough(is.own)) {
+    const most = Math.min(size, is.own - keep);
+    return { code: null, most, ofDollars: Math.min(most, Math.max(0, t.rest + is.trust * 1.1)), onTrust: is.trust > 0 };
+  }
+  if (t.moved) return { code: "BALANCE_UNAVAILABLE" };
+  const asks = { missing: needs - is.own + Math.max(0, costs(t.aside) - rest), needs };
+  if (enough(has(t.aside, []).own)) return { code: "BALANCE_UNAVAILABLE", ...asks };
+  // (All that is set aside is there: a page that can swap need not wait to be told.)
+  if (enough(has(t.aside - t.doubt, []).own)) return { code: "BUSY", ...(free > t.aside - 1e-9 ? asks : {}) };
+  return { code: "NOT_ENOUGH_FUNDS", ...asks };
+}
+
+/** ... of any order, going by the figures alone. `all`: the orders there are beside it.
+ *  `gone`: the ones whose place it takes. `book`: its wallet's, on a launch. */
+function moneyDue(w: World, o: AskedOf, all: readonly OrderRecord[], gone: readonly string[], book: CoinBook | null): Due {
+  if (w.purse.down) return { code: "BALANCE_UNAVAILABLE" };
+  const theirs = all.filter((x) => x.id !== o.id && x.userId === o.userId && !gone.includes(x.id));
+  if (o.kind !== "limit-buy") {
+    const beside = (these: readonly OrderRecord[]): OrderRefusalCode | null => {
+      const held = w.inWallet(o, o.wallet);
+      const own = held - forOwnExits(these, o, o.wallet);
+      if (!(own > 0) || crumb(own, held)) return "NOTHING_TO_SELL";
+      return o.sizeUsd !== null && own * o.levelUsd < o.sizeUsd * 0.98 - 0.0001 ? "NOT_ENOUGH_FUNDS" : null;
+    };
+    // (Not said over an exit that is being slid on, whose tokens may have gone.)
+    const flying = theirs.filter((x) => x.status === "filling").map((x) => x.parentId);
+    const code = beside(theirs);
+    if (code !== null) return { code: beside(theirs.filter((x) => x.parentId === null || !flying.includes(x.parentId))) === null ? "BUSY" : code };
+  }
+  if (book) return coinDue(w, o, book, tally(w, o as Whose, book, all, gone));
+  // A stock, which the account's own dollars pay for.
+  const waits = theirs.filter((x) => x.assetKind === "stock" && x.kind === "limit-buy" && isLive(x.status) && !(x.status === "filling" && x.fillReportedAt !== null));
+  const enough = (these: readonly OrderRecord[]) => w.purse.usd - these.reduce((sum, x) => sum + (x.sizeUsd as number), 0) > (o.sizeUsd as number) - 0.0001;
+  return { code: enough(waits) ? null : enough(waits.filter((x) => !mayHaveTraded(x, all, w.clock.now))) ? "BUSY" : "NOT_ENOUGH_FUNDS" };
+}
+
+/** Every wallet's book, by whose it is, with the swaps that it is no longer read with. */
+type Books = Map<string, CoinBook & { older: readonly CoinSwap[] }>;
+const asRead = ({ turn, rest, swaps }: CoinBook): CoinBook => ({ turn, rest, swaps });
+const wallets = (users: readonly string[]): (Whose & { name: string })[] =>
+  users.flatMap((userId) => ["solana", "robinhood"].flatMap((chain) => walletsOn({ chain }).map((wallet) => ({ userId, chain, wallet, name: `${userId} ${chain} ${wallet}` }))));
+const booksOf = async (w: World, users: readonly string[]): Promise<Books> =>
+  new Map(
+    await Promise.all(
+      wallets(users).map(async (at) => {
+        const [book, every] = [await bookOf(w, at, at.wallet, at.userId), await bookOf(w, at, at.wallet, at.userId, 0)];
+        return [at.name, { ...book, older: every.swaps.filter((s) => !book.swaps.some((x) => x.key === s.key)) }] as const;
+      })
+    )
+  );
+/** ... once this account has said what came of these swaps. */
+function toldIn(books: Books, userId: string, came: readonly { key: string; units: bigint }[], now: number): Books {
+  const copy = (swaps: readonly CoinSwap[]) => swaps.map((s) => ({ ...s }));
+  const is: Books = new Map([...books].map(([name, b]) => [name, { ...b, swaps: copy(b.swaps), older: copy(b.older) }]));
+  for (const { key, units } of came) {
+    for (const [name, book] of is) {
+      const s = name.startsWith(`${userId} `) ? [...book.swaps, ...book.older].find((x) => x.key === key) : undefined;
+      if (!s || (s.moved !== null && (s.moved > 0n || units === 0n))) continue;
+      // (What goes back is out of the rest from when it begins; and no more of it goes.)
+      const did = s.back && units > s.units ? s.units : units;
+      book.rest += s.back ? (s.moved === null ? s.units : 0n) - did : did;
+      book.turn += 1;
+      Object.assign(s, { moved: did, endedAt: now });
+      if (!book.swaps.includes(s)) book.swaps = [...book.swaps, s].sort((a, b) => (a.key < b.key ? -1 : 1));
+    }
+  }
+  return is;
+}
+/** Is this what became of the books: as they were, but for one of them, whose rest is this
+ *  now, in dollars, and in which this swap begins? And were these orders put in? */
+interface Wrote {
+  name: string;
+  rest: number;
+  /** ... and these have so much left of their owner's dollars. */
+  lowered: readonly { id: string; has: number }[];
+  begins?: { key: string; back: boolean; units: number; needs: number | null; askKey: string | null };
+  booked: readonly string[];
+}
+function booksAmiss(w: World, was: Books, is: Books, wrote: readonly Wrote[], then: readonly OrderRecord[]): string | null {
+  for (const [name, book] of is) {
+    const [old, does] = [was.get(name) as CoinBook, wrote.find((x) => x.name === name)];
+    const usd = (units: bigint | null) => coinIn(w, name.split(" ")[1], units);
+    if (!does) {
+      if (!eq(asRead(book), asRead(old))) return `the book of ${name} was ${show(asRead(old))}, and is ${show(asRead(book))}`;
+      continue;
+    }
+    if (!sameUsd(usd(book.rest), does.rest)) return `the rest in ${name} is $${usd(book.rest)}, and not $${does.rest}`;
+    const begun = book.swaps.filter((s) => !old.swaps.some((x) => x.key === s.key));
+    const b = does.begins;
+    const right = b ? begun.length === 1 && eq({ ...begun[0], units: 0n, needs: null }, { key: b.key, back: b.back, units: 0n, needs: null, askKey: b.askKey, begunAt: w.clock.now, endedAt: null, moved: null }) && sameUsd(usd(begun[0].units), b.units) && (b.needs === null ? begun[0].needs === null : sameUsd(usd(begun[0].needs), b.needs)) : begun.length === 0;
+    if (!right || !eq(book.swaps.filter((s) => !begun.includes(s)), old.swaps)) return `in the book of ${name}, ${show(old)}, there is now ${show(book.swaps)}, and there should begin ${show(b ?? null)}`;
+  }
+  const lowered = new Map(wrote.flatMap((x) => x.lowered.map((l) => [l.id, l.has])));
+  for (const o of then) {
+    const [now, has] = [peek(w, o.id).swappedRaw, lowered.get(o.id)];
+    if (has === undefined ? now === o.swappedRaw : now !== 0n && sameUsd(coinIn(w, o.chain, now), has)) continue;
+    return `of order ${o.id}, which had ${o.swappedRaw} of its owner's dollars, ${now} is left, and it should be $${has ?? "what it was"}`;
+  }
+  const put = then.flatMap((o) => (o.bookedAt === null && peek(w, o.id).bookedAt !== null ? [o.id] : [])).sort();
+  const due = wrote.flatMap((x) => x.booked).sort();
+  return eq(put, due) ? null : `orders ${put.join(", ") || "none"} are in a book now, and it should be ${due.join(", ") || "none"}`;
 }
 /** A buy that carries its own, or one of the two: what it brings in, or sells,
  *  is not for any other order to sell. */
@@ -11748,13 +13138,58 @@ const IN_SHARES: readonly (keyof OrderRecord)[] = ["levelUsd", "placedPriceUsd",
 
 /** What a placement's body asks for, as the order it would be: as much of it as
  *  the rules above look at. */
-function readBack(sent: Record<string, unknown>, userId: string): OrderRecord {
+function readBack(sent: Record<string, unknown>, userId: string): AskedOf {
   const a = sent.asset as OrderAsset;
   const stock = SCRIPTED_ASSETS.some(([x, r]) => assetKey(x) === assetKey(a) && r.kind === "stock");
   const evmChainId = !stock && a.chain === "robinhood" ? SCOPE.evmChainId : null;
   const cluster = !stock && a.chain === "solana" ? SCOPE.cluster : null;
-  const { kind, levelUsd } = sent as { kind: OrderKind; levelUsd: number };
-  return { id: "asked", userId, chain: a.chain, address: a.address, evmChainId, cluster, assetKind: stock ? "stock" : "launch", kind, levelUsd, sizeUsd: (sent.sizeUsd as number | undefined) ?? null, sizePct: (sent.sizePct as number | undefined) ?? null, wallet: stock ? null : (sent.wallet as string) } as OrderRecord;
+  const { kind, levelUsd, idempotencyKey: key } = sent as { kind: OrderKind; levelUsd: number; idempotencyKey: string };
+  return { id: "asked", userId, chain: a.chain, address: a.address, evmChainId, cluster, assetKind: stock ? "stock" : "launch", kind, levelUsd, sizeUsd: (sent.sizeUsd as number | undefined) ?? null, sizePct: (sent.sizePct as number | undefined) ?? null, wallet: stock ? null : (sent.wallet as string), key, says: (sent.coin as CoinWords | undefined) ?? null } as AskedOf;
+}
+
+/** Is what this account is told of what is left what it should be? Never more than is free
+ *  in a wallet and no order's; nothing before its time, nothing twice, and one swap at a
+ *  time; and of each wallet what is gone, and what its orders have left, is written down.
+ *  `told`: the books once it had said its own. `then`: the orders when it asked. */
+function backAmiss(w: World, userId: string, is: CoinsBack, told: Books, after: Books, then: readonly OrderRecord[], reached: { unsure: number }, onlyLooks = false): string | null {
+  const now = w.clock.now;
+  const worthIt = (usd: number) => usd > BACK_FROM_USD - 1e-6;
+  // (To a hair the least there is: it is told either way.)
+  const isLeast = (usd: number) => sameUsd(usd, BACK_FROM_USD);
+  const [wrote, open, may]: [Wrote[], string[], string[]] = [[], [], []];
+  let [later, maybeLater, either] = [false, false, false];
+  for (const at of wallets([userId])) {
+    const book = told.get(at.name) as CoinBook;
+    open.push(...book.swaps.filter((s) => s.moved === null).map((s) => s.key));
+    // (Looked at for what may be left, and for what an order has that waits: its owner may
+    // have spent that.)
+    if (book.rest <= 0n && !then.some((o) => isIn(o, at) && o.swappedRaw !== null && (isLive(o.status) || o.bookedAt === null))) continue;
+    if (w.purse.down) {
+      later = true;
+      continue;
+    }
+    const t = tally(w, at, book, then);
+    const waits = book.swaps.some((s) => (s.back ? s.moved === 0n && now - (s.endedAt as number) < BACK_AGAIN_MS : underWay(s, now) || (!!s.moved && now - (s.endedAt as number) < SWAPPED_WAITS_MS)));
+    const goes = Math.min(t.rest, t.there - t.aside - t.leaving - w.purse.keep);
+    const its = is.swap?.chain === at.chain && is.swap.wallet === at.wallet ? is.swap : null;
+    const canGo = isLeast(goes) ? its && !waits : worthIt(goes) && !waits;
+    either ||= onlyLooks && isLeast(goes);
+    if (canGo) may.push(...(onlyLooks ? [] : [`$${goes} in ${at.name}`]));
+    else if (its) return `$${coinIn(w, at.chain, BigInt(its.units))} is to go back from ${at.name}, and ${waits ? "that is to wait" : `$${goes} is free`}`;
+    else {
+      const passing = waits || t.moved || t.doubt > 0 || t.leaving > 0;
+      // (Less may be there than was counted, and nobody can tell yet whether that is gone.)
+      const byAHair = Math.abs(t.unsure) < 1e-6;
+      if (t.unsure > 1e-6 && !worthIt(t.rest)) reached.unsure += 1;
+      maybeLater ||= (passing && isLeast(t.rest)) || (byAHair && passing);
+      later ||= (passing && worthIt(t.rest) && !isLeast(t.rest)) || (t.unsure > 0 && !byAHair) || book.swaps.some((s) => underWay(s, now));
+    }
+    wrote.push({ name: at.name, rest: t.rest - (its ? goes : 0), lowered: t.lowered, booked: t.booked, begins: its ? { key: its.key, back: true, units: goes, needs: null, askKey: null } : undefined });
+  }
+  if ((is.swap !== null) !== may.length > 0) return `it is to bring back ${show(is.swap)}, and what can go is ${may.join(" and ") || "nothing"}`;
+  if (is.later !== later && !(is.later && maybeLater) && !either) return `it is told to ask again in a while: ${is.later}, and that should be ${later}`;
+  if (!eq(is.open.map((s) => s.key).sort(), open.sort())) return `it is asked about ${show(is.open)}, and nobody has said yet what came of ${open.join(", ") || "none"}`;
+  return booksAmiss(w, told, after, wrote, then);
 }
 
 /** The rules that hold whatever was called, by whom, and however many calls at
@@ -11767,6 +13202,8 @@ function readBack(sent: Record<string, unknown>, userId: string): OrderRecord {
 function rulesOf(w: World, users: readonly string[], away: ReadonlySet<string>, stood: Set<string>, over: Set<string>) {
   let statusBefore = new Map<string, OrderStatus>();
   let fixedBefore = new Map<string, string>();
+  let hadBefore = new Map<string, bigint>();
+  let darkBefore = new Set<string>();
   let sharesBefore = new Map<string, OrderRecord>();
   let linkBefore = new Map<string, string | null>();
   let overBefore = new Map<string, number | null>();
@@ -11970,6 +13407,13 @@ function rulesOf(w: World, users: readonly string[], away: ReadonlySet<string>, 
       // What an order IS never changes; a link is given once and never changed.
       const fixed = fixedBefore.get(o.id);
       if (fixed !== undefined && fixed !== fixedOf(o)) return `order ${o.id}: a fixed field changed`;
+      // What it has of its owner's dollars gets less while it waits, never more; and it is
+      // not touched once it is over and known to have traded or not: then its wallet's book
+      // has what it left.
+      const had = hadBefore.get(o.id);
+      const mayLose = isLive(before as OrderStatus) || (o.bookedAt === null && (darkBefore.has(o.id) || leftIn(o, w.clock.now) === null));
+      if (had !== undefined && (o.swappedRaw ?? 0n) !== had && ((o.swappedRaw ?? 0n) > had || !mayLose)) return `order ${o.id}, ${before}, had ${had} of its owner's dollars, and has ${o.swappedRaw}`;
+      if (o.swappedRaw === 0n) return `order ${o.id} has none of its owner's dollars, and says 0`;
       // A share's figures move with a split and with nothing else, once, by as
       // much as that moves a share: what a TOKEN costs at them stays.
       const split = added.filter((e) => e.orderId === o.id && e.type === "split");
@@ -12092,6 +13536,8 @@ function rulesOf(w: World, users: readonly string[], away: ReadonlySet<string>, 
 
     statusBefore = new Map(all.map((o) => [o.id, o.status]));
     fixedBefore = new Map(all.map((o) => [o.id, fixedOf(o)]));
+    hadBefore = new Map(all.map((o) => [o.id, o.swappedRaw ?? 0n]));
+    darkBefore = new Set(all.filter((o) => leftIn(o, w.clock.now) === null).map((o) => o.id));
     sharesBefore = new Map(all.map((o) => [o.id, o]));
     linkBefore = new Map(all.map((o) => [o.id, o.linkId]));
     overBefore = new Map(all.map((o) => [o.id, o.fillEndedAt]));
@@ -12201,16 +13647,37 @@ interface Reached {
    *  buys that gave it up because what they brought in was gone. */
   heldInTheWay: number;
   foundSold: number;
+  /** Orders placed once what they were short of had been swapped; ones that took of what
+   *  others had left; ones that counted on a swap that nobody had told the end of; pages
+   *  that were asked first what came of one; wallets whose owner had spent some; orders that
+   *  wait which had less left by that; less there than was counted, and nothing to say yet
+   *  whether that was gone; pages that could swap beside an order that was being paid for;
+   *  and what went back. */
+  swappedFor: number;
+  passedOn: number;
+  onTrust: number;
+  foundOut: number;
+  spent: number;
+  lowered: number;
+  unsure: number;
+  besidePaying: number;
+  broughtBack: number;
+  /** ... and looks beside a trade by hand, which bring nothing back. */
+  onlyLooked: number;
 }
 
 /** What a dropped statement can be, under any call. */
-const DROPPED: readonly MemoryMethod[] = ["move", "move", "setPending", "stampChecked", "clearPending", "keepReport", "note", "listForUser", "listLive", "get", "getByKey", "place", "putAway", "putAway", "putInShares"];
+const DROPPED: readonly MemoryMethod[] = ["move", "move", "setPending", "stampChecked", "clearPending", "keepReport", "note", "listForUser", "listLive", "get", "getByKey", "place", "putAway", "putAway", "putInShares", "readBook", "keepBook", "endSwaps"];
 /** How many shares a token of the stock comes to stand for. (The second is a
  *  dividend, when it follows the first.) */
 const SPLITS = [1, 1.02, 2, 10, 0.125] as const;
 
+/** What a run that is about the coin in their wallets does: it places orders mostly, and
+ *  takes them down, slides, and lets time pass. */
+const ABOUT_COIN = [5, 20, 20, 40, 40, 55, 55, 55, 55, 55, 55, 55, 65, 65, 70, 70, 85, 85] as const;
+
 /** One seeded run. Returns the first rule broken, with enough to run it again. */
-async function seededRun(seed: number, steps: number, reached: Reached): Promise<string | null> {
+async function seededRun(seed: number, steps: number, reached: Reached, ofCoin = false): Promise<string | null> {
   const rand = prng(seed);
   const pick = <T>(xs: readonly T[]): T => xs[Math.floor(rand() * xs.length)];
   const chance = (p: number) => rand() < p;
@@ -12219,7 +13686,7 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
   // never asking whether its size is taken.
   w.proofs.deaf = chance(0.5);
   const users = ["ann", "bob"];
-  const assets = [MEME, RH, STOCK];
+  const assets = ofCoin ? [MEME, RH, GRAD, STOCK] : [MEME, RH, STOCK];
   const price = new Map<string, number>(assets.map((a) => [assetKey(a), 100]));
   const away = new Set<string>();
   const stood = new Set<string>();
@@ -12246,9 +13713,86 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
    *  (Apart too.) Plenty mostly. */
   const money = prng(seed ^ 0x77a31);
   const oneOf = <T>(xs: readonly T[]): T => xs[Math.floor(money() * xs.length)];
+  /** What was swapped for an order, what one of the coin is worth, and what goes back
+   *  into dollars. (Apart as well.) */
+  const coin = prng(seed ^ 0x1c0b5);
+  /** Is something being traded by hand, as a page of theirs looks? */
+  const byHand = prng(seed ^ 0x3b14d);
+  const anyOf = <T>(xs: readonly T[]): T => xs[Math.floor(coin() * xs.length)];
+  /** What came of a swap: nothing, what it was asked for, or a little more; and of one back,
+   *  some of it. */
+  const cameOf = ({ back, units }: Pick<CoinSwap, "back" | "units">) => ((units * BigInt(anyOf(back ? [0, 100, 100, 60] : [0, 100, 101, 103]))) / 100n).toString();
+  /** What a page says of the coin: of some of the swaps that nobody has told the end of,
+   *  what came of them, and of others that it cannot say so yet; now and then of one that
+   *  there never was, or that is somebody else's. */
+  const words = (who: string, books: Books): CoinWords => {
+    const [came, left]: [{ key: string; units: string }[], string[]] = [[], []];
+    for (const [name, { swaps }] of books) {
+      for (const s of swaps) {
+        const says = coin();
+        const its = name.startsWith(`${who} `);
+        if (!its && says < 0.05) came.push({ key: s.key, units: String(s.units) });
+        if (!its || s.moved !== null) continue;
+        if (says < 0.4) came.push({ key: s.key, units: cameOf(s) });
+        else if (says < 0.7) left.push(s.key);
+      }
+    }
+    if (coin() < 0.1) came.push({ key: "a-swap-there-is-not", units: "5000" });
+    return { came, left };
+  };
+  const inUnits = (came: CoinWords["came"]) => came.map(({ key, units }) => ({ key, units: BigInt(units) }));
+  /** Was it told what is due of the money? And is what is written of that, in the order and
+   *  in the books, what follows from it? `was`, `then`: as they were when it asked. */
+  const moneyAmiss = async (who: string, sent: Record<string, unknown>, r: Result<PlacedOrder>, was: Books, then: readonly OrderRecord[]): Promise<string | null> => {
+    const asked = readBack(sent, who);
+    const name = `${who} ${asked.chain} ${asked.wallet}`;
+    const told = toldIn(was, who, inUnits(asked.says?.came ?? []), w.clock.now);
+    const [is, book] = [await booksOf(w, users), told.get(name) ?? null];
+    const nothing = () => booksAmiss(w, told, is, [], then);
+    const { swap = null, open = null }: { swap?: SwapAsked | null; open?: readonly SwapOpen[] | null } = r.ok ? {} : r.refusal;
+    const code = codeOf(r);
+    // ("Busy" is said for other reasons too: then nothing is asked of the page.)
+    const ofMoney = MONEY_CODES.includes(code) || (code === "BUSY" && (swap || open));
+    if (r.ok ? r.value.replayed : !ofMoney) return swap || open ? `its page is asked for ${show([swap, open])}` : nothing();
+    // (Some of them it has looked into first.)
+    const orders = w.store.all().flatMap((o) => then.filter((b) => b.id === o.id).map((b) => ({ ...o, bookedAt: b.bookedAt, swappedRaw: b.swappedRaw })));
+    // Less the one whose place it takes. One that a take profit or a stop only names
+    // stands on.
+    const itsPlace = (o: OrderRecord) => (isLimit(asked.kind) ? o.id === sent.replaces : o.kind === asked.kind && o.parentId === null && spotOf(o) === spotOf(asked));
+    const gone = orders.filter(itsPlace).map((o) => o.id);
+    const due = moneyDue(w, asked, orders, gone, book);
+    if (code !== (due.code ?? "ok")) return `it was due ${due.code ?? "to be placed"}, with $${w.purse.usd} (${w.purse.keep} of it kept) and ${w.inWallet(asked, asked.wallet)} tokens there, and this book: ${show(book)}`;
+    const usd = (units: bigint | null) => coinIn(w, asked.chain, units);
+    if (r.ok) {
+      const kept = peek(w, r.value.order.id);
+      const { most, ofDollars = 0, onTrust } = due;
+      if (most === undefined || !book) return kept.payMostRaw !== null || kept.swappedRaw !== null ? `it sets ${kept.payMostRaw} of a coin aside, and pays with none` : nothing();
+      if (!sameUsd(usd(kept.payMostRaw), most) || !sameUsd(usd(kept.swappedRaw), ofDollars) || kept.swappedRaw === 0n) return `it sets $${usd(kept.payMostRaw)} aside, $${usd(kept.swappedRaw)} of them made of dollars, and that should be $${most} and $${ofDollars}, by this book: ${show(book)}`;
+      const t = tally(w, asked as Whose, book, orders, gone);
+      if (onTrust && ofDollars > 0) reached.onTrust += 1;
+      if (ofDollars > 0 && !book.swaps.some((s) => s.askKey === asked.key)) reached.passedOn += 1;
+      if (t.spent > 1) reached.spent += 1;
+      if (t.lowered.length > 0) reached.lowered += 1;
+      return booksAmiss(w, told, is, [{ name, rest: t.rest - ofDollars, lowered: t.lowered, booked: t.booked }], then);
+    }
+    if (code === "BUSY") reached.besidePaying += 1;
+    // What its page can do about it: find out what came of the swaps that are open, or
+    // make what is missing of its owner's dollars.
+    const { says } = asked;
+    if (due.missing === undefined || due.needs === undefined || says === null || !book) return swap || open ? `its page is asked for ${show([swap, open])}` : nothing();
+    const first = book.swaps.filter((s) => s.moved === null && !says.left.includes(s.key)).map((s) => ({ key: s.key, ago: w.clock.now - s.begunAt, ...(s.askKey === asked.key ? { its: true } : {}) }));
+    if (first.length > 0) return swap || !eq(open, first) ? `its page is asked for ${show([swap, open])}, and is to find out first what came of ${show(first)}` : nothing();
+    if (open || !swap || !eq([swap.chain, swap.wallet], [asked.chain, asked.wallet]) || !sameUsd(usd(BigInt(swap.units)), due.missing)) return `its page is asked for ${show([swap, open])}, and $${due.missing} are missing`;
+    const t = tally(w, asked as Whose, book, orders);
+    if (t.spent > 1) reached.spent += 1;
+    if (t.lowered.length > 0) reached.lowered += 1;
+    return booksAmiss(w, told, is, [{ name, rest: t.rest, lowered: t.lowered, booked: t.booked, begins: { key: swap.key, back: false, units: due.missing, needs: due.needs, askKey: asked.key } }], then);
+  };
   const fillPurse = () => {
+    if (coin() < 0.2) w.purse.coinUsd = anyOf([100, 100, 92, 60, 118, 250]);
     w.purse.usd = money() < 0.85 ? 1_000_000 : oneOf([0, 24.4, 24.6, 40, 80]);
     w.purse.keep = money() < 0.5 ? 0 : 2;
+    w.purse.each = w.purse.keep / 4;
     w.purse.down = money() < 0.03;
     w.purse.tokens.clear();
     for (const a of [MEME, RH]) if (money() < 0.4) w.purse.tokens.set(assetKey(a), oneOf([0, 0.28, 0.281, 0.56, 1, 3, 100]));
@@ -12396,6 +13940,7 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
       unshown = null;
     }
     const before = w.store.all();
+    const books = await booksOf(w, users);
     const linesBefore = w.store.events.length;
     let what = "";
     /** Whose call this step was; null for the watcher's, or for none. */
@@ -12403,11 +13948,13 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
     let quiet = false;
     let pausedLook = false;
     let nothingReported = false;
+    /** An order is asked for, and nothing else is about anybody's coin. */
+    let places = false;
     const at = `seed ${seed} step ${step}`;
     const found = turnedUp === null ? null : peek(w, turnedUp);
     turnedUp = null;
     const exitFlies = before.some((e) => e.status === "filling" && e.parentId !== null && peek(w, e.parentId).putAwayAt === null);
-    const roll = found !== null ? 70 : exitFlies && apart() < 0.04 ? 62.5 : rand() * 100;
+    const roll = found !== null ? 70 : exitFlies && apart() < 0.04 ? 62.5 : ofCoin ? pick(ABOUT_COIN) : rand() * 100;
     // Now and then the store drops one statement of the call this step makes.
     const injected = roll >= 24 && roll < 91 && chance(0.05);
     if (injected) {
@@ -12485,11 +14032,11 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
         if (amiss) return `${at}: ${what}: order ${amiss.id}, ${amiss.status}, was answered as ${show(answered.get(amiss.id))}`;
       } else if (roll < 62) {
         actor = pick(users);
-        const a = pick(assets);
+        const a = pick(ofCoin ? [MEME, RH, GRAD] : assets);
         const p = price.get(assetKey(a)) as number;
         // (Now and then the very kind that is mid-fill there: it cannot be replaced.)
         const flying = w.store.all().find((o) => o.userId === actor && o.status === "filling" && o.parentId === null && (o.kind === "take-profit" || o.kind === "stop-loss") && assetKey(o) === assetKey(a));
-        const kind = flying && chance(0.5) ? flying.kind : a === STOCK && chance(0.8) ? "limit-buy" : pick(ORDER_KINDS);
+        const kind = flying && chance(0.5) ? flying.kind : (a === STOCK || ofCoin) && chance(0.8) ? "limit-buy" : pick(ORDER_KINDS);
         const side = pick(["right", "right", "right", "right", "wrong", "at"]);
         const by = pick([0.002, 0.004, 0.01, 0.03, 0.1]);
         const level = side === "at" ? p : side === "right" ? levelFor(kind, p, by) : levelFor(kind, p, -by);
@@ -12506,8 +14053,12 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
         const wished = since();
         if (wished !== null) fresh.askedAt = wished;
         fillPurse();
+        // (A launch's buy is often short of its chain's coin, and its page can mostly do
+        // something about that.)
+        if (kind === "limit-buy" && a !== STOCK && coin() < (ofCoin ? 0.8 : 0.5)) w.purse.usd = anyOf([0, 3, 20, 26, 30, 60]);
+        if (coin() < 0.8) fresh.coin = words(actor, books);
         // Sigma's own figure, one, or a raised one.
-        w.room.limits = oneOf([null, 2, ROOM]);
+        w.room.limits = ofCoin ? ROOM : oneOf([null, 2, ROOM]);
         // Now and then a buy that is held there turns out to be in its wallet no
         // more, and keeps the only place.
         if (isLimit(kind) && before.some((o) => o.userId === actor && wasMade(o) && o.putAwayAt === null && assetKey(o) === assetKey(a)) && money() < 0.4) {
@@ -12519,8 +14070,28 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
         const sent = !again ? fresh : changed ? { ...again.sent, ...other() } : again.sent;
         what = `${actor} places a ${String(sent.kind)} at ${String(sent.levelUsd)} on ${(sent.asset as OrderAsset).chain}${again ? ` with ${again.userId}'s old key${changed ? ", on another order" : ""}` : ""}${named ? ` in the place of ${named.id}, ${named.status}` : ""}`;
         const gone = before.filter((o) => o.userId === actor && maybeSold(o)).map((o) => o.id);
+        places = true;
+        /** It was taken: is it there, and was there room for it? */
+        const taken = (is: PlacedOrder, said: Record<string, unknown>): string | null => {
+          if (is.replayed) reached.replays += 1;
+          else sentKeys.push({ userId: actor as string, sent: said, id: is.order.id });
+          if (is.replacedId) reached.replaced += 1;
+          const kept = w.store.all().find((o) => o.id === is.order.id);
+          if (!kept || kept.userId !== actor) return `answered with an order that is not ${actor}'s`;
+          if (is.replayed) return null;
+          // The limit orders there, and the buys of them that have filled and
+          // are not sold yet: as many as there is room for. (Not one that takes
+          // another's place.)
+          const theirs = w.store.all().filter((o) => spotOf(o) === spotOf(kept) && isLimit(o.kind));
+          const here = theirs.filter((o) => isLive(o.status) || (wasMade(o) && o.putAwayAt === null)).length;
+          if (isLimit(kept.kind) && is.replacedId === null && here > most) return `taken as the ${here}th limit order on one asset, where there is room for ${most}`;
+          if (!(w.switches.placing && w.switches.watching)) return `placed with placing ${w.switches.placing}, watching ${w.switches.watching}`;
+          return null;
+        };
         const r = await w.svc.place(actor, sent);
         reached.answers.add(`place ${codeOf(r)}`);
+        const cash = injected ? null : await moneyAmiss(actor, sent, r, books, before);
+        if (cash) return `${at}: ${what}: answered ${codeOf(r)}${r.ok ? "" : ` "${r.refusal.message}"`}: ${cash}`;
         // A held buy whose tokens are gone gives its place up: that is no
         // owner's word, and no sale that anybody proved.
         for (const id of gone) {
@@ -12552,11 +14123,6 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
             if (lives < most) reached.heldInTheWay += 1;
           }
           if (MONEY_CODES.includes(code)) {
-            // (Less the one whose place it takes. One that a take profit or a stop
-            // only names stands on.)
-            const itsPlace = (o: OrderRecord) => (isLimit(asked.kind) ? o.id === sent.replaces : o.kind === asked.kind && o.parentId === null && spotOf(o) === spotOf(asked));
-            const due = moneyDue(w, asked, before.filter((o) => o.id !== asked.id && !itsPlace(o)));
-            if (due !== code) return `${at}: ${what}: told ${code} "${r.refusal.message}", and it was due ${due}, with $${w.purse.usd} (${w.purse.keep} of it kept) and ${w.inWallet(asked, asked.wallet)} tokens there`;
             if (w.store.all().length !== before.length) return `${at}: ${what}: told ${code}, and something was kept`;
             reached.unfunded += 1;
           }
@@ -12569,21 +14135,37 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
           if (changed && codeOf(r) !== "INVALID_KEY" && !(splits > 0 && sent.levelUsd !== again.sent.levelUsd)) return `${at}: ${what}: answered ${codeOf(r)}`;
           if (!changed && splits < 2 && !(r.ok && r.value.replayed)) return `${at}: ${what}: not answered with the order it placed: ${codeOf(r)}`;
         }
-        if (r.ok) {
-          if (r.value.replayed) reached.replays += 1;
-          else sentKeys.push({ userId: actor, sent, id: r.value.order.id });
-          if (r.value.replacedId) reached.replaced += 1;
-          const kept = w.store.all().find((o) => o.id === r.value.order.id);
-          if (!kept || kept.userId !== actor) return `${at}: ${what}: answered with an order that is not ${actor}'s`;
-          // The limit orders there, and the buys of them that have filled and
-          // are not sold yet: as many as there is room for. (Not one that takes
-          // another's place.)
-          const theirs = w.store.all().filter((o) => spotOf(o) === spotOf(kept) && isLimit(o.kind));
-          const here = theirs.filter((o) => isLive(o.status) || (wasMade(o) && o.putAwayAt === null)).length;
-          if (!r.value.replayed && isLimit(kept.kind) && r.value.replacedId === null && here > most) return `${at}: ${what}: taken as the ${here}th limit order on one asset, where there is room for ${most}`;
-          const short = r.value.replayed ? null : moneyDue(w, kept, w.store.all());
-          if (short !== null) return `${at}: ${what}: taken, and it was due ${short}, with $${w.purse.usd} (${w.purse.keep} of it kept) and ${w.inWallet(kept, kept.wallet)} tokens there`;
-          if (!r.value.replayed && !(w.switches.placing && w.switches.watching)) return `${at}: ${what}: placed with placing ${w.switches.placing}, watching ${w.switches.watching}`;
+        const amiss = r.ok ? taken(r.value, sent) : null;
+        if (amiss) return `${at}: ${what}: ${amiss}`;
+        // Its page does as it is told: it finds out what came of the swaps that are open, or
+        // makes what is missing of its owner's dollars, and asks for the order once more.
+        for (let [answer, asks, rounds] = [r, sent, 0]; !injected && rounds < 5 && !answer.ok && coin() < 0.9; rounds += 1) {
+          const { swap, open } = answer.refusal;
+          if (!swap && !open) break;
+          const { came, left } = asks.coin as CoinWords;
+          const now = await booksOf(w, users);
+          const all = [...now.values()].flatMap((b) => b.swaps);
+          const [also, not]: [{ key: string; units: string }[], string[]] = [[], []];
+          for (const { key } of open ?? []) {
+            if (coin() < 0.25) not.push(key);
+            else also.push({ key, units: cameOf(all.find((s) => s.key === key) as CoinSwap) });
+          }
+          if (swap) {
+            const units = (BigInt(swap.units) * BigInt(1_000 + Math.floor(coin() * 30))) / 1_000n;
+            w.purse.usd += coinIn(w, swap.chain, units);
+            also.push({ key: swap.key, units: units.toString() });
+          }
+          asks = { ...asks, coin: { came: [...came, ...also], left: [...left, ...not] } };
+          if (coin() < 0.5) w.advance(SHOWN_AFTER_MS + SEC);
+          const [then, stand] = [await booksOf(w, users), w.store.all()];
+          answer = await w.svc.place(actor, asks);
+          const so = `${what}, ${swap ? `and with ${swap.units} of the coin swapped for it` : `once it is said what came of ${show(open)}`}: answered ${codeOf(answer)}${answer.ok ? "" : ` "${answer.refusal.message}"`}`;
+          const wrong = (answer.ok ? taken(answer.value, asks) : null) ?? (await moneyAmiss(actor, asks, answer, then, stand));
+          if (wrong) return `${at}: ${so}: ${wrong}`;
+          // One swap is enough of what was missing.
+          if (swap && codeOf(answer) === "NOT_ENOUGH_FUNDS") return `${at}: ${so}`;
+          if (open) reached.foundOut += 1;
+          if (swap && answer.ok) reached.swappedFor += 1;
         }
       } else if (roll < 63.5) {
         // A buy is put away: a held one mostly, by its owner mostly; and one
@@ -12679,7 +14261,8 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
               if (b.status !== "filling" || is.status !== "filling") continue;
               const waits = w.clock.now - Math.max(b.fillStartedAt as number, b.fillReportedAt ?? 0) <= PRIOR_SLIDE_WAIT_MS;
               const told = w.proofs.asked.slice(asked).filter((q) => q.order.id === b.id);
-              if (!planned(b) ? waits : b.fillReportedAt !== null && waits) return `${at}: ${what}: accepted while the trade of order ${b.id}, a ${b.kind}, was not proved yet`;
+              // (What a buy with no plan brings in is its owner's to sell, come or not.)
+              if (planned(b) ? b.fillReportedAt !== null && waits : ORDER_SIDE[b.kind] === "sell" && waits) return `${at}: ${what}: accepted while the trade of order ${b.id}, a ${b.kind}, was not proved yet`;
               if (planned(b) && told.length === 0) return `${at}: ${what}: accepted beside the slide on order ${b.id}, and nobody looked for that one's trade`;
               const last = told[told.length - 1]?.answer;
               if (planned(b) && waits && last?.state === "unavailable" && last.maybe) return `${at}: ${what}: accepted beside the slide on order ${b.id}, whose trade is there and cannot be told`;
@@ -12892,6 +14475,8 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
     }
     // A step that is not a call on the service changes nothing at all.
     if (quiet && (!eq(all, before) || added.length)) return `${at}: ${what}: the orders changed with nobody calling`;
+    // What a wallet's coin is for changes only as somebody asks about it.
+    if (!places) for (const [name, b] of await booksOf(w, users)) if (b.turn !== books.get(name)?.turn || b.rest !== books.get(name)?.rest) return `${at}: ${what}: the book of ${name} was ${show(books.get(name))}, and is ${show(b)}`;
     // A paused look leaves every waiting and ready order exactly as it was,
     // but for a partner cancelled by a fill that was proved during the pause,
     // and for one whose last slide nobody has settled: its trade is looked for
@@ -12933,6 +14518,33 @@ async function seededRun(seed: number, steps: number, reached: Reached): Promise
       else if (added.some((x) => x.move === "fill" && x.orderId === e.orderId)) reached.overAtOnce += 1;
       else if (added.some((x) => x.move === "fill" && peek(w, x.orderId).parentId === e.orderId)) reached.soldByOwn += 1;
       else reached.soldWhole += 1;
+    }
+
+    // Now and then a page of theirs asks what is left there, and does as it is told.
+    if (coin() < (ofCoin ? 0.3 : 0.15)) {
+      const who = anyOf(users);
+      w.purse.usd = anyOf([1_000_000, 1_000_000, 0, 0.5, 20, 60, 140]);
+      w.purse.keep = anyOf([0, 2]);
+      w.purse.each = w.purse.keep / 4;
+      w.purse.down = coin() < 0.05;
+      let said = coin() < 0.5 ? words(who, await booksOf(w, users)).came : [];
+      for (;;) {
+        const [was, then, onlyLooks] = [await booksOf(w, users), w.store.all(), byHand() < 0.3];
+        const is = await w.svc.back(who, inUnits(said), onlyLooks);
+        const told = toldIn(was, who, inUnits(said), w.clock.now);
+        const amiss = backAmiss(w, who, is, told, await booksOf(w, users), then, reached, onlyLooks);
+        if (amiss) return `${at}: ${who}'s page says ${show(said)} and ${onlyLooks ? "only looks at" : "asks"} what is left, with $${w.purse.usd} (${w.purse.keep} of it kept) there: ${amiss}`;
+        reached.onlyLooked += onlyLooks ? 1 : 0;
+        // (What it has of dollars was looked at just now.)
+        const blank = (o: OrderRecord) => ({ ...o, bookedAt: null, swappedRaw: null, updatedAt: 0 });
+        const other = w.store.all().find((o, i) => !eq(blank(o), blank(then[i])));
+        if (other) return `${at}: ${who}'s page asks what is left, and order ${other.id} is another one now`;
+        if (!is.swap || coin() < 0.2) break;
+        reached.broughtBack += 1;
+        const units = cameOf({ back: true, units: BigInt(is.swap.units) });
+        w.purse.usd = Math.max(0, w.purse.usd - coinIn(w, is.swap.chain, BigInt(units)));
+        said = [{ key: is.swap.key, units }];
+      }
     }
     reached.steps += 1;
   }
@@ -13037,7 +14649,7 @@ async function seededLooks(seed: number, looks: number, cut: Cut): Promise<strin
     const near = chance(0.1);
     owners += 1;
     const out = await w.store.place({
-      order: { userId: `owner-${Math.floor(owners / 4)}`, assetKind: "launch", chain: a.chain, evmChainId: null, cluster: SCOPE.cluster, address: a.address, label: "MEME", kind: "limit-buy", levelUsd: near ? pick([95, 90]) : 10, sizeUsd: 25, sizePct: null, sizeTokens: null, tpPct: null, slPct: null, parentId: null, slippageBps: ORDER_SLIPPAGE_BPS, wallet: WALLET_1, placedPriceUsd: 100, sharesPerToken: null, placedPriceAt: w.clock.now, executor: "notify", expiresAt: null, askedAt: w.clock.now },
+      order: { userId: `owner-${Math.floor(owners / 4)}`, assetKind: "launch", chain: a.chain, evmChainId: null, cluster: SCOPE.cluster, address: a.address, label: "MEME", kind: "limit-buy", levelUsd: near ? pick([95, 90]) : 10, sizeUsd: 25, sizePct: null, sizeTokens: null, tpPct: null, slPct: null, parentId: null, slippageBps: ORDER_SLIPPAGE_BPS, wallet: WALLET_1, payMostRaw: 250_000_000n, swappedRaw: null, placedPriceUsd: 100, sharesPerToken: null, placedPriceAt: w.clock.now, executor: "notify", expiresAt: null, askedAt: w.clock.now },
       idempotencyKey: `looks:${owners}`,
       caps: { perUser: MAX_LIVE_ORDERS_PER_USER, limitsPerAsset: ROOM },
       scope: SCOPE,
@@ -13216,6 +14828,8 @@ interface Raced {
   spared: number;
   askedAgain: number;
   heldUp: number;
+  /** What orders had left, brought back into dollars. */
+  broughtBack: number;
 }
 
 /** A take profit or a stop: one of a pair. */
@@ -13384,6 +14998,47 @@ async function seededRace(seed: number, steps: number, raced: Raced): Promise<st
   let made = 0;
   let downFor = 0;
   let wrong: string | null = null;
+  /** Of each of their wallets: so much of its coin was made of dollars so far; and the
+   *  swaps that made dollars of some again, with what each of them took. (Drawn apart as
+   *  well.) */
+  const coin = prng(seed ^ 0x1c0b5);
+  /** Is something being traded by hand, as a page of theirs looks? */
+  const byHand = prng(seed ^ 0x3b14d);
+  const madeOf = new Map<string, bigint>();
+  const wentBack = new Map<string, { name: string; units: bigint }>();
+  /** So much comes in, for an order that is never asked for again. */
+  const comesIn = async () => {
+    const at = { userId: users[Math.floor(coin() * users.length)], chain: "solana", network: SCOPE.cluster as string, wallet: coin() < 0.5 ? WALLET_1 : WALLET_2 };
+    const units = inCoin([1, 20, 25, 60][Math.floor(coin() * 4)]);
+    for (;;) {
+      const { turn, rest } = await w.store.readBook(at, w.clock.now);
+      const swap = await w.store.keepBook(at, { turn, rest, booked: [], begins: { back: false, units, needs: units, askKey: newKey() } }, w.clock.now);
+      if (!swap) continue;
+      await w.store.endSwaps(at.userId, [{ key: swap.key, units }], w.clock.now);
+      madeOf.set(`${at.userId} ${at.wallet}`, (madeOf.get(`${at.userId} ${at.wallet}`) ?? 0n) + units);
+      return;
+    }
+  };
+  /** A page of theirs asks what is left, and does as it is told. */
+  const seesTo = async () => {
+    const who = users[Math.floor(coin() * users.length)];
+    let said: { key: string; units: bigint }[] = [];
+    for (;;) {
+      // (While something is traded by hand, it only looks.)
+      if (byHand() < 0.3 && (await w.svc.back(who, said, true)).swap) wrong ??= `${who}'s page only looked, and is asked for a swap`;
+      const { swap } = await w.svc.back(who, said);
+      if (!swap) return;
+      if (wentBack.has(swap.key)) wrong ??= `${who}'s page is asked for ${swap.key} a second time`;
+      const it = { name: `${who} ${swap.wallet}`, units: BigInt(swap.units) };
+      wentBack.set(swap.key, it);
+      raced.broughtBack += 1;
+      // (It was closed there, and nobody ever says what came of that one.)
+      if (coin() < 0.2) return;
+      await pace();
+      if (coin() < 0.2) it.units = 0n;
+      said = [{ key: swap.key, units: it.units }];
+    }
+  };
   /** The stock: how many shares a token stands for, and what a token costs.
    *  (Drawn apart, so that the rest of a run is what it was.) */
   const apart = prng(seed ^ 0x5b117);
@@ -13496,6 +15151,7 @@ async function seededRace(seed: number, steps: number, raced: Raced): Promise<st
     if (named) b.replaces = named.id;
     const wished = since();
     if (wished !== null) b.askedAt = wished;
+    if (coin() < 0.5) b.coin = { came: [], left: [] };
     const askedAt = wished ?? w.clock.now;
     const answers = await Promise.all(
       Array.from({ length: chance(0.3) ? 2 : 1 }, async () => {
@@ -13542,6 +15198,7 @@ async function seededRace(seed: number, steps: number, raced: Raced): Promise<st
   if (apart() < 0.2) {
     const who = users[apart() < 0.5 ? 0 : 1];
     const all = (await place(w, who, MEME, "limit-sell", 130, { sizePct: 100 })).order.id;
+    await place(w, who, MEME, "stop-loss", 20);
     const slip = await slideOn(w, who, await ready(w, who, MEME, "limit-buy", 90, { tpPct: 50, slPct: -20 }));
     const bought = aTrade(MEME);
     w.lands(bought.ref, boughtFor(25, 0.28), { userId: who, side: "buy", at: w.clock.now + SEC, seenAt: w.clock.now + 2 * MIN });
@@ -13601,6 +15258,8 @@ async function seededRace(seed: number, steps: number, raced: Raced): Promise<st
       calls.push(() => w.svc.check(who, a));
     }
     if (chance(0.4)) calls.push(places);
+    if (coin() < 0.2) calls.push(comesIn);
+    if (coin() < 0.2) calls.push(seesTo);
     for (const o of w.store.all()) {
       if (o.status === "triggered") for (let taps = pick([0, 0, 1, 1, 2]); taps > 0; taps -= 1) calls.push(() => slide(o.userId, o.id));
       // (An owner whose slide came to nothing gives up on the order more often.)
@@ -13639,6 +15298,16 @@ async function seededRace(seed: number, steps: number, raced: Raced): Promise<st
   }
   const rule = (await broken()) ?? (await outlasts(w, broken));
   if (rule) return `${at("after the last")}: ${rule}`;
+  // Whatever was made of dollars is an order's, or was paid, or went back, or is there: all
+  // of it, and once. (There was always plenty beside it.)
+  for (const name of users.flatMap((u) => [WALLET_1, WALLET_2].map((at) => `${u} ${at}`))) {
+    const [who, wallet] = name.split(" ");
+    const theirs = w.store.all().filter((o) => o.userId === who && o.wallet === wallet && o.assetKind === "launch");
+    const has = theirs.reduce((sum, o) => sum + (o.swappedRaw ?? 0n) - (o.bookedAt === null ? 0n : (leftIn(o, w.clock.now) ?? 0n)), 0n);
+    const back = [...wentBack.values()].reduce((sum, b) => (b.name === name ? sum + b.units : sum), 0n);
+    const [due, { rest }] = [(madeOf.get(name) ?? 0n) - has - back, await bookOf(w, MEME, wallet, who)];
+    if (rest !== due) return `${at("after the last")}: of ${madeOf.get(name) ?? 0n} that came into ${name}, orders have ${has} and ${back} went back, and the book says that ${rest} is there`;
+  }
   const holds = new Set(w.store.all().map((o) => o.fillRef));
   for (const t of named) {
     const o = peek(w, t.id);
@@ -14443,13 +16112,20 @@ async function seededRuns() {
 
   const alone = some(72);
   const STEPS = 400;
-  const reached: Reached = { steps: 0, statuses: new Set(), reasons: new Set(), answers: new Set(), replays: 0, replaced: 0, changed: 0, partnerCancels: 0, bells: 0, injected: 0, sameSlide: 0, pairLooks: 0, afterEnd: 0, foundLater: 0, named: 0, found: 0, late: 0, over: 0, before: 0, repeats: 0, exits: 0, exitFills: 0, putAway: 0, soldByOwn: 0, soldWhole: 0, endedLater: 0, overAtOnce: 0, pairOver: 0, besidePair: 0, besideCarried: 0, besideSell: 0, toldByPair: 0, toldByCarried: 0, toldBySell: 0, stoodFor: 0, askedAgain: 0, olderWishes: 0, changedFirst: 0, splits: 0, splitReady: 0, unfunded: 0, counted: 0, besidePlan: 0, heldInTheWay: 0, foundSold: 0 };
+  const reached: Reached = { steps: 0, statuses: new Set(), reasons: new Set(), answers: new Set(), replays: 0, replaced: 0, changed: 0, partnerCancels: 0, bells: 0, injected: 0, sameSlide: 0, pairLooks: 0, afterEnd: 0, foundLater: 0, named: 0, found: 0, late: 0, over: 0, before: 0, repeats: 0, exits: 0, exitFills: 0, putAway: 0, soldByOwn: 0, soldWhole: 0, endedLater: 0, overAtOnce: 0, pairOver: 0, besidePair: 0, besideCarried: 0, besideSell: 0, toldByPair: 0, toldByCarried: 0, toldBySell: 0, stoodFor: 0, askedAgain: 0, olderWishes: 0, changedFirst: 0, splits: 0, splitReady: 0, unfunded: 0, counted: 0, besidePlan: 0, heldInTheWay: 0, foundSold: 0, swappedFor: 0, passedOn: 0, onTrust: 0, foundOut: 0, spent: 0, lowered: 0, unsure: 0, besidePaying: 0, broughtBack: 0, onlyLooked: 0 };
   const broken = await through(alone, (seed) => seededRun(seed, STEPS, reached));
   check(`${alone.length} seeded runs of ${STEPS} steps, one call at a time: every rule held after every step`, broken.length === 0, `${broken.length} runs broke a rule; the first: ${broken[0]} ${again}`);
 
+  // The same, mostly about what is in their wallets and what it is for.
+  const ofCoin = some(40);
+  const coins = { swappedFor: 0, passedOn: 0, onTrust: 0, foundOut: 0, spent: 0, lowered: 0, unsure: 0, besidePaying: 0, broughtBack: 0, onlyLooked: 0 };
+  const about: Reached = { ...reached, statuses: new Set(), reasons: new Set(), answers: new Set(), ...coins };
+  const spilt = await through(ofCoin, (seed) => seededRun(seed, STEPS, about, true));
+  check(`${ofCoin.length} seeded runs of ${STEPS} steps about the coin in their wallets: every order was told what was due, and every wallet's book said what its coin is for`, spilt.length === 0, `${spilt.length} runs broke a rule; the first: ${spilt[0]} ${again}`);
+
   const together = some(32);
   const RACE_STEPS = 250;
-  const raced: Raced = { steps: 0, slides: 0, trades: 0, named: 0, found: 0, recovered: 0, released: 0, failed: 0, already: 0, busy: 0, kept: 0, outages: 0, byHand: 0, short: 0, lateNames: 0, endedNames: 0, swapped: 0, exits: 0, exitFills: 0, overMidSlide: 0, overAtOnce: 0, otherWallet: 0, splits: 0, changed: 0, tooLateToChange: 0, spared: 0, askedAgain: 0, heldUp: 0 };
+  const raced: Raced = { steps: 0, slides: 0, trades: 0, named: 0, found: 0, recovered: 0, released: 0, failed: 0, already: 0, busy: 0, kept: 0, outages: 0, byHand: 0, short: 0, lateNames: 0, endedNames: 0, swapped: 0, exits: 0, exitFills: 0, overMidSlide: 0, overAtOnce: 0, otherWallet: 0, splits: 0, changed: 0, tooLateToChange: 0, spared: 0, askedAgain: 0, heldUp: 0, broughtBack: 0 };
   const tangled = await through(together, (seed) => seededRace(seed, RACE_STEPS, raced));
   check(`${together.length} seeded runs of ${RACE_STEPS} steps, several calls at once: every rule held, no order was offered a second slide on top of its own trade, and no trade that was named in time went unclaimed`, tangled.length === 0, `${tangled.length} runs broke a rule; the first: ${tangled[0]} ${again}`);
 
@@ -14480,6 +16156,8 @@ async function seededRuns() {
   // A run that never got anywhere proves nothing: say what these reached.
   check("... and enough was met on them", ["bought", "sold of the rest", "sold by a buy's own", "handed a count", "handed a share", "BUSY"].every((what) => (moved.get(what) ?? 0) >= 40), show(Object.fromEntries(moved)));
   check("the runs took every step they were given", reached.steps === alone.length * STEPS && raced.steps === together.length * RACE_STEPS && cut.looks === short.length * LOOKS, `${reached.steps}, ${raced.steps} and ${cut.looks}`);
+  Object.assign(coins, Object.fromEntries(Object.keys(coins).map((k) => [k, about[k as keyof typeof coins]])));
+  check("orders were placed on what was swapped for them, on what others had left, and on what nobody could say yet; swaps were found out about; owners had spent some, and orders that wait had less left by it; pages swapped beside one that was being paid for; and what orders left went back", Object.values(coins).every((n) => n >= 5), show(coins));
   const statuses: OrderStatus[] = ["open", "triggered", "filling", "filled", "failed", "cancelled", "expired"];
   check("orders were seen in every status", statuses.every((s) => reached.statuses.has(s)), [...reached.statuses].join());
   check("orders ended for every reason", ["user", "replaced", "partner-filled", "expired", "unconfirmed"].every((r) => reached.reasons.has(r)), [...reached.reasons].join());
@@ -14492,8 +16170,8 @@ async function seededRuns() {
   ];
   const missing = wanted.filter((a) => !reached.answers.has(a));
   check("every answer a caller can be given was given", missing.length === 0, `never seen: ${missing.join(", ")}`);
-  const met = Object.entries({ ...reached, ...raced, named: Math.min(reached.named, raced.named), found: Math.min(reached.found, raced.found), exits: Math.min(reached.exits, raced.exits), exitFills: Math.min(reached.exitFills, raced.exitFills), overAtOnce: Math.min(reached.overAtOnce, raced.overAtOnce), askedAgain: reached.askedAgain + raced.askedAgain, splits: Math.min(reached.splits, raced.splits), changed: Math.min(reached.changed, raced.changed) }).filter((e): e is [string, number] => typeof e[1] === "number");
-  check("retries, replacements, orders changed by another that names them, linked cancels, dropped writes, slides asked for twice, reports said twice, orders given up on, fills of every kind (named, found, late, before the next slide, taken back), buys' own exits begun, filled, sold out, put away and ended mid-slide, buys known only once what they brought in was sold, a take profit or a stop that stands because a buy outlived the sale, or was being made and is over once that is known, requests older than their owner's last wish, cancels of an order that had been changed, stocks that split, orders without the money for them, sells told how many tokens are theirs, and held buys that kept a new one out or were found to be sold, all happened", met.every(([, n]) => n > 0), show([reached, raced]));
+  const met = Object.entries({ ...reached, ...raced, ...coins, named: Math.min(reached.named, raced.named), found: Math.min(reached.found, raced.found), exits: Math.min(reached.exits, raced.exits), exitFills: Math.min(reached.exitFills, raced.exitFills), overAtOnce: Math.min(reached.overAtOnce, raced.overAtOnce), askedAgain: reached.askedAgain + raced.askedAgain, broughtBack: Math.min(reached.broughtBack, raced.broughtBack), splits: Math.min(reached.splits, raced.splits), changed: Math.min(reached.changed, raced.changed) }).filter((e): e is [string, number] => typeof e[1] === "number");
+  check("retries, replacements, orders changed by another that names them, linked cancels, dropped writes, slides asked for twice, reports said twice, orders given up on, fills of every kind (named, found, late, before the next slide, taken back), buys' own exits begun, filled, sold out, put away and ended mid-slide, buys known only once what they brought in was sold, a take profit or a stop that stands because a buy outlived the sale, or was being made and is over once that is known, requests older than their owner's last wish, cancels of an order that had been changed, stocks that split, orders without the money for them, sells told how many tokens are theirs, held buys that kept a new one out or were found to be sold, all happened", met.every(([, n]) => n > 0), show([reached, raced]));
   check("... and looks cut short, gone on with, and started afresh for want of anything left; orders placed, ended, made ready and filled meanwhile", Object.values(cut).every((n: number) => n > 0), show(cut));
 }
 
@@ -14527,6 +16205,7 @@ async function main() {
   await carried();
   await oneToAChart();
   await theMoney();
+  await inDollars();
   await whoseWallet();
   await ownTokensOnly();
   await endDates();

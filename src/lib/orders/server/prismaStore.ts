@@ -1,5 +1,5 @@
 // Spot orders: the store, on the database. Every sentence of `OrderStore`
-// (ports.ts) as statements against the two orders tables, and the only file
+// (ports.ts) as statements against the four orders tables, and the only file
 // in the app that writes them (scripts/verify-orders.ts pins that).
 //
 // The in-memory store (memoryStore.ts) is the reference for what a store
@@ -44,6 +44,8 @@
 //    asked for before it reads that. The XACT form only: the app reaches the
 //    database through PgBouncer in transaction mode, where a session lock would
 //    outlive this transaction on a connection that is handed to someone else.
+//    A wallet's book (book.ts) is written behind it too, and only by who read it as it
+//    still is: its `turn` says so.
 //
 // 4. READ COMMITTED, SAID OUT LOUD. Rules 1 and 3 both need every statement
 //    to see what was committed before IT began. That is READ COMMITTED, and
@@ -75,10 +77,11 @@ import type { Prisma, SpotOrder } from "@prisma/client";
 
 import { prisma } from "@/lib/prisma";
 
+import { endedAs } from "../book";
 import { splitLine } from "../evaluate";
 import { exitKey, exitsOf, outlives, wasBought, type ExitKind } from "../exits";
 import { MOVE_EVENT, canMove, endsWithSlide, isLate, movePatch, moveRings, type MoveInput } from "../machine";
-import type { MoveGuard, MoveOutcome, OrderStore, PlaceArgs, PlaceOutcome, PutAwayOutcome } from "../ports";
+import type { BookChange, CoinBook, CoinPlace, CoinSwap, MoveGuard, MoveOutcome, OrderStore, PlaceArgs, PlaceOutcome, PutAwayOutcome } from "../ports";
 import { changedSince } from "../rules";
 import { ONE_PER_ASSET, type OrderRecord } from "../types";
 import {
@@ -93,9 +96,11 @@ import {
   WATCHED_ROW_STATUSES,
   askedSince,
   assetWhere,
+  booksWhere,
   buysEndedBy,
   checkedRow,
   eventRow,
+  exactRaw,
   inSharesRow,
   isTime,
   keepable,
@@ -109,13 +114,18 @@ import {
   partnerKinds,
   patchToRow,
   pendingRow,
+  placeRow,
+  rawOf,
   rowStatuses,
   rowToRecord,
+  rowToSwap,
+  rowsToBook,
   salesAskedAgain,
   salesThatEnded,
   salesThatTook,
   scopeWhere,
   sharesText,
+  swapsWhere,
   takeOf,
   timeOf,
   uniqueViolation,
@@ -142,6 +152,8 @@ const TRANSACTION: { maxWait: number; timeout: number; isolationLevel: Prisma.Tr
 const OLDEST_FIRST: Prisma.SpotOrderOrderByWithRelationInput[] = [{ createdAt: "asc" }, { id: "asc" }];
 const NEWEST_FIRST: Prisma.SpotOrderOrderByWithRelationInput[] = [{ createdAt: "desc" }, { id: "desc" }];
 const LAST_ENDED_FIRST: Prisma.SpotOrderOrderByWithRelationInput[] = [{ closedAt: { sort: "desc", nulls: "last" } }, ...NEWEST_FIRST];
+const FIRST_ENDED_FIRST: Prisma.SpotOrderOrderByWithRelationInput[] = [{ closedAt: "asc" }, { id: "asc" }];
+const FIRST_BEGUN_FIRST: Prisma.SpotOrderSwapOrderByWithRelationInput[] = [{ begunAt: "asc" }, { id: "asc" }];
 
 /** The most ids one statement names. A look hands over at most a thousand
  *  orders; this only keeps a longer list from one day meeting the limit on a
@@ -157,7 +169,7 @@ function chunks<T>(items: readonly T[], size: number): T[][] {
 /** Raised inside a placement's transaction to undo whatever it has written
  *  and refuse by name (rule 2). Never leaves this file. */
 class PlacementRefused extends Error {
-  constructor(readonly code: "FILL_IN_PROGRESS") {
+  constructor(readonly code: "FILL_IN_PROGRESS" | "BALANCE_UNAVAILABLE") {
     super(`spot orders: placement refused (${code})`);
     this.name = "PlacementRefused";
   }
@@ -415,6 +427,37 @@ async function keep(tx: Tx, row: Prisma.SpotOrderUncheckedCreateInput, placedPri
   return rowToRecord(created);
 }
 
+/** Where one wallet's book is. */
+const bookAt = (place: CoinPlace): Prisma.SpotOrderCoinWhereUniqueInput => ({ userId_chain_network_wallet: placeRow(place) });
+
+/** Write in it, behind the account's lock (rule 3): all of it, or nothing where it is not
+ *  as it was read. */
+async function keepIn(tx: Tx, place: CoinPlace, change: BookChange, now: number): Promise<CoinSwap | null | false> {
+  const data = { turn: change.turn + 1, restRaw: exactRaw(change.rest) ?? "0", updatedAt: timeOf(now) };
+  if (change.turn === 0) {
+    if (await tx.spotOrderCoin.findUnique({ where: bookAt(place) })) return false;
+    await tx.spotOrderCoin.create({ data: { ...placeRow(place), ...data, createdAt: timeOf(now) } });
+  } else {
+    const kept = await tx.spotOrderCoin.updateMany({ where: { ...placeRow(place), turn: change.turn }, data });
+    if (kept.count === 0) return false;
+  }
+  if (change.booked.length > 0) {
+    await tx.spotOrder.updateMany({
+      where: { id: { in: [...change.booked] }, userId: place.userId, status: { notIn: LIVE_ROW_STATUSES }, bookedAt: null },
+      data: patchToRow({ bookedAt: now, updatedAt: now }),
+    });
+  }
+  for (const { id, swappedRaw } of change.lowered ?? []) {
+    // (None of it is null: the table's own rule.)
+    const has = { swappedRaw: swappedRaw > 0n ? exactRaw(swappedRaw) : null, updatedAt: timeOf(now) };
+    await tx.spotOrder.updateMany({ where: { id, userId: place.userId }, data: has });
+  }
+  if (!change.begins) return null;
+  const { back, units, needs, askKey } = change.begins;
+  const row = { back, unitsRaw: exactRaw(units) ?? "0", needsRaw: exactRaw(needs), askKey, begunAt: timeOf(now) };
+  return rowToSwap(await tx.spotOrderSwap.create({ data: { ...placeRow(place), ...row } }));
+}
+
 export function createPrismaOrderStore(): OrderStore {
   return {
     async get(id) {
@@ -465,7 +508,7 @@ export function createPrismaOrderStore(): OrderStore {
     },
 
     async place(args: PlaceArgs): Promise<PlaceOutcome> {
-      const { order, idempotencyKey, replaces = [], sliding = [], askOnly = false, short = false, caps, scope, now } = args;
+      const { order, idempotencyKey, replaces = [], sliding = [], askOnly = false, short = false, coin, caps, scope, now } = args;
       // Settled before anything is asked of the database: an order whose
       // figures cannot be kept takes no lock and writes nothing.
       const row = newOrderRow(order, idempotencyKey, null, now);
@@ -568,6 +611,8 @@ export function createPrismaOrderStore(): OrderStore {
           let replaced: OrderRecord | null = null;
           let linkId: string | null = null;
           for (const old of olds) replaced = (await takeDown(tx, old, now)) ?? replaced;
+          // (Only while its wallet's book is still as it was read, or nothing is written.)
+          if (coin && (await keepIn(tx, coin.place, coin.change, now)) === false) throw new PlacementRefused("BALANCE_UNAVAILABLE");
           if (ONE_PER_ASSET[order.kind]) {
             // 4. A take profit and a stop loss on one asset share a link. The
             //    live partner's is the one kept, so a second take profit still
@@ -854,6 +899,66 @@ export function createPrismaOrderStore(): OrderStore {
           handed += 1;
         }
         return handed;
+      }, TRANSACTION);
+    },
+
+    async readBook(place, now): Promise<CoinBook> {
+      // Its page first and its swaps after: one that is written in between came with a
+      // later turn, and what is worked out from this is not written then.
+      const row = await prisma.spotOrderCoin.findUnique({ where: bookAt(place) });
+      if (row === null) return rowsToBook(null, []);
+      return rowsToBook(row, await prisma.spotOrderSwap.findMany({ where: { ...placeRow(place), ...swapsWhere(now) }, orderBy: FIRST_BEGUN_FIRST }));
+    },
+
+    async listBooks(userId, scope, now) {
+      const rows = await prisma.spotOrderCoin.findMany({ where: { userId, ...booksWhere(scope) } });
+      if (rows.length === 0) return [];
+      const swaps = await prisma.spotOrderSwap.findMany({ where: { userId, ...swapsWhere(now) }, orderBy: FIRST_BEGUN_FIRST });
+      const name = (p: CoinPlace) => [p.chain, p.network, p.wallet].join(" ");
+      return rows
+        .sort((a, b) => (name(a) < name(b) ? -1 : 1))
+        .map((row) => ({ place: placeRow(row), book: rowsToBook(row, swaps.filter((s) => name(s) === name(row))) }));
+    },
+
+    async listUnbooked(userId, scope, limit) {
+      const take = takeOf(limit);
+      if (take === 0) return [];
+      const rows = await prisma.spotOrder.findMany({
+        where: {
+          userId,
+          status: { notIn: LIVE_ROW_STATUSES },
+          bookedAt: null,
+          AND: [scopeWhere(scope)],
+          OR: [{ swappedRaw: { not: null } }, { filledAway: true, kind: { not: KIND_TO_ROW["limit-buy"] } }],
+        },
+        orderBy: FIRST_ENDED_FIRST,
+        ...(take === null ? {} : { take }),
+      });
+      return rows.map(rowToRecord);
+    },
+
+    async keepBook(place, change, now) {
+      return prisma.$transaction(async (tx) => {
+        await boundWaits(tx);
+        await lockAccount(tx, place.userId);
+        return keepIn(tx, place, change, now);
+      }, TRANSACTION);
+    },
+
+    async endSwaps(userId, ends, now) {
+      if (ends.length === 0) return;
+      await prisma.$transaction(async (tx) => {
+        await boundWaits(tx);
+        await lockAccount(tx, userId);
+        for (const { key, units } of ends) {
+          const swap = await tx.spotOrderSwap.findUnique({ where: { id: key } });
+          if (!swap || swap.userId !== userId) continue;
+          const book = await tx.spotOrderCoin.findUnique({ where: bookAt(swap) });
+          const is = book && endedAs(rowToSwap(swap), units, rawOf(book.restRaw) ?? 0n);
+          if (!book || !is) continue;
+          await tx.spotOrderSwap.update({ where: { id: key }, data: { endedAt: timeOf(now), movedRaw: exactRaw(is.moved) } });
+          await tx.spotOrderCoin.update({ where: bookAt(swap), data: { turn: book.turn + 1, restRaw: exactRaw(is.rest) ?? "0", updatedAt: timeOf(now) } });
+        }
       }, TRANSACTION);
     },
 

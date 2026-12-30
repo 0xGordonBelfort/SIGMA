@@ -439,7 +439,7 @@ export function priceRead(venue: VenueSpot, rate: RateRead, observedAt: number):
   const priceUsd = spotUsd(venue.spotNative, rate.usd);
   if (priceUsd === null) return gap({ gap: "no-rate", detail: "the dollar rate did not give a price" });
   if (!Number.isFinite(observedAt)) return unreachable("the reading has no time of its own");
-  return { ok: true, observation: { priceUsd, observedAt, source: venue.source, ...(rate.oneAnswer ? { oneAnswer: true as const } : {}) } };
+  return { ok: true, observation: { priceUsd, observedAt, source: venue.source, coinUsd: rate.usd, ...(rate.oneAnswer ? { oneAnswer: true as const } : {}) } };
 }
 
 // ─────────────────────────── a dollar rate, asked of two ───────────────────────────

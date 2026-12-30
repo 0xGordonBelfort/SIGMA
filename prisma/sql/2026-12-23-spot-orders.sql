@@ -9,15 +9,15 @@
 -- any database. NEVER via `prisma db push`.
 --
 -- The CreateEnum / CreateTable / CreateIndex / AddForeignKey statements are
--- lifted VERBATIM (the last three only moved to the end, see LOCKS) from
+-- lifted VERBATIM (the last five only moved to the end, see LOCKS) from
 -- `prisma migrate diff --from-schema-datamodel <HEAD copy>
 -- --to-schema-datamodel prisma/schema.prisma --script` (datamodel → datamodel,
 -- no database was opened). The diff wanted nothing destructive: it drops
 -- nothing and alters no existing table or column. "User" and "Notification"
 -- are referenced as foreign keys' targets and are otherwise untouched (the
--- schema's new back-relation fields, User.spotOrders and
--- Notification.orderEvent, are Prisma-side only and emit no SQL; the
--- "Notification" table gains NO column).
+-- schema's new back-relation fields, User.spotOrders, User.spotOrderCoins,
+-- User.spotOrderSwaps and Notification.orderEvent, are Prisma-side only and emit
+-- no SQL; the "Notification" table gains NO column).
 -- ONE statement of that diff is NOT here: `ALTER TYPE "NotificationType" ADD
 -- VALUE 'SPOT_ORDER'`. It is the only statement that touches something
 -- existing, and it has its own one-statement file,
@@ -33,18 +33,23 @@
 --   • "SpotOrder_fillRef_uq": one trade proves one order. PARTIAL (rows that
 --     are filled by a trade; what a browser merely reports is kept in another
 --     column and holds nothing);
---   • nine CHECKs: the level is over zero; so is the price it was placed at;
+--   • ten CHECKs on "SpotOrder": the level is over zero; so is the price it was
+--     placed at;
 --     a stock's order says how many shares a token stands for, and no other
---     does; the size fits the kind; only a limit buy carries exits, a gain and
---     a loss of less than all; slippage is not negative; an order is FILLED
---     only with the trade that proves it; an order is FILLING only while a
---     slide holds it; only a limit buy that has filled is put away;
---   • row-level security on both tables. See WHO ELSE MAY REACH THEM.
+--     does; the size fits the kind; a launch's limit buy says how much of its
+--     chain's coin is set aside for it, and only a buy does; only a limit buy
+--     carries exits, a gain and a loss of less than all; slippage is not
+--     negative; an order is FILLED only with the trade that proves it; an order
+--     is FILLING only while a slide holds it; only a limit buy that has filled
+--     is put away;
+--   • one CHECK on "SpotOrderSwap": it is of some of the coin, and it is known
+--     how much of it moved exactly where it is over;
+--   • row-level security on the four tables. See WHO ELSE MAY REACH THEM.
 -- And one setting before it all: SET LOCAL lock_timeout = '3s'. See LOCKS.
 --
--- Additive only (founder rule, 2026-10-16). Contents: 3 enum types, 2 tables,
--- 9 indexes (plus the two primary keys'), 3 foreign keys, 9 CHECKs, row-level
--- security on the 2 tables. Nothing else. Nothing existing is altered, dropped,
+-- Additive only (founder rule, 2026-10-16). Contents: 3 enum types, 4 tables,
+-- 10 indexes (plus the four primary keys'), 5 foreign keys, 11 CHECKs, row-level
+-- security on the 4 tables. Nothing else. Nothing existing is altered, dropped,
 -- truncated or deleted. Re-running this file fails on the first CREATE TYPE and
 -- rolls back — by design.
 --
@@ -54,10 +59,12 @@
 --   npx prisma db execute --file prisma/sql/2026-12-23-spot-orders-notification-type.sql --schema prisma/schema.prisma
 --
 -- Read back afterwards (all read-only):
---   a. The two tables exist and are empty:
+--   a. The four tables exist and are empty:
 --        SELECT (SELECT count(*) FROM "SpotOrder") AS orders,
---               (SELECT count(*) FROM "SpotOrderEvent") AS events;
---   b. The constraints on "SpotOrder" (one primary key, one foreign key, nine
+--               (SELECT count(*) FROM "SpotOrderEvent") AS events,
+--               (SELECT count(*) FROM "SpotOrderCoin") AS coins,
+--               (SELECT count(*) FROM "SpotOrderSwap") AS swaps;
+--   b. The constraints on "SpotOrder" (one primary key, one foreign key, ten
 --      CHECKs; a later PostgreSQL major also lists each NOT NULL):
 --        SELECT conname, contype, pg_get_constraintdef(oid) AS def
 --          FROM pg_constraint
@@ -66,17 +73,20 @@
 --   c. The indexes (eight on "SpotOrder": the primary key's, the key's unique
 --      one, four plain ones and the two partial unique ones; three on
 --      "SpotOrderEvent": the primary key's, the unique one on the bell row,
---      and one plain one):
+--      and one plain one; the primary key's on "SpotOrderCoin"; that and one
+--      plain one on "SpotOrderSwap"):
 --        SELECT tablename, indexname, indexdef FROM pg_indexes
---         WHERE schemaname = 'public' AND tablename IN ('SpotOrder', 'SpotOrderEvent')
+--         WHERE schemaname = 'public'
+--           AND tablename IN ('SpotOrder', 'SpotOrderEvent', 'SpotOrderCoin', 'SpotOrderSwap')
 --         ORDER BY tablename, indexname;
 --   d. "Notification" has the columns it had (no "orderId"):
 --        SELECT column_name FROM information_schema.columns
 --         WHERE table_schema = 'public' AND table_name = 'Notification'
 --         ORDER BY ordinal_position;
---   e. Row-level security is on for both, and not forced (true, false):
+--   e. Row-level security is on for all four, and not forced (true, false):
 --        SELECT relname, relrowsecurity, relforcerowsecurity FROM pg_class
---         WHERE oid IN ('public."SpotOrder"'::regclass, 'public."SpotOrderEvent"'::regclass);
+--         WHERE oid IN ('public."SpotOrder"'::regclass, 'public."SpotOrderEvent"'::regclass,
+--                       'public."SpotOrderCoin"'::regclass, 'public."SpotOrderSwap"'::regclass);
 -- Insert no test row.
 --
 -- WHO WRITES IT. Only src/lib/orders/server/prismaStore.ts, behind the routes
@@ -97,7 +107,7 @@
 -- where SPOT_ORDERS_ENABLED is "1", and watched only where
 -- SPOT_ORDERS_WATCH_ENABLED is "1" as well; both are unset by default.
 --
--- WHO ELSE MAY REACH THEM: nobody. Row-level security is ENABLED on both, not
+-- WHO ELSE MAY REACH THEM: nobody. Row-level security is ENABLED on all four, not
 -- FORCED, with no policy, as on "AiProviderKey"
 -- (prisma/sql/2026-12-21-ai-provider-keys.sql). The app's own role owns the
 -- tables and is not subject to it: it reads and writes as it does any table.
@@ -108,9 +118,9 @@
 -- write them. So a deployment that connects as preview_app has no orders.
 --
 -- LOCKS. Creating a type, a table and its indexes locks nothing that exists.
--- Two of the foreign keys take a SHARE ROW EXCLUSIVE lock on a table that does:
+-- Four of the foreign keys take a SHARE ROW EXCLUSIVE lock on a table that does:
 -- "User", then "Notification". Reads go on; writes to them wait until COMMIT.
--- So the foreign keys are the last statements of the file, and both new tables
+-- So the foreign keys are the last statements of the file, and the new tables
 -- are empty, so each check is instant. lock_timeout makes the file give up
 -- after three seconds of waiting for either and roll back whole, instead of
 -- queueing behind a long transaction and holding up every write behind it.
@@ -152,6 +162,8 @@ CREATE TABLE "SpotOrder" (
     "parentId" TEXT,
     "slippageBps" INTEGER NOT NULL,
     "wallet" TEXT,
+    "payMostRaw" DECIMAL(78,0),
+    "swappedRaw" DECIMAL(78,0),
     "placedPriceUsd" DECIMAL(30,18) NOT NULL,
     "sharesPerToken" DECIMAL(30,18),
     "status" "SpotOrderStatus" NOT NULL DEFAULT 'OPEN',
@@ -186,7 +198,9 @@ CREATE TABLE "SpotOrder" (
     "filledUsd" DECIMAL(20,6),
     "filledWallet" TEXT,
     "soldAll" BOOLEAN NOT NULL DEFAULT false,
+    "filledAway" BOOLEAN NOT NULL DEFAULT false,
     "putAwayAt" TIMESTAMP(3),
+    "bookedAt" TIMESTAMP(3),
     "closedAt" TIMESTAMP(3),
     "closeReason" TEXT,
     "askedAt" TIMESTAMP(3) NOT NULL,
@@ -207,6 +221,38 @@ CREATE TABLE "SpotOrderEvent" (
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "SpotOrderEvent_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "SpotOrderCoin" (
+    "userId" TEXT NOT NULL,
+    "chain" TEXT NOT NULL,
+    "network" TEXT NOT NULL,
+    "wallet" TEXT NOT NULL,
+    "restRaw" DECIMAL(78,0) NOT NULL DEFAULT 0,
+    "turn" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "SpotOrderCoin_pkey" PRIMARY KEY ("userId","chain","network","wallet")
+);
+
+-- CreateTable
+CREATE TABLE "SpotOrderSwap" (
+    "id" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "chain" TEXT NOT NULL,
+    "network" TEXT NOT NULL,
+    "wallet" TEXT NOT NULL,
+    "back" BOOLEAN NOT NULL,
+    "unitsRaw" DECIMAL(78,0) NOT NULL,
+    "needsRaw" DECIMAL(78,0),
+    "askKey" TEXT,
+    "begunAt" TIMESTAMP(3) NOT NULL,
+    "endedAt" TIMESTAMP(3),
+    "movedRaw" DECIMAL(78,0),
+
+    CONSTRAINT "SpotOrderSwap_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -230,7 +276,10 @@ CREATE UNIQUE INDEX "SpotOrderEvent_notificationId_key" ON "SpotOrderEvent"("not
 -- CreateIndex
 CREATE INDEX "SpotOrderEvent_orderId_createdAt_idx" ON "SpotOrderEvent"("orderId", "createdAt");
 
--- ── By hand, on the new table only ──
+-- CreateIndex
+CREATE INDEX "SpotOrderSwap_userId_endedAt_idx" ON "SpotOrderSwap"("userId", "endedAt");
+
+-- ── By hand, on the new tables only ──
 
 -- One live take profit and one live stop loss per account per asset. The
 -- asset is the chain, the address AND the network: the two COALESCEs make a
@@ -276,6 +325,17 @@ ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_size_check" CHECK (
     )
 );
 
+-- A launch is paid for in its chain's own coin, and its limit buy says how much of
+-- that is set aside for it. A sell pays with none. A stock's has none either, being
+-- paid for in dollars; no rule here keeps it off one, as another kind of asset may be
+-- paid for in a coin some day. Some of what is set aside was made of dollars, or all
+-- of it.
+ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_set_aside_check" CHECK (
+    ("payMostRaw" IS NULL OR ("kind" = 'LIMIT_BUY' AND "payMostRaw" > 0))
+    AND ("payMostRaw" IS NOT NULL OR "kind" <> 'LIMIT_BUY' OR "assetKind" <> 'LAUNCH')
+    AND ("swappedRaw" IS NULL OR ("payMostRaw" IS NOT NULL AND "swappedRaw" > 0 AND "swappedRaw" <= "payMostRaw"))
+);
+
 -- Only a limit buy carries a take profit and a stop of its own: a gain in
 -- percent, and a loss of less than all of it.
 ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_exits_check" CHECK (
@@ -297,17 +357,33 @@ ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_filling_has_claim_check"
 ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_put_away_check"
     CHECK ("putAwayAt" IS NULL OR ("kind" = 'LIMIT_BUY' AND "status" = 'FILLED'));
 
+-- A swap is of some of the coin; and it is over exactly where it is known how much of it
+-- moved, which can be none.
+ALTER TABLE "SpotOrderSwap" ADD CONSTRAINT "SpotOrderSwap_moved_check" CHECK (
+    "unitsRaw" > 0
+    AND (("endedAt" IS NULL) = ("movedRaw" IS NULL))
+    AND ("movedRaw" IS NULL OR "movedRaw" >= 0)
+);
+
 -- Nobody but the app's own role (see the head of this file).
 ALTER TABLE "SpotOrder" ENABLE ROW LEVEL SECURITY;
 ALTER TABLE "SpotOrderEvent" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "SpotOrderCoin" ENABLE ROW LEVEL SECURITY;
+ALTER TABLE "SpotOrderSwap" ENABLE ROW LEVEL SECURITY;
 
--- ── The three foreign keys, last ──
--- Generated like the tables above, and moved down here: two of them lock a
+-- ── The five foreign keys, last ──
+-- Generated like the tables above, and moved down here: four of them lock a
 -- table that exists, and a lock is kept until COMMIT, so nothing comes after
 -- them.
 
 -- AddForeignKey
 ALTER TABLE "SpotOrder" ADD CONSTRAINT "SpotOrder_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SpotOrderCoin" ADD CONSTRAINT "SpotOrderCoin_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SpotOrderSwap" ADD CONSTRAINT "SpotOrderSwap_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "SpotOrderEvent" ADD CONSTRAINT "SpotOrderEvent_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "SpotOrder"("id") ON DELETE CASCADE ON UPDATE CASCADE;

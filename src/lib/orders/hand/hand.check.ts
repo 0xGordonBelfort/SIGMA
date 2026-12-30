@@ -49,6 +49,7 @@ import type { AssetResolver, EvidenceOrder, EvidenceResult, FillEvidence, Networ
 import { firstTaken } from "../server/evidenceMatch";
 import { createOrderService, type OrderService, type Result, type SweepResult } from "../service";
 import { ORDER_SIDE, assetKey, isLive, type OrderAsset, type OrderKind, type OrderRecord, type OrderSide, type SpotOrderView, type TradeSize } from "../types";
+import { baseUnits, coinDecimals, inWhole } from "../units";
 import {
   COMES,
   afterTries,
@@ -145,6 +146,8 @@ interface Made {
   endAt: number | null;
   size: TradeSize | null;
   brought: number;
+  /** What one of the chain's coin was worth as it was made. */
+  coinUsd: number;
 }
 
 interface Purse {
@@ -170,6 +173,8 @@ function world(chance: () => number = () => 0) {
   const record = new Map<string, Try>();
   const market = {
     usd: new Map<string, number>(ASSETS.map((a) => [assetKey(a), 100])),
+    /** What one of the chain's own coin is worth. */
+    coinUsd: 200,
     /** What a trade itself moves the price by, as a part of it. */
     impact: 0,
     /** Prices cannot be read. */
@@ -259,6 +264,7 @@ function world(chance: () => number = () => 0) {
       endAt: null,
       size: null,
       brought: 0,
+      coinUsd: market.coinUsd,
     };
     chain.made.push(m);
     return m;
@@ -334,19 +340,24 @@ function world(chance: () => number = () => 0) {
           assetKey(a),
           market.down
             ? { ok: false as const, gap: "unreachable" as const, detail: "no answer" }
-            : { ok: true as const, observation: { priceUsd: priceOf(a), observedAt: clock.now, source: a.chain === "solana" ? ("solana-curve" as const) : ("robinhood-curve" as const) } },
+            : { ok: true as const, observation: { priceUsd: priceOf(a), observedAt: clock.now, source: a.chain === "solana" ? ("solana-curve" as const) : ("robinhood-curve" as const), coinUsd: market.coinUsd } },
         ])
       );
     },
   };
+  /** What is in a wallet, in the chain's coin. */
+  const coinOf = (user: string, chain: string) => ({ units: baseUnits(purse(user, chain).usd / market.coinUsd, coinDecimals(chain)), usd: market.coinUsd, keep: 0n });
   const purseReader: PurseReader = {
     async read(user, asset, _wallet, side) {
       settle();
       if (chain.down || chain.mute.purse) return null;
       const at = clock.now - chain.behind;
       const then = (purse(user, asset.chain).was.get(assetKey(asset)) ?? []).filter((x) => x.at <= at).sort((a, b) => a.at - b.at).at(-1)?.tokens ?? 0;
-      return { at, usd: purse(user, asset.chain).usd, keep: 0, cost: (usd) => usd, tokens: side === "sell" ? then : null };
+      return { at, coin: coinOf(user, asset.chain), balance: null, tokens: side === "sell" ? then : null };
     },
+    // (Nobody here has a page that brings anything back.)
+    coin: async () => null,
+    each: () => 0n,
   };
 
   const DOWN: EvidenceResult = { state: "unavailable", why: "the node is down", unread: true };
@@ -433,7 +444,8 @@ function world(chance: () => number = () => 0) {
         side: ORDER_SIDE[ask.order.kind],
         user: ask.order.userId,
         asset: { chain: ask.order.chain, address: ask.order.address },
-        pays: Number(offer.pays) / UNITS,
+        // (What it pays with is so much of the coin, whatever that is worth by now.)
+        pays: ORDER_SIDE[ask.order.kind] === "buy" ? Math.min(Number(offer.pays) / UNITS, inWhole(ask.order.payMostRaw ?? 0n, coinDecimals(ask.order.chain)) * market.coinUsd) : Number(offer.pays) / UNITS,
         least: Number(offer.least) / UNITS,
         madeAt: clock.now,
         deadline,
@@ -443,6 +455,7 @@ function world(chance: () => number = () => 0) {
         endAt: null,
         size: null,
         brought: 0,
+        coinUsd: market.coinUsd,
       });
       return { ref, bytes: `bytes of ${ref}`, lastBlock: null, deadline };
     },
@@ -556,7 +569,8 @@ function world(chance: () => number = () => 0) {
       store: through("store", store as OrderStore),
       assets: through("assets", assets),
       prices: through("prices", prices),
-      purses: through("purses", purseReader),
+      // (`each` is a figure, and asks nobody.)
+      purses: { ...through("purses", purseReader), each: purseReader.each },
       evidence: through("evidence", evidence),
       executor,
       hand,
@@ -627,11 +641,12 @@ const bellSays = (o: OrderRecord): string => orderNoticeLine({ ...o, levelUsd: S
 const viewOf = async (w: World, user: string, id: string): Promise<SpotOrderView> => value(await w.svc.get(user, id), "the order");
 const slidOnAt = async (w: World, id: string, priceUsd: number, part: number): Promise<void> => (goes(w, MEME, priceUsd), slidOn(w, id, part));
 /** Ready, and its owner told. They slide, trade so much of it, and are gone. */
-async function slidOn(w: World, id: string, part: number): Promise<void> {
+async function slidOn(w: World, id: string, part: number, begun: () => void = () => {}): Promise<void> {
   const o = peek(w, id);
   w.chain.trouble = () => ({ cannot: "price", why: "the market moved" });
   await looks(w, 6 * MIN);
   value(await w.svc.beginFill("ann", id, { wallet: walletOf("ann", "solana") }), "the slide");
+  begun();
   w.byBrowser(peek(w, id), o.kind === "limit-buy" ? 100 * part : 0, w.holds("ann", MEME) * part, 2 * SEC);
   while (peek(w, id).status === "filling") await look(w);
   w.chain.trouble = null;
@@ -675,7 +690,14 @@ function holds(w: World, where: string): void {
       if ((o.kind === "limit-sell" || o.kind === "take-profit") && price < o.levelUsd * (1 - near)) said.push(`${o.id} sold at ${price}, and its level is ${o.levelUsd}`);
       if (o.sizeTokens !== null && m.pays > o.sizeTokens * (1 + 1e-6)) said.push(`${o.id} sold ${m.pays} of its ${o.sizeTokens}`);
       if (o.kind === "limit-buy" && m.pays > (o.sizeUsd as number) * (1 + 1e-6)) said.push(`${o.id} spent ${m.pays} of its ${o.sizeUsd}`);
+      // (Of a coin that has fallen, what was set aside for it and no more.)
+      const setAside = inWhole(o.payMostRaw ?? 0n, coinDecimals(o.chain)) * m.coinUsd;
+      if (o.kind === "limit-buy" && m.pays > setAside * (1 + 1e-6)) said.push(`${o.id} spent ${m.pays}, and ${setAside} was set aside for it`);
     }
+    // Who made the trade that filled it: only what Sigma's own sale brought in is
+    // Sigma's to bring back into dollars (book.ts).
+    const byHand = landed.some((m) => m.by === "hand" && m.ref === o.fillRef);
+    if (o.status === "filled" && o.filledAway !== byHand) said.push(`${o.id} says it was ${o.filledAway ? "" : "not "}filled by Sigma, by ${o.fillRef}`);
     // One of a pair sells.
     if (o.parentId !== null && landed.length > 0) {
       const beside = w.store.all().filter((x) => x.id !== o.id && x.parentId === o.parentId && w.chain.made.some((m) => m.order === x.id && m.end === "landed"));
@@ -768,8 +790,10 @@ function decisions() {
   check("... and none of nothing", unitsToSell({ tokens: 0 }, held, 6) === 0n && unitsToSell({ pct: 100 }, 0n, 6) === 0n);
   check("so many dollars are for the market to say", unitsToSell({ usd: 5 }, held, 6) === null);
   const slack = (SOL * BigInt(Math.round(MONEY_SLACK * 10_000))) / 10_000n;
-  check("a buy spends what it is for", toSpend(SOL, 2n * SOL, SOL / 100n) === SOL && toSpend(SOL, SOL + SOL / 100n, SOL / 100n) === SOL);
-  check("... or what there is beside the network fee, where that is next to nothing less", toSpend(SOL, SOL, slack) === SOL - slack && toSpend(SOL, SOL, slack + 1n) === null && toSpend(SOL, 0n, 0n) === null && toSpend(SOL, 5n, 10n) === null);
+  check("a buy spends what it is for", toSpend(SOL, null, 2n * SOL, SOL / 100n) === SOL && toSpend(SOL, null, SOL + SOL / 100n, SOL / 100n) === SOL);
+  check("... or what there is beside the network fee, where that is next to nothing less", toSpend(SOL, null, SOL, slack) === SOL - slack && toSpend(SOL, null, SOL, slack + 1n) === null && toSpend(SOL, null, 0n, 0n) === null && toSpend(SOL, null, 5n, 10n) === null);
+  check("... and never more of the coin than was set aside for it, however much there is", toSpend(SOL, SOL / 2n, 9n * SOL, 0n) === SOL / 2n && toSpend(SOL, 2n * SOL, 9n * SOL, 0n) === SOL && toSpend(SOL, SOL, 9n * SOL, 0n) === SOL);
+  check("... which is what must be there for it, and no more", toSpend(SOL, SOL / 2n, SOL / 2n, 0n) === SOL / 2n && toSpend(SOL, SOL / 2n, SOL / 4n, 0n) === null);
 }
 
 // ─────────────────────────── the scenes ───────────────────────────
@@ -817,6 +841,49 @@ async function scenes() {
       });
     }
   }
+
+  // A buy is in dollars, and what pays for it is so much of the chain's own coin, set
+  // aside as it was placed.
+  for (const asset of [MEME, HOOD]) {
+    await scene(`the coin itself moves while a buy waits, on ${asset.chain}`, async () => {
+      for (const [what, coinUsd, spends] of [["has risen", 260, 100], ["is where it was", 200, 100], ["has fallen by a tenth", 180, 90], ["has fallen by half", 100, 50]] as const) {
+        const w = world();
+        const id = await place(w, "ann", asset, "limit-buy", 90);
+        const setAside = inWhole(peek(w, id).payMostRaw ?? 0n, coinDecimals(asset.chain));
+        check(`$100 at $200 is half of one, on ${asset.chain}`, setAside === 0.5, setAside);
+        w.market.coinUsd = coinUsd;
+        goes(w, asset, 90);
+        await looks(w, 2 * SWEEP_EVERY_MS);
+        const [made] = landedFor(w, id);
+        check(`the coin ${what}: the buy spends $${spends}, on ${asset.chain}`, peek(w, id).status === "filled" && Math.abs((made?.pays ?? 0) - spends) < 1e-6, [peek(w, id).status, made?.pays]);
+        holds(w, `the coin ${what}, on ${asset.chain}`);
+      }
+    });
+  }
+
+  await scene("who made a sale is written with it", async () => {
+    const w = world();
+    const own = await atItsLevel(w, "ann", MEME, "take-profit", 120);
+    await look(w);
+    check("Sigma's own: what it brought in is Sigma's to bring back into dollars", peek(w, own).status === "filled" && peek(w, own).filledAway);
+    goes(w, MEME, 100);
+    const slid = await atItsLevel(w, "ann", MEME, "limit-sell", 120);
+    await slidOn(w, slid, 0.5);
+    check("its owner's: theirs", peek(w, slid).status === "filled" && !peek(w, slid).filledAway, linesOf(w, slid));
+    goes(w, MEME, 100);
+    w.chain.fate = () => ({ lands: null });
+    const both = await atItsLevel(w, "ann", MEME, "limit-sell", 120);
+    while (madeFor(w, both).length === 0) await look(w);
+    await slidOn(w, both, 0.5);
+    check("... and after a try of Sigma's that came to nothing as well", peek(w, both).status === "filled" && !peek(w, both).filledAway, linesOf(w, both));
+    goes(w, MEME, 100);
+    const still = await atItsLevel(w, "ann", MEME, "limit-sell", 120);
+    while (madeFor(w, still).length === 0) await look(w);
+    const { sent } = w.record.get(still) as Try;
+    await slidOn(w, still, 0.5, () => w.record.set(still, { ...(w.record.get(still) as Try), sent }));
+    check("... whatever name of one of Sigma's own is still on record: the trade has another", sent !== null && peek(w, still).status === "filled" && !peek(w, still).filledAway, linesOf(w, still));
+    holds(w, "who made a sale");
+  });
 
   await scene("a price that is there and cannot be had", async () => {
     for (const [kind, level] of [["limit-buy", 90], ["limit-sell", 110], ["take-profit", 120]] as const) {
@@ -3298,6 +3365,8 @@ function rng(seed: number): () => number {
  *  go down, servers that are killed, trades that land late or never. */
 async function story(seed: number, tell = false): Promise<Set<string>> {
   const rnd = rng(seed);
+  /** (Where the chain's own coin goes: with numbers of its own.) */
+  const coin = rng(seed ^ 0x5bd1e995);
   const w = world(rnd);
   const chance = (p: number) => rnd() < p;
   const pick = <T>(items: readonly T[]): T => items[Math.floor(rnd() * items.length)];
@@ -3485,6 +3554,7 @@ async function story(seed: number, tell = false): Promise<Set<string>> {
         const a = pick(assets);
         goes(w, a, Math.max(1, w.priceOf(a) * between(0.88, 1.13)));
         if (chance(0.2)) w.market.impact = pick([0, 0, 0.01, 0.05, 0.2]);
+        if (coin() < 0.3) w.market.coinUsd *= 0.93 + coin() * 0.15;
         nextMove = w.clock.now + between(1_000, 25_000);
       }
       if (w.clock.now >= nextTap) {
@@ -3546,6 +3616,7 @@ async function story(seed: number, tell = false): Promise<Set<string>> {
     if (o.executor === "handed") met.add("an order that was handed back");
     if (o.executor === "notify") met.add("an order with no permission");
     if (mine.some((m) => m.end === "failed")) met.add("a trade that failed on its chain");
+    if (o.kind === "limit-buy" && mine.some((m) => m.end === "landed" && m.pays < (o.sizeUsd as number) * 0.999)) met.add("a buy with a coin that had fallen");
   }
   return met;
 }
@@ -3566,7 +3637,7 @@ async function stories() {
     ...(["take-profit", "stop-loss"] as const).map((k) => `a ${k} filled by itself, of a buy`),
     ...["a server was killed", "a call failed before it was made", "a call failed after it was made", "two looks at once", "an order was taken down", "a cancel was refused", "an owner slid", "a sale by hand", "the switch was turned", "an owner turned it off", "the chain was down", "the market was down"],
     ...["Privy did not sign: stands", "Privy did not sign: gone", "Privy did not sign: later", "one question was not answered: proof", "one question was not answered: search", "one question was not answered: lands"],
-    ...["a trade that did not go through, and another", "a trade that was made and never sent", "an order that was handed back", "an order with no permission", "a trade that failed on its chain"],
+    ...["a trade that did not go through, and another", "a trade that was made and never sent", "an order that was handed back", "an order with no permission", "a trade that failed on its chain", "a buy with a coin that had fallen"],
   ];
   if (fail === 0) check(`the ${runs} stories between them came through everything there is`, MUST.every((m) => met.has(m)), MUST.filter((m) => !met.has(m)).join("; "));
 }

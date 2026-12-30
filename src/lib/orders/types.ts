@@ -203,6 +203,13 @@ export interface OrderRecord {
    *  names it, and it was on the account's record then; an EVM address is in
    *  lower case. Null on a stock, which is paid for from the balance. */
   wallet: string | null;
+  /** A launch's limit buy: what its dollars came to in its chain's own coin as it
+   *  was placed, in base units. So much is set aside for it, and it never pays more:
+   *  at its price it pays its dollars, or this where the coin is worth less by
+   *  then. Null on every other order. */
+  payMostRaw: bigint | null;
+  /** ... and how much of that was made of its owner's dollars (book.ts). Null: none. */
+  swappedRaw: bigint | null;
   /** What the server saw the asset trade at when the order was placed. */
   placedPriceUsd: number;
   /** A stock's only: how many shares one token stands for, as the level and
@@ -282,7 +289,8 @@ export interface OrderRecord {
   filledPriceUsd: number | null;
   /** From the proof, in the token's smallest unit, where it gives one. */
   filledTokensRaw: bigint | null;
-  /** From the proof, in lamports, wei or micro-dollars, where it gives one. */
+  /** From the proof, in lamports, wei or micro-dollars, where it gives one: what a buy
+   *  paid, or what a sell brought in. */
   filledQuoteRaw: bigint | null;
   /** From the proof, in whole tokens, where it gives them. A buy's are the
    *  ones that arrived. (TOKENS on a stock too; its owner is shown shares,
@@ -296,10 +304,16 @@ export interface OrderRecord {
   filledWallet: string | null;
   /** A sell that left nothing of the asset in the wallet it was made from. */
   soldAll: boolean;
+  /** Sigma made the trade that filled it (hand/hand.ts), and not a page of its
+   *  owner's. */
+  filledAway: boolean;
   /** When a limit buy that filled stopped being shown as a trade that is held:
    *  one of its exits sold it, or its owner put it away. Null until then, and
    *  on every other order. */
   putAwayAt: number | null;
+  /** When what an order that is over had left of its chain's coin was put in its
+   *  wallet's book (book.ts). Null until then. */
+  bookedAt: number | null;
 
   closedAt: number | null;
   closeReason: CloseReason | null;
@@ -424,6 +438,9 @@ export interface PlaceOrderInput {
    *  A launch needs one. A stock is paid for from the balance, and one that is
    *  named there says nothing. */
   wallet?: string | null;
+  /** From a page that can swap its owner's dollars for a launch's coin, and back
+   *  (dollars.ts). */
+  coin?: CoinWords | null;
   /** ISO time or milliseconds. Omitted: a limit order ends by itself after
    *  LIMIT_ORDER_LASTS_MS; a take profit and a stop loss stand until they are
    *  cancelled. */
@@ -453,6 +470,38 @@ export interface PlaceOrderInput {
   idempotencyKey: string;
 }
 
+/** What came of a swap (book.ts): how many units of the chain's coin came in, or went.
+ *  Zero: none, and none will any more. */
+export interface SwapEnd {
+  key: string;
+  units: string;
+}
+
+/** What a page says that can swap: what has come of the ones it was told of, and the
+ *  ones of which nobody can tell it that yet. */
+export interface CoinWords {
+  came: readonly SwapEnd[];
+  left: readonly string[];
+}
+
+/** A swap that is to be made now, by the page of the wallet's owner and once: so many
+ *  units of the chain's coin, at the least into the wallet, or at the most out of it. */
+export interface SwapAsked {
+  key: string;
+  chain: string;
+  wallet: string;
+  units: string;
+}
+
+/** ... and one that was, `ago` milliseconds ago, and of which nobody has said yet what
+ *  came of it. */
+export interface SwapOpen {
+  key: string;
+  ago: number;
+  /** It was asked for by this very placement. */
+  its?: boolean;
+}
+
 /** A refusal, in a code a caller can branch on and a sentence a person can
  *  read. `status` is the HTTP answer the route gives for it. */
 export interface OrderRefusal {
@@ -462,6 +511,10 @@ export interface OrderRefusal {
   /** Where the refusal is about the level's side, the price it was judged
    *  against, so the screen can say which way to move it. */
   priceUsd?: number;
+  /** Where a launch's coin is not there and the page can swap: what it is to swap for it.
+   *  Or what it is to find out first: that coin may be on its way. */
+  swap?: SwapAsked;
+  open?: readonly SwapOpen[];
 }
 
 export type OrderRefusalCode =
@@ -527,6 +580,8 @@ export interface TradeSize {
   /** Dollars the trade was worth: a stock buy's own record, or what a launch's
    *  venue recorded in its coin, at that coin's rate. */
   usd: number | null;
+  /** A launch's: ... and so many of that coin. */
+  coins?: number | null;
   /** Whole tokens bought or sold. */
   tokens: number | null;
   /** For a sell: the share, 0 to 1, of what the owner held just before it
@@ -549,6 +604,8 @@ export interface PriceObservation {
   /** A stock's only: how many shares one token stood for when that price was
    *  made. (A pool trades tokens, and one token can be several shares.) */
   sharesPerToken?: number;
+  /** A launch's only: what its chain's coin was worth in that price. */
+  coinUsd?: number;
   /** The figure rests on a single answer of a single source: the coin's dollar
    *  rate, said once and by nobody else yet. That source keeps an answer for a
    *  minute, so two readings closer than that may both be made with it. */

@@ -8,7 +8,7 @@
 
 import { refusal } from "@/lib/orders/copy";
 import type { PermitRequest } from "@/lib/orders/permit/types";
-import { readAsset } from "@/lib/orders/rules";
+import { readAsset, readCoinWords, walletOn, type CoinSaid } from "@/lib/orders/rules";
 import type { OrderAsset, OrderRefusal } from "@/lib/orders/types";
 
 // ─────────────────────────── the [id] of a path ───────────────────────────
@@ -152,6 +152,23 @@ export function readPermitRequest(body: JsonObject): PermitRequest | null {
   return ASK_ID.test(askId) && SIGNATURE.test(signature) ? { do: "give", askId, signature } : null;
 }
 
+// ─────────────────────────── what goes back into dollars ───────────────────────────
+
+export type BackRequest = { do: "back" | "look"; came: CoinSaid["came"] } | { do: "aside"; chain: string; wallet: string; but: string | null };
+
+/** What the owner's page says and asks of the coin in their wallets (dollars.ts), or
+ *  null. */
+export function readBackRequest(body: JsonObject): BackRequest | null {
+  const { do: what, came = [], chain, wallet: said, but = null } = body;
+  if (what === "back" || what === "look") {
+    const words = readCoinWords({ came, left: [] });
+    return words ? { do: what, came: words.came } : null;
+  }
+  if (what !== "aside" || (chain !== "solana" && chain !== "robinhood") || typeof said !== "string") return null;
+  const wallet = walletOn(chain, said);
+  return wallet !== null && (but === null || isOrderId(but)) ? { do: what, chain, wallet, but } : null;
+}
+
 // ─────────────────────────── where a request came from ───────────────────────────
 
 /**
@@ -181,19 +198,24 @@ export interface RefusalBody {
   error: OrderRefusal["code"];
   message: string;
   priceUsd?: number;
+  swap?: OrderRefusal["swap"];
+  open?: OrderRefusal["open"];
 }
 
 /**
  * A refusal as a route sends it: the code a caller branches on, the sentence
  * a person reads and, where the refusal is about which side of the price a
- * level stands on, the server's own price. Nothing else of the refusal, and
- * nothing of any order.
+ * level stands on, the server's own price; where it is about money, what the page
+ * is to swap for it, or to find out first. Nothing else of the refusal, and nothing
+ * of any order.
  */
 export function refusalBody(refusal: OrderRefusal): RefusalBody {
   return {
     error: refusal.code,
     message: refusal.message,
     ...(refusal.priceUsd !== undefined ? { priceUsd: refusal.priceUsd } : {}),
+    ...(refusal.swap !== undefined ? { swap: refusal.swap } : {}),
+    ...(refusal.open !== undefined ? { open: refusal.open } : {}),
   };
 }
 

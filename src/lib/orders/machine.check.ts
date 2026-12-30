@@ -141,6 +141,8 @@ function orderIn(status: OrderStatus): OrderRecord {
     parentId: "parent-1",
     slippageBps: 2000,
     wallet: "placed-for",
+    payMostRaw: 7n,
+    swappedRaw: 5n,
     placedPriceUsd: 100,
     sharesPerToken: null,
     status,
@@ -174,7 +176,9 @@ function orderIn(status: OrderStatus): OrderRecord {
     filledUsd: 187.5,
     filledWallet: "old-wallet",
     soldAll: true,
+    filledAway: true,
     putAwayAt: 777,
+    bookedAt: 888,
     filledQuoteRaw: 2n,
     closedAt: 6_000,
     closeReason: "user",
@@ -351,7 +355,7 @@ check(
 );
 
 // fill: the proof is what is kept, in every field it has.
-patchIs("fill", "filling", { type: "fill", ref: "sig:proof", at: 9_000, priceUsd: 152, tokensRaw: 5n, quoteRaw: 7n, tokens: 0.5, usd: 76, wallet: "w1", soldAll: true }, {
+patchIs("fill", "filling", { type: "fill", ref: "sig:proof", at: 9_000, priceUsd: 152, tokensRaw: 5n, quoteRaw: 7n, tokens: 0.5, usd: 76, wallet: "w1", soldAll: true, away: true }, {
   status: "filled",
   updatedAt: NOW,
   fillRef: "sig:proof",
@@ -364,6 +368,7 @@ patchIs("fill", "filling", { type: "fill", ref: "sig:proof", at: 9_000, priceUsd
   filledUsd: 76,
   filledWallet: "w1",
   soldAll: true,
+  filledAway: true,
   attention: null,
   closedAt: NOW,
   closeReason: null,
@@ -383,9 +388,10 @@ patchIs(
     filledTokensRaw: null,
     filledQuoteRaw: null,
     filledTokens: null,
-    // Not said is not known, and never a sale of everything.
+    // Not said is not known, and never a sale of everything, nor Sigma's own.
     filledWallet: null,
     soldAll: false,
+    filledAway: false,
     attention: null,
     closedAt: NOW,
     closeReason: null,

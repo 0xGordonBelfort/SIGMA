@@ -2,14 +2,15 @@
 -- NEVER APPLY THIS FILE.
 --
 -- It follows schema-baseline-2026-12-21-ai-provider-keys.sql, which is kept.
--- The difference is spot orders: the SpotOrder and SpotOrderEvent models (two
--- tables, their seven indexes and their three foreign keys), the three enums
--- SpotOrderKind, SpotOrderStatus and SpotOrderAssetKind, and one new value,
--- SPOT_ORDER, at the end of NotificationType.
+-- The difference is spot orders: the SpotOrder, SpotOrderEvent, SpotOrderCoin
+-- and SpotOrderSwap models (four tables, their eight indexes and their five
+-- foreign keys), the three enums SpotOrderKind, SpotOrderStatus and
+-- SpotOrderAssetKind, and one new value, SPOT_ORDER, at the end of
+-- NotificationType.
 -- prisma/sql/2026-12-23-spot-orders.sql creates the tables and
 -- prisma/sql/2026-12-23-spot-orders-notification-type.sql adds the value
 -- (neither is applied yet). The first of those files also writes two partial
--- unique indexes and nine CHECKs by hand, which this snapshot does not cover.
+-- unique indexes and eleven CHECKs by hand, which this snapshot does not cover.
 --
 -- What it is: the SQL that Prisma generates for prisma/schema.prisma, starting
 -- from an empty database, as the schema stood at the commit that added this
@@ -22,8 +23,8 @@
 -- prisma/migrations refers to this file and no command in this repository
 -- runs it.
 --
--- What it covers: what schema.prisma declares, which is 80 enums, 125 tables,
--- 355 indexes and 182 foreign keys. It does not cover what only the dated files
+-- What it covers: what schema.prisma declares, which is 80 enums, 127 tables,
+-- 356 indexes and 184 foreign keys. It does not cover what only the dated files
 -- create: tables with no model, CHECK constraints, partial indexes, views,
 -- functions and triggers.
 --
@@ -2419,6 +2420,8 @@ CREATE TABLE "SpotOrder" (
     "parentId" TEXT,
     "slippageBps" INTEGER NOT NULL,
     "wallet" TEXT,
+    "payMostRaw" DECIMAL(78,0),
+    "swappedRaw" DECIMAL(78,0),
     "placedPriceUsd" DECIMAL(30,18) NOT NULL,
     "sharesPerToken" DECIMAL(30,18),
     "status" "SpotOrderStatus" NOT NULL DEFAULT 'OPEN',
@@ -2453,7 +2456,9 @@ CREATE TABLE "SpotOrder" (
     "filledUsd" DECIMAL(20,6),
     "filledWallet" TEXT,
     "soldAll" BOOLEAN NOT NULL DEFAULT false,
+    "filledAway" BOOLEAN NOT NULL DEFAULT false,
     "putAwayAt" TIMESTAMP(3),
+    "bookedAt" TIMESTAMP(3),
     "closedAt" TIMESTAMP(3),
     "closeReason" TEXT,
     "askedAt" TIMESTAMP(3) NOT NULL,
@@ -2474,6 +2479,38 @@ CREATE TABLE "SpotOrderEvent" (
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "SpotOrderEvent_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "SpotOrderCoin" (
+    "userId" TEXT NOT NULL,
+    "chain" TEXT NOT NULL,
+    "network" TEXT NOT NULL,
+    "wallet" TEXT NOT NULL,
+    "restRaw" DECIMAL(78,0) NOT NULL DEFAULT 0,
+    "turn" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMP(3) NOT NULL,
+
+    CONSTRAINT "SpotOrderCoin_pkey" PRIMARY KEY ("userId","chain","network","wallet")
+);
+
+-- CreateTable
+CREATE TABLE "SpotOrderSwap" (
+    "id" TEXT NOT NULL,
+    "userId" TEXT NOT NULL,
+    "chain" TEXT NOT NULL,
+    "network" TEXT NOT NULL,
+    "wallet" TEXT NOT NULL,
+    "back" BOOLEAN NOT NULL,
+    "unitsRaw" DECIMAL(78,0) NOT NULL,
+    "needsRaw" DECIMAL(78,0),
+    "askKey" TEXT,
+    "begunAt" TIMESTAMP(3) NOT NULL,
+    "endedAt" TIMESTAMP(3),
+    "movedRaw" DECIMAL(78,0),
+
+    CONSTRAINT "SpotOrderSwap_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -3541,6 +3578,9 @@ CREATE UNIQUE INDEX "SpotOrderEvent_notificationId_key" ON "SpotOrderEvent"("not
 -- CreateIndex
 CREATE INDEX "SpotOrderEvent_orderId_createdAt_idx" ON "SpotOrderEvent"("orderId", "createdAt");
 
+-- CreateIndex
+CREATE INDEX "SpotOrderSwap_userId_endedAt_idx" ON "SpotOrderSwap"("userId", "endedAt");
+
 -- AddForeignKey
 ALTER TABLE "SpeakRequest" ADD CONSTRAINT "SpeakRequest_streamId_fkey" FOREIGN KEY ("streamId") REFERENCES "Stream"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
@@ -4086,4 +4126,10 @@ ALTER TABLE "SpotOrderEvent" ADD CONSTRAINT "SpotOrderEvent_orderId_fkey" FOREIG
 
 -- AddForeignKey
 ALTER TABLE "SpotOrderEvent" ADD CONSTRAINT "SpotOrderEvent_notificationId_fkey" FOREIGN KEY ("notificationId") REFERENCES "Notification"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SpotOrderCoin" ADD CONSTRAINT "SpotOrderCoin_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "SpotOrderSwap" ADD CONSTRAINT "SpotOrderSwap_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 

@@ -47,6 +47,9 @@ export interface NewOrder {
   kind: OrderRecord["kind"];
   levelUsd: number;
   sizeUsd: number | null;
+  /** Only on a launch's limit buy (types.ts `OrderRecord`). */
+  payMostRaw: bigint | null;
+  swappedRaw: bigint | null;
   sizePct: number | null;
   /** Set together, and only on an exit that a filled limit buy starts. */
   sizeTokens: number | null;
@@ -94,6 +97,9 @@ export interface PlaceArgs {
    *  LAST thing that is said: where nothing else refuses it the answer is
    *  "BUSY", and nothing has been written. */
   short?: boolean;
+  /** Of a launch's limit buy: what its wallet's book is from now on. Where that has
+   *  changed since it was read, the answer is "BALANCE_UNAVAILABLE". */
+  coin?: { place: CoinPlace; change: BookChange };
   /** `perUser`: live orders to the account. `limitsPerAsset`: limit orders to an
    *  asset, a filled buy that is held among them. */
   caps: { perUser: number; limitsPerAsset: number };
@@ -115,7 +121,7 @@ export type PlaceOutcome =
     }
   | {
       ok: false;
-      code: "TOO_MANY_ORDERS" | "TOO_MANY_ON_ASSET" | "FILL_IN_PROGRESS" | "ALREADY_FILLED" | "CHANGED_SINCE" | "BUSY";
+      code: "TOO_MANY_ORDERS" | "TOO_MANY_ON_ASSET" | "FILL_IN_PROGRESS" | "ALREADY_FILLED" | "CHANGED_SINCE" | "BUSY" | "BALANCE_UNAVAILABLE";
       /** The kind of the order that has sold everything. */
       by?: OrderKind;
       /** Of "TOO_MANY_ON_ASSET": the filled buys among the orders that take up
@@ -247,8 +253,9 @@ export interface OrderStore {
    *      `scope`, and then, for a limit order that takes no other's place, the
    *      asset's over the limit orders there that are live and the limit buys
    *      that have filled and are held. Nothing more is done where the money is
-   *      not there (`short`). Then the one that is replaced is cancelled
-   *      (`replaced`);
+   *      not there (`short`), nor where its wallet's book has changed since it
+   *      was read (`coin`). Then the one that is replaced is cancelled
+   *      (`replaced`), and the book is kept;
    *   4. a take profit and a stop loss on one asset share a link, so that one
    *      filling cancels the other;
    *   5. the order and its "placed" history line are written.
@@ -368,12 +375,86 @@ export interface OrderStore {
    */
   handTo(userId: string, ids: readonly string[], from: ExecutorId, to: ExecutorId, now: number): Promise<number>;
 
+  // ── What the coin in a wallet is for (book.ts) ──
+
+  /** The book of one wallet: the first page of one that nobody has written in is
+   *  turn 0, with nothing in it. */
+  readBook(place: CoinPlace, now: number): Promise<CoinBook>;
+  /** ... and all that an account has in this scope. */
+  listBooks(userId: string, scope: NetworkScope, now: number): Promise<{ place: CoinPlace; book: CoinBook }[]>;
+  /** This account's orders of `scope` that are over and may have left some of their
+   *  chain's coin, and are not in the book yet (`bookedAt`): the buys that some was
+   *  swapped for, and the sales that Sigma made. The ones that ended first come first. */
+  listUnbooked(userId: string, scope: NetworkScope, limit: number): Promise<OrderRecord[]>;
+  /** Write in it, behind the account's lock: all of it, or nothing where anything has
+   *  been written there since (`turn`). Answers with the swap that begins, if one does;
+   *  false where nothing was written. */
+  keepBook(place: CoinPlace, change: BookChange, now: number): Promise<CoinSwap | null | false>;
+  /** What came of these swaps of the account's (book.ts `endedAs`). One that is not its
+   *  own, or that is known already, changes nothing. */
+  endSwaps(userId: string, ends: readonly { key: string; units: bigint }[], now: number): Promise<void>;
+
   /** A history line that is not a move (the browser's report). */
   note(id: string, type: OrderEventType, detail: string | null, now: number): Promise<void>;
 
   /** The order of this account's, of that kind and on that asset, that has this
    *  line in its history and has sold all there was. Null: there is none. */
   soldAllSince(userId: string, of: OrderAsset & { kind: OrderKind }, detail: string): Promise<string | null>;
+}
+
+/** One wallet, on one network, for one account's orders. */
+export interface CoinPlace {
+  userId: string;
+  chain: string;
+  /** The Solana cluster, or the Robinhood network's number. */
+  network: string;
+  wallet: string;
+}
+
+/** A swap between an owner's dollars and their chain's coin, that their page was asked
+ *  to make. */
+export interface CoinSwap {
+  /** What the app knows it by. */
+  key: string;
+  /** Out of the coin and into dollars. */
+  back: boolean;
+  /** How much of the coin: what was missing, or what goes. */
+  units: bigint;
+  /** Of one into the coin: how much of it the order needed then, all in all, and the
+   *  placement that asked. */
+  needs: bigint | null;
+  askKey: string | null;
+  begunAt: number;
+  /** When it was told what came of it, and how much of the coin came in, or went. */
+  endedAt: number | null;
+  moved: bigint | null;
+}
+
+export interface CoinBook {
+  /** Goes up with everything that is written here, and with every buy that is placed
+   *  on this wallet: what was worked out from an older one is not written. */
+  turn: number;
+  /** Of what was made of dollars, or brought in by a sale of Sigma's: what no order
+   *  has, and is not on its way back. It is less than nothing while an order has some of a
+   *  swap of which nobody has said yet what came of it (funds.ts `canPay`). As soon as
+   *  somebody has, the two come out even; or the latest of the orders that wait have so much
+   *  less (book.ts `countCoin`). */
+  rest: bigint;
+  /** The swaps of which nobody has said yet what came of them, and the ones of the last
+   *  minutes of which it is known. The first to begin comes first. */
+  swaps: readonly CoinSwap[];
+}
+
+export interface BookChange {
+  /** As it was read. */
+  turn: number;
+  rest: bigint;
+  /** The orders that are over whose leavings are in that now. */
+  booked: readonly string[];
+  /** The ones that have less of dollars than was counted for them, with what they have of it
+   *  (`OrderRecord.swappedRaw`): they wait, or may have traded without anybody knowing it. */
+  lowered?: readonly { id: string; swappedRaw: bigint }[];
+  begins?: Pick<CoinSwap, "back" | "units" | "needs" | "askKey">;
 }
 
 // ─────────────────────────── assets ───────────────────────────
@@ -447,34 +528,42 @@ export interface PriceReader {
 
 // ─────────────────────────── what a wallet has ───────────────────────────
 
-/**
- * What there is to buy an asset with, or to sell of it, in one reading. In
- * dollars but for the tokens: what a network fee comes to, and at which rate, is
- * settled where it is read (server/purse.ts).
- */
+/** What there is to buy an asset with, or to sell of it, in one reading. */
 export interface Purse {
   /** When that was so, by the chain's own clock (a stock's balance: by the
-   *  server's). A node can be a little behind, and then a trade that is known
-   *  already is not in it. */
+   *  server's), and never later than it was asked for. A node can be a little
+   *  behind, and then a trade that is known already is not in it. */
   at: number;
-  /** Dollars there are: the wallet's own coin, or for a stock the account's
-   *  balance. */
-  usd: number;
-  /** Dollars of those that stay behind for the network fee of the trade. The
-   *  operator's to set, and 0 where Sigma pays it. */
-  keep: number;
-  /** What a buy of so many dollars on this chain takes in all. More than those
-   *  only where Sigma's fee comes on top of them, which goes by the chain. */
-  cost(usd: number, chain: string): number;
+  /** A launch is paid for out of its owner's wallet, in its chain's own coin. */
+  coin: CoinHeld | null;
+  /** A stock out of the account's balance, in dollars. `cost`: what a buy of so many on
+   *  this chain takes of it, with Sigma's fee on top. */
+  balance: { usd: number; cost(usd: number, chain: string): number } | null;
   /** Whole tokens of the asset that the wallet holds. Null where the trade is a
    *  buy: then nobody asked. */
   tokens: number | null;
+}
+
+/** So much of its chain's coin in a wallet, in base units. */
+export interface CoinHeld {
+  units: bigint;
+  /** What one of it is worth, in dollars. */
+  usd: number;
+  /** How much of it stays behind for the network fee of the trade. The operator's to
+   *  set, and 0 where Sigma pays it (server/switches.ts). */
+  keep: bigint;
 }
 
 export interface PurseReader {
   /** Read now, and never an answer that was kept. `wallet`: the one that trades,
    *  null for a stock. Null where any of it could not be read. NEVER throws. */
   read(userId: string, asset: PricedAsset, wallet: string | null, side: OrderSide): Promise<Purse | null>;
+  /** ... of a wallet's coin alone. `keep`: what stays of it as the rest goes back. */
+  coin(chain: string, wallet: string): Promise<(CoinHeld & { at: number }) | null>;
+  /** What the trade of one limit buy costs its owner's wallet beside what it pays, in base
+   *  units of its chain's coin: as much of it is kept there for each that waits. 0 where
+   *  Sigma pays for every one. */
+  each(chain: string): bigint;
 }
 
 // ─────────────────────────── proof of a fill ───────────────────────────
@@ -639,6 +728,19 @@ export interface OrderExecutor {
   afterTrigger(order: OrderRecord, notificationId: string | null): Promise<void>;
 }
 
+// ─────────────────────────── a second look at a stock's price ───────────────────────────
+
+/**
+ * Asked before an order for a stock becomes ready: do others that know what the stock
+ * costs say the same? A stock's price here is one mark of one feed, and a wrong one
+ * must not fill anybody's order. Asked once in a look for all of a stock's orders on
+ * one side, and the look waits for it: how long that may take is for this to say.
+ * Anything but `true` is no: those orders wait for the next look.
+ */
+export interface StockWitness {
+  agrees(asset: PricedAsset, side: OrderSide, priceUsd: number): Promise<boolean>;
+}
+
 // ─────────────────────────── the switches ───────────────────────────
 
 export interface OrderSwitches {
@@ -660,6 +762,8 @@ export interface OrderServiceDeps {
   /** What makes the trade of an order that fills by itself (hand/hand.ts). Left
    *  out: no order does. */
   hand?: HandDeps;
+  /** Left out: a stock's orders go by its mark alone. */
+  witness?: StockWitness;
   switches: () => OrderSwitches;
   scope: NetworkScope;
   now: () => number;

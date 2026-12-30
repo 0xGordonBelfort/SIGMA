@@ -73,7 +73,7 @@ async function main() {
   const { createMemoryPermitStore } = await import("./memory");
   const { networkOf } = await import("./places");
   const { NOTHING, RULES_VERSION, rulesOf } = await import("./rules");
-  const { PERMIT_ASK_MS, PERMIT_LASTS_MS, PERMIT_RENEW_AFTER_MS } = await import("../constants");
+  const { PERMIT_ASK_MS, PERMIT_COIN_FALL, PERMIT_LASTS_MS, PERMIT_RENEW_AFTER_MS } = await import("../constants");
 
   type Service = ReturnType<typeof createPermitService>;
 
@@ -235,6 +235,8 @@ async function main() {
         executor: "notify",
         levelUsd: 0.01,
         sizeUsd: kind === "limit-buy" ? 100 : null,
+        // (Of a coin that was at its usual price as the order was placed.)
+        payMostRaw: kind !== "limit-buy" ? null : coin.chain === "solana" ? 500_000_000n : 25_000_000_000_000_000n,
         sizeTokens: null,
         sizePct: kind === "limit-buy" ? null : 100,
         tpPct: null,
@@ -427,11 +429,15 @@ async function main() {
       w.clock.now += 3 * DAY;
       await browser(w, "ann");
       check("a take profit's is renewed as its owner comes by, for as long again", (w.row(sol).grants?.find((g) => g.order === tp.id)?.until as number) > first && by(w, tp) === "signer");
+      const list = JSON.stringify(w.row(sol).grants);
       w.coins.set(`solana:${GRAD.address}`, plain("solana", { payUsd: 100 }));
       const cheap = await w.svc.ask("ann", RULES_VERSION);
-      check("the chain's coin lost half its worth: a buy needs more of it", cheap.sign.length === 1);
-      await does(w, "ann", cheap);
-      check("(and has it)", by(w, buy) === "signer");
+      check("the chain's coin lost half its worth: what was set aside for a buy is too little for its list, and it is its owner's", cheap.sign.length === 0 && by(w, buy) === "notify", cheap);
+      w.coins.set(`solana:${GRAD.address}`, plain("solana", { payUsd: 190 }));
+      const again = await w.svc.ask("ann", RULES_VERSION);
+      check("... and comes back: it fills by itself again, and nobody had to sign anything", again.sign.length === 0 && by(w, buy) === "signer" && JSON.stringify(w.row(sol).grants) === list, again);
+      w.coins.set(`solana:${GRAD.address}`, plain("solana", { payUsd: 900 }));
+      check("... or rises as far as it likes", (await w.svc.ask("ann", RULES_VERSION)).sign.length === 0 && by(w, buy) === "signer");
       w.clock.now += PERMIT_LASTS_MS + 2 * DAY;
       check("one whose owner has not been by for so long has ended", !(await holdsIt(w, tp)));
       const back = await w.svc.ask("ann", RULES_VERSION);
@@ -815,10 +821,10 @@ async function main() {
       check("it is not said to fill by itself where the server has just seen that it cannot", a.sign.length === 1 && by(w, tp) === "notify" && by(w, buy) === "notify" && by(w, stop) === "signer", [tp, buy, stop].map((o) => by(w, o)));
       await does(w, "ann", a);
       check("... until it is signed for", [tp, buy, stop].every((o) => by(w, o) === "signer"));
-      // Now a buy whose money comes to more of the chain's coin than it may spend.
+      // Now a buy whose coin has fallen so far that it buys too little.
       w.coins.set(`${HOOD.chain}:${HOOD.address}`, plain("robinhood", { curve: false, pool: "0x00000000000000000000000000000000000000b1", payUsd: 4_000 / 1.6 }));
       const b = await w.svc.ask("ann", RULES_VERSION);
-      check("the chain's coin has fallen by more than there is room for: the buy is its owner's, and the sale is not", b.sign.length === 1 && by(w, buy) === "notify" && by(w, tp) === "signer", b);
+      check("the chain's coin has fallen by more than there is room for: the buy is its owner's, and the sale is not", b.sign.length === 0 && by(w, buy) === "notify" && by(w, tp) === "signer", b);
       w.coins.set(`${MEME.chain}:${MEME.address}`, { ok: false, why: "not-ours", said: "a hook" });
       await w.svc.ask("ann", RULES_VERSION);
       check("a coin whose trades take more than a plain one now is its owner's", by(w, stop) === "notify");
@@ -1474,7 +1480,12 @@ async function main() {
     // ── and then nothing more goes wrong ──
     quiet = true;
     w.settings.on = true;
-    for (const c of COINS) if (!w.coins.get(`${c.chain}:${c.address}`)?.ok) w.coins.set(`${c.chain}:${c.address}`, plain(c.chain));
+    // (A coin that can be read, and none that has fallen by more than a buy has room for.)
+    for (const c of COINS) {
+      const said = w.coins.get(`${c.chain}:${c.address}`);
+      const usual = plain(c.chain);
+      if (!said?.ok || (usual.ok && said.facts.payUsd * PERMIT_COIN_FALL < usual.facts.payUsd)) w.coins.set(`${c.chain}:${c.address}`, usual);
+    }
     for (const o of w.orders) if (o.expiresAt !== null && o.expiresAt < w.clock.now + 3 * DAY && w.isLive(o)) o.status = "expired";
     // (Longer than anything that is on its way takes.)
     await hours(15 * MIN);

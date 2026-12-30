@@ -101,6 +101,8 @@ export type MoveInput =
       /** A sell that left nothing of the asset (exits.ts `sellsAll`): the buys
        *  still held there are over. */
       soldAll?: true;
+      /** Sigma's own trade (types.ts `filledAway`). */
+      away?: true;
       /** The order had ended without this trade (`LATE_FILL_FROM`). */
       late?: true;
     }
@@ -273,6 +275,7 @@ export function movePatch(order: OrderRecord, input: MoveInput, now: number): Pa
         filledUsd: input.usd,
         filledWallet: input.wallet,
         soldAll: input.soldAll === true,
+        filledAway: input.away === true,
         attention: null,
         closedAt: now,
         closeReason: null,

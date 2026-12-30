@@ -540,6 +540,7 @@ async function main() {
       "a venue price and a rate: dollars, the venue's name, and the time handed in",
       priced.ok && priced.observation.priceUsd === 2e-8 * 150 && priced.observation.source === "solana-curve" && priced.observation.observedAt === at
     );
+    check("... and what one of the chain's coin is worth in the same reading", priced.ok && priced.observation.coinUsd === 150);
     const noRate = priceRead(curve, { ok: false, detail: "the SOL rate could not be read (TIMEOUT)" }, at);
     check("a venue price and no rate: no price", !noRate.ok && noRate.gap === "no-rate" && noRate.detail.includes("TIMEOUT"));
     check("a gap stays its own gap when the rate is missing too", isGap(priceRead(paired, { ok: false, detail: "x" }, at), "paired-market"));

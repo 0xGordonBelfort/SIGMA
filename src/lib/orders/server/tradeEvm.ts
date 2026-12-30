@@ -60,7 +60,8 @@ import {
 import { EVM_LAUNCHPAD_CHAIN_ID, launchpadAddress } from "@/lib/evm/launchpadConfig";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
-import { FEE_KEPT_BACK, HAND_DEADLINE_S, SELL_FEE_PART } from "../constants";
+import { EACH_TRADE, FEE_KEPT_BACK, HAND_DEADLINE_S, SELL_FEE_PART } from "../constants";
+import { MONEY_SPENT } from "../copy";
 import { makeFillRef, parseFillRef } from "../fill";
 import { cannot, offerOf, toSpend, unitsToSell, unsigned } from "../hand/decide";
 import type { Cannot, Offer, Signed, TradeAsk, Trader } from "../hand/ports";
@@ -72,7 +73,7 @@ import { ofGap } from "./coins";
 import { chainReadingTime, decideEvmLaunch, settleWithin, type RateRead } from "./pricesDecide";
 import { atBlock, ethRate, readFacts, robinhoodClient } from "./pricesEvm";
 import { robinhoodAsAsked } from "./signedBack";
-import { feeKeptBack, feeOfOwnTrade } from "./switches";
+import { feeBesideOrders, feeKeptBack } from "./switches";
 
 type Address = `0x${string}`;
 type Hex = `0x${string}`;
@@ -216,11 +217,11 @@ export function createRobinhoodTrader({
     if (m.pool ? g.pool?.toLowerCase() !== m.pool.address.toLowerCase() : !g.curve) return cannot("permit", "its list is not for where the coin trades now");
 
     let pays: bigint;
-    const keeps = weiOf(buying ? feeOfOwnTrade("robinhood") : feeKeptBack("robinhood") * SELL_FEE_PART);
+    const keeps = weiOf(buying ? EACH_TRADE.robinhood : feeBesideOrders("robinhood") * SELL_FEE_PART);
     if (buying) {
       if (!("usd" in sizing)) return cannot("owner", "a buy that is not in dollars");
-      const spends = toSpend(baseUnits(sizing.usd / m.payUsd, ETH_DECIMALS), m.wei, keeps);
-      if (spends === null) return cannot("owner", "there is not enough ETH in the wallet");
+      const spends = toSpend(baseUnits(sizing.usd / m.payUsd, ETH_DECIMALS), order.payMostRaw, m.wei, keeps);
+      if (spends === null) return cannot("owner", MONEY_SPENT);
       pays = spends;
     } else {
       if (m.tokens === 0n) return cannot("gone", "there is none of it in the wallet");

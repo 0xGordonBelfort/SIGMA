@@ -6,14 +6,18 @@
 //                    be placed on it right now.
 // POST /api/orders   place an order: { asset: { chain, address }, kind,
 //                    levelUsd, seenPriceUsd?, sizeUsd?, sizePct?, tpPct?,
-//                    slPct?, wallet?, expiresAt?, replaces?, sentAt?,
-//                    askedAt?, idempotencyKey }. `tpPct` and `slPct`: the take profit
-//                    and the stop a limit buy carries. `wallet`: the account's
-//                    own that the order is for, and a launch needs one: it is
-//                    looked into, and an order it cannot pay for (or whose
-//                    tokens it does not hold) is refused. `replaces`: the id of
-//                    the order this one takes the place of, which is how one
-//                    is changed. `seenPriceUsd`: what the chart showed.
+//                    slPct?, wallet?, coin?, expiresAt?, replaces?, sentAt?,
+//                    askedAt?, idempotencyKey }. `tpPct` and `slPct`: the take
+//                    profit and the stop a limit buy carries. `wallet`: the
+//                    account's own that the order is for, and a launch needs
+//                    one: it is looked into, and an order it cannot pay for (or
+//                    whose tokens it does not hold) is refused. `coin`: from a
+//                    page that can swap its owner's dollars for a launch's coin,
+//                    { came: [{ key, units }], left: [key] }: what has come of
+//                    the swaps it was asked for, and the ones of which it cannot
+//                    find that out yet. `replaces`: the id of the order this one
+//                    takes the place of, which is how one is changed.
+//                    `seenPriceUsd`: what the chart showed.
 //                    `sentAt`: when this request was sent; one that comes in
 //                    after its page stopped waiting is not carried out.
 //                    `askedAt`: when its owner asked for it; what they have
@@ -21,6 +25,10 @@
 //                    → 201 { order, replayed, replacedId, system }
 //                      200 when `replayed`: this key had already placed that
 //                      order, and nothing new was written.
+//                      A refusal over money, given to a page that said `coin`,
+//                      also carries `swap`, the one that it is to make before it
+//                      asks again; or `open`, the ones that it is to find out
+//                      about first.
 //
 // Every step before the service is `orderRoute`'s (./_lib.ts): the session,
 // the rate limit, the table, the body. Every rule about an order is the

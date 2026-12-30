@@ -34,13 +34,22 @@
 //    write compares (moveWhere), and how the database says "that value is
 //    already taken" (uniqueViolation).
 
-import type { Prisma, SpotOrder, SpotOrderAssetKind, SpotOrderKind, SpotOrderStatus } from "@prisma/client";
+import type {
+  Prisma,
+  SpotOrder,
+  SpotOrderAssetKind,
+  SpotOrderCoin,
+  SpotOrderKind,
+  SpotOrderStatus,
+  SpotOrderSwap,
+} from "@prisma/client";
 
+import { networkIn, swapsSince } from "../book";
 import { REQUEST_RUNS_MS } from "../constants";
 import type { InShares } from "../evaluate";
 import { salesToAskAgain, wasBought } from "../exits";
 import { startsFrom, type MoveInput, type MoveName, type OrderEventType } from "../machine";
-import type { MoveGuard, NetworkScope, NewOrder } from "../ports";
+import type { CoinBook, CoinPlace, CoinSwap, MoveGuard, NetworkScope, NewOrder } from "../ports";
 import {
   LIVE_STATUSES,
   ONE_PER_ASSET,
@@ -272,6 +281,13 @@ export function rawAmount(value: bigint | null | undefined): string | null {
   return fitsColumn(value, RAW_COLUMN) ? value.toString() : null;
 }
 
+/** What is set aside for an order: exactly, or the order is not kept. */
+export function exactRaw(value: bigint | null): string | null {
+  const kept = rawAmount(value);
+  if (kept === null && value !== null) throw new Error("spot orders: that amount cannot be kept");
+  return kept;
+}
+
 /** Decimal | null to number | null, WITHOUT turning null into 0. */
 export function numberOf(d: Prisma.Decimal | null | undefined): number | null {
   if (d === null || d === undefined) return null;
@@ -345,6 +361,8 @@ export function rowToRecord(row: SpotOrder): OrderRecord {
     parentId: row.parentId,
     slippageBps: row.slippageBps,
     wallet: row.wallet,
+    payMostRaw: rawOf(row.payMostRaw),
+    swappedRaw: rawOf(row.swappedRaw),
     placedPriceUsd: requiredNumber(row.placedPriceUsd),
     sharesPerToken: numberOf(row.sharesPerToken),
     status: STATUS_FROM_ROW[row.status],
@@ -382,7 +400,9 @@ export function rowToRecord(row: SpotOrder): OrderRecord {
     filledUsd: numberOf(row.filledUsd),
     filledWallet: row.filledWallet,
     soldAll: row.soldAll,
+    filledAway: row.filledAway,
     putAwayAt: msOf(row.putAwayAt),
+    bookedAt: msOf(row.bookedAt),
 
     closedAt: msOf(row.closedAt),
     closeReason: closeReasonOf(row.closeReason),
@@ -410,6 +430,14 @@ function sizeFitsKind(order: Pick<NewOrder, "kind" | "sizeUsd" | "sizePct" | "si
     case "stop-loss":
       return order.sizeUsd === null && (order.sizePct === null) !== (order.sizeTokens === null);
   }
+}
+
+/** A launch's limit buy says how much of its chain's coin is set aside for it, and
+ *  nothing but a buy does; and dollars are made into that coin for nothing else
+ *  ("SpotOrder_set_aside_check"). */
+function setAsideFitsKind(order: Pick<NewOrder, "assetKind" | "kind" | "payMostRaw" | "swappedRaw">): boolean {
+  if (order.payMostRaw === null) return order.swappedRaw === null && !(order.kind === "limit-buy" && order.assetKind === "launch");
+  return order.kind === "limit-buy" && order.payMostRaw > 0n && (order.swappedRaw === null || (order.swappedRaw > 0n && order.swappedRaw <= order.payMostRaw));
 }
 
 /** Only a limit buy carries a take profit and a stop of its own: a gain, and a
@@ -452,6 +480,7 @@ export function newOrderRow(
   if (order.sizePct !== null && !(order.sizePct <= 100)) {
     throw new Error("spot orders: a share is over nothing and at most the whole position");
   }
+  if (!setAsideFitsKind(order)) throw new Error(`spot orders: a ${order.kind} cannot be kept with that much set aside`);
   if (!exitsFitKind(order)) throw new Error(`spot orders: a ${order.kind} cannot be kept with those exits`);
   if (!Number.isInteger(order.slippageBps) || order.slippageBps < 0) {
     throw new Error("spot orders: that slippage cannot be kept");
@@ -481,6 +510,8 @@ export function newOrderRow(
     parentId: order.parentId,
     slippageBps: order.slippageBps,
     wallet: order.wallet,
+    payMostRaw: exactRaw(order.payMostRaw),
+    swappedRaw: exactRaw(order.swappedRaw),
     placedPriceUsd: placed,
     sharesPerToken: order.sharesPerToken === null ? null : sharesText(order.sharesPerToken),
     // The first reading it has been judged against is the one it was placed on.
@@ -532,6 +563,8 @@ const PATCH_WRITERS: { [K in keyof OrderRecord]-?: (value: OrderRecord[K], row: 
   parentId: fixed("parent"),
   slippageBps: fixed("slippage"),
   wallet: fixed("wallet"),
+  payMostRaw: fixed("money set aside"),
+  swappedRaw: fixed("money swapped for it"),
   placedPriceUsd: fixed("placed price"),
   sharesPerToken: fixed("shares"),
   createdAt: fixed("creation time"),
@@ -637,8 +670,14 @@ const PATCH_WRITERS: { [K in keyof OrderRecord]-?: (value: OrderRecord[K], row: 
   soldAll: (v, row) => {
     row.soldAll = v;
   },
+  filledAway: (v, row) => {
+    row.filledAway = v;
+  },
   putAwayAt: (v, row) => {
     row.putAwayAt = maybeTime(v);
+  },
+  bookedAt: (v, row) => {
+    row.bookedAt = maybeTime(v);
   },
 
   closedAt: (v, row) => {
@@ -1009,6 +1048,39 @@ export function takeOf(limit: number): number | null {
   if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return 0;
   return limit > MOST_ROWS ? null : Math.floor(limit);
 }
+
+// ─────────────────────────── a wallet's book ───────────────────────────
+
+/** The one wallet, and nothing else of what it is named with. */
+export const placeRow = ({ userId, chain, network, wallet }: CoinPlace): CoinPlace => ({ userId, chain, network, wallet });
+
+/** The books of this deployment's networks (`scopeWhere`). */
+export function booksWhere(scope: NetworkScope): Prisma.SpotOrderCoinWhereInput {
+  return { OR: ["solana", "robinhood"].map((chain) => ({ chain, network: networkIn(chain, scope) })).filter((o): o is { chain: string; network: string } => o.network !== null) };
+}
+
+/** The swaps that a book is read with (book.ts). */
+export function swapsWhere(now: number): Prisma.SpotOrderSwapWhereInput {
+  return { OR: [{ endedAt: null }, { endedAt: { gt: timeOf(swapsSince(now)) } }] };
+}
+
+export const rowToSwap = (row: SpotOrderSwap): CoinSwap => ({
+  key: row.id,
+  back: row.back,
+  units: rawOf(row.unitsRaw) ?? 0n,
+  needs: rawOf(row.needsRaw),
+  askKey: row.askKey,
+  begunAt: msOf(row.begunAt) ?? 0,
+  endedAt: msOf(row.endedAt),
+  moved: rawOf(row.movedRaw),
+});
+
+/** Null: nobody has written in it yet. */
+export const rowsToBook = (row: SpotOrderCoin | null, swaps: readonly SpotOrderSwap[]): CoinBook => ({
+  turn: row?.turn ?? 0,
+  rest: rawOf(row?.restRaw) ?? 0n,
+  swaps: swaps.map(rowToSwap),
+});
 
 // ─────────────────────────── "that value is taken" ───────────────────────────
 

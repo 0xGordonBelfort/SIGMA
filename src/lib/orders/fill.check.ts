@@ -5,7 +5,7 @@
 // Pure: fetches nothing, stores nothing.
 import { isDeepStrictEqual } from "node:util";
 import { FOUND_TRADE_ALL_OF_IT, ORDER_SLIPPAGE_BPS } from "./constants";
-import { intentFillRef, makeFillRef, parseFillRef, planFill, tokensOf, tokensToSell } from "./fill";
+import { intentFillRef, makeFillRef, parseFillRef, paysUsd, planFill, tokensOf, tokensToSell } from "./fill";
 import { ORDER_KINDS, ORDER_SIDE, type FillPlan, type OrderKind, type OrderRecord } from "./types";
 
 let pass = 0;
@@ -21,10 +21,12 @@ function check(name: string, ok: boolean, detail = "") {
 const show = (v: unknown) => JSON.stringify(v);
 const eq = (a: unknown, b: unknown) => isDeepStrictEqual(a, b);
 
-type Planned = Pick<OrderRecord, "kind" | "levelUsd" | "sizeUsd" | "sizePct" | "sizeTokens" | "fillTokens" | "slippageBps">;
+type Planned = Pick<OrderRecord, "kind" | "chain" | "levelUsd" | "sizeUsd" | "payMostRaw" | "sizePct" | "sizeTokens" | "fillTokens" | "slippageBps">;
 const order = (kind: OrderKind, over: Partial<Planned> = {}): Planned => ({
   kind,
+  chain: "solana",
   levelUsd: 100,
+  payMostRaw: null,
   sizeUsd: null,
   sizePct: null,
   sizeTokens: null,
@@ -108,6 +110,21 @@ const order = (kind: OrderKind, over: Partial<Planned> = {}): Planned => ({
   }
   check("a buy's own exit has its count by itself", tokensOf(order("stop-loss", { sizeTokens: 12.5 })) === 12.5 && tokensOf(order("stop-loss", { sizePct: 100 })) === null && tokensOf(order("stop-loss", { sizePct: 100, fillTokens: 3 })) === 3);
   check("a buy still spends its dollars", eq(planFill(order("limit-buy", { sizeUsd: 25, fillTokens: 7.5 }), 100).sizing, { usd: 25 }));
+
+  // Its dollars, and never more of the coin than was set aside for them: $25 of SOL
+  // at $200 is an eighth of one.
+  const eighth = 125_000_000n;
+  const paying = (coinUsd: number | undefined, over: Partial<Planned> = {}) => {
+    const { sizing } = planFill(order("limit-buy", { sizeUsd: 25, payMostRaw: eighth, ...over }), 100, coinUsd);
+    return "usd" in sizing ? sizing.usd : null;
+  };
+  check("a coin that has risen: a buy pays its dollars", paying(240) === 25 && paying(200) === 25);
+  check("... one that has fallen: what was set aside for them, at what that is worth now", paying(160) === 20 && paying(100) === 12.5);
+  check("... nobody can say what it is worth: its dollars", paying(undefined) === 25);
+  check("... and nothing was set aside for it: its dollars", paying(160, { payMostRaw: null }) === 25);
+  check("each chain's coin has its own units", paying(1_600, { chain: "robinhood", payMostRaw: 12_500_000_000_000_000n }) === 20);
+  check("what it pays is said on its own too", paysUsd({ chain: "solana", sizeUsd: 25, payMostRaw: eighth }, 160) === 20 && paysUsd({ chain: "solana", sizeUsd: null, payMostRaw: null }, 160) === 0);
+  check("a sell is sized as ever, whatever its coin does", eq(planFill(order("limit-sell", { sizeUsd: 40 }), 111, 160).sizing, { usd: 40 }));
 
   // The slippage it was kept with, as the percent the engines take.
   for (const [bps, pct] of [

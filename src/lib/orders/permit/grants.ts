@@ -6,9 +6,7 @@
 
 import {
   MAX_LEVEL_USD,
-  PERMIT_COIN_ROOM,
-  PERMIT_COIN_ROOM_LEFT,
-  PERMIT_COIN_ROOM_OVER,
+  PERMIT_COIN_FALL,
   PERMIT_ENDS_MARGIN_MS,
   PERMIT_LASTS_MS,
   PERMIT_MOST_BYTES,
@@ -17,7 +15,7 @@ import {
 } from "../constants";
 import { COMES } from "../hand/decide";
 import { ORDER_SIDE, type OrderRecord, type OrderSide } from "../types";
-import { baseUnits } from "../units";
+import { baseUnits, inWhole } from "../units";
 import { listBytes, rulesOf } from "./rules";
 import type { Grant, PermitPlaces, PermitWallet } from "./types";
 
@@ -42,7 +40,7 @@ export interface CoinFacts {
 
 type Granted = Pick<
   OrderRecord,
-  "id" | "parentId" | "kind" | "address" | "levelUsd" | "sizeUsd" | "sizeTokens" | "tpPct" | "slPct" | "expiresAt" | "createdAt"
+  "id" | "parentId" | "kind" | "address" | "levelUsd" | "sizeUsd" | "payMostRaw" | "sizeTokens" | "tpPct" | "slPct" | "expiresAt" | "createdAt"
 >;
 
 /** The end of the day that is as far away as a permission may last. To the day,
@@ -62,12 +60,12 @@ export function grantsFor(order: Granted, facts: CoinFacts, now: number): Grant[
   const until = order.expiresAt === null ? longest : Math.min(Math.floor(order.expiresAt / 1000), longest);
   const its = { order: grantedTo(order), token: order.address, curve: facts.curve, pool: facts.pool, program: facts.program };
   if (order.kind === "limit-buy") {
-    if (!facts.buys || order.sizeUsd === null || !(facts.payUsd > 0) || !(order.levelUsd > 0) || order.levelUsd >= MAX_LEVEL_USD) return [];
+    if (!facts.buys || order.sizeUsd === null || order.payMostRaw === null || !(order.levelUsd > 0) || order.levelUsd >= MAX_LEVEL_USD) return [];
     const buy: Grant = {
       ...its,
       side: "buy",
-      most: baseUnits((order.sizeUsd * PERMIT_COIN_ROOM) / facts.payUsd, facts.payDecimals, true).toString(),
-      least: baseUnits(order.sizeUsd / (order.levelUsd * TIMES(PERMIT_PRICE_WITHIN_BPS)), facts.decimals).toString(),
+      most: order.payMostRaw.toString(),
+      least: baseUnits(order.sizeUsd / PERMIT_COIN_FALL / (order.levelUsd * TIMES(PERMIT_PRICE_WITHIN_BPS)), facts.decimals).toString(),
       until,
     };
     const carries = order.tpPct !== null || order.slPct !== null;
@@ -124,29 +122,20 @@ export function listFor(wallet: PermitWallet, places: PermitPlaces, asked: reado
 }
 
 /** Is a list that holds `has` still the right one for what is needed now? Not
- *  when something is missing or no longer needed, and not when what it allows
- *  has drifted from what it should. */
+ *  when something is missing or no longer needed, and not when it allows another
+ *  amount than it should. */
 export function stillRight(has: readonly Grant[], needs: readonly Grant[], now: number): boolean {
   if (has.length !== needs.length) return false;
   const by = new Map(has.map((g) => [keyOf(g), g]));
   return needs.every((need) => {
     const g = by.get(keyOf(need));
-    return g !== undefined && g.token === need.token && g.program === need.program && reaches(g, need) && rightAmount(g, need) && longEnough(g, need, now);
+    return g !== undefined && g.token === need.token && g.program === need.program && reaches(g, need) && g.most === need.most && g.least === need.least && longEnough(g, need, now);
   });
 }
 
 /** It may trade wherever the coin trades now. (That it may also trade where the
  *  coin no longer does allows nothing.) */
 const reaches = (g: Grant, need: Grant) => (g.curve || !need.curve) && (need.pool === null || g.pool === need.pool);
-
-function rightAmount(g: Grant, need: Grant): boolean {
-  if (g.least !== need.least) return false;
-  if (need.side === "sell" || g.most === null || need.most === null) return g.most === need.most;
-  // Both in the chain's coin, whose rate moves.
-  const most = Number(g.most);
-  const now = Number(need.most) / PERMIT_COIN_ROOM;
-  return most >= now * PERMIT_COIN_ROOM_LEFT && most <= now * PERMIT_COIN_ROOM * PERMIT_COIN_ROOM_OVER;
-}
 
 function longEnough(g: Grant, need: Grant, now: number): boolean {
   if (g.until >= need.until) return true;
@@ -163,10 +152,12 @@ export function grantOf(grants: readonly Grant[], order: Pick<OrderRecord, "id" 
 
 /** Does this permission still do for a trade of its order, as its coin is now? Not
  *  where the coin has moved to a market that it does not name, and not where the
- *  money comes to more of the chain's coin than it may spend. */
+ *  chain's own coin has fallen so far that what was set aside buys fewer tokens than
+ *  it must bring in. */
 export function doesNow(g: Grant, order: Granted, facts: CoinFacts, now: number): boolean {
   const need = grantsFor(order, facts, now).find((x) => x.side === g.side);
-  return need !== undefined && g.program === need.program && reaches(g, need) && (need.side === "sell" || Number(g.most) >= Number(need.most) / PERMIT_COIN_ROOM);
+  if (need === undefined || g.program !== need.program || !reaches(g, need)) return false;
+  return need.side === "sell" || inWhole(BigInt(need.most ?? 0), facts.payDecimals) * facts.payUsd >= (order.sizeUsd ?? 0) / PERMIT_COIN_FALL;
 }
 
 /** Grants as they were kept, or null where that is not what they are. */

@@ -25,8 +25,9 @@ export const ORDER_KIND_WORDS: Record<OrderKind, string> = {
 export const SLIDE_PAUSED = "Orders are paused right now. Nothing was traded.";
 
 /** What a slide is told while the trade of the last one on the same order is
- *  still being looked for. */
-export const SLIDE_CHECKING = "Still finishing your last slide. Try again in a moment.";
+ *  still being looked for; and an order that is placed, while one in the same
+ *  wallet is: whoever made it, its owner or Sigma. */
+export const SLIDE_CHECKING = "Still finishing your last trade. Try again in a moment.";
 /** Of an order that its owner has changed since the page they cancel it on last
  *  read it: the one in its place stands. */
 export const CHANGED_BEFORE = "Your order has changed. Check it and cancel it again.";
@@ -124,22 +125,20 @@ const TABLE: Record<OrderRefusalCode, { status: number; message: string }> = {
 };
 
 /** The refusal for a code, with its own sentence unless a truer one is given. */
-export function refusal(code: OrderRefusalCode, opts: { message?: string; priceUsd?: number } = {}): OrderRefusal {
+export function refusal(code: OrderRefusalCode, opts: Partial<Pick<OrderRefusal, "message" | "priceUsd" | "swap" | "open">> = {}): OrderRefusal {
   const row = TABLE[code];
   return {
     code,
     status: row.status,
     message: opts.message ?? row.message,
     ...(opts.priceUsd !== undefined ? { priceUsd: opts.priceUsd } : {}),
+    ...(opts.swap !== undefined ? { swap: opts.swap } : {}),
+    ...(opts.open !== undefined ? { open: opts.open } : {}),
   };
 }
 
 /** Every code, for the gate and for a caller that maps them. */
 export const REFUSAL_CODES = Object.keys(TABLE) as OrderRefusalCode[];
-
-export function refusalStatus(code: OrderRefusalCode): number {
-  return TABLE[code].status;
-}
 
 const money = (usd: number) =>
   `$${usd.toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
@@ -156,7 +155,7 @@ export const SIZE_COPY = {
   buyNeedsDollars: "A limit buy is sized in dollars. Enter an amount.",
   sellNeedsOne: "Size a sell in dollars or as a share of your position, not both.",
   exitIsAShare: "A take profit and a stop loss sell a share of your position.",
-  tooSmall: (minUsd: number = MIN_ORDER_USD) => `The smallest order is ${money(minUsd)}.`,
+  tooSmall: `The smallest order is ${money(MIN_ORDER_USD)}.`,
   tooLarge: `The largest order is ${money(MAX_ORDER_USD)}.`,
   badShare: "A share of your position is a whole percent, from 1% to 100%.",
 } as const;
@@ -166,12 +165,16 @@ export const FUNDS_COPY = {
   short: (needs: number, has: number) => `You need ${needed(needs)} for this order with its fee, and you have ${there(has)}.`,
   beside: (others: number, needs: number, has: number) =>
     `Your other limit orders have ${needed(others)} set aside. This one needs ${needed(needs)}, and you have ${there(has)}.`,
-  noFee: "Your wallet has too little left for the network fee. Add some funds to set this order.",
+  noFee: "Your wallet has too little left for this order's network fee.",
   allPlanned: "Everything you hold here already has its own take profit or stop loss.",
   /** `beside`: some of it is a limit buy's own, and not to be sold by this. */
   lessThanAsked: (worth: number, beside: boolean) =>
     `What you hold here${beside ? ", without your limit buy," : ""} is worth ${there(worth)} at that price. Enter less.`,
 } as const;
+
+/** What is said of an order whose dollars could not be swapped for it, where the app says
+ *  nothing itself (dollars.ts). */
+export const NOT_PLACED = "This order wasn't placed. Try again in a moment.";
 
 /** The sentences about the take profit and the stop a limit buy carries. */
 export const EXIT_COPY = {
@@ -194,7 +197,13 @@ export function endedLine(o: { kind: OrderKind; label: string; levelText: string
 }
 
 /** What the bell says when an order's level is reached. The row's own name is
- *  printed before it, so it opens with a dash as the price alert's does. */
-export function readyLine(o: { kind: OrderKind; label: string; levelText: string }): string {
-  return `— your ${ORDER_KIND_WORDS[o.kind]} on ${o.label} reached ${o.levelText}. Slide to fill it.`;
+ *  printed before it, so it opens with a dash as the price alert's does. `spent`: it
+ *  was to fill by itself, and there was not enough left of what was set aside for it. */
+export function readyLine(o: { kind: OrderKind; label: string; levelText: string; spent?: boolean }): string {
+  const but = o.spent ? ", but the money set aside for it isn't enough any more" : "";
+  return `— your ${ORDER_KIND_WORDS[o.kind]} on ${o.label} reached ${o.levelText}${but}. Slide to fill it.`;
 }
+
+/** Why Sigma's own trade of a buy is not made then, as the order's history has it. The
+ *  bell's line is told by it (server/notificationOrders.ts). */
+export const MONEY_SPENT = "the money set aside for it is not enough any more";
