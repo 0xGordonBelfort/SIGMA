@@ -552,7 +552,7 @@ section("§1  Its owner signs, or a key held to its owner's own list");
     const imports = [...r.matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
     const wired = [
       "../executor", "../hand/ports", "../permit/places", "../permit/service", "../service", "./assets", "./coins", "./evidence", "./permitOwner", "./permitStore",
-      "./prices", "./prismaStore", "./purse", "./ready", "./signer", "./switches", "./tradeEvm", "./tradeSolana", "@/lib/notifications", "node:crypto",
+      "./prices", "./prismaStore", "./purse", "./ready", "./signer", "./switches", "./tradeEvm", "./tradeSolana", "./witness", "@/lib/notifications", "node:crypto",
     ];
     check(same(imports, wired), "and they are wired to these modules and no others", imports.filter((x) => !wired.includes(x)).join(", "));
   }
@@ -2258,6 +2258,18 @@ section("§9  What the system says of itself");
     "Check your position before sliding again.",
   ];
   check(DOUBTS.every((d) => DOUBT.test(d)), "the check below knows a doubt when it sees one", DOUBTS.filter((d) => !DOUBT.test(d)).join(" | "));
+  // NOR WHAT THE APP CANNOT DO SO FAR (the founder, of every screen, errors included):
+  // what cannot be used is refused, with no word of what is to come.
+  const TO_COME =
+    /\b(?:isn't|aren't|not) (?:live|available|supported|possible|ready|built|open)\b[^.]*\byet\b|\bcoming soon\b|\bdevnet\b|\btest ?net(?:work)?\b|\bdeploy(?:ed|s|ment)?\b|\bdeferred\b|\bbeta\b|\b(?:demo|sample|preview)\b/i;
+  const COMING = [
+    "Orders on paired markets aren't live yet. Nothing was placed.",
+    "Selling NVDAX isn't available from Sigma yet, so a sell order can't be placed.",
+    "Coming soon on Robinhood.",
+    "Orders work on devnet only.",
+  ];
+  check(COMING.every((c) => TO_COME.test(c)), "the check below knows a word of what is to come when it sees one", COMING.filter((c) => !TO_COME.test(c)).join(" | "));
+  const coming: string[] = [];
   const doubts: string[] = [];
   let sentences = 0;
   for (const p of runtimeFiles) {
@@ -2266,8 +2278,10 @@ section("§9  What the system says of itself");
       if (!/^(?:—\s|[A-Z]).*\s/.test(said)) continue;
       sentences += 1;
       if (DOUBT.test(said)) doubts.push(`${rel(p)}: ${said.slice(0, 80)}`);
+      if (TO_COME.test(said)) coming.push(`${rel(p)}: ${said.slice(0, 80)}`);
     }
   }
+  check(coming.length === 0, "none of its sentences says what the app cannot do so far", coming.slice(0, 4).join(" | "));
   check(sentences > 60 && doubts.length === 0, `and none of its ${sentences} sentences says that something may have happened, or sends the owner to find out`, doubts.slice(0, 4).join(" | "));
   check(
     /const underWay = \(order: SpotOrderView\) => \(ORDER_SIDE\[order\.kind\] === "buy" \? "Buying…" : "Selling…"\);/.test(code(join(LIB, "fillFlow.ts"))) &&
@@ -2488,6 +2502,15 @@ section("§10  In dollars");
       /deps\.witness\.agrees\(pricedAsset\(o\), side, told\.priceUsd\)\.then\(\(yes\) => yes === true, \(\) => false\);/.test(svc) &&
       (svc.match(/type: "trigger"/g) ?? []).length === 1,
     "where others are asked about a stock's price, no order on it is ready before they bear it out"
+  );
+  const witness = code(join(LIB, "server/witness.ts"));
+  check(
+    /witness: stockWitness,/.test(code(join(LIB, "server/runtime.ts"))) &&
+      /if \(!stock\) return false;/.test(witness) &&
+      /const is = await checkStockPrice\(\{ chain: stock\.chain, address: stock\.address, side, routePerShareUsd: priceUsd \}\);/.test(witness) &&
+      /return is\.ok && is\.against\.worseBps >= -OWN_PRICE_WITHIN_BPS;/.test(witness) &&
+      (witness.match(/\breturn\b/g) ?? []).length === 2,
+    "they are asked, by the check that every purchase of a stock is held to, and a price that is far better than theirs is not borne out either"
   );
 }
 

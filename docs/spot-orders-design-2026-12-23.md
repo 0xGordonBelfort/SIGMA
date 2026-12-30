@@ -62,13 +62,13 @@ There are four kinds, spelled as the phone chart spells them:
 | `take-profit` | sell | over today's price | a share of the position (all of it unless less is asked) |
 | `stop-loss` | sell | under today's price | a share of the position (all of it unless less is asked) |
 
-**One limit order, one take profit and one stop loss per account per asset.** A new take profit or stop takes the old one's place. A second limit order is turned down, unless it names the one that stands and takes its place. That place is one for a buy and a sell together, and it is taken until the order is cancelled or ends, or, where a limit buy of a launch has filled, until what it bought is sold. (A stock's buy gives its place back as it fills: Sigma cannot sell a stock.)
+**One limit order, one take profit and one stop loss per account per asset.** A new take profit or stop takes the old one's place. A second limit order is turned down, unless it names the one that stands and takes its place. That place is one for a buy and a sell together, and it is taken until the order is cancelled or ends, or, where a limit buy of a launch has filled, until what it bought is sold. (A stock's buy gives its place back as it fills: no order sells a stock.)
 
 A take profit and a stop loss on the same asset are a **pair**: when one fills, the other is cancelled, and the two are never slid on at once. They are for the position, so both also end when any other order of the account sells the last of it, if they stood there before that sale was made. (A limit order stands: it is for a price.) But a sale is out of one wallet and of one moment. Where the account has a limit buy there that this sale has not taken, held in another of its wallets, made after the sale or being filled just then, the pair stands: it is still for that one. (Whether a buy that is being filled brings anything in is not known yet. So as that slide ends, the sales written meanwhile are asked about once more, and the pair ends then if there is nothing after all.)
 
 ### The take profit and the stop a limit buy carries
 
-A limit buy of a launch can carry a take profit, a stop loss or both, each set as a gain in percent on the price the buy waits for. (A stock's cannot: Sigma has no way to sell a stock, and a stop that cannot sell must not be shown.)
+A limit buy of a launch can carry a take profit, a stop loss or both, each set as a gain in percent on the price the buy waits for. (A stock's cannot: no order sells a stock, and a stop that cannot sell must not be shown.)
 
 - **While the buy waits they are two figures on it.** Nothing watches them; there is nothing to sell.
 - **When the buy's fill is written they become two orders**, in that same database transaction. There is no moment in which the buy has filled and its stop does not exist. A buy that ends without a fill starts neither. (Of one that ended over a slide nobody could prove, the bell says that they were not set: a stop that is not there must not be counted on.)
@@ -109,7 +109,7 @@ Why each refusal:
 - **Paired launch.** Its reserves are in the other token's units and the server has no dollar price for that side yet. Build work: a dollar price for the pair asset.
 - **Not open.** There is no price and no venue.
 - **Not on the buyers list.** The curve itself would turn the buy down. Once the launch has its pool, anyone may buy, and anyone may place one.
-- **Stock sell, take profit, stop loss.** Sigma cannot sell a stock yet (there is no sell rail). An armed stop that cannot sell is the worst thing this feature could show, so it is refused by name.
+- **Stock sell, take profit, stop loss.** An owner can sell a stock on Solana by hand. An order cannot: what a wallet holds of a stock is not read here, and nothing here proves such a sale. An armed stop that cannot sell is the worst thing this feature could show, so it is refused by name.
 - **Robinhood stock on the test network.** Sigma moves no money there, so the buy could not be made. It is the buying route's own switch, asked again when an order is placed.
 - **Outside token.** Nothing trades one from Sigma, either way.
 
@@ -234,7 +234,7 @@ Only what is free of it. What the orders that still stand in that wallet are to 
 | Order | It is taken where |
 |---|---|
 | A limit buy of a launch | the wallet has the order's dollars in its chain's coin, and what is kept back for the network fee, and what its other waiting limit buys on that chain are to spend, each with what its trade costs |
-| A limit buy of a stock | the account's balance covers the order with Sigma's fee, and its other waiting stock buys with theirs |
+| A limit buy of a stock | the account's balance covers the order's dollars, which are all that its buy takes, Sigma's fee among them, and those of its other waiting stock buys |
 | Any sell | the wallet holds some of the token that no other plan is to sell, and a part of that fee. A sell in dollars needs that many dollars' worth at its level |
 
 An order that changes another does not count the one whose place it takes. A buy's refusal gives the figures: what is needed, what is there, and what other orders wait to spend. So does that of a sell in dollars: what there is to sell would be worth at its price. The wallet's coin is counted at the rate every price here is worked out with, from two sources (section 6). The page works its dollars out at the coin's rate as it read it and the server at its own, so a launch's order is taken where the wallet is short of it by two percent of its own dollars or less. It is then for what there is. (An order for all there is can pass by that with the network fee missing. The page has the one figure its ticket goes by, and is the one to say so.) A swap takes a while, and the rate moves on: where some was just swapped for it, as much of the coin as it needed then is enough, unless that has lost more than a tenth of its worth since. Where the wallet cannot be read, nothing is placed. And where all that stands in the way is an order of theirs that may have traded without anybody knowing it yet, they are not told that nothing is there: they are asked to try again in a moment. (A page that can swap need not wait where the money of that one is all there as well: what the new order lacks is swapped for it at once.)
@@ -282,7 +282,7 @@ An order that changes another does not count the one whose place it takes. A buy
 
 **A stock's figures are dollars for one share**, as on its chart. A pool trades tokens, and one token can stand for several shares, or for a little more than one as dividends are added to it. The token itself says how many, and the pool's price is divided by that before an order sees it.
 
-**A stock's price is to have a second word.** Before a stock's order becomes ready on one feed's price, others that know what the stock costs can be asked whether it is right, once in a look for all of its orders on one side (`StockWitness` in `ports.ts`). Anything but a yes leaves the order as it is, and it is asked about again at the next look. The place for that is there and is empty: the app's own check goes in with one line (`server/runtime.ts`), and until then the feed decides alone, twice and a minute apart.
+**A stock's price has a second word.** Before a stock's order becomes ready by the price of its pools, others that know what the stock costs are asked whether it is right, once in a look for all of its orders on one side (`server/witness.ts`). They are asked by the app's own check of a stock's price, the one that every purchase of a stock is held to (`src/lib/stocks/stockCheck.ts`): sources that are not those pools have to agree, and the price may be a little worse than theirs. It may be no more than three percent better: an order's trade is made at the market a moment later, and by a price that only one pool has it would land past what its owner asked for. Anything but a yes leaves the order as it is, and it is asked about again at the next look.
 
 A market is read as paired only when its pair account holds data, the program's own test. A Robinhood launch that turns out to be paired on the chain has no price here and is refused when an order is placed.
 
@@ -628,7 +628,7 @@ One caution for later. Once an order has written a bell row of the new type, an 
 | It gives | What a screen does with it |
 |---|---|
 | `available` | Hides everything about orders while this is false. It is true only after the server's list has answered, and then only if a new order could be placed here or one that stands is there to be seen and taken down |
-| `canPlace(kind)` | Offers a kind's control only where this is true. A stock takes a limit buy and nothing else, because Sigma cannot sell a stock yet |
+| `canPlace(kind)` | Offers a kind's control only where this is true. A stock takes a limit buy and nothing else, because no order sells a stock |
 | `chart` | Draws these, in the chart's own shape: the orders that can still act, and the buys that are held, with how many tokens each brought in, for how many dollars and at what price (`held.tokens`, `held.usd`, `held.entryUsd`). A buy and the two exits it carries are ONE order there, before it fills and after. There can be two limit orders in it for a while: a trade that is found late fills an order that had ended, and what it bought then stands beside the order set since |
 | `justFilled`, `sawFill(id)` | Says once that an order has filled: what it bought or sold (`fill.tokens`), for how many dollars (`fill.usd`), at what price (`fill.priceUsd`) and when (`fill.filledAt`). An order is in `justFilled` for an hour after its fill, or longer where this browser had last seen it standing, until `sawFill` is called for it |
 | `orders` | Reads an order's state here: `status`, `trigger`, `fill`, `closed`. On a stock every price is dollars for one share and `fill.tokens` is shares; after a split the order's own level has changed by itself |
@@ -713,7 +713,7 @@ Every live order of the account, every buy that is held and the 200 orders that 
 
 ### The bell
 
-A launch's row leads to its own page with `?order=<id>`. A stock has no page of its own, so its row leads home, with the same `?order=<id>`. **No page reads `?order=` yet.**
+A launch's row leads to its own page with `?order=<id>`. A stock has no page of its own, so its row leads home, with the same `?order=<id>`. **No page reads `?order=` yet.** On the phone's alerts page an order has a row as everything else has (`components/alerts/phone/alerts.ts`): one that has filled says "Limit order filled", with its dollars and its price below, and a stock's opens its chart.
 
 ### What the phone page has to change
 
@@ -727,7 +727,7 @@ What is open, and why:
 
 - **Orders that fill by themselves have not met Privy's own service yet** (section 8). They were proved against an imitation of it. What only the real one can say is listed there, with the script that asks it.
 - **No real database, wallet, chain trade or phone has been through it.** Everything ran against stand-ins, and against real trades read back from the public chains. The first run on the test networks is the next step once the SQL is applied: through the address the app really uses, which is many nodes and some of them a little behind, and with a phone that loses its connection on the way.
-- **A stock's order is known to have filled only while the app's own settlement watcher runs** (section 7: its proof is the rail's record, and that watcher writes it).
+- **A stock's order is known to have filled once the rail has settled its buy** (section 7: its proof is the rail's own record). The page that made the buy asks for that until it is over, and the account's next trade does too. Where that page is closed first and nothing else is traded, it is for the app's settlement watcher to do, and the order waits for it.
 - **What an owner buys by hand the server does not know of.** A sale of everything out of one wallet ends the asset's own take profit and stop unless a limit buy is held in another. Tokens bought by hand into a second wallet do not count. The app trades each chain from one Sigma wallet, so this does not come up today.
 - **What an owner sells by hand it does not see either.** A limit buy whose tokens were sold that way is over once a page says so, or once the wallet is found to hold none of the token. Sold beside others of the same token and never told, it stays open until a page puts it away, and its two exits with it. (Before Sigma sells for such an exit by itself, it reads the wallet's own history: section 8.)
 - **A fill is not held to the order's level.** It meets the market with the usual slippage, as a market trade does. That is right for a slide the owner makes looking at the price. A trade that nobody is watching has a tighter rule (section 8).
