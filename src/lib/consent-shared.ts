@@ -2,11 +2,12 @@
 // server, middleware): no server-only imports.
 //
 // Founder, 2026-12-20: record the agreement on the account (no database
-// change) and ask every account once, existing ones included. Privy's
-// confirmation windows stay as they are for now, so the consent authorizes the
-// trading agent and the terms, and nothing is signed silently yet. The sheet's
-// optional third row (Robinhood equities, 2026-12-22) is its own record
-// beside this one: src/lib/equities/robinhoodLink.ts.
+// change) and ask every account once, existing ones included. The consent
+// authorizes the trading agent and the terms. Privy's confirmation windows are
+// gone since 2026-12-29 ("There should never be a wallet transaction approval
+// needed"): a trade is signed when its slide or button is pressed, and nothing
+// else signs. The sheet's optional third row (Robinhood equities, 2026-12-22) is
+// its own record beside this one: src/lib/equities/robinhoodLink.ts.
 
 /** Bump to ask everyone again (new terms, perps mainnet, server signers…). */
 export const CONSENT_VERSION = "2026-12-20";

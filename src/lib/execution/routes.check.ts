@@ -139,8 +139,17 @@ async function call(route: keyof typeof ROUTES, o: { body?: object; id?: string;
   const res: Response = await load(`@/app/api/${at}/route`)[how](req, { params: Promise.resolve({ id: o.id }) });
   const said = { status: res.status, body: await res.json() };
   await Promise.all(later.splice(0));
+  if (route !== "submit") {
+    for (const s of [said.body.detail, ...(said.body.blockers ?? []).map((b: { detail: string }) => b.detail)]) {
+      if (typeof s === "string" && PLUMBING.test(s) && !leaks.includes(s)) leaks.push(s);
+    }
+  }
   return said;
 }
+/** What nobody who buys or sells is ever told of: how it gets there. `submit` answers
+ *  the app, which shows its code's own sentence and not the detail. */
+const PLUMBING = /\brout|bridg|solana|\bSOL\b|\bbase\b|robinhood|jupiter|\brelay|\bsign(?!ed in\b)|liquidity|network|blockhash|\bchain\b|convert/i;
+const leaks: string[] = [];
 
 const usd = (n: number) => BigInt(Math.round(n * 1e6));
 /** A new story: somebody with these dollars, in this world. */
@@ -295,7 +304,7 @@ async function main() {
   {
     const least = await buy({ amountMicroUsd: "2000000" });
     const less = await buy({ amountMicroUsd: "1999999" });
-    say(least.status === 200 && less.status === 400 && less.body.error === "BELOW_MINIMUM" && /^Orders have a minimum/.test(less.body.detail), "$2 is enough and less is not", less);
+    say(least.status === 200 && less.status === 400 && less.body.error === "BELOW_MINIMUM" && /^The smallest trade is \$2\.00\. Nothing was charged\.$/.test(less.body.detail), "$2 is enough and less is not", less);
   }
   await start();
   {
@@ -330,29 +339,31 @@ async function main() {
   const curve = PublicKey.findProgramAddressSync([Buffer.from("market"), COIN.toBuffer()], LAUNCHPAD)[0];
   const stock = { targetToken: STOCK.toBase58() };
   const says = (status: number, error: string) => () => void (jupiter.says = { status, body: { error } });
+  const NOT_NOW = /^This coin can't be bought right now\. Nothing was charged\. Try again in a moment\.$/;
+  const NOT_NOW_SOLD = /^(This coin|NVDAX?) can't be sold right now\. Nothing was sold\. Try again in a moment\.$/;
   await no(buy, "a coin launched on Sigma", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; });
   await no(() => buy({ outsideCoin: true }), "and no word of the client's changes that", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; });
   await no(buy, "one whose row was never written", 400, "USE_EXISTING_DEX", /its own market on Sigma/, undefined, having([curve, { owner: LAUNCHPAD, lamports: RENT, data: Buffer.alloc(200) }]));
-  await no(buy, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", /couldn't be looked up/, () => { launches.known = "down"; });
-  await no(() => buy({ targetToken: USDC.toBase58() }), "the dollars themselves", 400, "NOT_A_COIN", /isn't a coin on Solana that can be bought/);
-  await no(buy, "there is no way to it", 422, "THIN_LIQUIDITY", /^This coin/, says(400, "No routes found"));
-  await no(buy, "nobody trades it", 422, "NO_ROUTE", /^This coin isn't supported/, says(400, "Not tradable"));
-  await no(buy, "Jupiter is busy", 422, "ROUTING_UNAVAILABLE", /^Routing for this coin is unavailable/, says(429, ""));
-  await no(buy, "it loses too much on the way", 422, "ROUTE_TOO_COSTLY", /^This coin can't be bought at this size/, () => { jupiter.impact = "0.31"; });
+  await no(buy, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", NOT_NOW, () => { launches.known = "down"; });
+  await no(() => buy({ targetToken: USDC.toBase58() }), "the dollars themselves", 400, "NOT_A_COIN", /^That isn't a coin that can be bought\. Nothing was charged\.$/);
+  await no(buy, "there is no way to it", 422, "THIN_LIQUIDITY", /^This coin can't be bought at this size right now\. Nothing was charged\. Try a smaller amount\.$/, says(400, "No routes found"));
+  await no(buy, "nobody trades it", 422, "NO_ROUTE", /^This coin can't be bought on Sigma right now\. Nothing was charged\.$/, says(400, "Not tradable"));
+  await no(buy, "Jupiter is busy", 422, "ROUTING_UNAVAILABLE", NOT_NOW, says(429, ""));
+  await no(buy, "it loses too much on the way", 422, "ROUTE_TOO_COSTLY", /^This coin can't be bought at a fair price right now\. Nothing was charged\. Try a smaller amount\.$/, () => { jupiter.impact = "0.31"; });
   await no(buy, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved/, () => { chain.delivers = (n) => n / 2n; });
   await no(() => buy(stock), "a stock is called by its name", 409, "PRICE_MOVED", /^The price of NVDA/, () => { chain.delivers = (n) => n / 2n; });
-  await no(buy, "the way takes something on the side", 502, "ROUTE_REFUSED", /^The route for this coin/, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; });
-  await no(buy, "it is frozen", 422, "WOULD_FAIL", /^This coin can't be bought right now\. The trade was tried out first/, () => { chain.fails = { err: { InstructionError: [4, { Custom: 17 }] }, logs: ["Program log: Error: Account is frozen"] }; });
+  await no(buy, "the way takes something on the side", 502, "ROUTE_REFUSED", NOT_NOW, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; });
+  await no(buy, "it is frozen", 422, "WOULD_FAIL", /^This coin can't be bought right now\. Nothing was charged\.$/, () => { chain.fails = { err: { InstructionError: [4, { Custom: 17 }] }, logs: ["Program log: Error: Account is frozen"] }; });
   const nobodyPays = () => { desk.takes = null; };
-  await no(buy, "too little SOL to receive it, and nobody pays for it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs at least 0\.001094 SOL .* This wallet holds 0\.000900 SOL\. Nothing has been charged/, nobodyPays, having([OWNER, walletAccount(900_000n)]));
-  await no(buy, "too little SOL for what the way opens, and nobody pays for that", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying this coin needs a little more SOL/, () => {
+  await no(buy, "too little SOL to receive it, and nobody pays for it", 402, "INSUFFICIENT_SOL_FOR_RENT", NOT_NOW, nobodyPays, having([OWNER, walletAccount(900_000n)]));
+  await no(buy, "too little SOL for what the way opens, and nobody pays for that", 402, "INSUFFICIENT_SOL_FOR_RENT", NOT_NOW, () => {
     nobodyPays();
     jupiter.tamper = (a) => {
       a.setupInstructions.push(open(WSOL));
       a.swapInstruction.accounts.push(meta(accountOf(WSOL), "w"));
     };
   }, having([OWNER, walletAccount(1_200_000n)]));
-  await no(buy, "Solana falls silent while it is built", 503, "CUSTODY_PREFLIGHT_UNAVAILABLE", /^Couldn't check this order on Solana just now/, () => { chain.down = "getLatestBlockhash"; });
+  await no(buy, "Solana falls silent while it is built", 503, "CUSTODY_PREFLIGHT_UNAVAILABLE", NOT_NOW, () => { chain.down = "getLatestBlockhash"; });
 
   /* ───────────── the price ───────────── */
   out("\nthe price, held against somebody else's");
@@ -533,21 +544,21 @@ async function main() {
   await no(sell, "the coin is frozen in the wallet", 409, "FROZEN", /has frozen it in your wallet, so it can't be moved\. Nothing was sold\.$/, undefined, having([accountOf(COIN), frozen(held(COIN, 5n))]));
   await no(sell, "a coin launched on Sigma", 400, "USE_EXISTING_DEX", /its own market on Sigma/, () => { launches.known = [COIN.toBase58()]; }, coins);
   await no(() => sell({ token: USDC.toBase58() }), "the dollars themselves", 400, "NOT_A_COIN", /can be sold\. Nothing was sold\.$/);
-  await no(sell, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", /^This coin couldn't be looked up just now\. Nothing was sold/, () => { launches.known = "down"; }, coins);
-  await no(sellStock, "nobody can say what is there", 503, "ROUTING_UNAVAILABLE", /^NVDAX? couldn't be looked up just now\. Nothing was sold/i, () => { chain.down = "getAccountInfo"; }, shares);
-  await no(sell, "there is no way for it", 422, "THIN_LIQUIDITY", /^This coin .*Nothing was sold\.$/, says(400, "No routes found"), coins);
+  await no(sell, "nobody can say whose it is", 503, "ROUTING_UNAVAILABLE", NOT_NOW_SOLD, () => { launches.known = "down"; }, coins);
+  await no(sellStock, "nobody can say what is there", 503, "ROUTING_UNAVAILABLE", NOT_NOW_SOLD, () => { chain.down = "getAccountInfo"; }, shares);
+  await no(sell, "there is no way for it", 422, "THIN_LIQUIDITY", /^This coin can't be sold at this size right now\. Nothing was sold\. Try a smaller amount\.$/, says(400, "No routes found"), coins);
   await no(() => sell({ shareBps: 500 }), "less than $2 of it, while there is more", 400, "BELOW_MINIMUM", /^The smallest sale is \$2, unless it is all you have\. Nothing was sold\.$/, undefined, coins);
   await no(sell, "worth less than a cent", 400, "AMOUNT_TOO_SMALL", /less than a cent/, undefined, having([accountOf(COIN), held(COIN, 4_000_000n)]));
   await no(() => sell({ shareBps: 1 }), "a share that rounds to nothing", 400, "AMOUNT_TOO_SMALL", /rounds to nothing/, undefined, having([accountOf(COIN), held(COIN, 9_000n)]));
   await no(sell, "the price moved", 409, "PRICE_MOVED", /^The price of this coin moved .*Nothing was sold\. Try again\.$/, () => { chain.delivers = (n) => n / 2n; }, coins);
-  await no(sell, "no SOL for the network, and nobody pays it", 402, "INSUFFICIENT_SOL_FOR_RENT", /^Selling this coin needs a little more SOL .*Nothing was sold\.$/, nobodyPays, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null], [OWNER, walletAccount(600_000n)]));
+  await no(sell, "no SOL for the network, and nobody pays it", 402, "INSUFFICIENT_SOL_FOR_RENT", NOT_NOW_SOLD, nobodyPays, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null], [OWNER, walletAccount(600_000n)]));
   await no(sell, "some of it went elsewhere meanwhile", 409, "HOLDING_CHANGED", /^You have less of this coin than a moment ago\. Nothing was sold\. Try again\.$/, () => {
     jupiter.tamper = () => { chain.world = having([accountOf(COIN), held(COIN, 9_000_000_000n)]); };
   }, coins);
-  await no(sell, "Solana falls silent while it is built", 503, "ROUTING_UNAVAILABLE", /^Couldn't check this sale against Solana just now\. Nothing was sold/, () => { chain.down = "getLatestBlockhash"; }, coins);
-  await no(sell, "the way takes something on the side", 502, "ROUTE_REFUSED", /^The route for this coin .*Nothing was sold\./, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; }, coins);
+  await no(sell, "Solana falls silent while it is built", 503, "ROUTING_UNAVAILABLE", NOT_NOW_SOLD, () => { chain.down = "getLatestBlockhash"; }, coins);
+  await no(sell, "the way takes something on the side", 502, "ROUTE_REFUSED", NOT_NOW_SOLD, () => { jupiter.tamper = (a) => { a.tipInstruction = send(STRANGER, 1n); }; }, coins);
   const gone = () => { for (const w of db.rows("wallet")) w.userId = "somebody else"; };
-  await no(sell, "no wallet", 409, "NO_SOLANA_WALLET", /isn't a Solana wallet linked/, gone, coins);
+  await no(sell, "no wallet", 409, "NO_SOLANA_WALLET", /^Your wallet is still being set up\. Nothing was sold\./, gone, coins);
   await no(sell, "one that was never linked properly, whose signature is not taken", 409, "NO_SOLANA_WALLET", /finish linking .*Nothing was sold\.$/, () => { gone(); legacy = OWNER.toBase58(); }, coins);
   await no(sell, "nobody is signed in", 401, "UNAUTHENTICATED", /signed in/, () => { signedIn = null; }, coins);
   for (const [what, more] of [
@@ -626,8 +637,8 @@ async function main() {
     const r = await buy({ dryRun: true });
     say(r.status === 200 && r.body.blockers.length === 0 && orders().length === 0 && untouched(), "a preview finds nothing in their way", r);
   }
-  await no(buy, "Jupiter would let it fill worse than the order allows", 402, "INSUFFICIENT_SOL_FOR_RENT", /needs at least/, () => { jupiter.slippage = 2_001; }, broke());
-  await no(buy, "what it wrote takes SOL they do not have", 502, "ROUTE_REFUSED", /^The route for this coin/, () => { desk.tamper = (a) => { a.otherInstructions.push(send(STRANGER, 1n)); }; }, broke());
+  await no(buy, "Jupiter would let it fill worse than the order allows", 402, "INSUFFICIENT_SOL_FOR_RENT", NOT_NOW, () => { jupiter.slippage = 2_001; }, broke());
+  await no(buy, "what it wrote takes SOL they do not have", 502, "ROUTE_REFUSED", NOT_NOW, () => { desk.tamper = (a) => { a.otherInstructions.push(send(STRANGER, 1n)); }; }, broke());
   for (const [what, ask, w, balance] of [["purchase", buy, broke(), 100], ["sale", sell, broke(some), 0]] as const) {
     // Jupiter writes the same transaction twice, and one transaction must never
     // stand for two orders.
@@ -834,7 +845,7 @@ async function main() {
     say(sent.status === 200 && r.body.phase === "failed" && r.body.settled && orders()[0].state === "FAILED" && untouched(), `${what} that failed on chain costs nothing`, { r, books: books() });
   }
   for (const [what, ask, w] of [["a purchase", buy, START], ["a sale", sell, coins]] as const) {
-    // The wallet's window is closed again: nothing is signed at all.
+    // This time nothing is signed at all.
     await start(100, w);
     const asks = await ask();
     const early = await call("cancel", { id: asks.body.intentId });
@@ -967,6 +978,7 @@ async function main() {
   await whose(STOCK, shares, null, SHARES, "a stock, and the shares a token of it is");
 
   say(asked.strays.length === 0, "nobody was asked whom the app must never ask", asked.strays);
+  say(leaks.length === 0, "and not one sentence of all these says how a trade gets where it goes", leaks);
   out(`\n${passed} passed, ${failed.length} failed`);
   for (const f of failed) out(`  FAILED: ${f}`);
   process.exit(failed.length > 0 ? 1 : 0);

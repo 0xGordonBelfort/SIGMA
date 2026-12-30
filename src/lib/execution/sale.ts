@@ -23,7 +23,7 @@ import { MAX_COST_BPS, solanaRpcUrl } from "@/lib/execution/debridge";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { orderSide } from "@/lib/execution/orderSide";
 import { priceCheck } from "@/lib/execution/priceCheck";
-import { noRoute, notBuilt, notOutside, type Ordered, type Refused } from "@/lib/execution/refusal";
+import { noRoute, notBuilt, notNow, notOutside, type Ordered, type Refused } from "@/lib/execution/refusal";
 import { providerFor, routeIntent, type RouteDecision } from "@/lib/execution/router";
 import { closeIfShared } from "@/lib/execution/settlement";
 import { readHolding } from "@/lib/execution/solana/holding";
@@ -87,7 +87,7 @@ const STALE = refuse(
 export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   // Dollars that come in on a closed network could not be taken out again.
   if (!MONEY_CHAINS.includes("solana")) {
-    return refuse(400, "CHAIN_NOT_MONEY_ENABLED", "Selling on Solana is turned off right now. Nothing was sold.");
+    return refuse(400, "CHAIN_NOT_MONEY_ENABLED", "This can't be sold right now. Nothing was sold.");
   }
 
   const { wallet, token, conversion } = asked;
@@ -100,7 +100,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   if (again) return again;
 
   if (!wallet) {
-    return refuse(409, "NO_SOLANA_WALLET", "There isn't a Solana wallet linked to your account yet.");
+    return refuse(409, "NO_SOLANA_WALLET", "Your wallet is still being set up. Nothing was sold. Try again in a moment.");
   }
   // Priced and signed, but never sent: /submit takes a linked wallet's signature
   // and no other.
@@ -108,7 +108,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     return refuse(
       409,
       "NO_SOLANA_WALLET",
-      "Your Solana wallet still needs to finish linking to your account. Open your wallet once, then try again. Nothing was sold."
+      "Your wallet still needs to finish linking to your account. Open it once, then try again. Nothing was sold."
     );
   }
   if (conversion && conversion !== wallet.address) {
@@ -139,7 +139,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     return refuse(
       503,
       "ROUTING_UNAVAILABLE",
-      `${stock?.symbol ?? "This coin"} couldn't be looked up just now. Nothing was sold — try again in a moment.`
+      notNow({ side: "sell", symbol: stock?.symbol ?? null })
     );
   }
   const order: Ordered = { side: "sell", symbol: stock?.symbol ?? null, sameChain: true };
@@ -213,11 +213,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     }
     if (e instanceof RoutePreflightUnavailableError) {
       console.warn("[intents/sell] route preflight unavailable", e.message);
-      return refuse(
-        503,
-        "ROUTING_UNAVAILABLE",
-        "Couldn't check this sale against Solana just now. Nothing was sold — try again in a moment."
-      );
+      return refuse(503, "ROUTING_UNAVAILABLE", notNow(order));
     }
     if (e instanceof UnsafeRouteError) {
       console.error("[intents/sell] provider route refused", decision.best.provider, e.message);

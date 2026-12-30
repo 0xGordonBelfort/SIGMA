@@ -77,11 +77,11 @@ const TERMINAL: ReadonlySet<Phase> = new Set<Phase>([
 
 /** One sentence for the user, per phase. Written here rather than in the UI so
  *  every surface says the same thing about the same state. */
-function say(phase: Phase, chainLabel: string, side: OrderSide): string {
+function say(phase: Phase, side: OrderSide): string {
   if (side === "sell") {
     switch (phase) {
       case "awaiting_signature":
-        return "Waiting for you to confirm.";
+        return "This sale hasn't gone out yet. Nothing was sold.";
       case "bridging":
         return "Sold. Your dollars are on their way.";
       case "filled":
@@ -96,23 +96,22 @@ function say(phase: Phase, chainLabel: string, side: OrderSide): string {
   }
   switch (phase) {
     case "awaiting_signature":
-      return "Waiting for you to confirm. Your balance is reserved until you do, or until the quote expires.";
+      return "This order hasn't gone out yet. Nothing was charged.";
     case "sent":
-      return "Sent. Waiting for the network to confirm it.";
     case "bridging":
-      return `On its way to ${chainLabel}. This usually takes seconds.`;
+      return "Your order is going through. This usually takes seconds.";
     case "filled":
-      return `Done — your tokens are on ${chainLabel}.`;
+      return "Bought. It's in your wallet.";
     case "stuck":
-      return `It bridged, but the final swap didn't run, so you're holding something else on ${chainLabel}. You can sell it back to your balance.`;
+      return "This couldn't be bought. What you paid is in your wallet as another coin.";
     case "refunded":
-      return "The order was returned, and the money is back in your wallet.";
+      return "This didn't go through, and your money is back.";
     case "cancelled":
       return "Cancelled. Your balance was released and nothing was charged.";
     case "failed":
-      return "This order didn't go through. Nothing further is charged.";
+      return "This order didn't go through. Nothing was charged.";
     case "under_review":
-      return "This one failed in a way we're still investigating. Nothing further is charged.";
+      return "We're checking this order. Nothing more is charged while we do.";
   }
 }
 
@@ -262,7 +261,7 @@ async function answer(intent: CrossChainIntent, signed: string | null) {
     terminal,
     /** False: the end is known and not booked yet. POST again until it is. */
     settled,
-    detail: say(proceeds && !proceeds.spendable ? "bridging" : phase, chainLabel, side),
+    detail: say(proceeds && !proceeds.spendable ? "bridging" : phase, side),
     side,
     /** The raw state, for logs and support — a UI should switch on `phase`. */
     state: intent.state,

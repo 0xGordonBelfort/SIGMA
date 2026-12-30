@@ -134,7 +134,7 @@ async function quoteOf(id: string): Promise<{ usd: number; feeUsd: number; shut:
  *  gas. On Robinhood that is lost in what is kept back. */
 const ONE_MORE = { solana: 0.004, ethereum: 0.0001, robinhood: 0 } as const;
 
-/** `asked`: a drawer to buy it in is open. */
+/** `asked`: a drawer to buy it in is open, or its button buys at once. */
 export function useDrop(one: Collection, asked: boolean): Drop {
   const sol = useNativeUsd("solana").price;
   const eth = useNativeUsd("robinhood").price;

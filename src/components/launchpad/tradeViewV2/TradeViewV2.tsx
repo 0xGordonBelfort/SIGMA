@@ -49,12 +49,14 @@ import Tv2AdPanel from "./Tv2AdPanel";
 import { CreatorBadges } from "@/components/launchpad/TerminalTokenRow";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { useSigmaSessionWallet } from "@/lib/privy/PrivyAppProvider";
 import { useSolUsd, useNativeUsd } from "@/lib/launchpad/useSolUsd";
-import { NoWalletError, TxError } from "@/lib/solana/useSigma";
+import { tradeFailureWords } from "@/lib/solana/describeTxError";
+import { NoWalletError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
 import { venueRefusal } from "@/lib/evm/evmTradeCore";
@@ -3302,8 +3304,8 @@ export function TradePanel({
         ? evm.walletStatus === "unavailable"
           ? "Robinhood trading needs your Sigma wallet, which couldn't load — refresh the page."
           : evm.walletStatus === "signed-out"
-            ? "Sign in to trade — Robinhood trades are signed by your Sigma wallet."
-            : "Your Sigma wallet is still being set up — Robinhood trades are signed by it. Try again in a moment."
+            ? "Sign in to trade."
+            : "Your Sigma wallet is still being set up. Try again in a moment."
         : evm.venue === null
           ? null
           : evm.venue.kind === "curve"
@@ -3627,13 +3629,7 @@ export function TradePanel({
       setPctPreset(null);
       setPositionVersion((v) => v + 1);
     } catch (e) {
-      if (e instanceof NoWalletError) {
-        setError("Wallet not ready. Reconnect and try again.");
-      } else if (e instanceof TxError) {
-        setError(`${e.code}: ${e.message}`);
-      } else {
-        setError(e instanceof Error ? e.message : "Trade failed.");
-      }
+      setError(e instanceof NoWalletError ? "Your Sigma wallet is still being set up. Try again in a moment." : tradeFailureWords(e));
     } finally {
       setSubmitting(false);
     }
@@ -3725,6 +3721,10 @@ export function TradePanel({
   // the app's /login with ?next= back to this page (the (app) layout's own
   // redirect grammar). The other walletless states stay disabled.
   const signInToTrade = solWalletless && session.status === "no-session";
+  // The button's press is a trade now, not a sign-in, a deposit or a wallet on its way: on a
+  // phone it is a slide then. (A stock is priced first here, and a phone has its own page for it.)
+  const tradesNow =
+    !isStock && (isEvm ? !evmBlocked && evm.configured && !!evm.walletAddress : trade.ready && trade.configured && (side === "sell" || hasSol));
 
   // A finished trade's banner (success link or error) belongs to the side it
   // was placed on. Switching sides clears it, so a buy's "Confirmed" link is
@@ -3932,6 +3932,16 @@ export function TradePanel({
           match the Sell tab + every sibling swap surface. A registry stock
           (dock only) buys from the USD balance, so the SOL-walletless disable
           never applies to it; its pricing tap wears the in-flight tone. */}
+      <SlideOnPhone
+        className="mt-3"
+        when={tradesNow}
+        label={submitting ? (side === "sell" ? "Selling…" : "Buying…") : side === "sell" ? "Slide to sell" : isPresale ? "Slide to contribute" : "Slide to buy"}
+        sell={side === "sell"}
+        ready={amount > 0 || (side === "sell" && pctPreset !== null)}
+        busy={submitting}
+        onConfirm={() => void handleSubmit()}
+        onBlockedTap={() => setError(side === "sell" ? "Pick a % of your position or drag the slider." : "Set an amount first — drag the slider.")}
+      >
       <button
         type="button"
         onClick={() => void handleSubmit()}
@@ -3998,6 +4008,7 @@ export function TradePanel({
                   ? "Contribute"
                   : "Buy"}
       </button>
+      </SlideOnPhone>
 
       {/* Robinhood pool state — the ticket trades on the pool, said plainly. */}
       {evmOnPool && (

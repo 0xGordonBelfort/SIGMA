@@ -143,8 +143,8 @@ export async function POST(
     return NextResponse.json({ error: "QUOTE_EXPIRED",
         detail:
           released.ok
-            ? "The price expired before this was submitted, so your balance was released. Get a new price to try again."
-            : "The price expired before this was submitted. Your balance frees up automatically in about a minute, once the transaction you signed can no longer go through." }, { status: 409 });
+            ? "The price expired before this went out. Nothing was charged. Try again."
+            : "The price expired before this went out. The money set aside for it is back within about a minute." }, { status: 409 });
   }
 
   // ── IS THE MONEY ACTUALLY RESERVED? ──

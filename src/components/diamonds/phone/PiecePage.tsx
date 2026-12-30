@@ -15,7 +15,7 @@ import s from "@/components/token/phone/phoneToken.module.css";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import { collectionHref } from "@/lib/collections/href";
-import { BuyRow, Buying, type BuyWay } from "./Buying";
+import { BuyRow, Buying, useQuickOne, type BuyWay, type ForSale } from "./Buying";
 import { Confirm, PricePad } from "./Confirm";
 import type { Money } from "./desk";
 import { MoreForSale } from "./FloorTabs";
@@ -91,9 +91,11 @@ export function PiecePage({
     setBusy(false);
     setOpen(null);
   };
+  const what: ForSale = { name: one.name, sub: pieceNo(n), beside: lead ?? "The floor", art: tile(48), each: usd, most: 1, money, buy: onBuy };
+  const quick = useQuickOne(what, setOpen);
   const drawer =
     open === "pad" || open === "quick" ? (
-      <Buying way={open} what={{ name: one.name, sub: pieceNo(n), beside: lead ?? "The floor", art: tile(48), each: usd, most: 1, money, buy: onBuy }} onClose={shut} />
+      <Buying way={open} what={what} one={quick} onClose={shut} />
     ) : open === "offer" ? (
       <OfferDrawer
         name={pieceNo(n)}
@@ -161,7 +163,7 @@ export function PiecePage({
             <button type="button" className={m.offer} onClick={() => setOpen("offer")}>
               {offer ? "Your offer" : "Offer"}
             </button>
-            <BuyRow onOpen={setOpen} />
+            <BuyRow one={quick} onOpen={setOpen} />
           </>
         ) : usd !== null ? (
           <button type="button" className={t.sell} onClick={() => setOpen("down")}>

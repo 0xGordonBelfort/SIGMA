@@ -65,8 +65,8 @@ export interface Wallet {
 export type Ending = { sent: true; payment: Payment } | { sent: false; words: string };
 
 const NOTHING = "Nothing was sent. Try again";
-const NOT_SIGNED = "It wasn't signed, so nothing was sent";
-const NO_FEE = "Your wallet needs a little SOL for the network fee. Nothing was sent";
+/** Too little for the network. What is short is ours to know, not theirs to go and get. */
+const NO_FEE = "This can't be sent right now. Nothing was charged";
 const REFUSALS: Readonly<Record<string, string>> = {
   SUPER_CHATS_DISABLED: "Super Chats are off in this live room",
   STREAM_NOT_LIVE: "The live room has ended. Nothing was sent",
@@ -131,10 +131,10 @@ export async function pay({ room, post, connection, mint, keep, sleep }: Till, w
   try {
     raw = (await wallet.sign(tx)).serialize();
   } catch {
-    return not(NOT_SIGNED);
+    return not(NOTHING);
   }
   const signature = signatureOf(raw);
-  if (!signature) return not(NOT_SIGNED);
+  if (!signature) return not(NOTHING);
 
   const payment: Payment = { id: bill.id, signature, lastBlock };
   keep(payment);

@@ -1,15 +1,15 @@
 "use client";
 
 // The trade that is open in this market, first under the tabs: the thesis card
-// (components/thesis/ThesisBubble) drawn at the phone's size, with what it
-// stands on in the volume's place. Screen 5 of the drawings the founder approved
-// on 2026-12-24, its margin line kept by their own word the same night
-// ("Reverse that call about the margin").
+// (components/thesis/ThesisBubble) drawn at the phone's size, with what it has
+// gained in the volume's place. Screen 5 of the drawings the founder approved on
+// 2026-12-24.
 //
-// THE MARGIN AND THE LIQUIDATION PRICE ARE THE READER'S OWN. Founder,
-// 2026-12-26: "When I see my own perp positions displayed I don't mind seeing
-// the margin. What I don't want is for others to see ppls margin metrics." This
-// card is drawn from the reader's account and nowhere else.
+// THE MARGIN IS NOT ON IT. Founder, 2026-12-30: "On perps thesis markets it
+// shouldn't show ones margin". (Until then it stood before the percent, on the
+// reader's own trade only: "When I see my own perp positions displayed I don't
+// mind seeing the margin", 2026-12-26.) The price it would be liquidated at is
+// the reader's own: the card is drawn from their account and nowhere else.
 //
 // THE MONEY SIGN stands at its right end ("ppl should be able to see the empty
 // market button symbol even on perps trades", the same day). On the reader's own
@@ -20,7 +20,7 @@ import { FitWidth, ThesisAssetBubble, ThesisMetricsCard } from "@/components/the
 import { MarketSign, SIGN_GLOW } from "@/components/token/phone/MarketSign";
 import { PHONE_CARD_BASE } from "@/components/token/phone/ThesisTab";
 import type { TabBodies } from "@/components/token/phone/TokenTabs";
-import { pctAbs, usdFull } from "@/components/token/phone/phoneTokenMath";
+import { pctAbs } from "@/components/token/phone/phoneTokenMath";
 import { perpUsdText } from "@/components/token/phone/targetPick";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import type { PhonePerpPosition } from "./usePhonePerp";
@@ -58,12 +58,9 @@ export function PerpTradeCard({
             positionUsd={position.valueUsd}
             profitUsd={Math.round(position.profitUsd * 100) / 100}
             under={
-              <>
-                Margin {usdFull(position.marginUsd)}{" "}
-                <b className="font-bold" style={{ color: up ? "#4ade80" : "#fb7185" }}>
-                  {up ? "▲" : "▼"} {pctAbs(position.gainPct)}
-                </b>
-              </>
+              <b className="font-bold" style={{ color: up ? "#4ade80" : "#fb7185" }}>
+                {up ? "▲" : "▼"} {pctAbs(position.gainPct)}
+              </b>
             }
             narrow
           />

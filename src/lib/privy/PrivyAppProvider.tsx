@@ -148,11 +148,9 @@ export type SolanaSignArgs = {
   address: string;
   /**
    * The Solana cluster the transaction is for. Omitted = Privy's default,
-   * "solana:mainnet". Privy's confirmation screen reads the chain through
-   * this cluster's RPC (PRIVY_CONFIG.solana.rpcs) — fees, balances and, for a
-   * v0 message, the address lookup tables. A devnet v0 transaction signed as
-   * mainnet cannot be approved: its lookup table does not exist on mainnet, the
-   * screen's prepare step throws and Approve stays disabled.
+   * "solana:mainnet". Whatever Privy reads or sends for it goes through this
+   * cluster's RPC (PRIVY_CONFIG.solana.rpcs): a devnet v0 transaction named as
+   * mainnet has a lookup table that does not exist there.
    */
   chain?: "solana:mainnet" | "solana:devnet" | "solana:testnet";
 };
@@ -186,16 +184,16 @@ export type EvmEoaSendArgs = {
   to?: `0x${string}`;
   data: `0x${string}`;
   value: bigint;
-  /** Ask Privy to sponsor gas. Falls back to the user paying if unconfigured;
-   *  on Base that is ~$0.001, so a failure here is not worth blocking on. */
+  /** Sigma pays the network: Privy's server sends it. Absent or false, the
+   *  wallet signs it, pays for it, and it is sent from here (quietSend.ts). */
   sponsor?: boolean;
-  /** Explicit gas limit. Optional and additive: omitted, Privy estimates as
-   *  before. The trade path always passes one (a pending-block estimate with a
+  /** Explicit gas limit. Optional and additive: omitted, the network's own
+   *  estimate. The trade path always passes one (a pending-block estimate with a
    *  buffer, evmTradeCore `estimateTradeGas`) so a swap whose once-per-block
    *  writes a "latest" estimate skipped does not run out of gas on chain. */
   gas?: bigint;
-  /** Filled in when the send settles: what happened on Privy's screen beyond
-   *  its last answer. Optional and additive, like `gas`. */
+  /** Filled in when it fails: whether anything can have gone out. Optional and
+   *  additive, like `gas`. */
   report?: EvmSendReport;
 };
 
@@ -230,17 +228,17 @@ export type PrivySnapshot = {
   sendEvmSmartWalletTransaction: (
     args: EvmSmartWalletSendArgs
   ) => Promise<`0x${string}`>;
-  /** Send from the embedded EOA. Broadcasts and returns the hash — Privy does
-   *  not hand back signed bytes here, so the pre-broadcast message binding is
-   *  impossible on this path and verification moves AFTER the fact, in the
-   *  watcher, exactly as it does for sponsored Solana. */
+  /** Send from the embedded EOA. It answers with the hash, which is not yet a
+   *  success: follow it. It throws where nothing was sent, except with `sponsor`,
+   *  where Privy's server sends and `report` says how much is known. What landed
+   *  is verified after the fact, in the watcher. */
   sendEvmEoaTransaction: (args: EvmEoaSendArgs) => Promise<`0x${string}`>;
   /** The ONLY typed-data signing the app is given, and it is not generic:
    *  the embedded EOA (never a connected or smart wallet) signs a perps
    *  TEST-network approveAgent or approveBuilderFee that
    *  features/perps/hl/approvals.ts builds and asserts field by field. Any
-   *  other typed data is refused before the wallet sees it. Privy's
-   *  confirmation modal stays on. Do not add a generic signTypedData here. */
+   *  other typed data is refused before the wallet sees it. Do not add a
+   *  generic signTypedData here: nobody would see what it signs. */
   signHyperliquidTestnetApproval: (args: {
     address: string;
     request: TestnetApprovalRequest;
@@ -248,13 +246,13 @@ export type PrivySnapshot = {
   /** A perps TEST-network withdraw, and nothing else: the caller names only
    *  an amount; the destination is the signing embedded wallet itself and
    *  `withdrawable` is re-read before signing (features/perps/hl/withdraw.ts).
-   *  A sibling of the approval bridge, not an overload. Modal on. */
+   *  A sibling of the approval bridge, not an overload. */
   signHyperliquidTestnetWithdraw: (args: { address: string; amount: string }) => Promise<SignedTestnetWithdraw>;
   /** A perps TEST-network deposit over Circle CCTP from the embedded wallet
    *  on Arbitrum Sepolia into its own perps account
    *  (features/perps/hl/deposit.ts). Refused when the live fee is above
    *  `shownMaxFeeUnits` (the fee the sheet displayed). Returns the
-   *  transaction hash once its receipt succeeds. Modal on. */
+   *  transaction hash once its receipt succeeds. */
   depositPerpsTestnet: (args: { address: string; amount: string; shownMaxFeeUnits: bigint }) => Promise<`0x${string}`>;
   /** Card / Apple Pay into the user's OWN embedded EVM wallet on the perps
    *  deposit's source chain (features/perps/hl/onramp.ts). The destination is

@@ -3,10 +3,10 @@
 // The one consent, as drawn: "What you are agreeing to", two required boxes
 // (the trading authorization and the Terms of Service), the Privacy Policy,
 // and Agree, which stays grey until both of those are ticked (a third,
-// optional row came later: below). Founder, 2026-12-20:
-// Privy's confirmation windows stay for now, so the design's line "After
-// this, nothing asks you to sign to start trading." is left out; the rest of
-// the copy is the design's.
+// optional row came later: below). The design's line "After this, nothing asks
+// you to sign to start trading." is left out: Privy's confirmation windows still
+// stood then (founder, 2026-12-20). They are gone since 2026-12-29; the line is
+// theirs to bring back. The rest of the copy is the design's.
 //
 // Two uses:
 //   · "overlay", over the front screen: the dim and Escape close it and keep

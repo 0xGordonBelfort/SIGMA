@@ -34,7 +34,7 @@ export type Step =
   | { ok: true }
   | {
       ok: false;
-      /** "closed": the wallet's window was closed on it. "refused": no route, no
+      /** "closed": it was made, and never signed or sent. "refused": no route, no
        *  price, no answer; nothing was sent. "unknown": sent, and not settled. */
       why: "closed" | "refused" | "unknown";
       /** A sentence for its owner, where it is about their balance or wallet. */

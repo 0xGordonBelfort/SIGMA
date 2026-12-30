@@ -79,6 +79,7 @@ import { Crown, Loader2, Lock, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import { formatPoints } from "@/lib/points";
 import { EXPLORER_CLUSTER_PARAM } from "@/lib/solanaConfig";
 import { nextSevenPmEastern } from "@/lib/marketing/eastern";
@@ -1659,6 +1660,14 @@ export function ClaimAffordance({
   const ok = estimate?.gate === "OK";
   return out(
     <div className="mt-1.5">
+      <SlideOnPhone
+        className="[--slide-end:10px] [--slide-words:15px]"
+        when={ok}
+        label={claiming ? "Claiming…" : `Slide to claim ${estimate && state ? formatBaseUnits(estimate.payout, state.decimals) : ""}`}
+        ready
+        busy={claiming}
+        onConfirm={() => void claim()}
+      >
       <button
         type="button"
         onClick={() => void claim()}
@@ -1671,6 +1680,7 @@ export function ClaimAffordance({
           ? `Claim ${formatBaseUnits(estimate.payout, state.decimals)} $${ticker}`
           : `Claim $${ticker}`}
       </button>
+      </SlideOnPhone>
       {estimate && !ok && (
         <p className="mt-1 text-[10.5px] leading-snug text-ink-500">{describeClaimGate(estimate.gate)}</p>
       )}

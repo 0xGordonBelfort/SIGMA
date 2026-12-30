@@ -13,17 +13,18 @@
 //                     how buys/sells sign). Key material never touches
 //                     this component — we hand Privy an unsigned tx
 //                     and get a signed one back.
-//   • Confirm       — blockhash + lastValidBlockHeight strategy at
-//                     "confirmed", mirroring useSigma's sendInstructions,
-//                     so a dropped tx aborts cleanly instead of hanging.
+//   • Confirm       — landSigned, as every trade's: the chain is asked
+//                     until it shows the transfer, or until it can no
+//                     longer land. So it ends as sent or as not sent, and
+//                     a second try can never move the money twice.
 //
-// Flow: form (token / recipient / amount) → review (irreversible-action
-// confirm step) → sending → success (signature + explorer link) or a
+// Flow, desktop: form (token / recipient / amount) → review (irreversible-
+// action confirm step) → sending → success (signature + explorer link) or a
 // readable error banner back on the review step. The send button is
-// disabled while in flight so a double-click can never double-send, and
-// a post-broadcast failure whose outcome we can't prove (confirm
-// timeout / dropped websocket) lands in a TERMINAL "unknown" state —
-// never a retryable review — so a re-send can't double-spend either.
+// disabled while in flight so a double-click can never double-send.
+// On a phone the form's foot is a slide, and the slide is the one ask (the
+// founder, 2026-12-29, about money leaving the app: "a slide to send would be
+// fine there too"): form → sending → success, or the banner on the form.
 //
 // SOL withdrawals keep a 0.002 SOL buffer out of "Max" so the transfer
 // can still pay its own fee (and the account isn't left un-rentable).
@@ -48,7 +49,6 @@ import {
   PublicKey,
   SystemProgram,
   Transaction,
-  TransactionExpiredBlockheightExceededError,
 } from "@solana/web3.js";
 import { getAssociatedTokenAddressSync } from "@solana/spl-token";
 import {
@@ -60,6 +60,9 @@ import {
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
+import { landSigned } from "@/lib/solana/landSigned";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { usdPrecise } from "@/lib/launchpad/usdDisplay";
@@ -85,11 +88,14 @@ import {
 } from "@/lib/solanaConfig";
 
 type WithdrawToken = "SOL" | "USDC";
-// "unknown" is the terminal state for a tx whose fate we couldn't
-// establish (confirm timed out but the signature may still land) —
-// it deliberately has NO retry button, because signing again could
-// double-send while the first transfer is still live.
-type Step = "form" | "review" | "sending" | "success" | "unknown";
+type Step = "form" | "review" | "sending" | "success";
+
+/** Where one that did not go out is said, and tried again: the desktop's look
+ *  at what is about to leave, or a phone's form. */
+const askedOn = (): Step => (phoneLayoutNow() ? "form" : "review");
+
+/** The chain has said so, or it never left. */
+const NOT_SENT = "That didn't go through. Nothing was sent. Try again.";
 
 /** SOL kept back from "Max" so the withdrawal can pay its own network
  *  fee (and the sender account isn't drained below rent). */
@@ -97,14 +103,6 @@ const SOL_FEE_BUFFER = 0.002;
 
 /** USDC has 6 decimals on every cluster we run on. */
 const USDC_DECIMALS = 6;
-
-/** Hard ceiling on how long we'll wait for confirmation before
- *  surfacing a timeout error — belt-and-suspenders on top of the
- *  lastValidBlockHeight bound so the spinner can never spin forever.
- *  NOTE: unlike blockhash expiry, hitting this timeout does NOT mean
- *  the tx is dead — see the catch block in send() for how we avoid
- *  re-arming a retry while the first transfer may still land. */
-const CONFIRM_TIMEOUT_MS = 90_000;
 
 /** Conservative floor of SOL a USDC withdrawal needs to pay its own
  *  network fee (~5000 lamports, doubled for headroom). Without it the
@@ -435,7 +433,7 @@ export function WithdrawModal({
   // difference is that the ledger now knows.
   const { withdraw } = useWithdraw();
 
-  const sendViaLedger = useCallback(async () => {
+  const sendViaLedger = useCallback(async (asset: number) => {
     setError(null);
 
     // The recipient's account rent and the network fee are checked SERVER-side
@@ -447,7 +445,7 @@ export function WithdrawModal({
     // Never a float across this boundary: the ledger's unit is integer
     // µUSD and a float round-trip is how an off-by-one discrepancy
     // enters.
-    const micro = BigInt(Math.round(reviewAssetAmount * 1_000_000)).toString();
+    const micro = BigInt(Math.round(asset * 1_000_000)).toString();
     const res = await withdraw({
       chain,
       amountMicroUsd: micro,
@@ -511,16 +509,16 @@ export function WithdrawModal({
             "to check against."
         : friendly[res.error] ?? res.detail ?? res.error
     );
-    // Back to review either way: with the lock held the retry is refused
-    // cleanly, and the sweeper releases it once it has scanned the chain.
-    setStep("review");
-  }, [reviewAssetAmount, chain, recipient, withdraw, wallet, ledger]);
+    // Back to where it was asked either way: with the lock held the retry is
+    // refused cleanly, and the sweeper releases it once it has scanned the chain.
+    setStep(askedOn());
+  }, [chain, recipient, withdraw, wallet, ledger]);
 
-  const send = useCallback(async () => {
+  const send = useCallback(async (asset: number) => {
     if (step === "sending") return; // double-click guard
     // USDC is ledger-tracked; SOL is not. See the block above.
     if (token === "USDC") {
-      await sendViaLedger();
+      await sendViaLedger(asset);
       return;
     }
     const sender = wallet.address;
@@ -535,11 +533,6 @@ export function WithdrawModal({
     }
     setError(null);
     setStep("sending");
-    // Hoisted so the catch block can tell "failed before broadcast"
-    // (retry is trivially safe — nothing was sent) apart from "failed
-    // after broadcast" (the tx may still land; a blind retry could
-    // sign a SECOND transfer and move the funds twice).
-    let sig: string | null = null;
     try {
       const senderPk = new PublicKey(sender);
       const recipientPk = new PublicKey(recipient.trim());
@@ -563,7 +556,7 @@ export function WithdrawModal({
         SystemProgram.transfer({
           fromPubkey: senderPk,
           toPubkey: recipientPk,
-          lamports: Math.round(reviewAssetAmount * LAMPORTS_PER_SOL),
+          lamports: Math.round(asset * LAMPORTS_PER_SOL),
         })
       );
 
@@ -574,115 +567,59 @@ export function WithdrawModal({
       tx.recentBlockhash = blockhash.blockhash;
 
       // Sign via the bridge — Privy holds the key; we never see it.
-      // (`sentSig` is a const narrowing of the hoisted `sig` so the
-      // closures below type-check — same value.)
       const signed = await signer.signTransaction(tx);
-      const sentSig = await connection.sendRawTransaction(signed.serialize(), {
-        preflightCommitment: "confirmed",
+      // It answers only once the chain has: there, or no longer able to get
+      // there. A lost reply is not an ending (landSigned).
+      const end = await landSigned(connection, signed.serialize(), {
+        lastValidBlockHeight: blockhash.lastValidBlockHeight,
+        send: { preflightCommitment: "confirmed" },
       });
-      sig = sentSig;
-
-      // Confirm — blockhash strategy (bounded by lastValidBlockHeight)
-      // raced against a hard timeout so the spinner can't hang forever.
-      const conf = await Promise.race([
-        connection.confirmTransaction(
-          {
-            signature: sentSig,
-            blockhash: blockhash.blockhash,
-            lastValidBlockHeight: blockhash.lastValidBlockHeight,
-          },
-          "confirmed"
-        ),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () =>
-              reject(
-                new Error(
-                  `Confirmation timed out — check the transaction on the explorer (${shortSig(sentSig)}).`
-                )
-              ),
-            CONFIRM_TIMEOUT_MS
-          )
-        ),
-      ]);
-      if (conf.value.err) {
-        throw new Error(
-          `Transaction failed on-chain: ${JSON.stringify(conf.value.err)}`
-        );
+      if (!end.landed || end.err) {
+        console.warn("[withdraw] not sent:", end.landed ? end.err : end.error);
+        setError(NOT_SENT);
+        setStep(askedOn());
+        return;
       }
 
-      setSignature(sig);
+      setSignature(end.signature);
       setStep("success");
       // Refresh the panel's balances; a failure here shouldn't mask
       // the successful send.
       void wallet.refresh();
     } catch (e) {
-      const message =
-        e instanceof Error && e.message
-          ? e.message
-          : "Withdrawal failed — please try again.";
-
-      // Nothing was broadcast — retrying is trivially safe.
-      if (!sig) {
-        setError(message);
-        setStep("review");
-        return;
-      }
-
-      // Blockhash expiry is the ONE post-broadcast failure that proves
-      // the tx is dead (lastValidBlockHeight passed without inclusion),
-      // so it's the only one that safely re-arms Confirm.
-      if (e instanceof TransactionExpiredBlockheightExceededError) {
-        setError(
-          "The transaction expired before it was confirmed — nothing was sent. You can safely try again."
-        );
-        setStep("review");
-        return;
-      }
-
-      // Any other post-broadcast failure (the 90s wall-clock timeout,
-      // a websocket drop mid-confirm, …) means the signed tx MAY still
-      // land — the timeout carries no tx-death guarantee the way
-      // blockhash expiry does. Ask the RPC for the signature's fate
-      // before deciding: blindly returning to a retryable review step
-      // would invite the user to sign a SECOND transfer with a fresh
-      // blockhash, and both could confirm (double-send).
-      setSignature(sig);
-      try {
-        const st = await connection.getSignatureStatuses([sig]);
-        const status = st.value[0];
-        if (
-          status?.confirmationStatus === "confirmed" ||
-          status?.confirmationStatus === "finalized"
-        ) {
-          if (status.err) {
-            // Landed AND failed — funds didn't move, retry is safe.
-            setError(
-              `Transaction failed on-chain: ${JSON.stringify(status.err)}`
-            );
-            setStep("review");
-            return;
-          }
-          // Landed fine — the "timeout" was just a slow confirm.
-          setStep("success");
-          void wallet.refresh();
-          return;
-        }
-      } catch {
-        // Status probe failed too — fall through to the unknown state.
-      }
-
-      // Fate unknown: land in a TERMINAL state (explorer link, no
-      // Confirm button) so the user verifies before ever re-sending.
-      setError(message);
-      setStep("unknown");
+      // Building it or signing it failed, so nothing left the browser.
+      console.warn("[withdraw] not signed:", e);
+      setError(NOT_SENT);
+      setStep(askedOn());
     }
-  }, [step, wallet, recipient, token, reviewAssetAmount, connection, sendViaLedger]);
+  }, [step, wallet, recipient, token, connection, sendViaLedger]);
+
+  /** A phone's slide: the figures frozen as the desktop's review freezes them,
+   *  and out. */
+  const sendNow = () => {
+    if (!canReview || !Number.isFinite(assetAmount)) return;
+    const asset = Math.min(assetAmount, maxAmount);
+    setReviewUsd(parsedUsd);
+    setReviewAssetAmount(asset);
+    void send(asset);
+  };
+  const phone = usePhoneLayout() === true;
 
   // Client-only modal — nothing to portal during SSR.
   if (typeof document === "undefined") return null;
 
   const busy = step === "sending";
+  const problem = error && (
+    <div className="flex items-start gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3">
+      <TriangleAlert
+        size={15}
+        className="shrink-0 mt-0.5 text-red-400"
+      />
+      <p className="text-[12px] text-red-200 leading-relaxed break-words min-w-0">
+        {error}
+      </p>
+    </div>
+  );
 
   return createPortal(
     // items-start + overflow-y-auto below sm: at 375×812 this card is taller
@@ -765,61 +702,10 @@ export function WithdrawModal({
                 Done
               </button>
             </div>
-          ) : step === "unknown" && signature ? (
-            /* UNKNOWN — tx broadcast but fate unestablished. Terminal
-               on purpose: no Confirm button, because the signed tx may
-               still land and a re-send would move the funds twice. */
-            <div className="space-y-4">
-              <div className="flex items-start gap-3 rounded-2xl border border-yellow-500/30 bg-yellow-500/10 px-4 py-3.5">
-                <TriangleAlert
-                  size={15}
-                  className="shrink-0 mt-0.5 text-yellow-400"
-                />
-                <div className="min-w-0">
-                  <div className="text-[13px] font-bold text-yellow-200">
-                    Transaction status unknown
-                  </div>
-                  <p className="text-[12px] text-yellow-100/80 leading-relaxed mt-0.5">
-                    The withdrawal was broadcast but confirmation didn&apos;t
-                    come back in time — it may still complete. Check the
-                    transaction on the explorer before sending again, or
-                    your funds could move twice.
-                  </p>
-                </div>
-              </div>
-              <a
-                href={`https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="w-full flex items-center justify-center gap-2 h-11 rounded-xl border border-ink-700 bg-ink-900/60 hover:bg-ink-800 transition text-[13px] font-bold text-white"
-              >
-                <ExternalLink size={14} />
-                <span className="font-mono text-[12px]">
-                  {shortSig(signature)}
-                </span>
-              </a>
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full h-11 rounded-xl border border-ink-700 bg-white/[0.04] hover:bg-white/[0.08] text-white font-bold text-[15px] transition"
-              >
-                Close
-              </button>
-            </div>
-          ) : step === "review" || step === "sending" ? (
+          ) : step === "review" || (busy && !phone) ? (
             /* REVIEW / SENDING — irreversible-action confirm step */
             <div className="space-y-4">
-              {error && (
-                <div className="flex items-start gap-2.5 rounded-2xl border border-red-500/30 bg-red-500/10 px-4 py-3">
-                  <TriangleAlert
-                    size={15}
-                    className="shrink-0 mt-0.5 text-red-400"
-                  />
-                  <p className="text-[12px] text-red-200 leading-relaxed break-words min-w-0">
-                    {error}
-                  </p>
-                </div>
-              )}
+              {problem}
               <div className="rounded-2xl border border-ink-700 bg-ink-900/40 overflow-hidden divide-y divide-ink-700/70">
                 <div className="px-4 py-3">
                   <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-ink-500 mb-1">
@@ -859,7 +745,7 @@ export function WithdrawModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => void send()}
+                  onClick={() => void send(reviewAssetAmount)}
                   disabled={busy}
                   className={cn(
                     "flex-1 h-11 inline-flex items-center justify-center gap-2 rounded-xl bg-green-500 text-black font-extrabold text-[14px] tracking-tight transition-all duration-150 ease-out",
@@ -880,8 +766,9 @@ export function WithdrawModal({
               </div>
             </div>
           ) : (
-            /* FORM — token / recipient / amount */
-            <div className="space-y-4">
+            /* FORM — token / recipient / amount. On its way from here (a
+               phone), it holds still. */
+            <div className="space-y-4" inert={busy}>
               {/* Token toggle */}
               <div>
                 <div className="text-[11px] font-bold uppercase tracking-[0.14em] text-ink-400 mb-2">
@@ -1092,6 +979,23 @@ export function WithdrawModal({
                 ) : null}
               </div>
 
+              {phone && problem}
+              <SlideOnPhone
+                label={
+                  busy
+                    ? "Withdrawing…"
+                    : !wallet.ready || !wallet.address
+                      ? "Wallet not connected"
+                      : !signerReady
+                        ? "Setting up your wallet…"
+                        : !usdEntryReady
+                          ? "Waiting for the price"
+                          : "Slide to withdraw"
+                }
+                ready={canReview}
+                busy={busy}
+                onConfirm={sendNow}
+              >
               <button
                 type="button"
                 onClick={goReview}
@@ -1113,6 +1017,7 @@ export function WithdrawModal({
                         ? "Waiting for live price"
                         : "Review withdrawal"}
               </button>
+              </SlideOnPhone>
             </div>
           )}
         </div>

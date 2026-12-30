@@ -73,7 +73,7 @@ function canonicalOrigin(): string {
 
 function requireSigner() {
   const signer = readWindowSigner();
-  if (!signer) throw new NftPathError("NO_WALLET", "Connect your Sigma wallet to sign this.");
+  if (!signer) throw new NftPathError("NO_WALLET", "Your Sigma wallet is still being set up. Try again in a moment.");
   return signer;
 }
 
@@ -144,11 +144,11 @@ async function signSendConfirm(
     } catch (e) {
       // Old: `Wallet refused to sign: ${raw}` — the wallet's raw text.
       console.warn("[nftCoreClient] wallet refused to sign:", e);
-      throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
+      throw new NftPathError("SIGN_REJECTED", "That didn't go through. Nothing was charged. Try again.");
     }
     if (beforeSend) {
       const own = signed.signature;
-      if (!own) throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
+      if (!own) throw new NftPathError("SIGN_REJECTED", "That didn't go through. Nothing was charged. Try again.");
       await beforeSend(bs58.encode(own), signed.serialize());
     }
     let sig: string;
@@ -626,7 +626,7 @@ export async function buyMint(args: { collectionId: string; name: string }): Pro
   } catch (e) {
     // Old: `Wallet refused to sign: ${raw}` — the wallet's raw text.
     console.warn("[nftCoreClient] wallet refused to sign:", e);
-    throw new NftPathError("SIGN_REJECTED", "Your wallet didn't sign, so nothing was sent.");
+    throw new NftPathError("SIGN_REJECTED", "That didn't go through. Nothing was charged. Try again.");
   }
   // Partial: the mint authority's slot is the server's to fill.
   const bytes = Buffer.from(signed.serialize({ requireAllSignatures: false, verifySignatures: false })).toString("base64");

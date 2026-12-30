@@ -92,18 +92,18 @@ export function stockInFlightRefusal(symbol: string): string {
 /** A route through deBridge adds the bridge's operating cost to what is
  *  SPENT (prependOperatingExpenses), and the dry run does not return that
  *  input — so no honest all-in figure exists to confirm. Refused before
- *  anything is armed; nothing was locked. */
+ *  anything is armed; nothing was locked. Why is ours to know: nobody who buys
+ *  a stock is told of bridges (founder, 2026-12-29). */
 export function stockBridgeRefusal(symbol: string): string {
-  return `${symbol} would route through a bridge that adds its own operating cost to what you spend, so the total can't be stated up front. Nothing was charged.`;
+  return `${symbol} can't be bought right now. Nothing was charged. Try again in a moment.`;
 }
 
 /** The real quote came back different from what was confirmed — a bridge
  *  route, or a larger total. Not signed; the reservation frees itself once
  *  the built order can no longer land. */
 export function stockNotSignedSentence(symbol: string, why: "bridge" | "moved"): string {
-  return why === "bridge"
-    ? `${symbol} would route through a bridge that adds its own operating cost to what you spend, so the total can't be stated up front. Nothing was signed — the money held for it is released within about a minute.`
-    : `The total for ${symbol} changed after it was checked. Nothing was signed — the money held for it is released within about a minute. Price it again to see the new total.`;
+  const what = why === "bridge" ? `${symbol} can't be bought right now.` : `The price of ${symbol} changed before this could be bought.`;
+  return `${what} Nothing was charged. The money set aside for it is back within about a minute.`;
 }
 
 /** The same order is being placed from another window: the server handed its

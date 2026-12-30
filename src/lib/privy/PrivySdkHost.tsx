@@ -63,7 +63,8 @@ import {
 // ever drops it.
 import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
-import { createEvmSendWatch } from "@/lib/privy/evmSendWatch";
+import { createEvmSendWatch, type EvmSendReport } from "@/lib/privy/evmSendWatch";
+import { networkAt, NotSent, sendQuietly, SIGN_MS, within, type ToSign, type Wanted } from "@/lib/privy/quietSend";
 // npm i viem — not previously a dependency of this repo.
 // hyperEvm and hyperliquid are BOTH exported by viem at id 999; importing
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
@@ -72,7 +73,8 @@ import { createEvmSendWatch } from "@/lib/privy/evmSendWatch";
 import { arbitrum, arbitrumSepolia, base, bsc, mainnet, hyperEvm } from "viem/chains";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
 import { ethereumChain } from "@/lib/wallets/evmChains";
-import { ETHEREUM_IS_TESTNET } from "@/lib/wallets/chains";
+import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import { CHAINS, ETHEREUM_IS_TESTNET, SIGMA_CHAINS } from "@/lib/wallets/chains";
 import { SOLANA_NETWORK, SOLANA_RPC_URL, SOLANA_WS_URL } from "@/lib/solanaConfig";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -94,6 +96,7 @@ import {
   assertReceiveAuth,
   buildDepositCall,
   buildReceiveAuth,
+  cctpRoute,
   depositMaxFee,
   fetchForwardFee,
   unitsToUsd,
@@ -155,23 +158,42 @@ type PrivySdk = {
         value?: string | number | bigint;
         chainId?: number;
       },
-      opts?: { sponsor?: boolean; address?: string; uiOptions?: { showWalletUIs?: boolean } }
+      opts?: { sponsor?: boolean; address?: string }
     ) => Promise<{ hash: `0x${string}` }>;
+  };
+  /** Signs for the embedded EOA and sends nothing (quietSend.ts). */
+  useSignTransaction?: () => {
+    signTransaction: (req: ToSign, opts?: { address?: string }) => Promise<{ signature: string }>;
   };
   /** EIP-712 signing by the embedded wallet. Reached ONLY through the narrow
    *  perps test-network approval bridge below; never exported generically. */
   useSignTypedData?: () => {
     signTypedData: (
       input: unknown,
-      opts?: { address?: string; uiOptions?: { showWalletUIs?: boolean } }
+      opts?: { address?: string }
     ) => Promise<{ signature: string }>;
   };
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
 
-/** What happens on Privy's Approve screen during an EVM send. One per page. */
+/** What Privy's events say while it sends an EVM transaction itself. One per page. */
 const evmSendWatch = createEvmSendWatch();
+
+/** A signature that never comes: it is given up, and nothing was sent with it. With
+ *  no screen there is nothing a person could close instead. */
+const signed = <T,>(signing: Promise<T>) => within(signing, SIGN_MS, () => new Error("The wallet timed out before it signed."));
+/** The same where Privy signs AND sends: after this, nobody can say it did not go out. */
+const sent = <T,>(sending: Promise<T>) => within(sending, 120_000, () => new Error("The wallet timed out while it was sending."));
+
+/** The node that a transaction on this network is read from and handed to. */
+function nodeOf(evmChainId: number): string {
+  const chain = SIGMA_CHAINS.find((c) => CHAINS[c].evmChainId === evmChainId);
+  if (chain) return evmRpcUrl(chain);
+  const deposit = cctpRoute();
+  if (deposit.chainId === evmChainId) return deposit.rpc;
+  throw new NotSent(`No network is known under ${evmChainId}.`);
+}
 
 const RealPrivyProvider =
   typeof sdk.PrivyProvider === "function" ? sdk.PrivyProvider : null;
@@ -190,8 +212,8 @@ const SOLANA_MAINNET_WS =
   "wss://api.mainnet-beta.solana.com";
 // The app's own Solana cluster (solanaConfig) signs through these when it is
 // devnet/testnet: the launchpad, the DEX and the shared lookup table live
-// there, and Privy's confirmation screen must read THAT cluster (see
-// SolanaSignArgs.chain). The other one falls back to the public endpoint.
+// there (see SolanaSignArgs.chain). The other one falls back to the public
+// endpoint.
 const SOLANA_DEVNET_RPC = SOLANA_NETWORK === "devnet" ? SOLANA_RPC_URL : "https://api.devnet.solana.com";
 const SOLANA_DEVNET_WS = SOLANA_NETWORK === "devnet" ? SOLANA_WS_URL : "wss://api.devnet.solana.com";
 const SOLANA_TESTNET_RPC = SOLANA_NETWORK === "testnet" ? SOLANA_RPC_URL : "https://api.testnet.solana.com";
@@ -228,6 +250,8 @@ type SigmaPrivyConfig = {
   embeddedWallets: {
     ethereum: { createOnLogin: CreateOnLogin };
     solana: { createOnLogin: CreateOnLogin };
+    /** Off, and nothing else fits here: see PRIVY_CONFIG. */
+    showWalletUIs: false;
   };
 };
 
@@ -242,7 +266,8 @@ const PRIVY_CONFIG = {
   // and active borders. The rest of its palette (elevated surfaces, borders,
   // muted text, text on the green, focus) is Privy's own navy/violet set;
   // globals.css ("Privy modals") overrides those CSS variables with the house
-  // tokens. Applies to every Privy popup: login and the signing screens.
+  // tokens. Applies to every Privy popup that is left: login, funding, the
+  // wallets of others. Its signing screens are switched off below.
   appearance: {
     theme: "#151815",
     accentColor: "#4ade80",
@@ -289,6 +314,13 @@ const PRIVY_CONFIG = {
     solana: {
       createOnLogin: "all-users",
     },
+    // NO WALLET SCREEN, anywhere in the app (founder, 2026-12-29: "There should
+    // never be a wallet transaction approval needed", and "No secondary asks
+    // beyond the slide to buy or slide to sell"). Whatever moves money has its
+    // own slide or button on our side, which is then the only look anybody gets:
+    // nothing may ask the wallet for a signature that nobody pressed for. Unset,
+    // Privy shows its screen; `false` here wins over its dashboard.
+    showWalletUIs: false,
   },
   // Privy needs a chain declared here to sign/send on it.
   //
@@ -581,6 +613,14 @@ function SnapshotPublisher({
       },
     }));
   const { sendTransaction: sendEvmTx } = useSendTx(evmSendWatch.events);
+  const useSignTx =
+    sdk.useSignTransaction ??
+    (() => ({
+      signTransaction: async () => {
+        throw new Error("EVM_SIGN_UNAVAILABLE — SDK has no useSignTransaction");
+      },
+    }));
+  const { signTransaction: signEvmTx } = useSignTx();
   // Typed-data signing, held for the perps approval bridge ONLY (see
   // stableSignHyperliquidTestnetApproval). Stubbed like the send above.
   const useSignTyped =
@@ -599,6 +639,7 @@ function SnapshotPublisher({
     getClientForChain,
     solanaWallets,
     sendEvmTx,
+    signEvmTx,
     evmSignTyped,
     wallets,
   });
@@ -609,6 +650,7 @@ function SnapshotPublisher({
     getClientForChain,
     solanaWallets,
     sendEvmTx,
+    signEvmTx,
     evmSignTyped,
     wallets,
   };
@@ -630,25 +672,25 @@ function SnapshotPublisher({
 
   const stableSignSolanaTransaction = useCallback(
     async ({ transaction, address, chain }: SolanaSignArgs): Promise<Uint8Array> => {
-      const { signedTransaction } = await signRef.current.solSign({
+      const signing = signRef.current.solSign({
         transaction,
         wallet: walletFor(address),
         // Omitted = Privy's default (solana:mainnet), unchanged for callers
         // that sign mainnet transactions.
         ...(chain ? { chain } : {}),
       });
-      return signedTransaction as Uint8Array;
+      return (await signed(signing)).signedTransaction as Uint8Array;
     },
     []
   );
 
   const stableSignAndSendSolanaTransaction = useCallback(
     async ({ transaction, address, chain }: SolanaSignArgs): Promise<Uint8Array> => {
-      const { signature } = await signRef.current.solSignAndSend({
+      const sending = signRef.current.solSignAndSend({
         transaction,
         wallet: walletFor(address),
-        // Same as signing: the cluster Privy reads (confirmation screen, lookup
-        // tables) and sends or sponsors on. Omitted = solana:mainnet.
+        // Same as signing: the cluster Privy sends or sponsors on. Omitted =
+        // solana:mainnet.
         ...(chain ? { chain } : {}),
         options: {
           // `sponsor` belongs INSIDE options on the React hook; at the top
@@ -658,10 +700,42 @@ function SnapshotPublisher({
           skipPreflight: false,
         },
       });
-      return signature as Uint8Array;
+      return (await sent(sending)).signature as Uint8Array;
     },
     []
   );
+
+  /** One of our transactions on an EVM network: this wallet signs it, and it is
+   *  sent from here (quietSend.ts). */
+  const sendIt = (want: Wanted) =>
+    sendQuietly(want, {
+      network: networkAt(nodeOf(want.chainId)),
+      sign: async (tx) => (await signRef.current.signEvmTx(tx, { address: want.from })).signature,
+    });
+
+  /** The same where Sigma pays the network: Privy's server sends it. It returns
+   *  only a hash, never signed bytes, so what was sent is verified after the fact
+   *  against the landed transaction. The withdrawal watcher re-fetches the hash and
+   *  refuses to settle anything whose to/data/value are not what the server built. */
+  const haveItSent = async (want: Wanted, report?: EvmSendReport) => {
+    const { hash } = await evmSendWatch.follow(report, () =>
+      sent(
+        signRef.current.sendEvmTx(
+          {
+            // ABSENT, not undefined-valued, for a contract creation: Privy's send
+            // treats a missing `to` as CREATE.
+            ...(want.to ? { to: want.to } : {}),
+            data: want.data,
+            value: `0x${want.value.toString(16)}`,
+            chainId: want.chainId,
+            ...(want.gas !== undefined ? { gasLimit: `0x${want.gas.toString(16)}` } : {}),
+          },
+          { address: want.from, sponsor: true }
+        )
+      )
+    );
+    return hash;
+  };
 
   const stableSendEvmEoaTransaction = useCallback(
     async ({
@@ -674,29 +748,15 @@ function SnapshotPublisher({
       gas,
       report,
     }: EvmEoaSendArgs): Promise<`0x${string}`> => {
-      // Privy BROADCASTS here and returns only a hash — it never hands back
-      // signed bytes. So the pre-broadcast message binding used on the
-      // user-pays Solana path is impossible, and verification has to happen
-      // after the fact against the landed transaction. The withdrawal watcher
-      // re-fetches this hash and refuses to settle anything whose to/data/value
-      // are not what the server built.
-      const { hash } = await evmSendWatch.follow(report, () =>
-        signRef.current.sendEvmTx(
-          {
-            // ABSENT, not undefined-valued, for a contract creation: Privy's
-            // send treats a missing `to` as CREATE (the EVM NFT deploy,
-            // useEvmNftCollection.ts). Every pre-existing caller passes one.
-            ...(to ? { to } : {}),
-            data,
-            value: `0x${value.toString(16)}`,
-            chainId: evmChainId,
-            // Only when the caller set one: omitted, Privy estimates as before.
-            ...(gas !== undefined ? { gasLimit: `0x${gas.toString(16)}` } : {}),
-          },
-          { address, sponsor }
-        )
-      );
-      return hash;
+      const want = { chainId: evmChainId, from: address as `0x${string}`, ...(to ? { to } : {}), data, value, ...(gas !== undefined ? { gas } : {}) };
+      if (sponsor) return haveItSent(want, report);
+      try {
+        return await sendIt(want);
+      } catch (e) {
+        // It throws only where nothing was sent.
+        if (report) report.failed = 0;
+        throw e;
+      }
     },
     []
   );
@@ -706,7 +766,7 @@ function SnapshotPublisher({
   // is BUILT here (features/perps/hl/approvals.ts), asserted again field by
   // field (domain, chain id, primary type, "Testnet", builder, fee ceiling,
   // agent slot and expiry), signed by the EMBEDDED EOA only, and the
-  // signature must recover to that EOA. Privy's confirmation modal stays ON.
+  // signature must recover to that EOA.
   const stableSignHyperliquidTestnetApproval = useCallback(
     async ({
       address,
@@ -726,10 +786,7 @@ function SnapshotPublisher({
       }
       const { action, typedData } = buildTestnetApproval(request);
       assertTestnetApprovalTypedData(typedData, action);
-      const { signature } = await signRef.current.evmSignTyped(typedData, {
-        address: embedded.address,
-        uiOptions: { showWalletUIs: true },
-      });
+      const { signature } = await signed(signRef.current.evmSignTyped(typedData, { address: embedded.address }));
       return {
         action,
         signature: await checkedSignature(typedData, signature, master),
@@ -758,18 +815,15 @@ function SnapshotPublisher({
   // only an amount. The destination is the signing embedded wallet itself;
   // `withdrawable` is re-read from the test network right here, just before
   // the wallet is asked; the typed data is built and asserted
-  // (features/perps/hl/withdraw.ts), signed with Privy's confirmation modal
-  // ON (money movement), and the signature must recover to that wallet.
+  // (features/perps/hl/withdraw.ts), signed, and the signature must recover to
+  // that wallet.
   const stableSignHyperliquidTestnetWithdraw = useCallback(
     async ({ address, amount }: { address: string; amount: string }): Promise<SignedTestnetWithdraw> => {
       const { master, embedded } = embeddedEvm(address, "withdraw");
       const withdrawable = await readTestnetWithdrawable(master);
       const { action, typedData } = buildTestnetWithdraw({ amount }, master, withdrawable);
       assertTestnetWithdrawTypedData(typedData, { signer: master, withdrawable, action });
-      const { signature } = await signRef.current.evmSignTyped(typedData, {
-        address: embedded.address,
-        uiOptions: { showWalletUIs: true },
-      });
+      const { signature } = await signed(signRef.current.evmSignTyped(typedData, { address: embedded.address }));
       return {
         action,
         signature: await checkedSignature(typedData, signature, master),
@@ -780,7 +834,7 @@ function SnapshotPublisher({
   );
 
   // PERPS TEST-NETWORK DEPOSIT (Circle CCTP, Arbitrum Sepolia → the tester's
-  // own PERPS account). Two confirmations, modal ON for both: the
+  // own PERPS account). Two signatures out of one press: the
   // ReceiveWithAuthorization, then the extension call. The route is checked on
   // chain first, every byte of the call is decoded and compared with the
   // pinned forwarder / domain / hook data before the send
@@ -812,17 +866,12 @@ function SnapshotPublisher({
       }
       const auth = buildReceiveAuth(master, units);
       assertReceiveAuth(auth, master, units);
-      const { signature } = await signRef.current.evmSignTyped(auth, {
-        address: embedded.address,
-        uiOptions: { showWalletUIs: true },
-      });
+      const { signature } = await signed(signRef.current.evmSignTyped(auth, { address: embedded.address }));
       const sig = await checkedSignature(auth, signature, master);
       const call = buildDepositCall(auth.message, sig, fee);
       assertDepositCall(call, master, units);
-      const { hash } = await signRef.current.sendEvmTx(
-        { to: call.to, data: call.data, value: "0x0", chainId: call.chainId },
-        { address: embedded.address, sponsor: DEPOSIT_SPONSORED, uiOptions: { showWalletUIs: true } }
-      );
+      const want = { chainId: call.chainId, from: embedded.address as `0x${string}`, to: call.to, data: call.data, value: 0n };
+      const hash = await (DEPOSIT_SPONSORED ? haveItSent(want) : sendIt(want));
       await waitForDepositReceipt(hash);
       return hash;
     },

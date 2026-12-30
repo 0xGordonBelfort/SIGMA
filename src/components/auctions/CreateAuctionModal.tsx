@@ -957,7 +957,7 @@ export function CreateAuctionModal({
                     >
                       {busy ? <Loader2 size={15} className="animate-spin" /> : null}
                       {phase === "signing"
-                        ? "Approve in your wallet…"
+                        ? "Listing…"
                         : phase === "confirming"
                           ? "Going live…"
                           : phase === "creating"

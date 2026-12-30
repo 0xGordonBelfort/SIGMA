@@ -11,9 +11,9 @@
 //     server never sees the key and relays nothing;
 //   - the execution itself is the shared core (hl/exec.ts): the same size
 //     check, oracle band, rounding, TP/SL grouping and builder field the server uses;
-//   - "Activate Trading" asks the tester's wallet for the two approvals
+//   - "Activate Trading" has the tester's wallet sign the two approvals
 //     (builder fee, then this browser's agent) through the narrow bridge
-//     (hl/approvals.ts) — Privy's confirmation modal shows for each;
+//     (hl/approvals.ts);
 //   - the halt is this tester's, in this browser, in every tab;
 //   - the region fence and the Beta Whitelist (GET /api/perps/eligibility)
 //     are asked before Enable (always fresh) and before every send (an
@@ -137,7 +137,11 @@ function eligibilityError(e: EligibilityState): string {
  *  "Checking…" rather than "No wallet on this account yet." */
 const WALLET_WAIT_MS = 6_000;
 const WALLET_LOADING = "Your wallet is still loading. Try again in a moment.";
-const WALLET_CANCELLED = "Cancelled in your wallet.";
+/** The wallet asks nobody anything (PrivySdkHost): what it did not sign failed. */
+const WALLET_FAILED = "That didn't go through. Try again.";
+/** How often it is looked whether the venue lists a new agent, and how many times. */
+const LISTED_EVERY_MS = 400;
+const LISTED_LOOKS = 12;
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** A refusal Enable reports exactly as worded: no prefix, no state change. */
@@ -148,27 +152,6 @@ class EnableRefusal extends Error {}
 function walletNotReady(e: unknown): boolean {
   const m = e instanceof Error ? e.message : String(e);
   return /PRIVY_SDK_NOT_MOUNTED|EVM_EMBEDDED_WALLET_NOT_FOUND/.test(m);
-}
-
-/** Privy reports a closed or declined modal as EIP-1193 code 4001 ("The user
- *  rejected the request."), sometimes wrapped one level down. */
-function userRejected(e: unknown): boolean {
-  for (let x: unknown = e, i = 0; x && i < 3; i++) {
-    const o = x as { code?: unknown; eipCode?: unknown; message?: unknown; cause?: unknown; error?: unknown };
-    if (o.code === 4001 || o.eipCode === 4001) return true;
-    if (typeof o.message === "string" && /user rejected|rejected the request|user (closed|exited|cancel)/i.test(o.message)) {
-      return true;
-    }
-    x = o.cause ?? o.error;
-  }
-  return false;
-}
-
-/** The wallet threw on the typed-data request (not a cancel): one short line
- *  with the first sentence of what it said, internal codes dropped. */
-function walletFailed(e: unknown): string {
-  const m = (e instanceof Error ? e.message : String(e)).replace(/^[A-Z0-9_]+ — /, "").split(/[.\n]/)[0].trim();
-  return m ? `Your wallet couldn't sign: ${m.slice(0, 120)}.` : "Your wallet couldn't sign.";
 }
 
 /** Dev-only trail of each Enable step for a live test. Never a key, a
@@ -799,9 +782,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
   }, [refresh]);
 
   /** Enable trading: the builder-fee approval when it is missing, then a
-   *  brand-new agent for this browser in a fixed slot. Each is one
-   *  confirmation in the tester's wallet. The key is stored only after the
-   *  venue accepts the approval. */
+   *  brand-new agent for this browser in a fixed slot. The tester's wallet
+   *  signs each, and asks nobody (PrivySdkHost). The key is stored only after
+   *  the venue accepts the approval. */
   const enable = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
     if (enableLock.current) return { ok: false, error: "Already activating." };
     enableStep("start", { chain: PERPS_SIGNATURE_CHAIN_ID });
@@ -839,9 +822,9 @@ export function useTesterPerps(active: boolean): PerpsSource {
       ]);
       enableStep("venue read", { builderApproved: !BUILDER_ADDRESS || Number(maxFee) >= BUILDER_FEE_TENTHS_BP, agents: venueAgents.length, localRecord: !!rec });
 
-      /** One wallet confirmation. A wallet that is not up yet is waited for
-       *  (until WALLET_WAIT_MS); a cancel, or the wallet throwing, becomes a
-       *  short line, and nothing is stored. */
+      /** One signature. A wallet that is not up yet is waited for (until
+       *  WALLET_WAIT_MS); one that throws becomes a short line, and nothing is
+       *  stored. */
       type SignArgs = Parameters<typeof signRef.current>[0];
       const sign = async (args: SignArgs, label: string) => {
         const deadline = Date.now() + WALLET_WAIT_MS;
@@ -858,12 +841,8 @@ export function useTesterPerps(active: boolean): PerpsSource {
               continue;
             }
             if (walletNotReady(e)) throw new EnableRefusal(WALLET_LOADING);
-            if (userRejected(e)) {
-              enableStep(`${label}: cancelled`);
-              throw new EnableRefusal(WALLET_CANCELLED);
-            }
-            enableStep(`${label}: wallet error`);
-            throw new EnableRefusal(walletFailed(e));
+            enableStep(`${label}: wallet error`, { said: e instanceof Error ? e.message : String(e) });
+            throw new EnableRefusal(WALLET_FAILED);
           }
         }
       };
@@ -907,6 +886,13 @@ export function useTesterPerps(active: boolean): PerpsSource {
         await putAgent(next);
         setRecord(next);
         enableStep("stored");
+        // The venue takes a moment to list it, and a trade sent before that is refused
+        // (sendCtx): on a phone the first trade follows at once (phone/usePhonePerp).
+        for (let looks = 0; looks < LISTED_LOOKS; looks++) {
+          const there = await i.extraAgents({ user }).catch(() => []);
+          if (there.some((a) => a.address.toLowerCase() === agentAddress)) break;
+          await sleep(LISTED_EVERY_MS);
+        }
       }
       return { ok: true };
     } catch (e) {
@@ -935,11 +921,10 @@ export function useTesterPerps(active: boolean): PerpsSource {
       } catch (e) {
         if (e instanceof EnableRefusal) return { ok: false, error: e.message };
         if (walletNotReady(e)) return { ok: false, error: WALLET_LOADING };
-        if (userRejected(e)) return { ok: false, error: WALLET_CANCELLED };
         const msg = e instanceof Error ? e.message : String(e);
         const refused = /^Refused(?: to (?:sign|deposit))?: (.*)$/.exec(msg);
         if (refused) return { ok: false, error: fundsRefusalText(refused[1]) };
-        return { ok: false, error: walletFailed(e) };
+        return { ok: false, error: WALLET_FAILED };
       } finally {
         fundsLock.current = false;
         refresh();

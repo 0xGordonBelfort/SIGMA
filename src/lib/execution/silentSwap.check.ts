@@ -291,7 +291,7 @@ const into = (p: ReturnType<typeof purse>) => p.done.map((d) => ("into" in d ? d
 
     const ends = async (r: StockBuyOutcome) => JSON.stringify(await steps(r).into(1));
     say((await ends({ ok: true, state: "pending", txId: "t" })) === '{"ok":false,"why":"unknown"}', "sent and not settled is not there yet");
-    say((await ends(not("NOT_SENT", true))) === '{"ok":false,"why":"closed"}', "the wallet's window was closed");
+    say((await ends(not("NOT_SENT", true))) === '{"ok":false,"why":"closed"}', "it was made, and never signed or sent");
     say((await ends(not("UNCONFIRMED", true))) === '{"ok":false,"why":"unknown"}', "no answer about one that was sent");
     say((await ends(not("NO_ROUTE"))) === '{"ok":false,"why":"refused"}', "what is wrong with SOL is nobody's to read");
     say((await ends(not("INSUFFICIENT_BALANCE"))) === '{"ok":false,"why":"refused","detail":"about INSUFFICIENT_BALANCE"}', "what is wrong with their balance is theirs");

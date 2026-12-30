@@ -1,6 +1,7 @@
 // npx tsx src/lib/privy/evmSendWatch.check.ts
-// The watch against a model of Privy's Approve screen, state for state as read
-// from react-auth's own source: what fires, and what the promise ends as.
+// The watch against a model of Privy's own send, as read from react-auth's source:
+// what fires, and what the promise ends as. First without its screen, which is how
+// the app runs, then with it, state for state.
 import { readFileSync } from "node:fs";
 import { createEvmSendWatch, type EvmSendReport } from "./evmSendWatch";
 
@@ -57,6 +58,28 @@ void (async () => {
   };
   const is = (what: string, got: object, want: object) => check(what, JSON.stringify(got) === JSON.stringify(want), got);
 
+  /** Without a screen: `fire` is what its events say, in order, and then how it ends. */
+  const quietly = async (fire: ("error" | { hash: string })[], ends: { hash: string } | Error) => {
+    const report: EvmSendReport = {};
+    try {
+      const { hash } = await watch.follow(report, async () => {
+        for (const f of fire) {
+          if (f === "error") watch.events.onError();
+          else watch.events.onSuccess(f);
+        }
+        if (ends instanceof Error) throw ends;
+        return ends;
+      });
+      return { ...report, end: hash };
+    } catch (e) {
+      return { ...report, end: (e as Error).message };
+    }
+  };
+  is("no screen, refused before it was tried: nothing was sent", await quietly(["error"], new Error("insufficient funds")), { failed: 0, end: "insufficient funds" });
+  is("no screen, tried, and no answer: it may have gone out", await quietly(["error", "error"], new Error("fetch failed")), { failed: 1, end: "fetch failed" });
+  is("no screen, sent: the one hash is the whole story", await quietly([{ hash: "0xA" }, { hash: "0xA" }], { hash: "0xA" }), { end: "0xA" });
+  is("no screen, and given up before it said anything: nobody knows", await quietly([], new Error("The wallet timed out while it was sending.")), { end: "The wallet timed out while it was sending." });
+
   is("closed without confirming: nothing was signed", await run([]), { failed: 0, end: REJECTED });
   is("it could not be prepared, and was closed: nothing was signed", await run([{ prepare: "insufficient funds" }]), { failed: 0, end: "insufficient funds" });
   is("confirmed once and the answer was lost", await run([{ lost: "fetch failed" }]), { failed: 1, end: "fetch failed" });
@@ -85,7 +108,7 @@ void (async () => {
   is("a finished watch hears nothing more", report, { failed: 1 });
 
   const version = (JSON.parse(readFileSync("node_modules/@privy-io/react-auth/package.json", "utf8")) as { version: string }).version;
-  check("react-auth is the version whose screen this was read from (3.25.0). If not: read its SendTransactionScreen again first", version === "3.25.0", version);
+  check("react-auth is the version this was read from (3.25.0). If not: read its send again first, and its SendTransactionScreen", version === "3.25.0", version);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);

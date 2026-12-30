@@ -20,13 +20,16 @@
  *   6. a legacy transaction with no feePayer gets the published address
  *   7. `.address` is the wallet the caller chose
  *   8. (source) the bridge signs on the app's own Solana cluster, and Privy's
- *      config has an RPC for every chain it can pass — Privy's confirmation
- *      screen reads the tx through that RPC, and a devnet v0 launch signed as
- *      the default solana:mainnet can't be approved (its lookup table isn't
- *      on mainnet). The fake Privy above can't see that, so it is pinned here.
+ *      config has an RPC for every chain it can pass: what Privy reads or sends
+ *      goes through that RPC, and a devnet v0 launch named as the default
+ *      solana:mainnet has a lookup table that isn't there. The fake Privy above
+ *      can't see that, so it is pinned here.
  *
  * Offline: no RPC, no Privy, no keys beyond throwaway ones generated here.
  *   npx tsx scripts/verify-wallet-bridge.ts
+ * `npm run verify:wallet-bridge` runs the two checks of the EVM side after it:
+ * src/lib/privy/quietSend.check.ts (no wallet screen in the app, and what is sent
+ * without one) and src/lib/privy/evmSendWatch.check.ts.
  */
 import {
   AddressLookupTableAccount,

@@ -73,7 +73,7 @@ import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import type { BoughtNow } from "./Bought";
 import { SWEEP_MOST } from "./buyMath";
-import { BuyRow, Buying, TOO_DEAR, type BuyWay, type ForSale } from "./Buying";
+import { BuyRow, Buying, TOO_DEAR, useQuickOne, type BuyWay, type ForSale } from "./Buying";
 import { count, stageOf, starOfCollection } from "./Collections";
 import type { MarketDesk } from "./desk";
 import { FLOOR_AGE_MS, type Floor, type Listing } from "./floorSamples";
@@ -338,8 +338,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     art,
     each: priceNow,
     prices: forSale.map(({ usd }) => usd),
-    // The bolt takes one: "Quick buy snatched one from the floor".
-    most: Math.min(buying?.way === "quick" ? 1 : SWEEP_MOST, forSale.length),
+    most: Math.min(SWEEP_MOST, forSale.length),
     money,
     buy: (many) => take(forSale.slice(0, many)),
   };
@@ -354,7 +353,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
     art,
     each: mintEach,
     extra: drop.extraUsd,
-    most: Math.min(buying?.way === "quick" ? 1 : SWEEP_MOST, left),
+    most: Math.min(SWEEP_MOST, left),
     money,
     buy: async (many, next) => {
       const got = await desk.mint(one, many, next);
@@ -364,6 +363,8 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       return true;
     },
   };
+  const quickFloor = useQuickOne(fromFloor, (way) => setBuying(way && { way, of: "floor" }));
+  const quickMint = useQuickOne(fromMint, (way) => setBuying(way && { way, of: "mint" }));
 
   // ── the clock's two ──
   const limitOrders = orders.orders.filter(isLimit);
@@ -704,7 +705,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
         />
       ) : null}
       {traded ? <VolumeDrawer one={one} floor={floor} at={traded} opened={opened} now={now} onClose={() => setTraded(null)} /> : null}
-      {buying ? <Buying way={buying.way} what={buying.of === "mint" ? fromMint : fromFloor} onClose={() => setBuying(null)} /> : null}
+      {buying ? <Buying way={buying.way} what={buying.of === "mint" ? fromMint : fromFloor} one={buying.of === "mint" ? quickMint : quickFloor} onClose={() => setBuying(null)} /> : null}
       {filled ? <OrderFilled key={filled.id} words={filled.words} onGone={() => setFilled(null)} /> : null}
       {piece !== null && (listed || ours) ? (
         <PiecePage
@@ -748,7 +749,7 @@ function Page({ one, floor, now, desk, first = null, picture, onBought, onClose 
       <button type="button" className={m.offer} onClick={() => setOffering(true)}>
         {offerOn(null) ? "Your offer" : "Offer"}
       </button>
-      <BuyRow onOpen={(way) => setBuying({ way, of: "floor" })} />
+      <BuyRow one={quickFloor} onOpen={(way) => setBuying({ way, of: "floor" })} />
     </div>
   );
 

@@ -90,6 +90,11 @@ export function SlideToConfirm({
     setDragging(false);
     if (confirmed) onConfirm();
   };
+  /** The finger was taken away from it (a call, the way home). It let go of nothing. */
+  const taken = () => {
+    grip.current = null;
+    setDragging(false);
+  };
   const key = (e: KeyboardEvent<HTMLButtonElement>) => {
     if (e.key !== "Enter" && e.key !== " ") return;
     e.preventDefault();
@@ -120,7 +125,7 @@ export function SlideToConfirm({
         onPointerDown={down}
         onPointerMove={move}
         onPointerUp={up}
-        onPointerCancel={up}
+        onPointerCancel={taken}
         onKeyDown={key}
       >
         {busy ? (

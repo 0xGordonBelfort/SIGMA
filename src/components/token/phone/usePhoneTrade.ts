@@ -4,13 +4,12 @@
 // the desktop ticket (TradePanel in tradeViewV2/TradeViewV2.tsx), routed the
 // same way and with the same checks in the same order:
 //
-//   a registry stock      useStockBuy: priced first (a dry run, nothing
-//                         locked), then bought at that exact all-in total,
-//                         from the USD balance. One on Solana is sold back
-//                         into it (useDollarSale); on another network there
-//                         is no Sell yet.
-//   a coin on Solana      the same two, in one slide each way: what is typed
-//   from outside          is all that leaves the balance, the fee included.
+//   a registry stock      useStockBuy, from the USD balance: what is typed is
+//                         all that leaves it, the fee included. One on Solana
+//                         is sold back into it (useDollarSale); on another
+//                         network there is no Sell yet.
+//   a coin on Solana      the same two.
+//   from outside
 //   a Robinhood launch    useEvmTrade: the Sigma wallet's ETH, dollars turned
 //                         to wei at the live rate past the submit only.
 //   everything else       useTokenTrade: the bonding curve or the Sigma pool
@@ -29,8 +28,7 @@
 // past the size line on Solana); one that did not is the lower tier (0.70%
 // on Solana, FEE-MAP.md), and a stock counts as not launched with us. The
 // tier is the program's and the server's to charge: this screen shows no fee
-// of its own, as the desktop ticket shows none, except a stock's all-in
-// total, which is confirmed before it is spent. A coin from outside on
+// of its own, as the desktop ticket shows none. A coin from outside on
 // another network than Solana cannot be bought here yet, so the engine's
 // answer for one is a refusal; this file only words that refusal as the DEX
 // screener already does, instead of the shared guard's sentence about another
@@ -73,6 +71,7 @@ import { PublicKey } from "@solana/web3.js";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { getTerminalEntryByMint } from "@/components/launchpad/terminalData";
 import { useTv2Display, useTv2Launch } from "@/components/launchpad/tradeViewV2/tokenContext";
+import { once } from "@/components/pools/phone/oneAtATime";
 import { openFundingSheet } from "@/components/wallet/fundingSheet";
 import { venueRefusal } from "@/lib/evm/evmTradeCore";
 import { useEvmTrade } from "@/lib/evm/useEvmTrade";
@@ -97,16 +96,16 @@ import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { getConnection, IS_MAINNET } from "@/lib/solanaConfig";
 import type { StockToken } from "@/lib/stocks/spotEquities";
 import {
-  maxStockNotionalUsdFor,
   stockLateFillSentence,
   stockPendingSentence,
   stockSellRefusal,
   stockUnconfirmedSentence,
   ticketRefusal,
 } from "@/lib/stocks/stockBuyCopy";
-import { useStockBuy, type DollarAsset, type StockPreview } from "@/lib/stocks/useStockBuy";
+import { useStockBuy, type DollarAsset } from "@/lib/stocks/useStockBuy";
 import { toast } from "@/lib/ui/toast";
 import { curveWhitelist } from "./curveWhitelist";
+import { usdFull } from "./phoneTokenMath";
 import { MAX_ORDER_USD, tradeDiamonds, usdToWei, type TradeSide } from "./phoneTradeMath";
 import { useRead } from "./useRead";
 import { useWalletMoved, walletMoved } from "./walletMoved";
@@ -127,8 +126,6 @@ export interface TradeDone {
 
 export type TradeOutcome =
   | { status: "done"; done: TradeDone }
-  /** A stock's first slide: the all-in total to confirm. Nothing is locked. */
-  | { status: "priced"; totalMicro: bigint }
   /** Sent, and not filled yet (a stock order still working). */
   | { status: "pending"; message: string }
   /** Not traded, and `message` says why. Every engine finds out before it says
@@ -173,7 +170,7 @@ export interface PhoneTrade {
    *  outside. */
   inDollars?: boolean;
   deposit: () => void;
-  buy: (usd: number, opts?: { slippagePct?: number; confirmTotalMicro?: bigint }) => Promise<TradeOutcome>;
+  buy: (usd: number, opts?: { slippagePct?: number }) => Promise<TradeOutcome>;
   sell: (sizing: { pct: number } | { usd: number }, opts?: { slippagePct?: number }) => Promise<TradeOutcome>;
 }
 
@@ -245,6 +242,9 @@ const notSent = (message: string): TradeOutcome => ({ status: "refused", message
 /** An order no venue can take. The phone names no reason that is ours to fix
  *  (founder: no deployment or status words on a phone screen). */
 const cannotTrade = (ticker: string) => notSent(`${ticker} can't be traded right now. Nothing was charged.`);
+/** The pages waiting for a trade that is on its way, by which one it is. */
+const asked = new Map<string, Set<{ here: boolean }>>();
+const madeWords = (ticker: string, { side, usd }: TradeDone) => `${side === "buy" ? "Bought" : "Sold"} ${usd > 0 ? `${usdFull(usd)} of ` : ""}${ticker}`;
 /** The Solana engines' ways of saying there is no Sigma market for a mint. */
 const NO_MARKET = new Set(["MARKET_NOT_FOUND", "POOL_NOT_FOUND"]);
 
@@ -391,10 +391,8 @@ export function usePhoneTrade(
   const availableUsd: number | null = asset ? ledgerUsd : walletUsd == null || besideUsd === null ? null : walletUsd + besideUsd;
   const maxBuyUsd: number | null = asset
     ? ledger.balance !== null && ledgerUsd !== null
-      ? stock
-        ? maxStockNotionalUsdFor(stock.chain, ledger.balance.available)
-        : // A coin's fee is in the amount: all of it can be spent, to the cent.
-          Math.min(MAX_ORDER_USD, Number(ledger.balance.available / 10_000n) / 100)
+      ? // The fee is in the amount: all of it can be spent, to the cent.
+        Math.min(MAX_ORDER_USD, Number(ledger.balance.available / 10_000n) / 100)
       : null
     : isEvm
       ? ethBalance == null || !ethUsd || ethUsd <= 0
@@ -438,9 +436,9 @@ export function usePhoneTrade(
       ? "Robinhood trading isn't available right now."
       : !evm.walletAddress
         ? evm.walletStatus === "unavailable"
-          ? "Robinhood trading needs your Sigma wallet, which couldn't load. Refresh the page."
+          ? "Your Sigma wallet couldn't load. Refresh the page."
           : evm.walletStatus === "signed-out"
-            ? "Sign in to trade. Robinhood trades are signed by your Sigma wallet."
+            ? "Sign in to trade."
             : "Your Sigma wallet is still being set up. Try again in a moment."
         : null;
   const gate = useCallback(
@@ -522,19 +520,36 @@ export function usePhoneTrade(
     [isStock]
   );
 
-  // ONE TRADE A SIDE AT A TIME. The buy screen can be closed while a trade is
-  // still being looked up. A slide made after opening it again waits for that
-  // trade and gets its answer; it never sends a second one.
-  const running = useRef<Partial<Record<TradeSide, Promise<TradeOutcome>>>>({});
-  const oneAtATime = useCallback((side: TradeSide, start: () => Promise<TradeOutcome>) => {
-    const now = running.current[side];
-    if (now) return now;
-    const trading = start().finally(() => {
-      delete running.current[side];
-    });
-    running.current[side] = trading;
-    return trading;
+  // ONE TRADE A SIDE AT A TIME (pools/phone/oneAtATime). The buy screen, and the
+  // whole page, can be closed while a trade is still being looked up. A slide
+  // made after opening it again waits for that trade and gets its answer; it
+  // never sends a second one. Where nobody who asked is there any more to be
+  // shown it, a trade that was made is told in a line.
+  const page = useRef({ here: true });
+  useEffect(() => {
+    const me = page.current;
+    me.here = true;
+    return () => {
+      me.here = false;
+    };
   }, []);
+  const oneAtATime = useCallback(
+    (side: TradeSide, start: () => Promise<TradeOutcome>) => {
+      const what = `trade:${launch.mint}:${side}`;
+      const waiting = asked.get(what) ?? new Set();
+      asked.set(what, waiting.add(page.current));
+      return once(what, async () => {
+        try {
+          const outcome = await start();
+          if (outcome.status === "done" && ![...waiting].some((p) => p.here)) toast(madeWords(launch.ticker, outcome.done));
+          return outcome;
+        } finally {
+          asked.delete(what);
+        }
+      });
+    },
+    [launch.mint, launch.ticker]
+  );
 
   const sendBuy = useCallback<PhoneTrade["buy"]>(
     async (usd, opts) => {
@@ -554,28 +569,15 @@ export function usePhoneTrade(
         // Never a real buy with the Demo switch on: the chart under the price
         // is a sample's then.
         if (demo) return cannotTrade(symbol);
-        // A stock is priced first, then bought at that exact total. A coin takes
-        // one slide: what was typed is its total.
-        const total = coin ? BigInt(Math.floor(usd * 1_000_000)) : opts?.confirmTotalMicro;
-        if (stock && total === undefined) {
-          let p: StockPreview;
-          try {
-            p = await stockEngine.preview(stock, usd, slippagePct);
-          } catch {
-            p = { ok: false, code: "PREVIEW_FAILED", detail: "" };
-          }
-          if (!p.ok) return notSent(ticketRefusal(symbol, p.detail));
-          return { status: "priced", totalMicro: p.notionalMicroUsd + p.sigmaFeeMicroUsd };
-        }
         try {
           const r = await stockEngine.buy(asset, usd, slippagePct, {
             onLate: (late) => {
               walletMoved();
               toast(late.ok ? stockLateFillSentence(symbol, usd) : late.detail);
             },
-            // The total the slide confirmed: a quote above it is never signed.
-            expectTotalMicroUsd: total,
-            amountIsTotal: coin !== null,
+            // What was typed is its total: a quote above it is never signed.
+            expectTotalMicroUsd: BigInt(Math.floor(usd * 1_000_000)),
+            amountIsTotal: true,
             // The slide says "Buying…" until the order is bought or not.
             untilFinal: true,
           });
@@ -586,7 +588,7 @@ export function usePhoneTrade(
               : { status: "pending", message: stockPendingSentence(symbol, usd) };
           }
           if (r.code === "UNCONFIRMED") return { status: "pending", message: r.detail };
-          // The wallet's own window was closed on it.
+          // It was made, and never signed or sent.
           if (r.code === "NOT_SENT") return notSent(`${symbol} wasn't bought. What was held for it is back in your balance within a minute.`);
           if (r.mayHaveSent) {
             return { status: "refused", message: r.detail, mayHaveSent: true, ...(r.txId ? { txId: r.txId } : {}) };
@@ -667,16 +669,10 @@ export function usePhoneTrade(
         return notSent(tradeFailureWords(e));
       }
     },
-    [kind, stock, coin, asset, session.status, signIn, demo, stockEngine, done, isEvm, gate, ethUsd, evm, trade, launch.mint, launch.ticker, solUsd, steps, ledgerUsd, referrer, outside, solanaMint, isPresale]
+    [kind, asset, session.status, signIn, demo, stockEngine, done, isEvm, gate, ethUsd, evm, trade, launch.mint, launch.ticker, solUsd, steps, ledgerUsd, referrer, outside, solanaMint, isPresale]
   );
 
-  // Pricing a stock (the first of its two slides) sends nothing, so it neither
-  // waits for a trade nor stands in for one.
-  const buy = useCallback<PhoneTrade["buy"]>(
-    (usd, opts) =>
-      stock && opts?.confirmTotalMicro === undefined ? sendBuy(usd, opts) : oneAtATime("buy", () => sendBuy(usd, opts)),
-    [stock, sendBuy, oneAtATime]
-  );
+  const buy = useCallback<PhoneTrade["buy"]>((usd, opts) => oneAtATime("buy", () => sendBuy(usd, opts)), [sendBuy, oneAtATime]);
 
   const sendSell = useCallback<PhoneTrade["sell"]>(
     async (sizing, opts) => {

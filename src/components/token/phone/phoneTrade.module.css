@@ -809,8 +809,9 @@ p.padAskLong {
   color: rgba(74, 222, 128, 0.3);
 }
 
-.quickChipArmed,
-.quickChipArmed:active {
+/* On its way. */
+.quickChipOn,
+.quickChipOn:active {
   background: #4ade80;
   color: #052e16;
 }
@@ -846,12 +847,6 @@ p.padAskLong {
   width: 62px;
 }
 
-/* An NFT's says how many as well: "Buy 4", and "Buy 49" in the same room. */
-.quickWide .quickSide {
-  font-size: 15px;
-  letter-spacing: -0.02em;
-}
-
 .quickShort .quickSide,
 .quickShort .quickChip {
   color: #fb7185;
@@ -861,8 +856,8 @@ p.padAskLong {
   color: rgba(251, 113, 133, 0.3);
 }
 
-.quickShort .quickChipArmed,
-.quickShort .quickChipArmed:active {
+.quickShort .quickChipOn,
+.quickShort .quickChipOn:active {
   background: #fb7185;
   color: #2b0a10;
 }
@@ -889,14 +884,14 @@ p.padAskLong {
   color: rgba(251, 113, 133, 0.3);
 }
 
-.quickYes .quickChipArmed,
-.quickYes .quickChipArmed:active {
+.quickYes .quickChipOn,
+.quickYes .quickChipOn:active {
   background: #3ea6ff;
   color: #04203a;
 }
 
-.quickNo .quickChipArmed,
-.quickNo .quickChipArmed:active {
+.quickNo .quickChipOn,
+.quickNo .quickChipOn:active {
   background: #fb7185;
   color: #2b0a10;
 }

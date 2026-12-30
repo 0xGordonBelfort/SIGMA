@@ -25,6 +25,10 @@
 //     account too, once. A change is two acts: the order is taken off, then set
 //     again; one that filled first is left at that, and where the new one is
 //     refused the one before it is put back.
+//   • TRADING IS SWITCHED ON BY THE FIRST TRADE. What this browser needs to trade the
+//     account is set up as a slide or a quick tap asks for it: there is nothing to
+//     press for it first, and nobody is asked to approve it (founder, 2026-12-29:
+//     "There should never be a wallet transaction approval needed").
 //   • THE SHARED TEST WALLET IS NEVER USED. A development build with nobody
 //     signed in trades that wallet on the desktop; here it is as if nobody
 //     were signed in, and what can be walked is the practice run, which sends
@@ -91,6 +95,9 @@ const MOST_LEVERAGE = 40;
 /** The least the venue takes for one trade. */
 export const PERP_MIN_USD = 10;
 
+export const TOO_SMALL = `$${PERP_MIN_USD} is the smallest trade`;
+export const TOO_MUCH = "Not enough in your balance for this trade";
+
 export interface PhonePerpPosition {
   side: PerpSide;
   /** Unsigned. */
@@ -111,9 +118,6 @@ export interface PhonePerpPosition {
 export interface PerpGate {
   label: string;
   act?: () => void;
-  /** What it does is a decision of its own: an amount tapped in Quick trades
-   *  asks before it takes it. */
-  asks?: boolean;
   notice?: string;
 }
 
@@ -216,8 +220,8 @@ const SURE_AFTER_MS = 4_000;
 /** A refusal, in words for the person who slid the bar. */
 function words(error: unknown): string {
   const text = typeof error === "string" ? phoneWords(error).trim() : "";
-  if (/insufficient margin/i.test(text)) return "Not enough in your balance for this trade";
-  if (/minimum value of \$?10|below this market's minimum/i.test(text)) return `$${PERP_MIN_USD} is the smallest trade`;
+  if (/insufficient margin/i.test(text)) return TOO_MUCH;
+  if (/minimum value of \$?10|below this market's minimum/i.test(text)) return TOO_SMALL;
   if (/immediately match|no liquidity/i.test(text)) return "Nobody took the other side at that price. Nothing was traded";
   return text ? `Not traded: ${text}` : "Not traded. Try again";
 }
@@ -254,6 +258,30 @@ function levelsIn(account: TestnetAccount | null, coin: string): LevelsOn {
  *  carries are of its own size, whatever is open (a limit order's). */
 type Out = Sent & { levels: LevelsOn | null; own?: boolean };
 type LimitOut = LimitSent & Out;
+
+/** What the orders sent in one market leave behind. For a real account it is kept for as long
+ *  as the app is open: a page closed while its order was on its way, and opened again, settles
+ *  that one before it sends another. */
+interface Sends {
+  sending: boolean;
+  /** The orders told as done: their fills may be listed after the next one. */
+  told: Set<number>;
+  /** The orders taken off from here: none of them is told as filled. */
+  dropped: Set<number>;
+  /** What the last trade left open, until an account read after it says so. */
+  left: { held: PerpHeld | null; at: number } | null;
+  /** An order with no answer that the account could not be asked about. */
+  lost: Out | null;
+  lostLimit: LimitOut | null;
+}
+const noSends = (): Sends => ({ sending: false, told: new Set(), dropped: new Set(), left: null, lost: null, lostLimit: null });
+const allSends = new Map<string, Sends>();
+/** `of`: the account and the market. */
+function sendsOf(of: string): Sends {
+  const now = allSends.get(of) ?? noSends();
+  allSends.set(of, now);
+  return now;
+}
 
 export function usePhonePerp({
   coin,
@@ -390,17 +418,9 @@ export function usePhonePerp({
 
   // ── what has to happen before a slide can ──
   const [depositing, setDepositing] = useState(false);
-  const [activating, setActivating] = useState(false);
-  const activate = useCallback(async () => {
-    if (!tester || activating) return;
-    setActivating(true);
-    const r = await tester.enable();
-    setActivating(false);
-    if (!r.ok) toast(words(r.error).replace(/^Not traded/, "Not activated"));
-  }, [tester, activating]);
   const resume = useCallback(async () => {
     const r = await source.resume();
-    if (!r.ok) toast(words(r.error).replace(/^Not traded/, "Not resumed"));
+    toast(r.ok ? "Trading is on again" : words(r.error).replace(/^Not traded/, "Not resumed"));
   }, [source]);
   const listRead = markets.length > 0;
   const gate = useMemo<PerpGate | null>(() => {
@@ -408,24 +428,29 @@ export function usePhonePerp({
     if (listRead && !tradableOnTestnet(coin)) return { label: "Not available right now" };
     if (!tester) return { label: "Sign in" };
     if (tester.notice) return { label: "Not available in your region", notice: tester.notice };
-    if (activating || tester.status === "enabling") return { label: "Activating…" };
     switch (tester.status) {
       case "needs-sign-in":
         return { label: "Sign in", act: tester.signIn };
       case "needs-funding":
         return { label: "Deposit", act: () => setDepositing(true) };
-      case "needs-enable":
-      case "expired":
-        return { label: "Activate Trading", act: () => void activate(), asks: true };
       case "error":
         return { label: "Couldn't load. Try again", act: source.refresh };
+      case "needs-enable":
+      case "expired":
       case "enabled":
-        if (state.halted) return { label: "Resume trading", act: () => void resume(), asks: true };
-        return state.enabled && tradePrice != null ? null : { label: "Loading…" };
+        if (state.halted) return { label: "Resume trading", act: () => void resume() };
+        return tradePrice != null ? null : { label: "Loading…" };
       default:
         return { label: "Loading…" };
     }
-  }, [practice, listRead, coin, tester, activating, activate, resume, source, state.halted, state.enabled, tradePrice]);
+  }, [practice, listRead, coin, tester, resume, source, state.halted, tradePrice]);
+  /** What the first trade sets up (the head of this file), and one after it has run out:
+   *  null once it is there, else why it is not. */
+  const switchedOn = async (): Promise<Refused | null> => {
+    if (tester?.status !== "needs-enable" && tester?.status !== "expired") return null;
+    const on = await tester.enable();
+    return on.ok ? null : refused(words(on.error));
+  };
 
   // ── sending ──
   // The account and the price as they stand, for a send that outlives the
@@ -434,25 +459,17 @@ export function usePhonePerp({
   useEffect(() => {
     now.current = { account, tradePrice };
   }, [account, tradePrice]);
-  const sending = useRef(false);
-  /** The orders told as done: their fills may be listed after the next one. */
-  const told = useRef(new Set<number>());
-  /** The orders taken off from here: none of them is told as filled. */
-  const dropped = useRef(new Set<number>());
-  /** What the last trade left open, until an account read after it says so. */
-  const left = useRef<{ held: PerpHeld | null; at: number } | null>(null);
-  /** An order with no answer that the account could not be asked about. */
-  const lost = useRef<Out | null>(null);
-  const lostLimit = useRef<LimitOut | null>(null);
+  const who = tester?.address ?? "";
+  const sends = useMemo(() => (practice ? noSends() : sendsOf(`${who}:${coin}`)), [practice, who, coin]);
 
   /** One send at a time, whatever is tapped meanwhile. */
   const once = async <T>(busy: T, go: () => Promise<T>): Promise<T> => {
-    if (sending.current) return busy;
-    sending.current = true;
+    if (sends.sending) return busy;
+    sends.sending = true;
     try {
       return await go();
     } finally {
-      sending.current = false;
+      sends.sending = false;
     }
   };
 
@@ -471,7 +488,7 @@ export function usePhonePerp({
   /** An order as it goes out, with what is open before it. */
   const outgoing = (buy: boolean, closes: boolean, levels: { takeProfit?: number; stopLoss?: number } = {}): Out => {
     const { account: acc } = now.current;
-    const before = left.current;
+    const before = sends.left;
     const behind = before !== null && (acc?.readAt ?? 0) < before.at;
     return {
       ...levels,
@@ -480,7 +497,7 @@ export function usePhonePerp({
       leverage,
       held: behind ? before.held : heldIn(acc, coin),
       seen: fillsIn(acc, coin),
-      told: told.current,
+      told: sends.told,
       at: 0,
       levels: behind ? null : levelsIn(acc, coin),
     };
@@ -519,12 +536,12 @@ export function usePhonePerp({
     // Priced to fill at once and it did not: it does not wait.
     const oid = order?.status === "resting" ? order.oid : undefined;
     if (oid !== undefined) {
-      dropped.current.add(oid);
+      sends.dropped.add(oid);
       await source.cancel(coin, oid).catch(() => undefined);
     }
     const sent: Out = { ...out, at: Date.now(), oid };
     const is = await settle(sent);
-    lost.current = is === null ? sent : null;
+    sends.lost = is === null ? sent : null;
     return is;
   };
 
@@ -577,7 +594,7 @@ export function usePhonePerp({
     if (out.held && !out.own) {
       // Added to what is open: they are the whole trade's, as its card has them.
       const wanted = out.takeProfit !== undefined || out.stopLoss !== undefined;
-      const was = out.levels ?? levelsIn(answered ? await readSince(left.current?.at ?? 0) : now.current.account, coin);
+      const was = out.levels ?? levelsIn(answered ? await readSince(sends.left?.at ?? 0) : now.current.account, coin);
       if (!wanted && was.loose.length === 0) return none;
       const want = { takeProfit: out.takeProfit ?? was.tp, stopLoss: out.stopLoss ?? was.sl };
       const { set, says } = await stand(want, was.ids);
@@ -628,8 +645,8 @@ export function usePhonePerp({
   /** An order traded: its levels, and what the page is told of it. */
   const conclude = async (out: Out, traded: Traded, order: FillAnswer | null): Promise<PerpOutcome> => {
     const result = resultOf(out, traded);
-    left.current = { held: result.held, at: Date.now() };
-    if (traded.oid > 0) told.current.add(traded.oid);
+    sends.left = { held: result.held, at: Date.now() };
+    if (traded.oid > 0) sends.told.add(traded.oid);
     const { missing, says } = await levelsAfter(out, result, order);
     const post = fillPostTrade({
       ok: true,
@@ -673,18 +690,20 @@ export function usePhonePerp({
   const stopped = async (): Promise<LimitOutcome | null> => {
     if (gate || !tester) return refused(gate?.notice ?? gate?.label ?? "Sign in");
     if (!navigator.onLine) return refused(NO_SIGNAL);
-    const sent = lost.current;
+    const off = await switchedOn();
+    if (off) return off;
+    const sent = sends.lost;
     if (sent) {
       const is = await settle(sent);
       if (is === null) return refused(NO_SIGNAL);
-      lost.current = null;
+      sends.lost = null;
       if (is !== "none") return conclude(sent, is, null);
     }
-    const limit = lostLimit.current;
+    const limit = sends.lostLimit;
     if (!limit) return null;
     const is = await settleLimit(limit);
     if (is === null) return refused(NO_SIGNAL);
-    lostLimit.current = null;
+    sends.lostLimit = null;
     if (is === "none") return null;
     return "waits" in is ? { status: "waits", order: is.waits, says: null } : conclude(limit, is.traded, null);
   };
@@ -800,9 +819,11 @@ export function usePhonePerp({
     }
     if (gate) return not(gate.notice ?? gate.label);
     if (!navigator.onLine) return not(NO_SIGNAL);
+    const off = await switchedOn();
+    if (off) return not(off.message);
     // Just after a trade, what is open is what the account says once it has
     // been read again.
-    const acc = await readSince(left.current?.at ?? 0);
+    const acc = await readSince(sends.left?.at ?? 0);
     if (!acc) return not(NO_SIGNAL);
     if (!positionIn(acc, coin)) return not("Nothing is open here");
     const was = levelsIn(acc, coin);
@@ -871,7 +892,7 @@ export function usePhonePerp({
     }
     const sent: LimitOut = { ...out, at: Date.now() };
     const is = await settleLimit(sent);
-    lostLimit.current = is === null ? sent : null;
+    sends.lostLimit = is === null ? sent : null;
     if (is === null) return refused(NO_SIGNAL);
     if (is === "none") return refused("Not set. Try again");
     return "waits" in is ? { status: "waits", order: is.waits, says: null } : conclude(sent, is.traded, null);
@@ -884,7 +905,7 @@ export function usePhonePerp({
     const way = order.side === "long" ? 1 : -1;
     try {
       if ((await source.cancel(coin, order.oid)).ok) {
-        dropped.current.add(order.oid);
+        sends.dropped.add(order.oid);
         return "gone";
       }
     } catch {
@@ -904,7 +925,7 @@ export function usePhonePerp({
       } else if (filledAs(order, coin, acc) || ((heldIn(acc, coin)?.coins ?? 0) - before) * way > 1e-9) {
         return "filled";
       } else if (sure) {
-        dropped.current.add(order.oid);
+        sends.dropped.add(order.oid);
         return "gone";
       }
     }
@@ -915,7 +936,7 @@ export function usePhonePerp({
     once<LimitOutcome>(refused(BUSY), async () => {
       const { side } = plan;
       const was = plan.was && (putBack.current.get(plan.was.oid) ?? plan.was);
-      if (!(plan.usd >= PERP_MIN_USD)) return refused(`$${PERP_MIN_USD} is the smallest trade`);
+      if (!(plan.usd >= PERP_MIN_USD)) return refused(TOO_SMALL);
       const priceUsd = fitPrice(plan.priceUsd);
       const level = (gain: number | null | undefined) => (gain == null ? undefined : fitPrice(priceAtGain(side, priceUsd, gain, leverage)));
       const levels = { takeProfit: level(plan.exits?.takeProfit), stopLoss: level(plan.exits?.stopLoss) };
@@ -955,13 +976,13 @@ export function usePhonePerp({
       ) {
         return { status: "waits", order: { ...was, leverage }, says: null };
       }
-      const off = dropped.current.has(was.oid) ? "gone" : await takeOff(was);
+      const off = sends.dropped.has(was.oid) ? "gone" : await takeOff(was);
       if (off === null) return refused(NO_SIGNAL);
       if (off !== "gone") return refused(off === "filled" ? "It filled before it could be changed" : "Not updated. Try again");
       const next = await rest(side, priceUsd, usd, levels);
       // Where nobody can say whether the new one is there, there is no putting
       // the old one back beside it.
-      if (next.status !== "refused" || lostLimit.current) return next;
+      if (next.status !== "refused" || sends.lostLimit) return next;
       const back = await rest(was.side, was.priceUsd, was.usd * (1 + 1e-9), { takeProfit: was.takeProfitUsd ?? undefined, stopLoss: was.stopLossUsd ?? undefined });
       if (back.status === "done") return back;
       if (back.status === "refused") return refused(`${next.message}. Your earlier limit order is off`);
@@ -976,8 +997,11 @@ export function usePhonePerp({
         run.wait(null);
         return null;
       }
-      if (!tester || tester.status !== "enabled") return gate?.notice ?? gate?.label ?? "Sign in";
+      // One halted here can still take an order off.
+      if (!tester || (gate && !state.halted)) return gate?.notice ?? gate?.label ?? "Sign in";
       if (!navigator.onLine) return NO_SIGNAL;
+      const not = await switchedOn();
+      if (not) return not.message;
       const off = await takeOff(order);
       if (off === null) return NO_SIGNAL;
       if (off !== "gone") return off === "filled" ? "It filled first" : "Not cancelled. Try again";
@@ -1002,12 +1026,12 @@ export function usePhonePerp({
     }
     for (const [oid, order] of watched.current) {
       if (waiting.some((o) => o.oid === oid)) continue;
-      const is = dropped.current.has(oid) ? null : filledAs(order, coin, account);
+      const is = sends.dropped.has(oid) ? null : filledAs(order, coin, account);
       if (is) {
-        told.current.add(oid);
+        sends.told.add(oid);
         setFilled(is);
       }
-      if (is || dropped.current.has(oid)) watched.current.delete(oid);
+      if (is || sends.dropped.has(oid)) watched.current.delete(oid);
     }
     // One that closes a trade leaves that trade's levels on the book. They go, as
     // they do after a close from here (levelsAfter).
@@ -1019,7 +1043,7 @@ export function usePhonePerp({
       behind.current.delete(id);
       if (account.orders.some((o) => o.oid === id)) void engine.current.cancel(coin, id).catch(() => undefined);
     }
-  }, [practice, account, waiting, coin]);
+  }, [practice, account, waiting, coin, sends]);
   const fillPractice = useRef(() => {});
   useEffect(() => {
     fillPractice.current = () => {

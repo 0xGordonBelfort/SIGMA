@@ -249,7 +249,7 @@ export function useEvmTrade(token: { mint: string; ticker?: string | null; enabl
     if (!walletAddress) {
       throw new EvmTradeError(
         "NO_EVM_WALLET",
-        "No Sigma EVM wallet is available yet. Robinhood trades are signed by your Sigma embedded wallet."
+        "Your Sigma wallet is still being set up. Try again in a moment."
       );
     }
     return walletAddress;

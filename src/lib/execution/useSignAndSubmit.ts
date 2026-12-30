@@ -180,9 +180,9 @@ export function useSignAndSubmit() {
     async (
       build: BuildResponse,
       // ── OPTIONAL: "DID A SIGNATURE EVER EXIST?" ──
-      // null answers both "the user closed the wallet prompt" (nothing was
-      // signed, so nothing can be on chain) and "signed bytes existed, then
-      // an answer was lost" (it may be on chain). Only this hook knows which.
+      // null answers both "the wallet didn't sign it" (so nothing can be on
+      // chain) and "signed bytes existed, then an answer was lost" (it may be
+      // on chain). Only this hook knows which.
       // A caller that must never tell a user "nothing was sent" about an
       // order that may be landing passes an object; `signed` is set the
       // moment a signature exists, or may, and `signature` is the order's own
@@ -202,8 +202,9 @@ export function useSignAndSubmit() {
           // ── SOLANA: the user's Privy embedded wallet signs, here, locally ──
           //
           // The blob arrived from a rail via our server, which did NOT sign it
-          // and could not have: it has no key. Privy shows the user what they
-          // are approving.
+          // and could not have: it has no key. Nobody is shown it (founder,
+          // 2026-12-29: no wallet approval, ever), so what it may do was read and
+          // checked there before it came: the slide the person made is the only ask.
           //
           // Privy takes RAW BYTES here, not a VersionedTransaction, and returns
           // `{ signedTransaction }` — also raw bytes.
@@ -263,9 +264,9 @@ export function useSignAndSubmit() {
               if (report) report.signature = sponsoredTxId;
             } catch (e) {
               // Privy signs and sends in one step, so a failure here can be a
-              // send whose answer was lost. Only closing the prompt says that
-              // nothing was signed; after anything else the order may be out,
-              // whatever becomes of the second prompt below.
+              // send whose answer was lost. Only its "rejected" says that nothing
+              // was signed; after anything else the order may be out, whatever
+              // becomes of the signature below.
               const said = e instanceof Error ? e.message : String(e);
               sponsoredMayBeOut = !/exited the modal before submitting|rejected the request/i.test(said);
               if (report && sponsoredMayBeOut) report.signed = true;

@@ -120,9 +120,8 @@ export async function POST(
         alreadyResolved: false,
         pending: true,
         detail:
-          "This order can't be cancelled yet — the transaction you signed can " +
-          "still go through for about another minute. Your balance is released " +
-          "automatically as soon as it can't.",
+          "This order can't be cancelled yet: it can still go through for about " +
+          "another minute. If it doesn't, the money set aside for it is back.",
       });
 
     // It went out after all, or another request got to it first. What the chain

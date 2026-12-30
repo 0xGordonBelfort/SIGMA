@@ -62,7 +62,7 @@ async function main() {
   const unwritten = await run([no("SERVER")]);
   check("never recorded: all five are theirs all the same, without a number", unwritten.count === 5 && unwritten.n === null && unwritten.paid === 1, unwritten);
   const refused = await run([no("SEND_FAILED")], true);
-  check("not signed: ends at once, and says so", refused.said === "Your wallet didn't send it." && refused.calls === 1, refused);
+  check("not sent: ends at once, and says what to do", refused.said === "Try again in a moment." && refused.calls === 1, refused);
   const reverted = await run([no("TX_REVERTED")]);
   check("failed on the network: nothing was minted", typeof reverted.said === "string" && reverted.calls === 1, reverted);
   const late = await run([no("TX_PENDING"), no("TX_REVERTED")]);

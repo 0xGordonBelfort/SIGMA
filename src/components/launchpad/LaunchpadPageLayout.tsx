@@ -132,6 +132,8 @@ import {
 import dynamic from "next/dynamic";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { phoneLayoutNow, usePhoneLayout } from "@/components/feed/home/usePhoneLayout";
+import { askHomeView } from "@/components/nav/dexView";
+import { DEX_ON_PHONE, phoneDexPage } from "@/components/nav/phoneDex";
 import { PERPS_ON_PHONE, SIGMA_PERPS } from "@/features/perps/config";
 import { PerpsFitPane } from "@/features/perps/PerpsFitPane";
 const PerpsTab = dynamic(
@@ -351,6 +353,14 @@ export function LaunchpadPageLayout({
     process.env.NODE_ENV === "development" && searchParams.get("perpsMobile") === "1";
   const phonePerps = PERPS_ON_PHONE && !perpsMobileDoor;
   const phoneLayout = usePhoneLayout();
+  // The boards, Swap and the pools here are the desktop's: a phone has its own pages for them
+  // (nav/phoneDex.ts). A development mount of this layout keeps them.
+  const phonesOwn = phoneLayout && pathname === "/launchpad" ? phoneDexPage(searchParams) : null;
+  useEffect(() => {
+    if (!phonesOwn) return;
+    if (phonesOwn === DEX_ON_PHONE) askHomeView("dex");
+    router.replace(phonesOwn);
+  }, [phonesOwn, router]);
   // The viewer's demo switch (pinned for the page). It decides whether a
   // fixture mint resolves on a deep link / watchlist, whether a real launch's
   // board entry carries seeded metrics (terminalEntryFromLaunch), and the
@@ -692,10 +702,14 @@ export function LaunchpadPageLayout({
   const [liquidityTab, setLiquidityTab] = useState<LiquidityTab>("swap");
   const openLiquidity = useCallback(
     (tab: LiquidityTab = "swap") => {
+      if (phoneLayoutNow()) {
+        router.push(tab === "positions" ? "/swap?tab=mine" : tab === "swap" ? "/swap?tab=swap" : "/swap");
+        return;
+      }
       setLiquidityTab(tab);
       setLiquidityOpen(true);
     },
-    []
+    [router]
   );
   // Pool search / filter / sort — lifted here so the Filter button + Search bar
   // can live on the shared top-nav row (far right) while LiquiditySection stays
@@ -714,7 +728,7 @@ export function LaunchpadPageLayout({
   const [pendingAddPoolId, setPendingAddPoolId] = useState<string | null>(null);
   useEffect(() => {
     const pid = searchParams.get("liquidityPool");
-    if (!pid) return;
+    if (!pid || phoneLayoutNow()) return;
     setPendingAddPoolId(pid);
     setLiquidityTab("all");
     setLiquidityOpen(true);
@@ -726,7 +740,7 @@ export function LaunchpadPageLayout({
   // another page, then leaves the URL: /swap is a phone's own page
   // (components/pools/phone), and sends a desktop here.
   useEffect(() => {
-    if (searchParams.get("swap") !== "1") return;
+    if (searchParams.get("swap") !== "1" || phoneLayoutNow()) return;
     setLiquidityTab("swap");
     setLiquidityOpen(true);
     // The board under the Swap view is the DEX board.
@@ -1636,6 +1650,9 @@ export function LaunchpadPageLayout({
     ]
   );
   useTopBarSlots(topBarSlots);
+
+  // On its way to the phone's own page.
+  if (phonesOwn) return <PhoneWait />;
 
   /* ── Create mode ───────────────────────────────────────────────── */
   if (createOpen) {

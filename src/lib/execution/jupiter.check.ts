@@ -536,8 +536,11 @@ async function main() {
     const { noRoute, notBuilt, notOutside } = await import("@/lib/execution/refusal");
     const stock: Ordered = { side: "buy", symbol: "NVDAX", sameChain: true };
     const sale: Ordered = { side: "sell", symbol: null, sameChain: true };
+    // How a trade gets there is nobody's concern but ours (routes.check.ts has the whole rule).
+    const plumbing = /\brout|bridg|solana|\bSOL\b|jupiter|relay|liquidity|network/i;
     const says = (what: string, no: { status: number; code: string; detail: string }, status: number, code: string, words: RegExp, never: RegExp) =>
-      say(no.status === status && no.code === code && words.test(no.detail) && !never.test(no.detail), what, JSON.stringify(no));
+      say(no.status === status && no.code === code && words.test(no.detail) && !never.test(no.detail) && !plumbing.test(no.detail), what, JSON.stringify(no));
+    const notNow = /^NVDAX can't be bought right now\. Nothing was charged\. Try again in a moment\.$/;
     const refusal = async (first: () => void, o = stock) => {
       fresh();
       first();
@@ -546,13 +549,13 @@ async function main() {
       return notBuilt(e, o);
     };
     says("no SOL for the network", await refusal(() => { desk.takes = null; chain.world = having([OWNER, walletAccount(600_000n)]); }),
-      402, "INSUFFICIENT_SOL_FOR_RENT", /^Buying NVDAX needs a little more SOL .*Nothing was charged\.$/, /price|moved/);
+      402, "INSUFFICIENT_SOL_FOR_RENT", notNow, /price|moved/);
     says("the price moved", await refusal(() => { chain.delivers = (n) => n / 2n; }),
       409, "PRICE_MOVED", /^The price of NVDAX moved .*Nothing was charged\. Try again\.$/, /SOL/);
     says("a venue is paused, and nobody knows more", await refusal(() => { chain.fails = { err: { InstructionError: [4, { Custom: 6032 }] }, logs: [`Program ${VENUE_PROGRAM} failed: custom program error: 0x1790`] }; }),
-      422, "WOULD_FAIL", /^NVDAX can't be bought right now\. .*turned it down\. Nothing was charged\.$/, /price|SOL|again/);
+      422, "WOULD_FAIL", /^NVDAX can't be bought right now\. Nothing was charged\.$/, /price|again/);
     says("nobody can read the route", await refusal(() => { jupiter.tamper = (a) => bytes(a, (d) => { d[34] = 230; }); }, sale),
-      502, "ROUTE_REFUSED", /^The route for this coin came back .*Nothing was sold\. Try again shortly\.$/, /price|SOL|bought/);
+      502, "ROUTE_REFUSED", /^This coin can't be sold right now\. Nothing was sold\. Try again in a moment\.$/, /price|bought/);
 
     const nowhere = async (first: () => void, o = stock) => {
       const report: { considered?: RouteDecision["considered"] } = {};
@@ -563,15 +566,15 @@ async function main() {
       return noRoute(report.considered ?? [], o);
     };
     says("Jupiter finds no way, Relay does not do stocks", await nowhere(() => { jupiter.says = { status: 400, body: { error: "No routes found" } }; }),
-      422, "THIN_LIQUIDITY", /^NVDAX doesn't have enough liquidity .*Nothing was charged\.$/, /supported/);
+      422, "THIN_LIQUIDITY", /^NVDAX can't be bought at this size right now\. Nothing was charged\. Try a smaller amount\.$/, /on Sigma/);
     says("Jupiter is silent, Relay does not do stocks", await nowhere(() => { jupiter.says = { status: 429, body: {} }; }),
-      422, "ROUTING_UNAVAILABLE", /^Routing for NVDAX is unavailable .*Nothing was charged\.$/, /supported|liquidity/);
+      422, "ROUTING_UNAVAILABLE", notNow, /on Sigma|size/);
     says("a coin Jupiter does not trade", await nowhere(() => { jupiter.says = { status: 400, body: { error: "Not tradable" } }; }, sale),
-      422, "NO_ROUTE", /^This coin isn't supported .*can't be sold.*Nothing was sold\.$/, /bought|charged/);
+      422, "NO_ROUTE", /^This coin can't be sold on Sigma right now\. Nothing was sold\.$/, /bought|charged/);
     says("a refusal in words we do not know", await nowhere(() => { jupiter.says = { status: 400, body: { error: "Market closed until Monday" } }; }),
-      422, "NO_ROUTE", /refused it \("Market closed until Monday"\)\. Nothing was charged\.$/, /no route:|Error/);
+      422, "NO_ROUTE", /^NVDAX can't be bought right now\. Nothing was charged\.$/, /Monday|again/);
     says("the only way loses more than a quarter", await nowhere(() => { jupiter.impact = "0.31"; }),
-      422, "ROUTE_TOO_COSTLY", /more than 25% below what you'd pay.*Nothing was charged\.$/, /supported/);
+      422, "ROUTE_TOO_COSTLY", /^NVDAX can't be bought at a fair price right now\. Nothing was charged\. Try a smaller amount\.$/, /on Sigma/);
     says("a coin that is ours", notOutside("sigma", "buy"), 400, "USE_EXISTING_DEX", /its own market on Sigma/, /isn't a coin/);
     says("something that is no coin", notOutside("none", "sell"), 400, "NOT_A_COIN", /can be sold\. Nothing was sold\.$/, /Sigma|bought/);
   }

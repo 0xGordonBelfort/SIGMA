@@ -15,7 +15,7 @@ import { BadgeRow } from "@/components/org/BadgeIcon";
 import { PLATFORM_FEE_PCT, sellerProceeds } from "@/lib/diamonds/format";
 import { TIERS, serialTag } from "@/lib/diamonds/tiers";
 import type { BoughtNow } from "./Bought";
-import { BuyRow, Buying, type BuyWay } from "./Buying";
+import { BuyRow, Buying, useQuickOne, type BuyWay, type ForSale } from "./Buying";
 import { Confirm, PricePad } from "./Confirm";
 import type { MarketDesk } from "./desk";
 import { DiamondRow, lowestOf, rarityText, starOf } from "./Diamonds";
@@ -71,6 +71,8 @@ export function DiamondPage({
     if (got) onBought({ ...got, one, usd: one.usd ?? 0 });
     return got !== null;
   };
+  const what: ForSale = { name: label, sub: serialTag(one.serial), beside: lead ?? `Lowest ${kind}`, art: <GemTile tier={one.tier} size={48} />, each: one.usd, most: 1, money, buy };
+  const quick = useQuickOne(what, setOpen);
   const more = same.filter((other) => other.id !== one.id);
   return (
     <ItemPage
@@ -101,16 +103,12 @@ export function DiamondPage({
             {one.listed ? "Take down" : "Sell"}
           </button>
         ) : (
-          <BuyRow onOpen={setOpen} />
+          <BuyRow one={quick} onOpen={setOpen} />
         )
       }
       over={
         drawer === "pad" || drawer === "quick" ? (
-          <Buying
-            way={drawer}
-            what={{ name: label, sub: serialTag(one.serial), beside: lead ?? `Lowest ${kind}`, art: <GemTile tier={one.tier} size={48} />, each: one.usd, most: 1, money, buy }}
-            onClose={shut}
-          />
+          <Buying way={drawer} what={what} one={quick} onClose={shut} />
         ) : drawer === "down" ? (
           <Confirm title={`Take down ${name}`} art={<GemTile tier={one.tier} size={72} />} figure={said(one.usd)} under="It stays in your wallet" money={money} slide="Slide to take down" doing={"Taking it down\u2026"} side="sell" busy={busy} onConfirm={() => void run(() => desk.takeDown(one))} onClose={shut} />
         ) : drawer === "sell" ? (

@@ -74,4 +74,4 @@ export function forgetPaperHandsAck(wallet: string, mint: string): void {
 
 /** The sentence the sell path refuses with. One line, actionable. */
 export const PAPER_HANDS_ACK_REQUIRED_MESSAGE =
-  `${PAPER_HANDS_TAX_DISCLOSURE} Acknowledge this in your wallet before your first sell of a claimed allocation.`;
+  `${PAPER_HANDS_TAX_DISCLOSURE} Accept this before your first sell of a claimed allocation.`;

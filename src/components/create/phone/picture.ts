@@ -35,12 +35,12 @@ async function lighter(file: File): Promise<Blob> {
   }
 }
 
-async function send(file: File): Promise<string> {
+async function send(file: File, to: string): Promise<string> {
   const picture = await lighter(file);
   if (picture.size > MOST_BYTES) throw new Error("too big");
   const form = new FormData();
   form.append("file", picture, picture === file ? file.name : file.name.replace(/\.\w+$/, picture.type === "image/jpeg" ? ".jpg" : ".webp"));
-  const res = await fetch("/api/upload/bounty-graphic", { method: "POST", body: form });
+  const res = await fetch(to, { method: "POST", body: form });
   const data = (await res.json().catch(() => null)) as { publicUrl?: string } | null;
   if (!res.ok || !data?.publicUrl) throw new Error("not kept");
   return data.publicUrl;
@@ -54,7 +54,8 @@ export interface Picture {
   take: (file: File) => void;
 }
 
-export function usePicture(kept: string | null, keep: (url: string | null) => void, practice: boolean): Picture {
+/** `to`: where this kind of picture is kept. */
+export function usePicture(kept: string | null, keep: (url: string | null) => void, practice: boolean, to = "/api/upload/bounty-graphic"): Picture {
   const [own, setOwn] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -83,7 +84,7 @@ export function usePicture(kept: string | null, keep: (url: string | null) => vo
       }
       keep(null);
       setSending(true);
-      send(file)
+      send(file, to)
         .then((there) => {
           if (turn.current === mine) keep(there);
         })
@@ -96,7 +97,7 @@ export function usePicture(kept: string | null, keep: (url: string | null) => vo
           if (turn.current === mine) setSending(false);
         });
     },
-    [keep, practice]
+    [keep, practice, to]
   );
   return { shown: own ?? kept, sending, failed, take };
 }

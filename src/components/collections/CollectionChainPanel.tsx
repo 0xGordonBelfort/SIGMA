@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { SlideOnPhone } from "@/components/ui/SlideOnPhone";
 import {
   claimRoyalties,
   createCollectionOnChain,
@@ -115,9 +116,16 @@ export function CollectionChainPanel({
       {!live ? (
         <>
           <p className="mt-2 text-[12.5px] leading-snug text-ink-300">
-            One signature creates the mpl-core collection with its royalty declared to Sigma&apos;s splitter and
-            fixes your {royaltyBps / 100}% for good. Nothing can be minted until this lands.
+            This puts the collection on the network and fixes your {royaltyBps / 100}% royalty for good. Nothing can be
+            minted before that.
           </p>
+          <SlideOnPhone
+            className="mt-3"
+            label={busy === "create" ? "Creating…" : "Slide to create"}
+            ready={busy === null}
+            busy={busy === "create"}
+            onConfirm={() => void putOnChain()}
+          >
           <button
             type="button"
             disabled={busy !== null}
@@ -130,6 +138,7 @@ export function CollectionChainPanel({
             {busy === "create" ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />}
             Create on chain
           </button>
+          </SlideOnPhone>
         </>
       ) : (
         <>
@@ -141,10 +150,15 @@ export function CollectionChainPanel({
           {!publicMint ? (
             <div className="mt-3 rounded-xl border border-ink-700 bg-ink-900/60 p-3">
               <p className="text-[12.5px] leading-snug text-ink-300">
-                Only you can mint today. One signature names Sigma&apos;s mint authority as a delegate on the
-                collection so buyers can mint themselves — paying your price in SOL at the live rate plus
-                Sigma&apos;s 1% — with Sigma co-signing each mint.
+                Only you can mint today. Open it, and buyers mint for themselves at your price plus Sigma&apos;s 1%.
               </p>
+              <SlideOnPhone
+                className="mt-2 [--slide-words:16px]"
+                label={busy === "enable" ? "Opening…" : "Slide to open to buyers"}
+                ready={busy === null}
+                busy={busy === "enable"}
+                onConfirm={() => void openToBuyers()}
+              >
               <button
                 type="button"
                 disabled={busy !== null}
@@ -157,10 +171,19 @@ export function CollectionChainPanel({
                 {busy === "enable" ? <Loader2 size={13} className="animate-spin" /> : null}
                 Open to buyers
               </button>
+              </SlideOnPhone>
             </div>
           ) : (
             <p className="mt-2 font-mono text-[11.5px] text-green-300/80">public minting on</p>
           )}
+          <SlideOnPhone
+            className="mt-3"
+            when={!soldOut}
+            label={busy === "mint" ? "Minting…" : `Slide to mint #${minted}`}
+            ready={busy === null}
+            busy={busy === "mint"}
+            onConfirm={() => void mintOne()}
+          >
           <button
             type="button"
             disabled={busy !== null || soldOut}
@@ -173,6 +196,7 @@ export function CollectionChainPanel({
             {busy === "mint" ? <Loader2 size={14} className="animate-spin" /> : null}
             {soldOut ? "Minted out" : `Mint #${minted}`}
           </button>
+          </SlideOnPhone>
           {collectionMint ? <RoyaltiesBlock collectionMint={collectionMint} /> : null}
         </>
       )}
@@ -258,6 +282,14 @@ function RoyaltiesBlock({ collectionMint }: { collectionMint: string }) {
             <span className="font-semibold">{usdFigure}</span>{" "}
             <span className="font-mono text-[11.5px] text-ink-400">≈ {solFigure(total)} SOL</span>
           </p>
+          <SlideOnPhone
+            className="mt-2"
+            when={claiming || total > 0n}
+            label={claiming ? "Claiming…" : "Slide to claim"}
+            ready={!idle}
+            busy={claiming}
+            onConfirm={() => void claim()}
+          >
           <button
             type="button"
             disabled={idle}
@@ -270,6 +302,7 @@ function RoyaltiesBlock({ collectionMint }: { collectionMint: string }) {
             {claiming ? <Loader2 size={13} className="animate-spin" /> : null}
             {total === 0n ? "Nothing to claim yet" : "Claim royalties"}
           </button>
+          </SlideOnPhone>
         </>
       ) : null}
       {last ? <p className="mt-2 font-mono text-[11.5px] text-green-300">{last}</p> : null}

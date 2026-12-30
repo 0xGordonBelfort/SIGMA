@@ -12,26 +12,25 @@
 //
 //   the bolt      the wide green Buy. It opens the amount screen (BuyKeypad),
 //   is dark       where Yes or No is picked, and a slide buys.
-//   it glows      Yes and No in its place, each at its price. One of them fires
-//                 the amount preset in Quick Buy, the rule he gave the bolt the
-//                 same day for a limit order: "it's just a green ... button that
-//                 fires the amount the[y] have preset in the quick buy drawer".
+//   it glows      Yes and No in its place, each at its price. One tap on one of
+//                 them buys the amount preset in Quick Buy, the rule the bolt was
+//                 given the same day for a limit order: "it's just a green ...
+//                 button that fires the amount the[y] have preset in the quick
+//                 buy drawer".
 //   the bolt      turns Quick Buy on when it is off, and opens the drawer: three
 //   itself        amounts of Yes, three of No. The gear there holds the switch
 //                 that turns it off, as on the token page. It is one switch for
 //                 the whole app (src/lib/quickbuy.ts).
 //
-// EVERY QUICK AMOUNT TAKES TWO TAPS, as every bolt in the app does: the first
-// arms it (the button fills, and says what it will spend), the second, on the
-// same button, buys. An armed amount lapses on its own.
+// An amount in it takes one tap too (quickTap.ts), and what is on its way is filled.
 
-import { useCallback, useEffect, useRef, useState } from "react";
 import { Zap } from "lucide-react";
 import type { QuickBuyState } from "@/lib/quickbuy";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import { cn } from "@/lib/utils";
 import { dollars } from "./phoneTradeMath";
-import { ARM_MS, QuickDrawer, QuickLine } from "./QuickTrades";
+import { QuickDrawer, QuickLine } from "./QuickTrades";
+import { useQuickTap, type QuickTap } from "./quickTap";
 import { cents, type MarketSide } from "./tabMath";
 import p from "./phoneToken.module.css";
 import t from "./phoneTrade.module.css";
@@ -44,44 +43,13 @@ interface QuickPick {
   from: "bar" | "drawer";
 }
 
-export interface QuickSides {
-  armed: QuickPick | null;
-  busy: QuickPick | null;
-  tap: (pick: QuickPick) => void;
-}
+export type QuickSides = QuickTap<QuickPick>;
 
-/** The two taps, for the bar and the drawer alike. */
+/** Both sides, for the bar and the drawer alike. */
 export function useQuickSides(buy: (side: MarketSide, usd: number) => Promise<boolean>): QuickSides {
-  const [armed, setArmed] = useState<QuickPick | null>(null);
-  const [busy, setBusy] = useState<QuickPick | null>(null);
-  useEffect(() => {
-    if (!armed) return;
-    const id = window.setTimeout(() => setArmed(null), ARM_MS);
-    return () => window.clearTimeout(id);
-  }, [armed]);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  const tap = useCallback(
-    (pick: QuickPick) => {
-      if (busy) return;
-      if (armed?.side !== pick.side || armed.usd !== pick.usd || armed.from !== pick.from) {
-        setArmed(pick);
-        return;
-      }
-      setArmed(null);
-      setBusy(pick);
-      void buy(pick.side, pick.usd).finally(() => {
-        if (alive.current) setBusy(null);
-      });
-    },
-    [armed, busy, buy]
-  );
-  return { armed, busy, tap };
+  return useQuickTap<QuickPick>(async ({ side, usd }) => {
+    await buy(side, usd);
+  });
 }
 
 export function MarketBar({
@@ -116,22 +84,18 @@ export function MarketBar({
     <div className={p.buyRow}>
       {quick.on ? (
         market.sides.map((side) => {
-          const is = (o: QuickPick | null) => o?.from === "bar" && o.side === side.label;
-          const armed = is(sides.armed);
-          const busy = is(sides.busy);
+          const busy = sides.busy?.from === "bar" && sides.busy.side === side.label;
           return (
             <button
               key={side.id}
               type="button"
-              className={cn(x.side, "tabular-nums", side.label === "Yes" ? x.sideYes : x.sideNo, (armed || busy) && x.sideArmed)}
-              aria-pressed={armed}
-              aria-label={
-                armed ? `Buy ${dollars(usd)} of ${side.label}: tap again to confirm` : `${side.label} at ${cents(side.price)} a share: buy ${dollars(usd)}`
-              }
-              disabled={sides.busy !== null}
+              className={cn(x.side, "tabular-nums", side.label === "Yes" ? x.sideYes : x.sideNo, busy && x.sideOn)}
+              aria-busy={busy}
+              aria-label={`Buy ${dollars(usd)} of ${side.label} at ${cents(side.price)} a share`}
+              disabled={sides.busy !== null && !busy}
               onClick={() => sides.tap({ side: side.label, usd, from: "bar" })}
             >
-              {busy ? "…" : armed ? `Buy ${dollars(usd)}` : `${side.label} ${cents(side.price)}`}
+              {busy ? "Buying…" : `${side.label} ${cents(side.price)}`}
             </button>
           );
         })
@@ -161,20 +125,16 @@ export function MarketQuick({
 }) {
   return (
     <QuickDrawer cash={cash} onClose={onClose}>
-      {market.sides.map((side) => {
-        const at = (o: QuickPick | null) => (o?.from === "drawer" && o.side === side.label ? o.usd : null);
-        return (
-          <QuickLine
-            key={side.id}
-            name={`${side.label} ${cents(side.price)}`}
-            of={side.label}
-            armed={at(sides.armed)}
-            busy={at(sides.busy)}
-            locked={sides.busy !== null}
-            onTap={(usd) => sides.tap({ side: side.label, usd, from: "drawer" })}
-          />
-        );
-      })}
+      {market.sides.map((side) => (
+        <QuickLine
+          key={side.id}
+          name={`${side.label} ${cents(side.price)}`}
+          of={side.label}
+          busy={sides.busy?.from === "drawer" && sides.busy.side === side.label ? sides.busy.usd : null}
+          locked={sides.busy !== null}
+          onTap={(usd) => sides.tap({ side: side.label, usd, from: "drawer" })}
+        />
+      ))}
     </QuickDrawer>
   );
 }

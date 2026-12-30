@@ -18,7 +18,7 @@ import { orderWithin } from "@/lib/execution/allIn";
 import { conversionKey, isNativeCoin } from "@/lib/execution/conversion";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { priceCheck } from "@/lib/execution/priceCheck";
-import { noRoute, notBuilt, notOutside, type Ordered } from "@/lib/execution/refusal";
+import { noRoute, notBuilt, notNow, notOutside, onlySoMuch, type Ordered } from "@/lib/execution/refusal";
 import { marketOf, type CoinMarket } from "@/lib/execution/solana/outsideCoin";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import {
@@ -214,8 +214,7 @@ export async function POST(req: Request) {
         error: "CHAIN_NOT_MONEY_ENABLED",
         chain: body.targetChain,
         detail:
-          `Buying on ${CHAINS[body.targetChain].label} is turned off right ` +
-          `now. Nothing was charged — your balance is untouched.`,
+          "This can't be bought right now. Nothing was charged.",
       },
       { status: 400 }
     );
@@ -323,7 +322,7 @@ export async function POST(req: Request) {
       console.warn("[intents/quote] could not look the coin up:", e);
       return NextResponse.json({ error: "ROUTING_UNAVAILABLE",
           detail:
-            "This coin couldn't be looked up just now. Nothing was charged — try again in a moment." },
+            notNow({ side: "buy", symbol: null }) },
         { status: 503 }
       );
     }
@@ -335,8 +334,6 @@ export async function POST(req: Request) {
   }
   /** One transaction on Solana, dollars on one side of it. */
   const sameChain = spotEquity !== null || outsideCoin;
-  /** The refusals below name the kind of order the user actually placed. */
-  const orderNoun = spotEquity ? "Stock orders" : outsideCoin ? "Orders" : "Cross-chain orders";
   /** Any registry stock on any chain (a Solana equity, or a Base / Robinhood
    *  stock token bought cross-chain) — only so a refusal can name it. It
    *  changes no routing and no fee: those follow `spotEquity` (same-chain)
@@ -426,9 +423,7 @@ export async function POST(req: Request) {
   if (!body.conversion && askedMicroUsd < MIN_NOTIONAL_MICRO_USD) {
     const r = blocked(
       "BELOW_MINIMUM",
-      `${orderNoun} have a minimum of $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)} — ` +
-        `below that the fixed costs are too large a share of the trade. ` +
-        `Nothing has been charged.`,
+      `The smallest trade is $${(Number(MIN_NOTIONAL_MICRO_USD) / 1e6).toFixed(2)}. Nothing was charged.`,
       400,
       {
         minimumMicroUsd: MIN_NOTIONAL_MICRO_USD.toString(),
@@ -545,7 +540,7 @@ export async function POST(req: Request) {
   if (!sender) {
     return NextResponse.json({ error: "NO_SOLANA_WALLET",
         detail:
-          "This spends from your Solana wallet, and there isn't one linked to your account yet." }, { status: 409 });
+          "Your wallet is still being set up. Nothing was charged. Try again in a moment." }, { status: 409 });
   }
   // ── A LEGACY-ONLY WALLET CAN BE QUOTED BUT NEVER SUBMITTED ──
   // resolveWallet falls back to the legacy User columns, but /submit only
@@ -558,14 +553,14 @@ export async function POST(req: Request) {
   if (sender.legacy) {
     return NextResponse.json({ error: "NO_SOLANA_WALLET",
         detail:
-          "Your Solana wallet still needs to finish linking to your account. Open your wallet once, then try again. Nothing was charged." }, { status: 409 });
+          "Your wallet still needs to finish linking to your account. Open it once, then try again. Nothing was charged." }, { status: 409 });
   }
   if (!recipient) {
     // The destination wallet is provisioned by Privy and linked by
     // EmbeddedWalletLinker. Absent means provisioning has not completed.
     return NextResponse.json({ error: "NO_DESTINATION_WALLET",
         detail:
-          "Your wallet on that chain is still being set up. Try again in a moment.", chain: body.targetChain },
+          "Your wallet is still being set up. Nothing was charged. Try again in a moment.", chain: body.targetChain },
       { status: 409 }
     );
   }
@@ -644,7 +639,7 @@ export async function POST(req: Request) {
             status: 422,
             code: "NO_ROUTE",
             detail:
-              "No route to that token right now — it may be too new, too thinly traded, or not tradeable on that chain. Nothing was charged.",
+              "This coin can't be bought right now. It may be too new, or too few people trade it. Nothing was charged.",
           };
     return NextResponse.json({ error: no.code, detail: no.detail, chain: body.targetChain,
         ...(stock ? { symbol: stock.symbol, token: stock.address } : {}),
@@ -663,8 +658,8 @@ export async function POST(req: Request) {
     rawToMicroUsd(inRaw, sellAsset.decimals) + feeMicroUsd > askedMicroUsd
       ? blocked(
           "ROUTE_TOO_COSTLY",
-          `The only way to ${stock?.symbol ?? "this coin"} right now costs more than the ` +
-            `$${(Number(askedMicroUsd) / 1e6).toFixed(2)} you entered. Nothing was charged — try again shortly.`,
+          `${stock?.symbol ?? "This coin"} can't be bought for ` +
+            `$${(Number(askedMicroUsd) / 1e6).toFixed(2)} right now. Nothing was charged. Try again in a moment.`,
           422
         )
       : null;
@@ -744,19 +739,10 @@ export async function POST(req: Request) {
       );
     }
     if (senderLamports < requiredLamports) {
+      // What is short, and by how much, is in the figures beside the sentence.
       const r = blocked(
         "INSUFFICIENT_SOL_FOR_RENT",
-            // A swap on Solana keeps the token account it creates (that is
-            // where the shares or the coins live), so "most of it comes back"
-            // would be false for it — that refund is a property of the bridge
-            // order's accounts.
-            (sameChain
-              ? `Buying ${spotEquity?.symbol ?? "this coin"} needs at least ${(Number(requiredLamports) / 1e9).toFixed(6)} SOL in your Solana wallet ` +
-                `to pay the network. `
-              : `A cross-chain order needs about ${(Number(requiredLamports) / 1e9).toFixed(3)} SOL on Solana to open it — ` +
-                `most of which is returned to you when the order fills. `) +
-            `This wallet holds ${(Number(senderLamports) / 1e9).toFixed(6)} SOL. ` +
-            `Nothing has been charged and your balance has not been touched.`,
+        notNow(order),
         402,
         {
           requiredLamports: requiredLamports.toString(),
@@ -777,8 +763,7 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         error: "RENT_PREFLIGHT_UNAVAILABLE",
-        detail:
-          "Couldn't reach Solana to check whether this wallet can cover the order's rent. Nothing was charged — please try again shortly.",
+        detail: notNow(order),
       },
       { status: 503 }
     );
@@ -802,18 +787,14 @@ export async function POST(req: Request) {
       if (custodyMicroUsd < needMicroUsd) {
         blockers.push({
           code: "INSUFFICIENT_CUSTODY_ON_CHAIN",
-          detail:
-            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
-            `$${(Number(custodyMicroUsd) / 1e6).toFixed(2)} of the ` +
-            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Your balance is fine — the money is ` +
-            `just on another chain.`,
+          detail: onlySoMuch(custodyMicroUsd),
         });
       }
     } catch {
       // Could not ask. Report it rather than implying custody is fine.
       blockers.push({
         code: "CUSTODY_PREFLIGHT_UNAVAILABLE",
-        detail: `Couldn't check your ${CHAINS[sellChain].label} balance just now.`,
+        detail: notNow(order),
       });
     }
   }
@@ -868,10 +849,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error: "INSUFFICIENT_CUSTODY_ON_CHAIN",
-          detail:
-            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
-            `$${(Number(haveMicroUsd) / 1e6).toFixed(2)} of the ` +
-            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Nothing has been charged.`,
+          detail: onlySoMuch(haveMicroUsd),
           chain: sellChain,
           haveMicroUsd: haveMicroUsd.toString(),
           needMicroUsd: needMicroUsd.toString(),
@@ -884,7 +862,7 @@ export async function POST(req: Request) {
       return NextResponse.json(
         {
           error: "CUSTODY_PREFLIGHT_UNAVAILABLE",
-          detail: `Couldn't check this order on ${CHAINS[sellChain].label} just now. Nothing has been charged — try again in a moment.`,
+          detail: notNow(order),
         },
         { status: 503 }
       );
@@ -1071,10 +1049,7 @@ export async function POST(req: Request) {
       }
       const r = blocked(
         "INSUFFICIENT_CUSTODY_ON_CHAIN",
-            `This order spends ${sellAsset.symbol} on ${CHAINS[sellChain].label}, and that wallet holds ` +
-            `$${(Number(custodyMicroUsd) / 1e6).toFixed(2)} of the ` +
-            `$${(Number(needMicroUsd) / 1e6).toFixed(2)} it needs. Your balance is fine — the money is ` +
-            `just on another chain. Nothing has been charged.`,
+        onlySoMuch(custodyMicroUsd),
         409,
         {
           chain: sellChain,
@@ -1117,7 +1092,7 @@ export async function POST(req: Request) {
     return NextResponse.json(
       {
         error: "CUSTODY_PREFLIGHT_UNAVAILABLE",
-        detail: `Couldn't check your ${CHAINS[sellChain].label} balance just now. Nothing was charged — please try again shortly.`,
+        detail: notNow(order),
       },
       { status: 503 }
     );
@@ -1171,9 +1146,7 @@ export async function POST(req: Request) {
       {
         error: "LEDGER_UNHEALTHY",
         detail:
-          "Trading is paused: the ledger failed an internal consistency " +
-          "check. This is deliberate — funds are not at risk, but nothing " +
-          "moves until it is explained.",
+          "Trading is paused right now. Your money is safe, and nothing was charged.",
         check: unhealthy.check,
       },
       { status: 503 }
@@ -1213,10 +1186,7 @@ export async function POST(req: Request) {
     // Naming only the first was wrong in the second case.
     return NextResponse.json({ error: "INSUFFICIENT_BALANCE",
         detail:
-          "There wasn't enough to reserve for this order. Either your balance " +
-          "changed while it was being placed, or this route's actual input is " +
-          "larger than the amount shown — some bridges add their operating cost " +
-          "to what you sell. Nothing was charged." }, { status: 402 });
+          "Your balance doesn't cover this right now. Nothing was charged." }, { status: 402 });
   }
 
   return NextResponse.json({

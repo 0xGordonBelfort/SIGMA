@@ -19,7 +19,7 @@ const thrown = (code: string, message: string, programError?: { programId: strin
 const RAW = "failed to send: 0x1771 blockhash at RPC https://node.example";
 const DEX = "SigmaDex1111111111111111111111111111111111";
 const cases: [string, unknown][] = [
-  ["the wallet closed without signing", thrown("SIGN_REJECTED", RAW)],
+  ["the wallet couldn't sign it", thrown("SIGN_REJECTED", RAW)],
   ["the node could not be read", thrown("RPC_FAILED", RAW)],
   ["refused before it was sent", thrown("SEND_FAILED", RAW)],
   ["mined and failed", thrown("TX_ERROR", RAW)],
