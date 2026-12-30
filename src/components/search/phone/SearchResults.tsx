@@ -17,7 +17,7 @@ import { useFound } from "@/components/token/phone/LinkToken";
 import type { Found } from "@/components/token/phone/linkable";
 import { countCompact } from "@/components/token/phone/phoneTokenMath";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
-import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
+import { useSeen } from "@/components/token/phone/useKeyboardRoom";
 import { useRead } from "@/components/token/phone/useRead";
 import { Avatar } from "@/components/ui/Avatar";
 import { EmptyList } from "@/components/ui/EmptyList";
@@ -54,7 +54,7 @@ const asRoom = (r: LiveNow): FollowedRoom => ({
 
 const nameOf = (p: RoomPerson) => p.displayName ?? p.username;
 
-export function SearchResults({ query }: { query: string }) {
+export function SearchResults({ query, low }: { query: string; /** The box is at the foot of the screen, over the keyboard. */ low?: boolean }) {
   const asked = useDeferredValue(query.trim());
   const handle = asked.replace(/^[@$]+/, "").toLowerCase();
   const [rested, setRested] = useState(handle);
@@ -67,7 +67,7 @@ export function SearchResults({ query }: { query: string }) {
   const live = useRead<{ streams?: LiveNow[] }>("/api/streams/live");
   const rooms = (live.data?.streams ?? []).filter((r) => handle && `${r.title} ${r.creator.username} ${r.creator.displayName ?? ""}`.toLowerCase().includes(handle)).slice(0, 3);
   const users = rested === handle ? (people.data?.users ?? []) : [];
-  const keyboard = useKeyboardRoom();
+  const { room: keyboard, top } = useSeen();
   const router = useRouter();
   const enter = useEnterRoom();
   const { openTokenSemi, openPerp, portal } = useOpenTokenSemi();
@@ -85,8 +85,8 @@ export function SearchResults({ query }: { query: string }) {
   if (!host) return null;
   const none = rooms.length + users.length + found.length === 0;
   return createPortal(
-    <div className={cn(s.found, portal !== null && s.behind)} aria-label="Search results">
-      <div className={s.list} style={{ paddingBottom: keyboard > 0 ? keyboard + 24 : undefined }}>
+    <div className={cn(s.found, low && s.foundLow, portal !== null && s.behind)} aria-label="Search results">
+      <div className={s.list} style={low ? { paddingTop: top, paddingBottom: Math.max(170, keyboard + 80) } : { paddingBottom: keyboard > 0 ? keyboard + 24 : undefined }}>
         {rooms.length > 0 ? (
           <section aria-label="Live rooms">
             <h2 className={s.kind}>Live</h2>

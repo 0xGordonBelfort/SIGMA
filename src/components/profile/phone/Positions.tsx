@@ -17,7 +17,7 @@ import { signedFull } from "@/components/token/phone/tabMath";
 import { EmptyList, ReadAgain } from "@/components/token/phone/TabParts";
 import { PickSheet } from "@/components/token/phone/TabSheets";
 import { cn } from "@/lib/utils";
-import { listed, type Book, type Held, type Position, type PositionKind, type PositionOrder } from "./book";
+import { listed, type Book, type Position, type PositionKind, type PositionOrder } from "./book";
 import t from "./lists.module.css";
 import { Moved, Row, WaitRows } from "./Row";
 
@@ -26,7 +26,7 @@ const KINDS: readonly { key: PositionKind; label: string }[] = [
   { key: "tokens", label: "Tokens" },
   { key: "perps", label: "Perps" },
 ];
-const ORDERS: Record<"open" | "closed", readonly { key: PositionOrder; label: string }[]> = {
+const ORDERS: Record<Which, readonly { key: PositionOrder; label: string }[]> = {
   open: [
     { key: "recent", label: "Recent" },
     { key: "value", label: "Largest" },
@@ -42,6 +42,36 @@ const ORDERS: Record<"open" | "closed", readonly { key: PositionOrder; label: st
 
 const tone = (n: number | null) => (n === null ? undefined : n >= 0 ? ("up" as const) : ("down" as const));
 
+/** One position, as the lists have it. */
+export function PositionLine({ position: p, open, small, onOpen }: { position: Position; open: boolean; small?: boolean; onOpen: () => void }) {
+  const chip = p.perp ? <SideChip side={p.perp.side} leverage={p.perp.leverage} /> : undefined;
+  // An open perp has the dollars it has made in the place of the percent, as in
+  // the Perps page's list of holders: the percent would be on their margin.
+  const move =
+    p.gainPct !== null ? <Moved pct={p.gainPct} /> : p.perp && p.gainUsd !== null && open ? <span className={p.gainUsd >= 0 ? t.up : t.down}>{signedFull(p.gainUsd)}</span> : undefined;
+  return open ? (
+    <Row on={p.on} name={p.on.ticker} beside={chip} under={p.amount ?? p.on.name} value={p.valueUsd !== null ? usdFull(p.valueUsd) : "—"} move={move} small={small} onOpen={onOpen} />
+  ) : (
+    <Row on={p.on} name={p.on.ticker} beside={chip} under={fillWhen(p.at)} value={p.gainUsd !== null ? signedFull(p.gainUsd) : "—"} tone={tone(p.gainUsd)} move={move} small={small} onOpen={onOpen} />
+  );
+}
+
+export type Which = "open" | "closed";
+
+export function OpenClosed({ value, onPick }: { value: Which; onPick: (which: Which) => void }) {
+  return (
+    <span className={t.books} role="group" aria-label="Positions">
+      <button type="button" aria-pressed={value === "open"} className={cn(t.book, value === "open" && t.bookOn)} onClick={() => onPick("open")}>
+        Open
+        <span className={t.bookDot} aria-hidden="true" />
+      </button>
+      <button type="button" aria-pressed={value === "closed"} className={cn(t.book, value === "closed" && t.bookOn)} onClick={() => onPick("closed")}>
+        Closed
+      </button>
+    </span>
+  );
+}
+
 export function Positions({
   book,
   failed,
@@ -52,10 +82,10 @@ export function Positions({
   book: Book | null;
   failed?: boolean;
   onAgain: () => void;
-  onOpen: (on: Held) => void;
+  onOpen: (position: Position, open: boolean) => void;
 }) {
   const [kind, setKind] = useState<PositionKind>("all");
-  const [which, setWhich] = useState<"open" | "closed">("open");
+  const [which, setWhich] = useState<Which>("open");
   const [order, setOrder] = useState<PositionOrder>("recent");
   const [picking, setPicking] = useState(false);
   const [looking, setLooking] = useState(false);
@@ -64,18 +94,6 @@ export function Positions({
 
   const by = ORDERS[which].find((o) => o.key === order) ?? ORDERS[which][0];
   const rows = book ? listed(book[which], { kind, order: by.key, query: looking ? query : "" }) : null;
-  const row = (p: Position) => {
-    const chip = p.perp ? <SideChip side={p.perp.side} leverage={p.perp.leverage} /> : undefined;
-    // An open perp has the dollars it has made in the place of the percent, as in
-    // the Perps page's list of holders: the percent would be on their margin.
-    const move =
-      p.gainPct !== null ? <Moved pct={p.gainPct} /> : p.perp && p.gainUsd !== null && which === "open" ? <span className={p.gainUsd >= 0 ? t.up : t.down}>{signedFull(p.gainUsd)}</span> : undefined;
-    return which === "open" ? (
-      <Row key={p.key} on={p.on} name={p.on.ticker} beside={chip} under={p.amount ?? p.on.name} value={p.valueUsd !== null ? usdFull(p.valueUsd) : "—"} move={move} onOpen={() => onOpen(p.on)} />
-    ) : (
-      <Row key={p.key} on={p.on} name={p.on.ticker} beside={chip} under={fillWhen(p.at)} value={p.gainUsd !== null ? signedFull(p.gainUsd) : "—"} tone={tone(p.gainUsd)} move={move} onOpen={() => onOpen(p.on)} />
-    );
-  };
 
   return (
     <div className={t.narrow}>
@@ -85,15 +103,7 @@ export function Positions({
             {k.label}
           </button>
         ))}
-        <span className={t.books} role="group" aria-label="Positions">
-          <button type="button" aria-pressed={which === "open"} className={cn(t.book, which === "open" && t.bookOn)} onClick={() => setWhich("open")}>
-            Open
-            <span className={t.bookDot} aria-hidden="true" />
-          </button>
-          <button type="button" aria-pressed={which === "closed"} className={cn(t.book, which === "closed" && t.bookOn)} onClick={() => setWhich("closed")}>
-            Closed
-          </button>
-        </span>
+        <OpenClosed value={which} onPick={setWhich} />
       </div>
       <div className={t.order}>
         {/* Always there: a phone opens its keyboard only for a box that is
@@ -140,7 +150,7 @@ export function Positions({
         ) : rows.length === 0 ? (
           <EmptyList words={looking && query.trim() ? "Nothing here by that name." : which === "open" ? "No open positions" : "No closed positions"} />
         ) : (
-          rows.map(row)
+          rows.map((p) => <PositionLine key={p.key} position={p} open={which === "open"} onOpen={() => onOpen(p, which === "open")} />)
         )}
       </div>
       {/* Out of this box: its width is measured, and a drawer inside it would

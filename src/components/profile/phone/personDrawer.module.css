@@ -1,0 +1,380 @@
+/* Somebody's drawer and a position's, on the founder's references of 2026-12-30 (FOMO's own, on a
+   393px-wide phone): the colours are Sigma's, and every picture has square, rounded corners. */
+
+/* One drawer of the pile. Over whatever it was opened from, the app's own drawers included. */
+.root {
+  position: fixed;
+  inset: 0;
+  z-index: 148;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  animation: scrimIn 0.26s ease-out;
+}
+
+.scrimLeaving {
+  animation: scrimOut 0.22s ease-in forwards;
+}
+
+.sheet {
+  --under: max(16px, calc(env(safe-area-inset-bottom, 0px) + 4px));
+
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  height: min(calc(697px + var(--under)), calc(100% - 24px));
+  overflow: hidden;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
+  border-bottom: 0;
+  border-radius: 34px 34px 0 0;
+  background: var(--drawer-solid);
+  animation: up 0.36s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.leaving {
+  animation: down 0.22s ease-in forwards;
+}
+
+@keyframes up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes down {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes scrimIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes scrimOut {
+  to {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .sheet {
+    animation: none;
+  }
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* The cover takes the drag that closes it. */
+.grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 60px;
+  touch-action: none;
+}
+
+.foot {
+  flex: none;
+  padding: 12px 16px var(--under);
+}
+
+.all {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 48px;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #101210;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.all:active {
+  background: #171a17;
+}
+
+/* ── what the account is worth ── */
+.account {
+  display: flex;
+  justify-content: space-between;
+  height: 76px;
+  padding: 17px 16px 0;
+}
+
+.worth {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 34px;
+  letter-spacing: -0.02em;
+}
+
+.worth span {
+  color: #5a5f5a;
+}
+
+.move {
+  margin: 5px 0 0;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #9899a3;
+}
+
+.line {
+  flex: none;
+  margin: 2px 6px 0 0;
+}
+
+/* ── their three top positions ── */
+.top {
+  container-type: inline-size;
+  margin-top: 19px;
+  padding: 0 16px;
+}
+
+.topHead {
+  --u: min(1px, calc(100cqw / 358));
+
+  display: flex;
+  align-items: center;
+  height: 28px;
+}
+
+.topHead h3 {
+  margin: 0;
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.topRows {
+  min-height: 192px;
+  margin-top: 12px;
+}
+
+/* ── while they are read ── */
+.waitCover {
+  height: 83px;
+  background: #101210;
+}
+
+.waitFace {
+  width: 60px;
+  height: 60px;
+  margin: -15px 0 12px 16px;
+  border-radius: 12px;
+  background: #171a17;
+}
+
+.waitLine {
+  height: 14px;
+  margin: 12px 16px 0;
+  border-radius: 7px;
+  background: #141714;
+}
+
+.waitRows {
+  margin-top: 170px;
+  padding: 0 16px;
+}
+
+/* ── a position's drawer: the holder's (token/phone/holderDrawer), a little lower, so that the
+   person's own shows over it ── */
+.lift {
+  height: clamp(24px, calc(100dvh - 749px), 103px);
+}
+
+.panel {
+  position: relative;
+  min-height: calc(100% - clamp(24px, calc(100dvh - 749px), 103px));
+  padding-bottom: 118px;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
+  border-bottom: 0;
+  border-radius: 34px 34px 0 0;
+  background: var(--drawer-solid);
+}
+
+.on {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 80px;
+  padding: 0 16px;
+  text-align: left;
+}
+
+.onWords {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.onName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+
+.onName > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.onName svg {
+  flex: none;
+  color: #6b6c76;
+}
+
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  margin-top: 5px;
+  padding: 0 7px;
+  border-radius: 5px;
+  background: #1c1f1c;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 18px;
+}
+
+.state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: #4ade80;
+}
+
+.onRight {
+  flex: none;
+  text-align: right;
+}
+
+.onFigure {
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 22px;
+  letter-spacing: -0.01em;
+}
+
+.onFigure small {
+  font-size: 12px;
+  color: #6b6c76;
+}
+
+.onMove {
+  margin-top: 3px;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.chartWait {
+  height: 156px;
+}
+
+.side {
+  margin: -1px 0 9px -1px;
+  line-height: 0;
+}
+
+.go {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 7;
+  padding: 26px 16px max(20px, calc(env(safe-area-inset-bottom, 0px) + 6px));
+  background: linear-gradient(rgba(0, 0, 0, 0), #050605 34%);
+}
+
+.go button {
+  width: 100%;
+  height: 48px;
+  border-radius: 12px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.go button:active {
+  background: #3fc770;
+}
+
+/* ── the position on the timeline (PostPosition) ── */
+.over {
+  position: relative;
+  z-index: 146;
+}
+
+.post {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.postHead {
+  display: flex;
+  gap: 11px;
+}
+
+.postWords {
+  flex: 1;
+  min-width: 0;
+  min-height: 66px;
+  padding: 6px 0 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: none;
+  color: #fff;
+  font-size: 17px;
+  line-height: 23px;
+}
+
+.postWords::placeholder {
+  color: #5a5f5a;
+}
+
+.postPicture {
+  display: block;
+  width: 100%;
+  border: 1px solid #1e211e;
+  border-radius: 16px;
+}

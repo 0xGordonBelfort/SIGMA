@@ -15,8 +15,7 @@ import type { PostsPage } from "@/lib/profile/timeline";
 import type { Act, ActKind } from "./ActivityList";
 import { inOrder, type Book, type PublicBook } from "./book";
 import type { Older } from "./Row";
-import type { ListedPost, ProfileSamples } from "./samples";
-import type { ProfilePerson } from "./types";
+import type { ListedPost, ProfileSamples, SamplePerson } from "./samples";
 
 export interface Listed<T> {
   /** Null while it is read. */
@@ -43,7 +42,7 @@ const actsOf = (s: ProfileSamples): Act[] =>
     ...[...s.theses, ...s.posts].map((p): Act => ({ kind: "post", at: Date.parse(p.post.createdAt), ...p })),
   ].sort((a, b) => b.at - a.at);
 
-export function SampleLists({ person, children }: { person: ProfilePerson; children: (lists: Lists) => ReactNode }) {
+export function SampleLists({ person, children }: { person: SamplePerson; children: (lists: Lists) => ReactNode }) {
   const { every, loaded, failed } = useWorkspaceTokens();
   const { markets, state } = usePerpUniverse();
   const [made, setMade] = useState<ProfileSamples | null>(null);

@@ -1,0 +1,599 @@
+/* The phone's leaderboard. The measurements are the founder's three pictures of
+   2026-12-30 (a 393-wide screen): people 67 apart, positions 120, frats 64, a 40px
+   picture 52 from the edge, the words at 104, the figures on the right margin.
+   Colours, square pictures and the tabs are Sigma's. */
+
+/* ── the time row ── */
+.windows {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  margin-top: 8px;
+}
+
+/* Under the three tabs themselves, where no row of boards comes first. */
+.windowsFirst {
+  margin-top: 9px;
+}
+
+.window {
+  position: relative;
+  min-width: 33px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 22px;
+  color: #5d635d;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* All of the row's height answers. */
+.window::after {
+  position: absolute;
+  inset: -9px 0;
+  content: "";
+}
+
+.windowOn {
+  background: #1b1f1b;
+  color: #fff;
+}
+
+.end {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 36px;
+  margin: 0 -11px 0 auto;
+  color: #6b716b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.endOn {
+  color: #4de6fb;
+}
+
+/* ── the reader's own place ── */
+.mine {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  height: 72px;
+  margin-top: 8px;
+  padding: 0 16px;
+  border-radius: 14px;
+  background: #111411;
+}
+
+/* Straight under the row of boards, where no time row comes between. */
+.mineFirst {
+  margin-top: 14px;
+}
+
+.minePic {
+  flex: none;
+}
+
+.mineWords {
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.mineSaid {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #868d86;
+}
+
+.mineRank {
+  display: block;
+  font-size: 17.5px;
+  font-weight: 700;
+  line-height: 23px;
+  color: #fff;
+}
+
+.mineRank i {
+  margin-right: 5px;
+  font-style: normal;
+  color: #4de6fb;
+}
+
+.mineGain {
+  flex: none;
+  margin-left: auto;
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.mineShare {
+  position: relative;
+  z-index: 3;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin: 0 -13px 0 1px;
+  color: #6b716b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── rows ── */
+.rows {
+  margin: 13px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.row {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  height: 67px;
+}
+
+/* The whole row leads to whose it is; its buttons lie over that. */
+.hit {
+  position: absolute;
+  z-index: 2;
+  inset: 0 -16px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hit:active {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.mine .hit {
+  inset: 0;
+  border-radius: 14px;
+}
+
+.rank {
+  flex: none;
+  width: 30px;
+  margin: 0 15px 0 -9px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 500;
+  color: #868d86;
+}
+
+.gold,
+.silver,
+.bronze {
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.gold {
+  color: #f5c451;
+}
+
+.silver {
+  color: #cfd3d6;
+}
+
+.bronze {
+  color: #e0924a;
+}
+
+.pic {
+  position: relative;
+  display: block;
+  flex: none;
+  height: 40px;
+}
+
+/* Their place on Sigma's points, at the corner of the picture, as on the home page
+   (feed/phone/homeFeed.module.css .place). */
+.place {
+  position: absolute;
+  z-index: 1;
+  right: -5px;
+  bottom: -4px;
+  display: grid;
+  place-items: center;
+  width: 19px;
+  height: 17px;
+  border-radius: 5px;
+  background: #060806;
+  color: #4de6fb;
+}
+
+.place svg {
+  width: 16px;
+  height: 13px;
+}
+
+.who {
+  flex: 1;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.marks {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+}
+
+/* The art is painted dark, for a large tile: this small it needs more light. */
+.fratTile {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  width: 16px;
+  height: 16px;
+  margin-left: 3px;
+  border-radius: 4px;
+  background: #1b1f1b;
+}
+
+.fratTile canvas {
+  filter: brightness(2.4) saturate(1.25);
+}
+
+.follow {
+  position: relative;
+  z-index: 3;
+  display: inline-grid;
+  place-items: center;
+  min-width: 47px;
+  height: 20px;
+  margin-top: 4px;
+  padding: 0 7px;
+  border: 1px solid #2b2f2b;
+  border-radius: 6px;
+  background: #0b0d0b;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.follow::after {
+  position: absolute;
+  inset: -9px -8px;
+  content: "";
+}
+
+.following {
+  background: transparent;
+  border-color: #1d211d;
+  color: #868d86;
+}
+
+/* On their own row there is nobody to follow: the name stands in the middle. */
+.alone {
+  height: 20px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #6b716b;
+}
+
+.right {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-left: 10px;
+}
+
+.gain {
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.up {
+  color: #4ade80;
+}
+
+.down {
+  color: #fb7185;
+}
+
+.flat {
+  color: #9aa19a;
+}
+
+/* What they hold, over one another, each with a ring of the page. */
+.stack {
+  display: flex;
+  height: 20px;
+  margin-top: 4px;
+}
+
+.stack > * {
+  flex: none;
+  margin-left: -4px;
+  border-radius: 7px;
+  box-shadow: 0 0 0 2px #000;
+}
+
+.stack > :first-child {
+  margin-left: 0;
+}
+
+.more {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  background: #171a17;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #868d86;
+}
+
+/* ── what one is by something else than dollars ── */
+.points {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #4ade80;
+}
+
+.under {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #6b716b;
+  white-space: nowrap;
+}
+
+.under.up {
+  color: #4ade80;
+}
+
+.under.down {
+  color: #fb7185;
+}
+
+/* ── positions ── */
+.one {
+  position: relative;
+  isolation: isolate;
+  height: 120px;
+  padding-top: 11px;
+}
+
+.oneTop {
+  display: flex;
+  align-items: center;
+  height: 24px;
+}
+
+.oneName {
+  overflow: hidden;
+  margin-left: 8px;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 24px;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fans {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: #5d635d;
+}
+
+.oneFollow {
+  min-width: 56px;
+  height: 24px;
+  margin: 0 0 0 auto;
+  font-size: 12px;
+}
+
+.card {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  width: calc(100% - 36px);
+  height: 60px;
+  margin: 10px 0 0 36px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: #111411;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.card:active {
+  background: #171a17;
+}
+
+.cardWords {
+  flex: 1;
+  min-width: 0;
+  margin-left: 8px;
+}
+
+.cardTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 18px;
+}
+
+.cardName {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardSub {
+  display: block;
+  overflow: hidden;
+  margin-top: 3px;
+  font-size: min(12px, 3.1vw);
+  font-weight: 500;
+  line-height: 16px;
+  color: #6b716b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardSub b {
+  font-weight: 600;
+  color: #b9beb9;
+}
+
+.cardRight {
+  flex: none;
+  margin-left: 10px;
+  text-align: right;
+}
+
+.cardGain {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+/* ── frats ── */
+.frat {
+  height: 64px;
+}
+
+.fratPic {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+}
+
+/* The first three wear their number in the laurel, in the place of the rank. */
+.wreath {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 27px;
+  margin: 0 9px 0 0;
+}
+
+.wreath svg {
+  width: 27px;
+  height: 22px;
+}
+
+.count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b716b;
+}
+
+/* ── the box under the three dots ── */
+.scrim {
+  position: fixed;
+  z-index: 140;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.menu {
+  position: fixed;
+  z-index: 141;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 13px;
+  background: #151815;
+  box-shadow:
+    0 0 0 1px #262a26,
+    0 14px 34px rgba(0, 0, 0, 0.6);
+}
+
+.menuRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 40px;
+  padding: 0 11px;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.menuRow:active {
+  background: #1f231f;
+}
+
+/* ── the sum of a community ── */
+.capMove {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.sub {
+  overflow: hidden;
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #6b716b;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list {
+  min-height: 62vh;
+}

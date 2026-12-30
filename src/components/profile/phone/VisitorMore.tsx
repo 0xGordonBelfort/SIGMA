@@ -11,18 +11,20 @@ import { Mail, SendHorizontal, Star, UserMinus } from "lucide-react";
 import { FilterSwitch } from "@/components/filters/primitives/FilterSwitch";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
-import { Way } from "./AddCash";
 import f from "./funds.module.css";
+import { usePortalRoot } from "./layerRoot";
 import { monthly, type Subscription } from "./useSubscription";
+import { Way } from "./Way";
 
-const over = (drawer: ReactNode) =>
-  createPortal(
+function Over({ children }: { children: ReactNode }) {
+  return createPortal(
     <>
-      {drawer}
+      {children}
       <ScrollLock />
     </>,
-    document.body
+    usePortalRoot()
   );
+}
 
 /** Founder, 2026-12-26: "Post and replies and follow wallet", because "this whole
  *  app is about copy trading socially". */
@@ -42,7 +44,8 @@ export function BellDrawer({
   onWallet?: (on: boolean) => void;
   onClose: () => void;
 }) {
-  return over(
+  return (
+    <Over>
     <ChartSheet title="Notifications" under={`From @${username}`} onClose={onClose} wide>
       <div className={f.rings}>
         <label className={f.ring} htmlFor="ring-posts">
@@ -61,6 +64,7 @@ export function BellDrawer({
         ) : null}
       </div>
     </ChartSheet>
+    </Over>
   );
 }
 
@@ -83,7 +87,8 @@ export function VisitorMore({
   onUnfollow: () => void;
   onClose: () => void;
 }) {
-  return over(
+  return (
+    <Over>
     <ChartSheet title={`@${username}`} onClose={onClose} wide>
       <div className={f.ways}>
         {/* Once they are followed the page's own button is Send. */}
@@ -93,5 +98,6 @@ export function VisitorMore({
         {following ? <Way mark={<UserMinus size={19} strokeWidth={2.2} />} name="Unfollow" onClick={onUnfollow} /> : null}
       </div>
     </ChartSheet>
+    </Over>
   );
 }

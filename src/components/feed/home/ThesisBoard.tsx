@@ -29,7 +29,7 @@ import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
 import { ThesisAssetArt } from "@/components/thesis/ThesisBubble";
 import { useThesisCompose } from "@/components/thesis/ThesisComposeContext";
 import { foundLaunch, foundThesis, marketToken, tokenId } from "@/components/token/phone/linkable";
-import { SIDE_COLOUR } from "@/components/token/phone/OddsWheel";
+import { SIDE_COLOUR } from "@/components/token/phone/OddsTag";
 import { usdCompact } from "@/components/token/phone/phoneTokenMath";
 import { useSampleStars } from "@/components/token/phone/sampleStars";
 import { countShort, payout, saysFigure, sidePct, timeLeft, yesPrice } from "@/components/token/phone/tabMath";

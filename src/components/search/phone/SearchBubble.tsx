@@ -1,26 +1,31 @@
 "use client";
 
-// The search of the phone's top row. The round button after the mark grows into it.
+// The phone's search. Its button stands over the bottom bar's plus, and it opens on that
+// line (`low`). Founder, 2026-12-30: "The search bar should take place on the eyeline that the
+// new search icon is positioned in". The keyboard lifts it.
 //
-// Founder, 2026-12-27: "if the user hit[s] the search button that [live bubble]
-// disappears and the search bubble takes it[s] place".
+// In a live room its icon is over the chat (liveroom/phone/ChatTools), and it opens in the
+// room's top row (feed/home/HomeBalanceHeader).
 //
-// What it finds stands under the row as soon as something is typed (SearchResults);
-// before that the page under it stays as it is.
+// What it finds covers the page as soon as something is typed (SearchResults); before that the
+// page under it stays as it is.
 
 import { useEffect, useState } from "react";
 import { Search, X } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
+import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
+import { cn } from "@/lib/utils";
 import s from "./search.module.css";
 
-const results = warmableLazy<typeof import("./SearchResults"), { query: string }>(
+const results = warmableLazy<typeof import("./SearchResults"), { query: string; low?: boolean }>(
   () => import("./SearchResults"),
   (m) => m.SearchResults
 );
 const SearchResults = results.Component;
 
-export function SearchBubble({ onClose }: { onClose: () => void }) {
+export function SearchBubble({ low, onClose }: { low?: boolean; onClose: () => void }) {
   const [query, setQuery] = useState("");
+  const keyboard = useKeyboardRoom();
   useEffect(() => {
     void results.warm();
     const onKey = (e: KeyboardEvent) => {
@@ -31,7 +36,7 @@ export function SearchBubble({ onClose }: { onClose: () => void }) {
   }, [onClose]);
   return (
     <>
-      <div className={s.bubble} role="search">
+      <div className={cn(s.bubble, low && s.low)} style={low ? { bottom: `max(var(--line), ${keyboard + 10}px)` } : undefined} role="search">
         <Search size={17} strokeWidth={2.25} className={s.glass} aria-hidden="true" />
         <input
           // The button's own tap puts the reader in the box, keyboard up: this is
@@ -57,7 +62,7 @@ export function SearchBubble({ onClose }: { onClose: () => void }) {
           <X size={17} strokeWidth={2.4} aria-hidden="true" />
         </button>
       </div>
-      {query.trim() ? <SearchResults query={query} /> : null}
+      {query.trim() ? <SearchResults query={query} low={low} /> : null}
     </>
   );
 }

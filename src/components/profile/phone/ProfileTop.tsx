@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 import type { Trading } from "./book";
 import { BarsMark, BellMark, FollowedMark, HoldMark, JoinedMark, PlaneMark, TradesMark } from "./marks";
 import s from "./profile.module.css";
-import type { ProfilePerson } from "./types";
+import type { PersonHead } from "./types";
 import { holdWords, mutualWords, oneLine } from "./worthMath";
 
 /** The reader's own page. */
@@ -30,19 +30,25 @@ export interface OwnerActs {
   onReach: () => void;
 }
 
-/** Somebody else's. */
-export interface VisitorActs {
+/** Somebody else's: the buttons on the cover. */
+interface CoverActs {
   onBack: () => void;
   onHistory: () => void;
   onShare: () => void;
+  onBell: () => void;
+  /** It rings for what they post, or for what they trade. */
+  rung: boolean;
+}
+
+/** Somebody else's. */
+export interface VisitorActs {
+  /** Their drawer has none, and its head is a little lower for it (PersonDrawer). */
+  cover?: CoverActs;
   /** Following them turns Follow into Send and brings the bell. */
   follows: boolean;
   busy: boolean;
   onFollow: () => void;
   onSend: () => void;
-  onBell: () => void;
-  /** It rings for what they post, or for what they trade. */
-  rung: boolean;
   /** The rest of what can be done: the plane before following them, the person
    *  after. */
   onMore: () => void;
@@ -74,7 +80,7 @@ function OwnerButtons({ onShare, onHistory }: OwnerActs) {
   );
 }
 
-function VisitorButtons({ onBack, onHistory, onShare, onBell, follows, rung }: VisitorActs) {
+function VisitorButtons({ onBack, onHistory, onShare, onBell, follows, rung }: CoverActs & Pick<VisitorActs, "follows">) {
   return (
     <div className={s.rounds}>
       <Act label="Back" className={cn(s.round, s.first)} onClick={onBack}>
@@ -131,7 +137,7 @@ export function ProfileTop({
   visitor,
   onPeople,
 }: {
-  person: ProfilePerson;
+  person: PersonHead;
   /** Null until it is known. */
   trading: Trading | null;
   followers: number;
@@ -158,10 +164,10 @@ export function ProfileTop({
     </LiveFace>
   );
   return (
-    <header className={cn(!person.bannerUrl && s.bare, visitor && s.theirs)}>
+    <header className={cn(!person.bannerUrl && s.bare, visitor && s.theirs, visitor && !visitor.cover && s.inDrawer)}>
       <div className={s.cover}>{person.bannerUrl ? <Image src={person.bannerUrl} alt="" fill sizes="430px" className="object-cover" priority /> : null}</div>
       {owner ? <OwnerButtons {...owner} /> : null}
-      {visitor ? <VisitorButtons {...visitor} /> : null}
+      {visitor?.cover ? <VisitorButtons {...visitor.cover} follows={visitor.follows} /> : null}
       <div className={s.edge}>
         {owner ? (
           <button type="button" className={s.face} aria-label="Edit profile" aria-haspopup="dialog" onClick={owner.onEdit}>

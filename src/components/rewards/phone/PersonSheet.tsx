@@ -14,6 +14,7 @@ import { Check, ChevronLeft, Loader2, Search, Wallet, X } from "lucide-react";
 import { PanelEmpty } from "@/components/feed/creators/panels/PanelShared";
 import { PANE } from "@/components/token/phone/TargetField";
 import { ReadAgain } from "@/components/token/phone/TabParts";
+import { usePortalRoot } from "@/components/profile/phone/layerRoot";
 import t from "@/components/token/phone/phoneTrade.module.css";
 import x from "@/components/token/phone/tokenTabs.module.css";
 import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
@@ -84,6 +85,7 @@ export function PersonSheet({
   onPick: (p: Picked) => void;
   onClose: () => void;
 }) {
+  const root = usePortalRoot();
   const [query, setQuery] = useState("");
   const typed = query.trim();
   const wallet = isWallet(typed) ? typed : null;
@@ -210,6 +212,6 @@ export function PersonSheet({
         </section>
       </div>
     </>,
-    document.body
+    root
   );
 }

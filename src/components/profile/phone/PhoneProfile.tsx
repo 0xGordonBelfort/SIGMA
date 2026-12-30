@@ -16,43 +16,34 @@
 // public: what their wallets hold on the chain, and what they posted (founder,
 // 2026-10-09).
 
-import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { TrendingBanners } from "@/components/feed/home/TrendingBanners";
 import { Door, warmDoor } from "@/components/post/phone/door";
 import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
-import { practiceOn } from "@/components/token/phone/practice";
 import { shareLink } from "@/components/token/phone/shareLink";
-import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
-import type { LiveAt } from "@/lib/streams/livePeople";
 import { useLiveAt } from "@/lib/streams/useLiveAt";
-import { toast } from "@/lib/ui/toast";
 import { AddCash } from "./AddCash";
 import { heldUsd, type Held } from "./book";
 import { CashCard } from "./CashCard";
 import { cardOf } from "./chartOf";
 import type { XReturn } from "./ConnectApps";
 import { EditProfile } from "./EditProfile";
-import { setBell, setFollow } from "./follow";
 import { HistoryDrawer } from "./HistoryDrawer";
 import { MoreCash, warmSend } from "./MoreCash";
-import { People } from "./People";
 import { PhoneTabs, type PhoneTabsProps } from "./PhoneTabs";
 import { ProfileTop } from "./ProfileTop";
 import s from "./profile.module.css";
 import { Reach, SampleReach } from "./Reach";
 import { sampleReach, type ReachRange } from "./reachMath";
-import type { NotifyOn, ProfilePerson } from "./types";
+import type { ProfilePerson } from "./types";
 import { useBook } from "./useLists";
 import { useOwnWorth } from "./useOwnWorth";
-import { useSubscription } from "./useSubscription";
-import { BellDrawer, VisitorMore } from "./VisitorMore";
+import { useVisitor } from "./useVisitor";
+import { VisitorDrawers, type VisitorDrawer } from "./VisitorDrawers";
 import { Worth } from "./Worth";
 import { sampleLines } from "./worthMath";
-
-const CreatorSubscribeModal = dynamic(() => import("@/components/profile/CreatorSubscribeModal").then((m) => m.CreatorSubscribeModal), { ssr: false });
 
 export interface PhoneProfileProps extends PhoneTabsProps {
   /** The reader finished the profile steps (EditProfileModal). */
@@ -65,7 +56,7 @@ export interface PhoneProfileProps extends PhoneTabsProps {
 }
 
 /** What is open over the page. */
-type Drawer = "add" | "more" | "history" | "edit" | "menu" | "bell" | "send" | "subscription" | "followers" | "following";
+type Drawer = "add" | "more" | "history" | "edit" | VisitorDrawer;
 
 function OwnMoney({ onAdd, onMore }: { onAdd: () => void; onMore: () => void }) {
   const { totalUsd, cashUsd, lines } = useOwnWorth();
@@ -118,68 +109,6 @@ function useXReturn(isOwner: boolean): { x: XReturn | null } | null {
   return back;
 }
 
-/** What the reader can do about somebody else. */
-function useVisitor(person: ProfilePerson, isOwner: boolean, open: (d: Drawer) => void) {
-  const router = useRouter();
-  const [following, setFollowing] = useState(person.viewerFollows);
-  const [followers, setFollowers] = useState(person.followersCount);
-  const [notifyOn, setNotifyOn] = useState<NotifyOn>(person.notifyOn);
-  const [walletOn, setWalletOn] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const subscription = useSubscription(isOwner ? null : person.username);
-
-  const follow = async (on: boolean) => {
-    if (busy) return;
-    const mark = (now: boolean) => {
-      setFollowing(now);
-      setFollowers((n) => n + (now ? 1 : -1));
-    };
-    setBusy(true);
-    mark(on);
-    const no = await setFollow(person.username, on);
-    setBusy(false);
-    if (no) {
-      mark(!on);
-      toast(no);
-    } else if (!on) {
-      setNotifyOn("NONE");
-      setWalletOn(false);
-    }
-  };
-  const bell = async (on: boolean) => {
-    const was = notifyOn;
-    const to: NotifyOn = on ? "POSTS_AND_REPLIES" : "NONE";
-    setNotifyOn(to);
-    const no = await setBell(person.username, to);
-    if (!no) return;
-    setNotifyOn(was);
-    toast(no);
-  };
-  /** Their trades ring it too. Nothing sends that yet, so it is drawn on a
-   *  practice run alone: it needs a place on the follow, and the trades'
-   *  own notification. */
-  const bellWallet = practiceOn() ? setWalletOn : undefined;
-  const message = async () => {
-    if (busy) return;
-    if (practiceOn()) return router.push("/messages");
-    setBusy(true);
-    const id = await fetch("/api/conversations", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userId: person.id }) }).then(
-      async (r) => (r.ok ? ((await r.json()) as { conversation?: { id?: string } }).conversation?.id : undefined),
-      () => undefined
-    );
-    if (id) return router.push(`/messages/${id}`);
-    setBusy(false);
-    toast(`Couldn't start a conversation with @${person.username}. Try again.`);
-  };
-  // A sample person has no wallet, and on a practice run nothing leaves.
-  const wallet = person.walletAddress ?? (practiceOn() ? "practice" : null);
-  const send = () => {
-    if (wallet) return open("send");
-    toast(`@${person.username} has no wallet on their profile.`);
-  };
-  return { following, followers, posts: notifyOn !== "NONE", walletOn, busy, subscription, wallet, follow, bell, bellWallet, message, send };
-}
-
 export function PhoneProfile(props: PhoneProfileProps) {
   const { isOwner } = props;
   const router = useRouter();
@@ -192,7 +121,6 @@ export function PhoneProfile(props: PhoneProfileProps) {
   const [drawer, setDrawer] = useState<Drawer | null>(xBack ? "more" : null);
   const visitor = useVisitor(person, isOwner, setDrawer);
   const live = useLiveAt(person.id);
-  const { openRoom } = useLiveRoom();
   const [door, setDoor] = useState<DoorAsk | null>(null);
   const shut = useCallback(() => setDrawer(null), []);
   useEffect(warmSend, []);
@@ -214,17 +142,6 @@ export function PhoneProfile(props: PhoneProfileProps) {
   );
   const share = () => void shareLink(person.displayName ?? `@${person.username}`, `/profile/${person.username}`);
   const history = () => setDrawer("history");
-  const join = ({ room }: LiveAt) =>
-    openRoom(room.id, {
-      meta: {
-        title: room.title,
-        hostName: room.creator.displayName ?? room.creator.username,
-        hostUsername: room.creator.username,
-        hostUserId: room.creator.id,
-        hostAvatarUrl: room.creator.avatarUrl,
-        backgroundUrl: room.backgroundUrl,
-      },
-    });
   return (
     <div className={s.root}>
       <PhoneGround />
@@ -243,17 +160,13 @@ export function PhoneProfile(props: PhoneProfileProps) {
             isOwner
               ? undefined
               : {
-                  onBack: () => router.back(),
-                  onHistory: history,
-                  onShare: share,
+                  cover: { onBack: () => router.back(), onHistory: history, onShare: share, onBell: () => setDrawer("bell"), rung: visitor.posts || visitor.walletOn },
                   follows: visitor.following,
                   busy: visitor.busy,
                   onFollow: () => void visitor.follow(true),
                   onSend: visitor.send,
-                  onBell: () => setDrawer("bell"),
-                  rung: visitor.posts || visitor.walletOn,
                   onMore: () => setDrawer("menu"),
-                  onRoom: live ? () => join(live) : undefined,
+                  onRoom: live ? () => visitor.join(live) : undefined,
                 }
           }
         />
@@ -285,44 +198,15 @@ export function PhoneProfile(props: PhoneProfileProps) {
           }}
         />
       ) : null}
-      {drawer === "followers" || drawer === "following" ? (
-        <People username={person.username} start={drawer} counts={{ followers: visitor.followers, following: person.followingCount }} viewerUserId={props.viewerUserId} onClose={shut} />
-      ) : null}
-      {drawer === "bell" ? (
-        <BellDrawer
-          username={person.username}
-          posts={visitor.posts}
-          wallet={visitor.walletOn}
-          onPosts={(on) => void visitor.bell(on)}
-          onWallet={visitor.bellWallet}
-          onClose={shut}
-        />
-      ) : null}
-      {drawer === "menu" ? (
-        <VisitorMore
-          username={person.username}
-          following={visitor.following}
-          subscription={visitor.subscription}
-          onMessage={() => void visitor.message()}
-          onSend={visitor.send}
-          onSubscription={() => setDrawer("subscription")}
-          onUnfollow={() => {
-            shut();
-            void visitor.follow(false);
-          }}
-          onClose={shut}
-        />
-      ) : null}
-      {drawer === "send" && visitor.wallet ? (
-        <MoreCash
-          cashUsd={props.viewerCashUsd ?? null}
-          username={person.username}
-          xHandle={null}
-          to={{ username: person.username, displayName: person.displayName, avatarUrl: person.avatarUrl, wallet: visitor.wallet }}
-          onClose={shut}
-        />
-      ) : null}
-      {drawer === "subscription" ? <CreatorSubscribeModal open username={person.username} displayName={person.displayName} avatarUrl={person.avatarUrl} onClose={shut} onChanged={visitor.subscription.reload} /> : null}
+      <VisitorDrawers
+        drawer={drawer}
+        person={person}
+        visitor={visitor}
+        viewerUserId={props.viewerUserId}
+        viewerCashUsd={props.viewerCashUsd ?? null}
+        onSubscription={() => setDrawer("subscription")}
+        onClose={shut}
+      />
       {!reach.open ? null : props.demo ? <SampleReach figuresOf={figuresOf} onClose={reach.hide} /> : <Reach onClose={reach.hide} />}
       {door ? <Door.Component ask={door} onGone={() => setDoor(null)} /> : null}
     </div>

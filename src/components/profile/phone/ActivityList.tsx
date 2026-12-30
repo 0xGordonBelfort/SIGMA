@@ -55,6 +55,7 @@ export function ActivityList({
   onAgain,
   older,
   onOpen,
+  onTrade,
   viewerUserId,
   kind,
   onKind,
@@ -66,6 +67,7 @@ export function ActivityList({
   onAgain: () => void;
   older?: Older;
   onOpen: (on: Held) => void;
+  onTrade: (trade: Trade) => void;
   viewerUserId: string | null;
   kind: ActKind;
   onKind: (kind: ActKind) => void;
@@ -103,7 +105,7 @@ export function ActivityList({
             ) : (
               <div key={a.kind === "trade" ? a.trade.key : a.launch.key} className={t.between}>
                 {a.kind === "trade" ? (
-                  <TradeRow trade={a.trade} onOpen={onOpen} />
+                  <TradeRow trade={a.trade} onOpen={() => onTrade(a.trade)} />
                 ) : (
                   <Row
                     on={a.launch.on}

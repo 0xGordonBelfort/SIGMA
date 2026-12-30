@@ -44,7 +44,12 @@
 
 import Link from "next/link";
 import { Camera } from "lucide-react";
+import { BoardPhone } from "@/components/leaderboard/phone/BoardPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 import { getCurrentUser } from "@/lib/auth";
+import { getBadgesForUsers } from "@/lib/badges";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { formatPoints } from "@/lib/points";
 // The ranked scan lives in the shared lib now (Max AI's router
 // answers leaderboard questions from the same query) — this page
@@ -66,7 +71,33 @@ import { EmptyMark } from "@/components/ui/EmptyList";
 
 export const dynamic = "force-dynamic";
 
+/** A phone has its own page (components/leaderboard/phone), with this board in it as one of
+ *  many; a desktop has the board below. */
 export default async function LeaderboardPage() {
+  const onPhone = await likelyPhone();
+  const user = await getCurrentUser();
+  const [{ unlocked }, badges] = await Promise.all([getMaxAiAccess(user), user ? getBadgesForUsers([user.id]).catch(() => null) : null]);
+  const phone = (
+    <BoardPhone
+      maxUnlocked={unlocked}
+      me={
+        user && {
+          id: user.id,
+          username: user.username,
+          displayName: user.displayName,
+          avatarUrl: user.avatarUrl,
+          badges: badges?.get(user.id) ?? [],
+          joinedAt: user.createdAt.getTime(),
+        }
+      }
+    />
+  );
+  // A browser that calls itself a phone's has the phone's page at any width, and none of the
+  // desktop's reads.
+  return <TwoLayouts desktop={onPhone ? phone : <DesktopBoard />} phone={phone} likelyPhone={onPhone} />;
+}
+
+async function DesktopBoard() {
   const me = await getCurrentUser();
   // The viewer's demo switch, read once for this request. The cached scan
   // holds real rows only; the demo cohort is merged in below, per request.

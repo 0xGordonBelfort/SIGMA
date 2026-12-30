@@ -21,6 +21,7 @@
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
 import { Camera } from "lucide-react";
+import { BoardWaiting } from "@/components/leaderboard/phone/BoardWaiting";
 // House glyphs. DiamondGlyph runs glow={false} to match the page (its
 // halo is for the sidebar/profile surfaces, not a 15px tile); lucide
 // 0.451.0 ships no parachute at all, so this file, the page and the dock
@@ -29,6 +30,14 @@ import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
 
 export default function LeaderboardLoading() {
+  return (
+    <BoardWaiting>
+      <DesktopWaiting />
+    </BoardWaiting>
+  );
+}
+
+function DesktopWaiting() {
   return (
     <div className="pb-10 mx-auto w-full max-w-2xl">
       <section className="overflow-hidden rounded-3xl border border-ink-700 bg-ink-950">

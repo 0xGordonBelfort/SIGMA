@@ -16,6 +16,7 @@ import { MaxOrb } from "@/components/max/MaxOrb";
 import { BlackCheck } from "@/components/verification/BlackCheck";
 import { DeltaGlyph } from "@/components/org/BadgeIcon";
 import { keptPayment } from "@/components/org/matrixPayment";
+import { openPerson } from "@/components/profile/phone/openPerson";
 import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabParts";
 import { cardDate } from "@/components/token/phone/holderPosition";
 import { countCompact } from "@/components/token/phone/phoneTokenMath";
@@ -174,7 +175,7 @@ export function AudiencePage({ creator, founderTools }: { creator: DashboardData
       ) : (
         <div className={s.rows}>
           {(all ? people : people.slice(0, FIRST)).map((p) => (
-            <button key={p.username} type="button" className={s.row} onClick={() => router.push(`/profile/${p.username}`)}>
+            <button key={p.username} type="button" className={s.row} onClick={() => openPerson(p.username)}>
               <Avatar src={p.avatarUrl} alt={p.username} size={40} />
               <span className={s.rowWords}>
                 <span className={cn(s.rowName, "block")}>@{p.username}</span>

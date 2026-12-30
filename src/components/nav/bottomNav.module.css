@@ -1,7 +1,7 @@
-/* The phone's bottom bar: see BottomMobileNav.tsx. The glass, the pill, the
-   plus, its stack and the wash are the founder's Home board on the "Sign-in
-   and onboarding flow" canvas (2026-12-20), value for value. The Sigma button
-   and its stack are his redesign of 2026-12-22, in that same glass. */
+/* The phone's bottom bar: see BottomMobileNav.tsx. The glass, the pill and the
+   plus are the founder's Home board on the "Sign-in and onboarding flow" canvas
+   (2026-12-20), value for value. The Sigma button (2026-12-22) and the search
+   over the plus (2026-12-30) are in that same glass. */
 
 .root {
   /* 26px off the bottom, as drawn on the 390 x 844 board; on a screen with a
@@ -9,7 +9,7 @@
   --nav-bottom: max(26px, calc(env(safe-area-inset-bottom) + 12px));
 }
 
-/* The frosted glass of the pill, the plus and the create bubbles. */
+/* The frosted glass of the pill and the round buttons. */
 .glass {
   box-sizing: border-box;
   border: 1px solid rgba(255, 255, 255, 0.12);
@@ -72,13 +72,13 @@
 
 .item:active,
 .plus:active,
-.bubble:active {
+.search:active {
   transform: scale(0.96);
 }
 
 .item:focus-visible,
 .plus:focus-visible,
-.bubble:focus-visible {
+.search:focus-visible {
   outline: 2px solid #ffffff;
   outline-offset: 2px;
 }
@@ -94,10 +94,6 @@
   padding: 0;
   color: #ffffff;
   cursor: pointer;
-  /* A press that is held, or swiped upward, opens the stack: the page must not
-     take that drag, and there is no callout or selection while the finger is
-     down. */
-  touch-action: none;
   -webkit-touch-callout: none;
   -webkit-user-select: none;
   user-select: none;
@@ -105,75 +101,32 @@
   transition: transform 0.12s ease;
 }
 
-.plusMark {
-  display: flex;
-  transition: transform 0.2s ease;
-}
-
-.plusOpen .plusMark {
-  transform: rotate(45deg);
-}
-
-/* Open: the page dims, a black frosted wash sits behind the stack and fades
-   at its edges, and the four bubbles stand above the plus. */
-.scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 98;
-  background: rgba(0, 0, 0, 0.58);
-  touch-action: none;
-  animation: fade 0.18s ease both;
-}
-
-.wash {
-  position: fixed;
-  right: 0;
-  bottom: calc(var(--nav-bottom) - 26px);
-  z-index: 99;
-  width: 300px;
-  height: 560px;
-  pointer-events: none;
-  background: radial-gradient(
-    220px 300px at 258px 339px,
-    rgba(0, 0, 0, 0.72) 0%,
-    rgba(0, 0, 0, 0.5) 55%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  -webkit-backdrop-filter: blur(18px) saturate(115%);
-  backdrop-filter: blur(18px) saturate(115%);
-  -webkit-mask-image: radial-gradient(220px 300px at 258px 339px, #000 45%, transparent 100%);
-  mask-image: radial-gradient(220px 300px at 258px 339px, #000 45%, transparent 100%);
-  animation: fade 0.18s ease both;
-}
-
-/* Centred on the plus (52 wide over 59), 14px above it. */
-.stack {
+/* Centred on the plus (52 wide over 59), as far above it as the pill is beside
+   it. */
+.search {
   position: absolute;
   right: 3.5px;
-  bottom: 73px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 12px;
-}
-
-.bubble {
-  flex: none;
-  width: 52px;
-  height: 52px;
-  border-radius: 26px;
+  bottom: 67px;
   display: flex;
   align-items: center;
   justify-content: center;
+  width: 52px;
+  height: 52px;
   padding: 0;
+  border-radius: 26px;
   color: #ffffff;
-  text-decoration: none;
   cursor: pointer;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
   -webkit-tap-highlight-color: transparent;
   transition: transform 0.12s ease;
-  /* It unfolds upward from the plus: the nearest bubble first. */
-  animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
-  animation-delay: calc(var(--i, 0) * 35ms);
+}
+
+/* A live room is heard from this page: the way out of it stands there
+   (liveroom/phone/real/RoomAway), and this over that. */
+:global(html[data-room-away]) .search {
+  bottom: 125px;
 }
 
 /* ── The Sigma button (founder, 2026-12-22): alone on the left, as the plus is
@@ -190,63 +143,24 @@
     10px -10px 24px -18px rgba(90, 180, 215, 0.45);
 }
 
-/* Its stack: the bubbles above it, nearest first. */
-.stackLeft {
-  position: absolute;
-  left: 3.5px;
-  bottom: 73px;
-  display: flex;
-  flex-direction: column-reverse;
-  align-items: flex-start;
-  gap: 12px;
-}
-
-/* The same black frosted wash, on the left. */
-.washLeft {
-  right: auto;
-  left: 0;
-  background: radial-gradient(
-    220px 300px at 42px 339px,
-    rgba(0, 0, 0, 0.72) 0%,
-    rgba(0, 0, 0, 0.5) 55%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  -webkit-mask-image: radial-gradient(220px 300px at 42px 339px, #000 45%, transparent 100%);
-  mask-image: radial-gradient(220px 300px at 42px 339px, #000 45%, transparent 100%);
-}
-
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.9);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
-@keyframes fade {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .chrome,
-  .plusMark,
   .item,
   .plus,
-  .bubble {
+  .search {
     transition: none;
   }
+}
 
-  .scrim,
-  .wash,
-  .bubble {
-    animation: none;
-  }
+/* ── the Sigma drawer's two coloured marks: outlines with a little light around
+   them (founder, 2026-12-30) ── */
+.gem {
+  display: inline-flex;
+  color: #4ade80;
+  filter: drop-shadow(0 0 4px rgba(74, 222, 128, 0.55));
+}
+
+.drop {
+  color: #4aa8ff;
+  filter: drop-shadow(0 0 4px rgba(74, 168, 255, 0.6));
 }

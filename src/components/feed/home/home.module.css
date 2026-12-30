@@ -55,34 +55,6 @@
   visibility: hidden;
 }
 
-/* The search button after the mark: the round black one of the profile's top
-   (profile/phone .round). The mark's box is wider than the mark, so the gap to its
-   blocks is 9px more than this one. */
-.search {
-  flex: none;
-  display: grid;
-  place-items: center;
-  box-sizing: border-box;
-  width: 36px;
-  height: 36px;
-  margin: -1px 10px -1px 5px;
-  border: 1px solid rgba(255, 255, 255, 0.11);
-  border-radius: 18px;
-  background: #090a09;
-  color: #fff;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.search:focus-visible {
-  outline: 2px solid #fff;
-  outline-offset: 2px;
-}
-
-/* Between the search button and the orb. */
-.gap {
-  flex: 1;
-}
-
 /* The Max AI orb, opposite the mark and over Deposit. The orb paints its own
    glow; the button around it is bare. */
 .orb {

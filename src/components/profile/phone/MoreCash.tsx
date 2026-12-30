@@ -39,14 +39,15 @@ import { invalidateLedgerBalance, microUsdToDisplay, useLedgerBalance } from "@/
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
 import { isValidAddressFor } from "@/lib/wallets/chains";
 import { cn } from "@/lib/utils";
-import { Way } from "./AddCash";
 import { addressProblem, networksOf, refusalWords, type Verb } from "./cashOut";
 import { ConnectApps, type XReturn } from "./ConnectApps";
 import { depositNetworks, type DepositNetwork } from "./deposit";
 import f from "./funds.module.css";
+import { usePortalRoot } from "./layerRoot";
 import { SendPad } from "./SendPad";
 import { Sent } from "./Sent";
 import { useDepositAddress } from "./useDepositAddress";
+import { Way } from "./Way";
 
 /** Somebody on Sigma, and the wallet of theirs that is sent to. */
 export interface Payee {
@@ -167,6 +168,7 @@ export function MoreCash({
   apps?: { x: XReturn | null };
   onClose: () => void;
 }) {
+  const root = usePortalRoot();
   const [drawn] = useState(practiceOn);
   const networks = depositNetworks(drawn);
   const solana = networks.find((n) => n.chain === "solana");
@@ -258,6 +260,6 @@ export function MoreCash({
       )}
       <ScrollLock />
     </>,
-    document.body
+    root
   );
 }

@@ -16,7 +16,6 @@
 // over is played where it was recorded, and otherwise leads to whoever held it.
 
 import { useState, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
 import { Headphones, Play } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { warmableLazy } from "@/components/dock/warmableLazy";
@@ -26,6 +25,7 @@ import { useLiveRoom } from "@/components/liveroom/LiveRoomController";
 import { inFull } from "@/components/liveroom/phone/inFull";
 import { marksOf, wearing } from "@/components/liveroom/phone/marks";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
+import { openPerson } from "@/components/profile/phone/openPerson";
 import { ThesisAssetArt } from "@/components/thesis/ThesisBubble";
 import { countCompact, usdCompact } from "@/components/token/phone/phoneTokenMath";
 import { agoShort } from "@/components/token/phone/tabMath";
@@ -204,7 +204,6 @@ const shown = (demoOn: boolean) => (room: { id: string; title: string }) => !isD
 
 export function LiveGrid() {
   const demoOn = useDemoMode();
-  const router = useRouter();
   const live = useLiveRoom();
   const row = useHomeRow<Pill>("sigma:home:live", PILLS);
   const read = useRead<LiveGridData>("/api/streams/live/grid", AGAIN_MS);
@@ -240,7 +239,7 @@ export function LiveGrid() {
     });
   };
   const play = (title: string, recordingUrl: string | null | undefined, poster: string | null | undefined, username: string) => {
-    if (!recordingUrl) return router.push(`/profile/${username}`);
+    if (!recordingUrl) return openPerson(username);
     void Replay.warm();
     setPlaying({ title, recordingUrl, poster: poster ?? null });
   };

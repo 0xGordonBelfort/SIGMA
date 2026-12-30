@@ -81,17 +81,18 @@
 //                   TokenChart). His second set of reference screenshots,
 //                   2026-12-23, drawn the same way: exactly.
 //   Buy             the buy screen (BuyKeypad: his reference of 2026-12-23,
-//                   the keypad and the slide), or, while Quick Buy is on, the
-//                   Quick trades drawer. "the screen that should proceed the
-//                   buy button if they do not have quick buy enabled."
+//                   the keypad and the slide): "the screen that should proceed
+//                   the buy button if they do not have quick buy enabled."
+//                   While Quick Buy is on it buys its preset amount at once
+//                   (quickTap.ts has the founder's words of 2026-12-29).
 //   Sell            beside Buy once something of the token is held: the same
 //                   screen, sliding to sell.
 //   the bolt        Quick Buy (the app's own switch, lib/quickbuy.ts). "The
 //                   lightning bolt next to the buy button lights up green
 //                   glowing outline if the user has the quick buy toggled
 //                   on." A tap turns it on and opens the Quick trades drawer
-//                   (QuickTrades); its gear holds the switch that turns it
-//                   off.
+//                   (QuickTrades), where one tap on an amount buys it; its gear
+//                   holds the switch that turns it off.
 //   a holder's row  the drawer about that holder (HolderDrawer: who they are,
 //                   their buys and sells on the chart, their average entry,
 //                   their position, their trades), and from it the Position
@@ -229,13 +230,14 @@ import {
   SEED_AMOUNTS,
   SEED_MAX_USD,
   SEED_MIN_USD,
+  dollars,
   entryAfterTrade,
   recordedEntryPrice,
   tradeDiamonds,
   type TradeSide,
 } from "./phoneTradeMath";
 import { practiceOn } from "./practice";
-import { QuickTrades } from "./QuickTrades";
+import { QuickTrades, useQuickBuying } from "./QuickTrades";
 import type { SeedPad } from "./SeedMarket";
 import { shareLink } from "./shareLink";
 import { CandlesIcon, LinkedFigure, MarksIcon, ROOM_HEAD, Tri, restAt, tone } from "./pageParts";
@@ -674,6 +676,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
     closePad();
     land(landed);
   };
+  const buying = useQuickBuying(trade, quick.maxSlippagePct, settle);
   const fillPractice = useRef<() => void>(() => {});
   useEffect(() => {
     fillPractice.current = () => {
@@ -1259,7 +1262,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
         />
       ) : null}
       {pad ? null : exitsDrawer}
-      {quickOpen && !pad && !done ? <QuickTrades trade={trade} onClose={() => setQuickOpen(false)} onDone={settle} /> : null}
+      {quickOpen && !pad && !done ? <QuickTrades trade={trade} buying={buying} onClose={() => setQuickOpen(false)} /> : null}
       {pad && !done ? (
         <>
           <BuyKeypad
@@ -1347,8 +1350,14 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
             Sell
           </button>
         ) : null}
-        <button type="button" className={s.buy} onClick={() => (quick.on ? setQuickOpen(true) : setPad("buy"))}>
-          Buy
+        <button
+          type="button"
+          className={s.buy}
+          aria-label={quick.on && buying.busy === null ? `Buy ${dollars(quick.amountUsd)}` : undefined}
+          aria-busy={buying.busy !== null}
+          onClick={() => (quick.on ? buying.tap(quick.amountUsd) : setPad("buy"))}
+        >
+          {buying.busy === null ? "Buy" : "Buying…"}
         </button>
         <button
           type="button"

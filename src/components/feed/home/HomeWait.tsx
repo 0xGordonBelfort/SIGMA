@@ -6,7 +6,6 @@
 
 import { useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Search } from "lucide-react";
 import { homeTabOf } from "@/components/nav/dexView";
 import { WaitingRows } from "@/components/token/phone/TabParts";
 import { keptRead } from "@/components/token/phone/useRead";
@@ -26,10 +25,6 @@ export function HomeWait() {
           <span className={s.waitMark}>
             <SigmaMark size={34} title="" />
           </span>
-          <span className={s.search}>
-            <Search size={17} strokeWidth={2.25} />
-          </span>
-          <span className={s.gap} />
           <span className={s.orb} />
         </div>
         <div className={s.balanceRow}>
