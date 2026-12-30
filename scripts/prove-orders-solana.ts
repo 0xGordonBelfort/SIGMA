@@ -348,6 +348,11 @@ async function main() {
     },
     buysByHand: async (who, coin, usd) => void (await buys(who.byHand.solana, coin, usd / SOL_USD)),
     sellsAllByHand: async (who, coin) => void (await sells(who.byHand.solana, coin, await held(walletOf(who), coin))),
+    async names(who, coin) {
+      const pays = SystemProgram.transfer({ fromPubkey: other.publicKey, toPubkey: authority.publicKey, lamports: 1_000_000 });
+      pays.keys.push({ pubkey: ata(coin, walletOf(who)), isSigner: false, isWritable: false });
+      await send([pays], [other]);
+    },
     sends(method, params) {
       if (method !== "sendTransaction") return null;
       return VersionedTransaction.deserialize(Buffer.from(String(params[0]), "base64")).message.staticAccountKeys[0].toBase58();

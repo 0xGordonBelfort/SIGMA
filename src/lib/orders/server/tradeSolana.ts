@@ -126,6 +126,9 @@ const SIGNATURE_COSTS = 5_000;
  *  many at the same time. */
 const MOST_MOVES = 50;
 const MOVES_AT_ONCE = 5;
+/** A node that gives none of them is asked for it again, this long after: it is busy, or
+ *  a moment behind the one that has just named it. */
+const MOVES_AGAIN_MS = [400, 800, 1_600];
 
 /** A coin's market and its owner's wallet, all of one moment. */
 interface Moment {
@@ -439,6 +442,7 @@ export function createSolanaTrader({ door, connection = solanaNode, rate = solRa
       const { wallet } = buy;
       if (named?.kind !== "sig" || wallet === null) return "never";
       const node = await connection();
+      const until = Date.now() + HISTORY_MS;
       const read = await settleWithin(async () => {
         const mint = new PublicKey(buy.address);
         const { tokenProgram } = await readMintTransferInfo(node, mint);
@@ -449,20 +453,15 @@ export function createSolanaTrader({ door, connection = solanaNode, rate = solRa
         const all = await node.getSignaturesForAddress(account, { limit: MOST_MOVES }, "confirmed");
         const its = all.findIndex((s) => s.signature === named.value);
         if (its < 0) return all.length < MOST_MOVES ? null : "never";
-        const after: bigint[] = [];
-        let unread = false;
         const moves = all.slice(0, its + 1).filter((s) => s.err === null);
-        await forEachLimited(
-          moves.map(({ signature }, i) => ({ signature, i })),
-          MOVES_AT_ONCE,
-          async ({ signature, i }) => {
-            const held = await heldAfter(node, signature, account);
-            if (held === null) unread = true;
-            else after[i] = held;
-          }
-        );
-        if (unread) return null;
-        return { least: after.reduce((a, b) => (b < a ? b : a)), most: after.reduce((a, b) => (b > a ? b : a)), now: after[0] };
+        const after = moves.map((): bigint | "untouched" | null => null);
+        await forEachLimited(moves, MOVES_AT_ONCE, async ({ signature }, i) => {
+          after[i] = await heldAfter(node, signature, account, until);
+        });
+        const units = after.filter((x): x is bigint => typeof x === "bigint");
+        // (The buy's own is the last of them, and what it left has to be there.)
+        if (after.includes(null) || after.at(-1) === "untouched") return null;
+        return { least: units.reduce((a, b) => (b < a ? b : a)), most: units.reduce((a, b) => (b > a ? b : a)), now: units[0] };
       }, HISTORY_MS);
       const held = read.ok ? read.value : null;
       if (held === null || held === "never") return held;
@@ -477,34 +476,60 @@ interface PlainTransaction {
   transaction: { message: { accountKeys: string[] } };
   meta: {
     preBalances: number[];
-    postTokenBalances?: { accountIndex: number; uiTokenAmount: { amount: string } }[] | null;
+    preTokenBalances?: TokensOf[] | null;
+    postTokenBalances?: TokensOf[] | null;
     loadedAddresses?: { writable: string[]; readonly: string[] } | null;
   } | null;
+}
+interface TokensOf {
+  accountIndex: number;
+  uiTokenAmount: { amount: string };
 }
 /** Every form of transaction that there is, or will be. */
 const ANY_VERSION = 255;
 
-/** What a token account held as this transaction left it. Null: it cannot be read.
+/** One transaction, whoever wrote it: another app of its owner's too. Many of those are
+ *  of a newer form than web3.js reads (version 1: two in three of one main network
+ *  block, 30 December 2026). So the node is asked for it plainly, and again for as long
+ *  as it has no answer and there is time. Null: there is none. */
+async function transactionOf(node: Connection, signature: string, until: number): Promise<PlainTransaction | null> {
+  for (const again of [...MOVES_AGAIN_MS, null]) {
+    try {
+      const said = await fetch(node.rpcEndpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [signature, { commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: ANY_VERSION }] }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(Math.max(1, until - Date.now())),
+      });
+      const { result } = said.ok ? ((await said.json()) as { result?: PlainTransaction | null }) : { result: null };
+      if (result) return result;
+    } catch {
+      // As no answer.
+    }
+    if (again === null || Date.now() + again >= until) return null;
+    await new Promise((resolve) => setTimeout(resolve, again));
+  }
+  return null;
+}
+
+/** What a token account held as this transaction left it. "untouched": the account is
+ *  only named in it, and what is there has nothing to do with it. Null: it cannot be read.
  *
- *  Whoever wrote it, another app of its owner's too: most of the main network's are of
- *  a newer form than web3.js reads (version 1). So the node is asked for it plainly.
- *  Balances are written the same way in each, and count the accounts in the order that
- *  they are given in, those out of a table last. */
-async function heldAfter(node: Connection, signature: string, account: PublicKey): Promise<bigint | null> {
-  const said = await fetch(node.rpcEndpoint, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getTransaction", params: [signature, { commitment: "confirmed", encoding: "json", maxSupportedTransactionVersion: ANY_VERSION }] }),
-    cache: "no-store",
-    signal: AbortSignal.timeout(HISTORY_MS),
-  });
-  const { result: tx } = (await said.json()) as { result?: PlainTransaction | null };
-  if (!tx?.meta?.postTokenBalances) return null;
+ *  Balances are written the same way in every form of transaction, and count the
+ *  accounts in the order that they are given in, those out of a table last. A node gives
+ *  what each token account in it held before, and after. One that is there before and not
+ *  after was closed, and held nothing. One that is in neither says nothing: a
+ *  transaction without a token program has no such balances at all, whatever it names. */
+async function heldAfter(node: Connection, signature: string, account: PublicKey, until: number): Promise<bigint | "untouched" | null> {
+  const tx = await transactionOf(node, signature, until);
+  if (!tx?.meta?.preTokenBalances || !tx.meta.postTokenBalances) return null;
   const keys = [...tx.transaction.message.accountKeys, ...(tx.meta.loadedAddresses?.writable ?? []), ...(tx.meta.loadedAddresses?.readonly ?? [])];
   const at = keys.indexOf(account.toBase58());
   if (at < 0 || keys.length !== tx.meta.preBalances.length) return null;
-  // (Not among them: it was closed, and held nothing.)
-  return BigInt(tx.meta.postTokenBalances.find((b) => b.accountIndex === at)?.uiTokenAmount.amount ?? "0");
+  const [before, after] = [tx.meta.preTokenBalances, tx.meta.postTokenBalances].map((held) => held.find((b) => b.accountIndex === at));
+  if (after) return BigInt(after.uiTokenAmount.amount);
+  return before ? 0n : "untouched";
 }
 
 // ─────────────────────────── a trade the chain would not take ───────────────────────────

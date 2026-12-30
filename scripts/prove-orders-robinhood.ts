@@ -312,6 +312,7 @@ async function main() {
     },
     buysByHand: async (who, coin, usd) => void (await buys(handOf(who.byHand.robinhood), coin, parseEther(String(usd / ETH_USD)))),
     sellsAllByHand: async (who, coin) => void (await sells(handOf(who.byHand.robinhood), coin, await held(walletOf(who), coin))),
+    names: async (who, coin) => void (await lands(await node.writeContract({ address: its(coin).token, abi: erc20Abi, functionName: "transferFrom", args: [walletOf(who), creator, 0n], account: creator, chain: null }))),
     async sends(method, params) {
       if (method !== "eth_sendRawTransaction") return null;
       return (await recoverTransactionAddress({ serializedTransaction: params[0] as never })).toLowerCase();

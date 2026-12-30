@@ -71,6 +71,9 @@ export interface LocalChain {
   trades(who: Person): Promise<{ ref: string; ok: boolean }[]>;
   buysByHand(who: Person, coin: Coin, usd: number): Promise<void>;
   sellsAllByHand(who: Person, coin: Coin): Promise<void>;
+  /** A transaction of somebody else's in which their holding is named, and none of it
+   *  moves. */
+  names(who: Person, coin: Coin): Promise<void>;
   /** Is this what sends a trade to the node, and whose is it? */
   sends(method: string, params: readonly unknown[]): Promise<string | null> | string | null;
   /** Is this what asks the node what became of a trade, and which one is it? */
@@ -613,23 +616,26 @@ export async function tellAll(stage: Stage, c: LocalChain): Promise<void> {
   async function soldByHand(coin: Coin) {
     story("What was bought is sold by hand, in the app, before its stop is there.");
     const price = await one.priceOf(coin.asset);
-    const [gone, back] = [await buyer(coin, price, { slPct: -20 }), await buyer(coin, price, { slPct: -20 })];
+    const [gone, back, kept] = [await buyer(coin, price, { slPct: -20 }), await buyer(coin, price, { slPct: -20 }), await buyer(coin, price, { slPct: -20 })];
     await c.to(coin, price * 0.84);
-    check("two have bought it", await until(() => [gone, back].every(({ id }) => now(id).status === "filled")), [now(gone.id), now(back.id)]);
-    const stops = [gone, back].map(({ id }) => exitsOf(id)[0]);
+    check("three have bought it", await until(() => [gone, back, kept].every(({ id }) => now(id).status === "filled")), [now(gone.id), now(back.id), now(kept.id)]);
+    const stops = [gone, back, kept].map(({ id }) => exitsOf(id)[0]);
     for (const { who } of [gone, back]) await c.sellsAllByHand(who, coin);
+    // The third one has sold nothing. (Somebody else's transaction names what they have.)
+    await c.names(kept.who, coin);
     // One of them has bought some again. Is that what the stop was for?
     await c.buysByHand(back.who, coin, 20);
     const held = await c.holds(back.who, coin);
     const made = async () => (await Promise.all([gone, back].map(({ who }) => c.trades(who)))).map((its) => its.length).join();
     const trades = await made();
     await c.to(coin, Math.min(...stops.map((s) => s.levelUsd)) * 0.8);
+    check("where all of it is there still, it is sold by itself", (await until(() => now(stops[2].id).status === "filled")) && (await c.holds(kept.who, coin)) === 0 && (await c.trades(kept.who)).length === 2, now(stops[2].id));
     // (Not in the first two minutes after the buy: a node may not show it yet.)
     check("where there is none of it left, the stop is put away without a word", (await until(() => now(stops[0].id).status === "cancelled", [one], SOLD_BY_HAND_AFTER_MS + PATIENCE_MS)) && told(gone.who, stops[0].id) === 0, now(stops[0].id));
     check("where there is some again, that is its owner's to say: they are told, once", (await until(() => now(stops[1].id).executor === "handed")) && now(stops[1].id).status === "triggered" && told(back.who, stops[1].id) === 1, now(stops[1].id));
     await until(() => false, [one], 20_000);
-    check("nothing was sold for either", (await made()) === trades && (await c.holds(back.who, coin)) === held && told(back.who, stops[1].id) === 1, [trades, held]);
-    await clear(gone.who, back.who);
+    check("nothing was sold for either of those", (await made()) === trades && (await c.holds(back.who, coin)) === held && told(back.who, stops[1].id) === 1, [trades, held]);
+    await clear(gone.who, back.who, kept.who);
   }
 
   // ═══════════════════════════ it graduates in between ═══════════════════════════

@@ -92,6 +92,13 @@ const node = {
   /** The calls that get no answer, and those that it is too busy for. */
   down: new Set<string>(),
   busy: new Set<string>(),
+  /** What becomes of the next ones that ask for a transaction, one after the other. */
+  stumbles: [] as ("down" | "busy" | "none" | "hangs")[],
+  /** What one transaction takes, where a check counts how many are asked for at once. */
+  takes: null as null | (() => Promise<void>),
+  /** How each of them was asked for: what a store has kept is no answer. */
+  stored: new Set<unknown>(),
+  hung: [] as AbortSignal[],
   blockhash: someone().toBase58(),
   lastBlock: 1_000,
   /** What others paid for a unit of work lately. */
@@ -180,8 +187,18 @@ answerWith(async (to, init) => {
   if (url !== "https://solana.invalid/") return nobody(to);
   const { id, method, params } = JSON.parse(String(init?.body)) as { id: unknown; method: string; params: unknown[] };
   node.asked.push({ method, params });
-  if (node.down.has(method)) throw new TypeError("fetch failed");
-  if (node.busy.has(method)) return new Response("Too many requests", { status: 429 });
+  const stumble = method === "getTransaction" ? node.stumbles.shift() : undefined;
+  if (method === "getTransaction") {
+    node.stored.add(init?.cache);
+    await node.takes?.();
+  }
+  if (stumble === "hangs") {
+    node.hung.push(init!.signal!);
+    return new Promise((_, no) => init!.signal!.addEventListener("abort", () => no(new Error("given up"))));
+  }
+  if (node.down.has(method) || stumble === "down") throw new TypeError("fetch failed");
+  if (node.busy.has(method) || stumble === "busy") return new Response("Too many requests", { status: 429 });
+  if (stumble === "none") return Response.json({ jsonrpc: "2.0", id, result: null });
   try {
     return Response.json({ jsonrpc: "2.0", id, result: answer(method, params) });
   } catch (e) {
@@ -825,17 +842,20 @@ async function main() {
 
   // ── What its owner sold by hand meanwhile ──
   const name = () => bs58.encode(nacl.randomBytes(64));
-  const left = (of: Coin, amount: bigint | null, form: "legacy" | "table" | "newer" = "legacy", balances: object = {}) => {
+  type Form = "legacy" | "table" | "newer";
+  /** As a node gives one. `had` and `amount`: what was in the coin's account before it
+   *  and after it. Null: there was none. */
+  const left = (of: Coin, amount: bigint | null, form: Form = "legacy", balances: object = {}, had: bigint | null = 7n) => {
     const fromTable = form === "table";
     const keys = [ME, ...(fromTable ? [] : [of.account]), someone()].map(String);
+    const row = (accountIndex: number, mint: PublicKey, units: bigint) => ({ accountIndex, mint: String(mint), owner: String(ME), programId: String(of.program), uiTokenAmount: { amount: String(units), decimals: 6, uiAmount: 0, uiAmountString: "0" } });
+    const its = (units: bigint | null) => [row(0, someone(), 1n), ...(units === null ? [] : [row(fromTable ? 2 : 1, of.mint, units)])];
     return {
       slot: 1, blockTime: 1, version: { legacy: "legacy", table: 0, newer: 1 }[form],
       meta: {
-        err: null, fee: 5_000, innerInstructions: [], logMessages: [], preBalances: keys.map(() => 1).concat(fromTable ? [1, 1] : []), postBalances: [], preTokenBalances: [], computeUnitsConsumed: 1,
-        postTokenBalances: amount === null ? [] : [
-          { accountIndex: 0, mint: String(someone()), owner: String(ME), programId: String(of.program), uiTokenAmount: { amount: "1", decimals: 6, uiAmount: 0, uiAmountString: "0" } },
-          { accountIndex: fromTable ? 2 : 1, mint: String(of.mint), owner: String(ME), programId: String(of.program), uiTokenAmount: { amount: String(amount), decimals: 6, uiAmount: 0, uiAmountString: "0" } },
-        ],
+        err: null, fee: 5_000, innerInstructions: [], logMessages: [], preBalances: keys.map(() => 1).concat(fromTable ? [1, 1] : []), postBalances: [], computeUnitsConsumed: 1,
+        preTokenBalances: its(had),
+        postTokenBalances: its(amount),
         loadedAddresses: { writable: fromTable ? [String(of.account)] : [], readonly: fromTable ? [String(someone())] : [] },
         ...balances,
       },
@@ -845,6 +865,8 @@ async function main() {
       },
     };
   };
+  /** One that names the account, and has to do with no tokens at all. */
+  const names = (form: Form) => left(coin, null, form, { preTokenBalances: [], postTokenBalances: [] });
   /** Newest first: what each left in the account, and which of them failed. */
   function lived(steps: (bigint | null | "failed" | "unread" | "table" | object)[]): string[] {
     node.history = steps.map((step) => ({ signature: name(), err: step === "failed" ? { InstructionError: [0, "Custom"] } : null }));
@@ -873,8 +895,23 @@ async function main() {
   check("... and one of it that closed the account", same(await since(path[1]), { least: 0, most: 900, now: 0 }), await since(path[1]));
   path = lived([left(coin, 5n, "newer", { postTokenBalances: null }), 900_000_000n]);
   check("where a node has not kept what was held, that is not taken for nothing: nobody can say", (await since(path[1])) === null, await since(path[1]));
-  path = lived([left(coin, 5n, "newer", { postTokenBalances: undefined }), 900_000_000n]);
-  check("... nor where it says nothing of it", (await since(path[1])) === null, await since(path[1]));
+  for (const nothing of [{ postTokenBalances: undefined }, { preTokenBalances: undefined }, { preTokenBalances: null }]) {
+    path = lived([left(coin, null, "newer", nothing), 900_000_000n]);
+    check(`... nor where it says nothing of it: ${Object.keys(nothing)}`, (await since(path[1])) === null, await since(path[1]));
+  }
+  // Anybody's transaction can name it, a payment between two others for instance.
+  for (const form of ["legacy", "table", "newer"] as const) {
+    path = lived([names(form), 900_000_000n]);
+    check(`one that only names the account took nothing out of it: ${form}`, same(await since(path[1]), { least: 900, most: 900, now: 900 }), await since(path[1]));
+    path = lived([names(form), 700_000_000n, names(form), names(form), 1_000_000_000n, names(form), 900_000_000n]);
+    check(`... wherever it stands: ${form}`, same(await since(path[6]), { least: 700, most: 1_000, now: 700 }), await since(path[6]));
+    path = lived([names(form), 0n, names(form), 900_000_000n]);
+    check(`... and what had really gone is gone all the same: ${form}`, same(await since(path[3]), { least: 0, most: 900, now: 0 }), await since(path[3]));
+  }
+  path = lived([left(coin, null, "legacy", {}, null), 900_000_000n]);
+  check("nor did one that has to do with other tokens, and not with those", same(await since(path[1]), { least: 900, most: 900, now: 900 }), await since(path[1]));
+  path = lived([800_000_000n, names("legacy")]);
+  check("where the buy's own does not say what it left there, nobody can say", (await since(path[1])) === null, await since(path[1]));
   path = lived([left(coin, 5n, "newer", { preBalances: [1, 1] }), 900_000_000n]);
   check("nor where it counts the accounts in another way than they are given in", (await since(path[1])) === null, await since(path[1]));
   path = lived([left(graduated, 5n, "newer"), 900_000_000n]);
@@ -885,6 +922,16 @@ async function main() {
   path = lived(Array.from({ length: 51 }, () => 900_000_000n));
   check("one with more behind it than is read can never be told, and that is said: it is no node that does not answer", (await since(path[50])) === "never", await since(path[50]));
   check("... and the last that is read is", same(await since(path[49]), { least: 900, most: 900, now: 900 }), await since(path[49]));
+  const together = { now: 0, most: 0 };
+  node.takes = async () => {
+    together.most = Math.max(together.most, (together.now += 1));
+    await new Promise((go) => setImmediate(go));
+    together.now -= 1;
+  };
+  await since(path[49]);
+  node.takes = null;
+  check("... five at a time", together.most === 5 && together.now === 0, together);
+  check("... and never from what was kept of an earlier answer", [...node.stored].join() === "no-store", [...node.stored]);
   check("nor can one that has no name here, or no wallet", (await since(null)) === "never" && (await since(path[1], { wallet: null })) === "never" && (await since(null, { fillRef: `tx:0x${"1".repeat(64)}` })) === "never");
   for (const method of ["getSignaturesForAddress", "getTransaction"]) {
     path = lived([800_000_000n, 900_000_000n]);
@@ -896,6 +943,31 @@ async function main() {
   node.busy.add("getTransaction");
   check("nor where it has no time for it", (await since(path[1])) === null);
   node.busy.clear();
+  // It has no answer once, or twice.
+  const asks = () => node.asked.filter((a) => a.method === "getTransaction").length;
+  for (const stumble of ["busy", "none", "down"] as const) {
+    path = lived([800_000_000n, 900_000_000n]);
+    node.stumbles = [stumble, stumble];
+    node.asked.length = 0;
+    check(`a node that has no answer for one is asked again: ${stumble}`, same(await since(path[1]), { least: 800, most: 900, now: 800 }) && asks() === 4, [await since(path[1]), asks()]);
+  }
+  path = lived([900_000_000n]);
+  node.stumbles = ["busy", "none", "down"];
+  const [realTimer, pauses] = [globalThis.setTimeout, [] as (number | undefined)[]];
+  globalThis.setTimeout = ((go: () => void, ms?: number, ...rest: unknown[]) => (pauses.push(ms), realTimer(go, ms, ...rest))) as typeof setTimeout;
+  check("... three times in all", same(await since(path[0]), { least: 900, most: 900, now: 900 }) && node.stumbles.length === 0);
+  globalThis.setTimeout = realTimer;
+  // (The first is the time that all of it has.)
+  check("... and later each time", pauses.join() === "5000,400,800,1600", pauses);
+  node.stumbles = ["busy", "busy", "busy", "busy", "busy"];
+  check("... and no more than that", (await since(path[0])) === null && node.stumbles.length === 1, node.stumbles);
+  node.stumbles = ["hangs", "hangs"];
+  const askedAt = performance.now();
+  check("one that never answers is given up within its time", (await since(path[0])) === null && performance.now() - askedAt < 6_000, performance.now() - askedAt);
+  // (Longer than the wait before one is asked for again.)
+  await new Promise((go) => setTimeout(go, 600));
+  check("... and that question with it, and nobody asks again", node.hung.length === 1 && node.hung[0].aborted && node.stumbles.length === 1, [node.hung.map((h) => h.aborted), node.stumbles]);
+  node.stumbles = [];
 
   // ═════════════════ E. why the chain would not take it ═════════════════
   const failed = (by: PublicKey, code: number) => [`Program ${by} invoke [1]`, "Program log: x", `Program ${by} failed: custom program error: 0x${code.toString(16)}`];
