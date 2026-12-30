@@ -145,24 +145,27 @@ require.cache[provider] = {
 } as unknown as NodeJS.Module;
 let spot = require("./useSpotOrders") as typeof import("./useSpotOrders");
 let acct = require("./useAccountOrders") as typeof import("./useAccountOrders");
+let money = require("./useDollars") as typeof import("./useDollars");
 /** The hooks as a page has them that has just been loaded: of what they keep for as
  *  long as a page lives, there is nothing yet. */
 function newPage() {
-  for (const file of ["./usePermission", "./useSpotOrders", "./useAccountOrders"]) delete require.cache[require.resolve(file)];
+  for (const file of ["./errand", "./usePermission", "./useDollars", "./useSpotOrders", "./useAccountOrders"]) delete require.cache[require.resolve(file)];
   spot = require("./useSpotOrders") as typeof import("./useSpotOrders");
   acct = require("./useAccountOrders") as typeof import("./useAccountOrders");
+  money = require("./useDollars") as typeof import("./useDollars");
 }
 const { owesReports } = require("./fillFlow") as typeof import("./fillFlow");
 const { CHANGED_BEFORE, refusal, SLIDE_CHECKING } = require("./copy") as typeof import("./copy");
-const { LIMIT_ORDER_LASTS_MS, ORDER_SLIPPAGE_BPS } = require("./constants") as typeof import("./constants");
+const { LIMIT_ORDER_LASTS_MS, ORDER_SLIPPAGE_BPS, SWAP_WAITED_FOR_MS } = require("./constants") as typeof import("./constants");
 const { ONE_PER_ASSET } = require("./types") as typeof import("./types");
 const { RULES_VERSION } = require("./permit/types") as typeof import("./permit/types");
-const { KIT_LIMIT_MS, TURN_LIMIT_MS, VISIT_MS } = require("./usePermission") as typeof import("./usePermission");
+const { KIT_LIMIT_MS, TURN_LIMIT_MS } = require("./usePermission") as typeof import("./usePermission");
+const { VISIT_MS } = require("./errand") as typeof import("./errand");
 const { SEE_TO_IT_EVERY_MS, dueNow, heardThat } = require("./permit/due") as typeof import("./permit/due");
 const { listRequest } = require("./permit/request") as typeof import("./permit/request");
 const { networkOf, placesOn } = require("./permit/places") as typeof import("./permit/places");
 const { PERMIT_ASK_MS } = require("./constants") as typeof import("./constants");
-const { LATE_ASK_MS, LONGEST_PAUSE_MS, OrdersError, REQUEST_LIMIT_MS, RESEND_FOR_MS, RESEND_WAITS_MS, sendUntilAnswered, serverNow } = require("./client") as typeof import("./client");
+const { LATE_ASK_MS, LONGEST_PAUSE_MS, OrdersError, REQUEST_LIMIT_MS, RESEND_FOR_MS, RESEND_WAITS_MS, askBack, coinInOrders, placeOrder, sendUntilAnswered, serverNow } = require("./client") as typeof import("./client");
 /* eslint-enable @typescript-eslint/no-require-imports */
 const { act } = React;
 const { ACCOUNT_ORDERS_POLL_MS: ACCOUNT_POLL_MS } = acct;
@@ -175,6 +178,7 @@ type View = SpotOrders["orders"][number];
 const W = "WaLLet1111111111111111111111111111111111111";
 const HOOD = "0xabcdef0000000000000000000000000000000001";
 type PermitAnswer = import("./permit/types").PermitAnswer;
+type DollarSwaps = import("./dollars").DollarSwaps;
 
 let pass = 0;
 let fail = 0;
@@ -311,7 +315,37 @@ const server = {
   /** What the account has said of orders that fill by themselves, and what there
    *  is for its browser to do. */
   permit: noPermit(),
+  /** Dollars' worth of the chain's coin in the owner's wallet; null: always enough. */
+  purse: null as number | null,
+  /** What is on its book of that wallet (book.ts), in dollars: each swap that it has asked
+   *  a page for, and what is said to have come of it; what each order has of what came in;
+   *  and what none has. */
+  swaps: [] as { key: string; back: boolean; units: string; askKey: string | null; at: number; moved: string | null }[],
+  swapped: new Map<string, number>(),
+  rest: 0,
+  /** What is said to wait for orders in a wallet; and what of it is to go back, where that
+   *  is not what this server knows. */
+  aside: "0" as unknown,
+  left: null as Record<string, unknown> | null,
 };
+/** So many dollars, in SOL's base units: here one is worth a hundred. */
+const coins = (usd: number) => String(Math.round(usd * 10_000_000));
+/** The server is told what came of these. */
+function hears(came: unknown) {
+  for (const { key, units } of (came ?? []) as { key: string; units: string }[]) {
+    const it = server.swaps.find((s) => s.key === key);
+    if (!it || it.moved !== null) continue;
+    it.moved = units;
+    server.rest += (it.back ? Number(it.units) - Number(units) : Number(units)) / 10_000_000;
+  }
+}
+/** ... and asks for another. */
+function asksFor(back: boolean, usd: number, askKey: string | null = null) {
+  const it = { key: `swap-${server.swaps.filter((s) => s.key.startsWith("swap-")).length + 1}`, back, units: coins(usd), askKey, at: nowMs, moved: null };
+  server.swaps.push(it);
+  return { key: it.key, chain: A.chain, wallet: W, units: it.units };
+}
+const stillOpen = (askKey?: string) => server.swaps.filter((s) => s.moved === null).map((s) => ({ key: s.key, ago: nowMs - s.at, ...(askKey !== undefined && s.askKey === askKey ? { its: true } : {}) }));
 function noPermit() {
   return { state: "new" as PermitAnswer["state"], wallets: [{ chain: "solana", network: "devnet", address: W }, { chain: "robinhood", network: "46630", address: HOOD }] as PermitAnswer["wallets"], sign: [] as PermitAnswer["sign"], remove: [] as PermitAnswer["remove"], onGiven: null as null | (() => void) };
 }
@@ -328,6 +362,8 @@ function resetServer() {
   server.skewMs = null;
   server.pricedAgoMs = 0;
   server.permit = noPermit();
+  server.purse = null;
+  Object.assign(server, { swaps: [], swapped: new Map(), rest: 0, aside: "0", left: null });
   log.length = 0;
   kept.clear();
 }
@@ -344,6 +380,7 @@ function fillIt(o: View, ref = "intent:abcdefgh") {
     server.orders.push(mkOrder({ kind, side: "sell", asset: o.asset, levelUsd: String(Number(o.levelUsd) * (1 + gain / 100)), sizeUsd: null, sizeTokens: "1000", parentId: o.id }));
   }
 }
+const SHORT = { status: refusal("NOT_ENOUGH_FUNDS").status, json: { error: "NOT_ENOUGH_FUNDS", message: refusal("NOT_ENOUGH_FUNDS").message } };
 const SOLD = { status: 409, json: { error: "ALREADY_FILLED", message: "This order already filled." } };
 const CHANGED = { status: 409, json: { error: "CHANGED_SINCE", message: refusal("CHANGED_SINCE").message } };
 const CHANGED_FIRST = { status: 409, json: { error: "CHANGED_SINCE", message: CHANGED_BEFORE } };
@@ -371,6 +408,8 @@ function model(req: Req): Res {
   if (req.path === "/api/orders" && req.method === "POST") {
     const b = req.body ?? {};
     const key = String(b.idempotencyKey ?? "");
+    const coin = b.coin as { came: unknown; left: string[] } | undefined;
+    hears(coin?.came);
     const before = server.keys.get(key);
     if (before) return { status: 200, json: { order: before, replayed: true, replacedId: null, system: server.system } };
     const asset = b.asset as { chain: string; address: string };
@@ -397,6 +436,13 @@ function model(req: Req): Res {
     if (ONE_PER_ASSET[kind] ? server.orders.some((o) => own(o) && later(o)) : named && (named.closed.reason === "replaced" || (named.closed.reason === "user" && later(named)))) return CHANGED;
     const old = ONE_PER_ASSET[kind] ? server.orders.find((o) => own(o) && live(o)) : named && live(named) ? named : undefined;
     if (old?.status === "filling") return { status: 409, json: { error: "FILL_IN_PROGRESS", message: "This order is being filled right now." } };
+    const needs = (kind === "limit-buy" ? Number(b.sizeUsd) : 0) + 1;
+    const missing = server.purse === null ? 0 : needs - server.purse;
+    if (missing > 0) {
+      if (!coin) return SHORT;
+      const open = stillOpen(key).filter((s) => !coin.left.includes(s.key));
+      return { ...SHORT, json: { ...SHORT.json, ...(open.length > 0 ? { open } : { swap: asksFor(false, missing, key) }) } };
+    }
     if (old) {
       old.status = "cancelled";
       old.closed = { at: new Date(nowMs).toISOString(), reason: "replaced" };
@@ -419,6 +465,8 @@ function model(req: Req): Res {
     });
     server.orders.push(o);
     server.keys.set(key, o);
+    server.swapped.set(o.id, server.rest);
+    server.rest = 0;
     if (old) server.instead.set(old.id, o);
     return { status: 201, json: { order: o, replayed: false, replacedId, system: server.system } };
   }
@@ -443,6 +491,21 @@ function model(req: Req): Res {
     if (what === "on" || what === "off") permit.state = what;
     const { state, wallets, sign, remove } = permit;
     return { status: 200, json: { permission: { state, wallets: state === "none" ? [] : wallets, sign: state === "on" ? sign : [], remove, later: false } } };
+  }
+  if (req.path === "/api/orders/back" && req.method === "POST") {
+    const b = req.body ?? {};
+    if (b.do === "aside") return { status: 200, json: { units: server.aside } };
+    if (server.left !== null) return { status: 200, json: server.left };
+    if (b.do !== "back" && b.do !== "look") return { status: 400, json: { error: "INVALID_BODY", message: "The request couldn't be read." } };
+    hears(b.came);
+    const open = stillOpen();
+    for (const x of server.orders.filter((o) => !live(o))) {
+      server.rest += server.swapped.get(x.id) ?? 0;
+      server.swapped.delete(x.id);
+    }
+    const swap = server.rest >= 2 && open.length === 0 && b.do === "back" ? asksFor(true, server.rest) : null;
+    if (swap) server.rest = 0;
+    return { status: 200, json: { swap, open, later: open.length > 0 } };
   }
   const o = server.orders.find((x) => x.id === seg[2]);
   if (!o) return { status: 404, json: { error: "NOT_FOUND", message: "That order doesn't exist." } };
@@ -589,7 +652,7 @@ function deferred<T>() {
 // ───────────── mounting ─────────────
 let STRICT = false;
 const wrap = (el: React.ReactElement) => (STRICT ? React.createElement(React.StrictMode, null, el) : el);
-function mountSpot(asset: { chain: string; address: string } | null, opts?: { enabled?: boolean; pollMs?: number }) {
+function mountSpot(asset: { chain: string; address: string } | null, opts?: { enabled?: boolean; pollMs?: number; dollars?: DollarSwaps }) {
   const out = { current: null as unknown as SpotOrders, seen: [] as SpotOrders[] };
   let props = { asset, opts };
   function Probe(p: typeof props) {
@@ -621,7 +684,7 @@ function mountSpot(asset: { chain: string; address: string } | null, opts?: { en
     },
   };
 }
-function mountAccount(opts?: { enabled?: boolean; pollMs?: number }) {
+function mountAccount(opts?: { enabled?: boolean; pollMs?: number; dollars?: DollarSwaps }) {
   const out = { current: null as unknown as AccountOrders, seen: [] as AccountOrders[] };
   function Probe() {
     out.current = acct.useAccountOrders(opts);
@@ -2406,7 +2469,7 @@ async function main() {
       ["the price could not be read", { status: 503, json: { error: "PRICE_UNAVAILABLE", message: "Live price unavailable. Try again in a moment." } }],
       ["it stood on the wrong side of the price", { status: 422, json: { error: "LEVEL_NOT_UNDER_PRICE", message: "Set it under today's price", priceUsd: 0.09 } }],
       ["too many", { status: 409, json: { error: "TOO_MANY_ORDERS", message: "You have 50 open orders." } }],
-      ["something else was going on", { status: 409, json: { error: "BUSY", message: "Still finishing your last slide. Try again in a moment." } }],
+      ["something else was going on", { status: 409, json: { error: "BUSY", message: SLIDE_CHECKING } }],
     ] as const) {
       resetServer();
       server.orders.push(aStop({ levelUsd: "0.08" }));
@@ -4475,6 +4538,15 @@ async function main() {
     await advance(RESEND_FOR_MS);
     check("W2 a request that was stopped is not sent again, and may have been carried out", runs === 1 && p.done && p.value?.ok === false && p.value.unsure === true, [runs, p.value]);
   }
+  // A step of something longer (an order, once its money was swapped) whose turn comes too
+  // late is not taken: it was not carried out, and that is said.
+  {
+    let runs = 0;
+    const p = start(() => sendUntilAnswered(() => Promise.resolve((runs += 1)), { from: Date.now() - RESEND_FOR_MS - 1 }));
+    await flush();
+    const is = p.value;
+    check("W3 a step whose turn comes too late is not taken, and says that it took too long", runs === 0 && p.done && is?.ok === false && !is.unsure && is.error.message === "Sigma took too long to answer. Try again in a moment.", [runs, is]);
+  }
   // ── Paused while placing: the controls go at once ──
   {
     resetServer();
@@ -5946,6 +6018,316 @@ async function main() {
     kept.set(MARK, String(nowMs - SEE_TO_IT_EVERY_MS));
     check("P11 nor does a page that is gone", await again("ask,give,ask"), asked());
     console.info = info;
+  }
+
+  // ── M: an order in dollars ──
+  // (What the swaps come to, and what goes wrong between them, is dollars.check.ts'.
+  // Here: the hooks set it off, what is said on the road, and an app that has no swaps is
+  // as it was.)
+  /** What the app's swaps were asked for. */
+  const swapsAsked: string[] = [];
+  let swapping: Promise<unknown> = Promise.resolve();
+  /** What has come of each, by its key: the app's own books. (Null: that is not known
+   *  yet.) */
+  const swapped = new Map<string, bigint | null>();
+  const before: DollarSwaps["before"] = async ({ key, chain, wallet, units }) => {
+    swapsAsked.push(`${key} in, ${units} of ${chain} for ${wallet}`);
+    swapped.set(key, null);
+    await swapping;
+    server.purse = (server.purse ?? 0) + Number(units) / 10_000_000;
+    swapped.set(key, units);
+    return { ok: true, units };
+  };
+  const dollars: DollarSwaps = {
+    before,
+    after: async ({ key, units }) => {
+      swapsAsked.push(`${key} out, ${units}`);
+      server.purse = (server.purse ?? 0) - Number(units) / 10_000_000;
+      swapped.set(key, units);
+      return { ok: true, units };
+    },
+    movedBy: async (key) => {
+      swapsAsked.push(`${key}?`);
+      const units = swapped.get(key);
+      return units === undefined ? "never" : units;
+    },
+  };
+  /** The swaps that the app was asked for, and not what it was asked about them. */
+  const swapsMade = () => swapsAsked.filter((it) => !it.endsWith("?"));
+  const words = (came: unknown) => (came as { key: string; units: string }[]).map((c) => `${c.key}: ${c.units}`);
+  const backs = (from = 0) => log.slice(from).filter((r) => r.path === "/api/orders/back").map((r) => [r.body?.do, ...words(r.body?.came ?? [])].join(" "));
+  /** What was said of the coin with each placement. */
+  const coinSaid = (from = 0) => log.slice(from).filter(isPlacing).map(({ body }) => (body?.coin === undefined ? "nothing" : [...words((body.coin as { came: unknown }).came), ...(body.coin as { left: string[] }).left.map((key) => `${key} left`)].join()));
+  const buyFor50 = { kind: "limit-buy", priceUsd: 0.08, usd: 50, pct: null, wallet: W } as const;
+  /** The app's shell, on a page that has no orders on it. */
+  const mountShell = async (given?: DollarSwaps) => {
+    const Shell = () => (money.useBringBack(given), null);
+    const root: Root = createRoot(container() as unknown as Element);
+    await act(async () => {
+      root.render(React.createElement(Shell));
+      await settle();
+    });
+    return () =>
+      act(async () => {
+        root.unmount();
+        await settle();
+      });
+  };
+  /** A page that is closed: nothing that it waited for comes to it. */
+  const closes = () => {
+    timers.clear();
+    newPage();
+  };
+  const moneyPage = (purse: number | null) => {
+    closes();
+    page();
+    swapsAsked.length = 0;
+    swapped.clear();
+    dollars.before = before;
+    swapping = Promise.resolve();
+    server.purse = purse;
+  };
+  {
+    moneyPage(20);
+    const h = mountSpot(A, { dollars });
+    const a = mountAccount({ dollars });
+    await h.mount();
+    await a.mount();
+    await flush();
+    check("M1 a page that is opened asks once what orders have left, whatever screens it has", backs().join() === "back", backs());
+    const gate = deferred<void>();
+    swapping = gate.promise;
+    const p = start(() => h.out.current.place(buyFor50));
+    await flush();
+    const first = log.filter(isPlacing);
+    const key = String(first[0]?.body?.idempotencyKey);
+    check("M1 the wallet has too little of the coin: what is missing is made of dollars, and nothing stands yet", swapsAsked.join() === `swap-1 in, ${coins(31)} of solana for ${W}` && !p.done && first.length === 1 && server.orders.length === 0 && h.out.current.orders.length === 0, [swapsAsked, p.done]);
+    await advance(20_000);
+    gate.resolve();
+    await flush();
+    const both = log.filter(isPlacing).map((r) => r.body ?? {});
+    check("M1 then it is the same order that is asked for, as of the same tap, and says how much has come in", p.done && p.value?.ok === true && both.length === 2 && both[1].idempotencyKey === key && both[1].askedAt === both[0].askedAt && coinSaid().join("; ") === `; swap-1: ${coins(31)}` && Number(both[1].sentAt) - Number(both[0].sentAt) === 20_000, [p.value, both]);
+    await advance(3_000);
+    check("M1 ... which stands, and what was swapped for it is its own", h.out.current.chart.length === 1 && server.rest === 0 && swapsMade().length === 1 && backs().every((b) => b === "back"), [swapsAsked, backs()]);
+    check("M1 ... and this browser keeps nothing of it", ![...kept].flat().some((it) => it.includes("swap")), [...kept]);
+
+    const from = log.length;
+    const { id } = server.orders[0];
+    const c = await doing(() => h.out.current.cancel(id));
+    await advance(10_000);
+    check("M2 taken down, its money goes back into dollars, and the server is told", c.ok && swapsMade()[1] === `swap-2 out, ${coins(31)}` && backs(from).join() === `back,back swap-2: ${coins(31)},back` && server.purse === 20, [c, swapsAsked, backs(from)]);
+    await advance(2 * ACCOUNT_POLL_MS);
+    check("M2 ... once, and looked at once more", swapsMade().length === 2 && backs(from).length === 3, [swapsAsked, backs(from)]);
+
+    let n = log.length;
+    server.purse = 60;
+    const plain = await doing(() => h.out.current.place(buyFor50));
+    check("M3 a wallet that has enough: one request, and no swap", plain.ok && coinSaid(n).join("; ") === "" && log.slice(n).filter(isPlacing).length === 1 && swapsMade().length === 2);
+    server.purse = 20;
+    dollars.before = async () => ({ ok: false, message: "You have $3.10 in dollars." });
+    const no = await doing(() => h.out.current.place({ ...buyFor50, priceUsd: 0.07 }));
+    check("M3 there are too few dollars: it is not placed, and its owner reads what the swap says", !no.ok && !no.unsure && no.code === "NOT_ENOUGH_FUNDS" && no.message === "You have $3.10 in dollars." && server.orders.filter(live).length === 1, no);
+    await advance(5_000);
+    check("M3 ... and the server is told that nothing came of it", server.swaps.every((it) => it.moved !== null) && backs().at(-1) === "back swap-3: 0", backs());
+
+    // A sell needs its network fee.
+    dollars.before = before;
+    server.purse = 0.25;
+    n = log.length;
+    swapsAsked.length = 0;
+    const thin = await doing(() => h.out.current.place({ kind: "stop-loss", priceUsd: 0.04, usd: null, pct: 100, wallet: W }));
+    const [asked, again] = log.slice(n).filter(isPlacing).map((r) => r.body ?? {});
+    check("M3 a stop whose network fee is not there: that much is made of dollars", thin.ok && swapsAsked.join() === `swap-4 in, ${coins(0.75)} of solana for ${W}` && again.idempotencyKey === asked.idempotencyKey && coinSaid(n).at(-1) === `swap-4: ${coins(0.75)}`, [thin, swapsAsked, again]);
+    await h.unmount();
+    await a.unmount();
+  }
+  {
+    // Another device of theirs has a swap under way for that wallet, and one of which
+    // nobody has said what came of it.
+    moneyPage(20);
+    const at = nowMs - 40_000;
+    server.swaps.push({ key: "theirs", back: false, units: coins(9), askKey: "another", at, moved: null }, { key: "lost", back: false, units: coins(5), askKey: "a-third", at, moved: null });
+    swapped.set("lost", null);
+    swapped.set("theirs", null);
+    const h = mountSpot(A, { dollars });
+    await h.mount();
+    await flush();
+    swapsAsked.length = 0;
+    swapped.set("lost", BigInt(coins(5)));
+    const from = log.length;
+    server.purse = 25;
+    const p = start(() => h.out.current.place(buyFor50));
+    await flush();
+    check("M4 what came of the earlier ones is found out first", !p.done && swapsAsked.slice(0, 2).join() === "theirs?,lost?" && server.orders.length === 0, swapsAsked);
+    await advance(SWAP_WAITED_FOR_MS - 10_000);
+    const early = p.done;
+    await advance(20_000);
+    check("M4 ... for so long; and then it has a swap of its own", !early && p.done && p.value?.ok === true && swapsMade().join() === `swap-1 in, ${coins(26)} of solana for ${W}`, [early, p.value, swapsAsked]);
+    check("M4 ... which is all said with the same order", coinSaid(from).join("; ") === `; lost: ${coins(5)},theirs left,lost left; swap-1: ${coins(26)},theirs left,lost left`, coinSaid(from));
+    await h.unmount();
+  }
+  {
+    // The answer that asked for a swap is lost on its way.
+    moneyPage(20);
+    const h = mountSpot(A, { dollars });
+    await h.mount();
+    await flush();
+    let lost = 0;
+    server.intercept = (req) => {
+      if (!isPlacing(req) || lost > 0) return undefined;
+      lost += 1;
+      model(req);
+      return "network";
+    };
+    const from = log.length;
+    const began = nowMs;
+    const p = start(() => h.out.current.place(buyFor50));
+    let took = 0;
+    while (!p.done && took < 60) {
+      await advance(1_000);
+      took += 1;
+    }
+    check("M5 the word for a swap was lost on its way: it is never made, and the order has another at once", p.done && p.value?.ok === true && took <= 3 && swapsAsked.join() === `swap-2 in, ${coins(31)} of solana for ${W}` && coinSaid(from).join("; ") === `; ; swap-1: 0,swap-1 left; swap-2: ${coins(31)},swap-1 left`, [p.value, took, nowMs - began, swapsAsked, coinSaid(from)]);
+    await h.unmount();
+  }
+  {
+    moneyPage(20);
+    const h = mountSpot(A);
+    const a = mountAccount();
+    await h.mount();
+    await a.mount();
+    await flush();
+    const no = await doing(() => h.out.current.place(buyFor50));
+    check("M6 an app that has no swaps: refused, as the server says it", !no.ok && no.code === "NOT_ENOUGH_FUNDS" && no.message === refusal("NOT_ENOUGH_FUNDS").message && coinSaid().join() === "nothing", no);
+    server.purse = 60;
+    const placed = await doing(() => h.out.current.place(buyFor50));
+    if (placed.ok) await doing(() => h.out.current.cancel(placed.order.id));
+    await advance(2 * ACCOUNT_POLL_MS);
+    check("M6 ... and nobody asks what an order has left", placed.ok && server.orders.every((o) => o.status === "cancelled") && backs().length === 0, backs());
+
+    // What waits for orders, asked by the page's own ticket.
+    const from = log.length;
+    server.aside = "123456789012345678901";
+    const waits = [await doing(() => coinInOrders("robinhood", W)), await doing(() => coinInOrders("solana", W, { but: "an-order" }))];
+    const sent = log.slice(from).map((r) => [r.method, r.path, JSON.stringify(r.body)].join(" "));
+    check("M6 how much of a wallet's coin waits for orders: asked with that wallet alone, and read to the last unit", waits.every((n) => n === 123_456_789_012_345_678_901n) && sent.join() === [`{"do":"aside","chain":"robinhood","wallet":"${W}"}`, `{"do":"aside","chain":"solana","wallet":"${W}","but":"an-order"}`].map((b) => `POST /api/orders/back ${b}`).join(), [waits.map(String), sent]);
+    const odd = [];
+    for (const units of [null, 5, "", "-1", "1.5"]) {
+      server.aside = units;
+      odd.push(await doing(() => coinInOrders("solana", W).then(String, (e: unknown) => (e instanceof OrdersError ? e.code : e))));
+    }
+    check("M6 ... and an answer that is no such figure is none", odd.every((o) => o === "BAD_ANSWER"), odd);
+
+    // An answer that asks for a swap, or names one.
+    const swap = { key: "a-swap", chain: "solana", wallet: W, units: "5" };
+    const oddSwaps = [{ ...swap, units: 5 }, { ...swap, units: "-5" }, { ...swap, wallet: "" }, { ...swap, key: undefined }, { ...swap, chain: 7 }, "a swap", []];
+    const oddOpen = [null, {}, [null], [{ key: 7, ago: 5 }], [{ key: "", ago: 5 }], [{ key: "a-swap" }], [{ key: "a-swap", ago: "5" }]];
+    const wrong = [...oddSwaps.map((it) => ({ swap: it, open: [], later: false })), ...oddOpen.map((open) => ({ swap: null, open, later: false })), { swap: null, open: [] }];
+    const read = [];
+    for (const left of [{ swap, open: [{ key: "another", ago: 5 }], later: true }, ...wrong]) {
+      server.left = left;
+      read.push(await doing(() => askBack([]).then((it) => `${it.swap?.units} of ${it.swap?.key}, ${it.open.map((o) => o.key)}, ${it.later}`, (e: unknown) => (e instanceof OrdersError ? e.code : e))));
+    }
+    server.left = null;
+    check("M6 what is to go back is read as it was sent, and what cannot be read is no answer at all", read.join("; ") === ["5 of a-swap, another, true", ...wrong.map(() => "BAD_ANSWER")].join("; "), read);
+    const told = [];
+    for (const more of [{ swap }, { open: [{ key: "another", ago: 5, its: true }] }, ...oddSwaps.map((it) => ({ swap: it })), ...oddOpen.map((open) => ({ open }))]) {
+      server.intercept = (req) => (isPlacing(req) ? { ...SHORT, json: { ...SHORT.json, ...more } } : undefined);
+      const e = await doing(() => placeOrder({ asset: A, kind: "limit-buy", levelUsd: 0.05, sizeUsd: 50, wallet: W, idempotencyKey: "a-key-of-its-own", askedAt: serverNow() }).then(() => null, (e: unknown) => e as InstanceType<typeof OrdersError>));
+      told.push([e?.code, e?.swap?.key, e?.open?.map((o) => o.key)].join());
+    }
+    server.intercept = null;
+    check("M6 ... and so it is with a refusal, which is one all the same", told.join("; ") === ["NOT_ENOUGH_FUNDS,a-swap,", "NOT_ENOUGH_FUNDS,,another", ...[...oddSwaps, ...oddOpen].map(() => "NOT_ENOUGH_FUNDS,,")].join("; "), told);
+    await h.unmount();
+    await a.unmount();
+  }
+  {
+    // A page that is left open, with nothing going on.
+    moneyPage(80);
+    const h = mountSpot(A, { dollars });
+    await h.mount();
+    await advance(VISIT_MS - 60_000);
+    const once = backs().length;
+    await advance(120_000);
+    check("M7 a page that is left open asks what orders have left again, an hour later", once === 1 && backs().join() === "back,back", backs());
+    await h.unmount();
+    await advance(2 * VISIT_MS);
+    check("M7 ... and not once it is gone", backs().length === 2, backs());
+  }
+  {
+    // A page that has no orders on it: what a stop has sold goes back all the same.
+    moneyPage(80);
+    const sale = aStop({ status: "filled" });
+    server.orders.push(sale);
+    server.swapped.set(sale.id, 40);
+    const none = await mountShell();
+    await flush();
+    check("M8 a shell that has no swaps asks nothing", backs().length === 0, backs());
+    await none();
+    const gone = await mountShell(dollars);
+    const too = await mountShell(dollars);
+    await flush();
+    await advance(10_000);
+    check("M8 the app's shell sets it off by itself, once in a visit", swapsAsked.join() === `swap-1 out, ${coins(40)}` && backs().join() === `back,back swap-1: ${coins(40)},back`, [swapsAsked, backs()]);
+
+    // A page that is closed in the middle of a swap.
+    dollars.before = async (it) => {
+      void before(it);
+      return new Promise<never>(() => {});
+    };
+    const gate = deferred<void>();
+    swapping = gate.promise;
+    server.purse = 0;
+    swapsAsked.length = 0;
+    const h = mountSpot(A, { dollars });
+    await h.mount();
+    await flush();
+    void h.out.current.place(buyFor50);
+    await flush();
+    await h.unmount();
+    await gone();
+    await too();
+    closes();
+    let from = log.length;
+    const next = await mountShell(dollars);
+    await flush();
+    check("M9 its page is gone: the next one is told of that swap, and asks the app what came of it", backs(from).join() === "back" && swapsAsked.join() === `swap-2 in, ${coins(51)} of solana for ${W},swap-2?`, [backs(from), swapsAsked]);
+    // (It comes in after all, with nobody there who waits for it.)
+    gate.resolve();
+    await flush();
+    from = log.length;
+    await advance(10 * 60_000);
+    check("M9 ... again after a while, and what came in goes back", backs(from).join() === ["back", `back swap-2: ${coins(51)}`, `back swap-3: ${coins(51)}`, "back"].join() && swapsAsked.slice(2).join() === ["swap-2?", `swap-3 out, ${coins(51)}`].join() && server.purse === 0, [backs(from), swapsAsked, server.purse]);
+    await advance(VISIT_MS / 2);
+    check("M9 ... once", backs(from).length === 4 && swapsAsked.length === 4, [backs(from), swapsAsked]);
+    await next();
+  }
+  {
+    // Something is traded by hand, in the app's own hook, while an order leaves its money.
+    moneyPage(80);
+    const h = mountSpot(A, { dollars });
+    await h.mount();
+    await flush();
+    const sale = aStop({ status: "filled" });
+    server.orders.push(sale);
+    server.swapped.set(sale.id, 40);
+    const from = log.length;
+    const gate = deferred<string>();
+    const trade = start(() => money.byHand(() => gate.promise));
+    await flush();
+    h.out.current.cancel(sale.id).catch(() => {});
+    await flush();
+    check("M10 a trade by hand: nothing is swapped beside it", swapsAsked.length === 0 && !trade.done, [backs(from), swapsAsked]);
+    gate.resolve("its receipt");
+    await flush();
+    check("M10 ... as soon as it is over the server looks at what is gone, and is not asked for any yet", trade.value === "its receipt" && backs(from).at(-1) === "look" && backs(from).every((b) => b === "look") && swapsAsked.length === 0, [trade.value, backs(from), swapsAsked]);
+    const then = log.length;
+    await advance(60_000);
+    check("M10 ... and once the wallet shows it, what an order has left goes back", backs(then).slice(0, 2).join() === ["back", `back swap-1: ${coins(40)}`].join() && backs(then).every((b) => !b.startsWith("look")) && swapsAsked.join() === `swap-1 out, ${coins(40)}`, [backs(then), swapsAsked]);
+    const lost = await doing(() => money.byHand(async () => Promise.reject(new Error("no signature"))).then(() => "made", (e: Error) => e.message));
+    check("M10 one that comes to nothing ends as it ended", lost === "no signature", lost);
+    await advance(60_000);
+    await h.unmount();
   }
   check("... nor here, to the end", maxReadsInFlight <= 1, maxReadsInFlight);
   check("and every placement and every cancel said when it was asked for, once the page knew the time", undated.length === 0 && dated > 300, [dated, undated.slice(0, 5)]);

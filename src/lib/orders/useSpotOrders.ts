@@ -79,6 +79,13 @@
 //               result is the server's word on the order; an engine's "done"
 //               alone never fills one.
 //
+// ── DOLLARS ──
+// With `opts.dollars`, the app's own two swaps, an order is paid for from its owner's
+// dollars wherever their wallet has too little of the chain's coin, and what it leaves
+// goes back into them (dollars.ts). `place` then takes as long as the swap does, and
+// only its answer says that an order stands. Without them, as on a test network, an
+// order is paid with what lies in the wallet.
+//
 // ── WHEN THE SERVER IS ASKED AGAIN ──
 // While the page is visible and the asset has a live order, the server is
 // asked to look again every `pollMs`, so an open page sees an order become
@@ -115,6 +122,8 @@ import {
 } from "./client";
 import { LIMIT_ORDER_LASTS_MS } from "./constants";
 import { refusal } from "./copy";
+import type { DollarSwaps } from "./dollars";
+import { changedElsewhere, usePageVisible } from "./errand";
 import {
   owesReports,
   runFill,
@@ -125,8 +134,21 @@ import {
   type RunFillArgs,
   type TradeLike,
 } from "./fillFlow";
-import { ONE_PER_ASSET, assetKey, isLive, placeOf, type OrderAsset, type OrderKind, type OrderSystemView, type PlaceOrderInput, type SpotOrderView } from "./types";
-import { changedElsewhere, usePermission, type OrderPermission } from "./usePermission";
+import {
+  ONE_PER_ASSET,
+  ORDER_SIDE,
+  assetKey,
+  isLive,
+  placeOf,
+  type CoinWords,
+  type OrderAsset,
+  type OrderKind,
+  type OrderSystemView,
+  type PlaceOrderInput,
+  type SpotOrderView,
+} from "./types";
+import { placeInDollars, useDollars } from "./useDollars";
+import { usePermission, type OrderPermission } from "./usePermission";
 import { chartOrders, isDrawnWatched, laysAlone, type ChartOrder } from "./view";
 
 // ─────────────────────────── the figures ───────────────────────────
@@ -265,18 +287,6 @@ export interface SpotOrders {
 
 // ─────────────────────────── shared with the account's view ───────────────────────────
 
-/** Is the tab on screen? True until the browser says otherwise. */
-export function usePageVisible(): boolean {
-  const [visible, setVisible] = useState(true);
-  useEffect(() => {
-    const read = () => setVisible(document.visibilityState !== "hidden");
-    read();
-    document.addEventListener("visibilitychange", read);
-    return () => document.removeEventListener("visibilitychange", read);
-  }, []);
-  return visible;
-}
-
 /** For how long the same order, asked for again after nobody answered, is the same
  *  placement (client.ts `NOT_ANSWERED`), counted from when its owner was last told
  *  so. */
@@ -354,11 +364,12 @@ const sortOf = (asset: OrderAsset, kind: OrderKind): string => `${assetKey(asset
  * Place this order ONCE, for everyone who asks for it. `same` is what makes it
  * the same order, `terms` what it is wanted with, `shown` the one this page
  * shows there (`Asked`), `sort` its asset and place, `ends` whether another of
- * that sort may end by it (it takes that one's place), and `send` sends its
- * request under the key it is given, naming the order it is given, and saying
- * when it was asked for: this tap, by the server's clock. That stays the same
- * with every try and every step: it is by this that a request held up on its
- * way is told from what its owner has asked for since.
+ * that sort may end by it (it takes that one's place), `buys` whether it is a buy,
+ * and `send` sends its request under the key it is given, naming the order it is
+ * given, and saying what there is to say of the coin that pays for it (dollars.ts),
+ * and when it was asked for: this tap, by the server's clock. That stays the same
+ * with every try and every step: it is by this that a request held up on its way is
+ * told from what its owner has asked for since.
  *
  * ONE call is at it at a time, however often its owner taps. Of two, one could
  * still place what the other had just been refused. So a tap that finds a call
@@ -382,7 +393,7 @@ const sortOf = (asset: OrderAsset, kind: OrderKind): string => `${assetKey(asset
  * the price had just come to it.)
  *
  * WHAT WAS ASKED FOR IS ABOUT NOW: two minutes for all of its steps, not for
- * each of them.
+ * each of them. (But its dollars may have to be swapped first, dollars.ts.)
  */
 async function placeOnce(
   same: string,
@@ -390,7 +401,8 @@ async function placeOnce(
   shown: string | null,
   sort: string,
   ends: boolean,
-  send: (key: string, named: string | null, askedAt: number | null) => Promise<PlacedOrderAnswer>
+  buys: boolean,
+  send: (key: string, named: string | null, askedAt: number | null, coin: CoinWords | null) => Promise<PlacedOrderAnswer>
 ): Promise<Sent<PlacedOrderAnswer>> {
   const from = Date.now();
   /** Since this was last asked for, its owner has asked for something by which it
@@ -430,13 +442,15 @@ async function placeOnce(
   };
   const ask = async (asked: Asked): Promise<Sent<PlacedOrderAnswer>> => {
     keep(asked);
-    const sent = await sendUntilAnswered(() => send(asked.key, asked.over?.id ?? asked.shown, askedAt), { from, late: { lostAt: asked.lostAt }, pause });
-    if (!sent.ok) {
-      asked.lostAt = sent.lostAt;
-      // Its owner is told now. (Counted from the tap, the ten minutes of a phone
-      // that slept in between were over before anyone had been told anything.)
-      asked.at = Date.now();
-    }
+    const tell = async (from: number, coin: CoinWords | null) => {
+      const sent = await sendUntilAnswered(() => send(asked.key, asked.over?.id ?? asked.shown, askedAt, coin), { from, late: { lostAt: asked.lostAt }, pause });
+      if (!sent.ok) asked.lostAt = sent.lostAt;
+      return sent;
+    };
+    const sent = await placeInDollars(from, buys, tell);
+    // Its owner is told now. (Counted from the tap, the ten minutes of a phone that
+    // slept in between were over before anyone had been told anything.)
+    if (!sent.ok) asked.at = Date.now();
     return sent;
   };
   const placeIt = async (): Promise<Placed> => {
@@ -729,7 +743,7 @@ interface Scope {
   ctl: AbortController;
 }
 
-export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolean; pollMs?: number } = {}): SpotOrders {
+export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolean; pollMs?: number; dollars?: DollarSwaps } = {}): SpotOrders {
   const enabled = opts.enabled ?? true;
   const every = Math.max(ORDERS_MIN_POLL_MS, opts.pollMs ?? ORDERS_POLL_MS);
   // By its two strings, never by the object: a caller may build a new one on
@@ -1018,12 +1032,9 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
   }, [key, visible, hasLive]);
 
   // ── Orders that fill by themselves ──
-  const permission = usePermission({
-    fills: shown.system?.fillsWhileAway ?? null,
-    visible,
-    follows: key,
-    live: shown.listed ? liveIds(shown.orders) : null,
-  });
+  const screen = { visible, follows: key, live: shown.listed ? liveIds(shown.orders) : null };
+  const permission = usePermission(shown.system?.fillsWhileAway ?? null, screen);
+  useDollars(opts.dollars, screen);
   const readAgain = useCallback(() => {
     if (scopeRef.current) void requestList(scopeRef.current);
   }, [requestList]);
@@ -1077,8 +1088,17 @@ export function useSpotOrders(asset: OrderAsset | null, opts: { enabled?: boolea
       // Not stopped when the page moves on: a placement half sent is the one
       // case where not hearing the answer is worst.
       const ends = ONE_PER_ASSET[draft.kind] || !!draft.replaces;
-      const sent = await placeOnce(JSON.stringify(order), rest, shown, sortOf(own, draft.kind), ends, (key, named, askedAt) =>
-        placeOrder({ ...order, ...chart, ...rest, ...(named ? { replaces: named } : {}), ...(askedAt === null ? {} : { askedAt }), idempotencyKey: key })
+      const buys = ORDER_SIDE[draft.kind] === "buy";
+      const sent = await placeOnce(JSON.stringify(order), rest, shown, sortOf(own, draft.kind), ends, buys, (key, named, askedAt, coin) =>
+        placeOrder({
+          ...order,
+          ...chart,
+          ...rest,
+          ...(named ? { replaces: named } : {}),
+          ...(askedAt === null ? {} : { askedAt }),
+          ...(coin === null ? {} : { coin }),
+          idempotencyKey: key,
+        })
       );
       const scope = here();
       if (!sent.ok) {

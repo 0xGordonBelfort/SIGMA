@@ -16,6 +16,8 @@
 //                the situation. Always fit to show a trader
 //   priceUsd     the price a level was judged against, where the refusal is
 //                about which side of the price it stands on
+//   swap, open   where the coin that pays for the order is not there: what the page is
+//                to swap for it, or to find out first (dollars.ts)
 //   unavailable  orders are not on offer to this viewer right now (signed out,
 //                not switched on, or paused as a READ sees it): the screen
 //                hides its order controls
@@ -41,11 +43,12 @@
 //   POST   /api/orders/[id]/fill/report         reportFill
 //   POST   /api/orders/check                    checkOrders
 //   POST   /api/orders/permission               askPermission, givePermission
+//   POST   /api/orders/back                     askBack, coinInOrders
 
 import { PLACE_ANSWER_WITHIN_MS, REQUEST_RUNS_MS } from "./constants";
 import { REFUSAL_CODES, refusal } from "./copy";
 import type { PermitAnswer, PermitGiven, PermitRequest } from "./permit/types";
-import type { BegunFill, PlacedOrder } from "./service";
+import type { BegunFill, CoinsBack, PlacedOrder } from "./service";
 import {
   ORDER_KINDS,
   ORDER_STATUSES,
@@ -56,6 +59,9 @@ import {
   type OrderSystemView,
   type PlaceOrderInput,
   type SpotOrderView,
+  type SwapAsked,
+  type SwapEnd,
+  type SwapOpen,
 } from "./types";
 
 // ─────────────────────────── the one error ───────────────────────────
@@ -79,6 +85,9 @@ export class OrdersError extends Error {
   /** The price the server judged a level against, where the refusal says
    *  which side of it the level stands on. */
   readonly priceUsd?: number;
+  /** What the page is to swap for it, and what it is to find out first. */
+  readonly swap?: SwapAsked;
+  readonly open?: readonly SwapOpen[];
   /** How long the server asked the caller to wait, when it said. */
   readonly retryAfterMs: number | null;
   /** Orders are not on offer to this viewer right now. */
@@ -92,6 +101,8 @@ export class OrdersError extends Error {
     status: number;
     message: string;
     priceUsd?: number;
+    swap?: SwapAsked;
+    open?: readonly SwapOpen[];
     retryAfterMs?: number | null;
     unavailable?: boolean;
     unanswered?: boolean;
@@ -101,6 +112,8 @@ export class OrdersError extends Error {
     this.code = init.code;
     this.status = init.status;
     if (init.priceUsd !== undefined) this.priceUsd = init.priceUsd;
+    if (init.swap !== undefined) this.swap = init.swap;
+    if (init.open !== undefined) this.open = init.open;
     this.retryAfterMs = init.retryAfterMs ?? null;
     this.unavailable = init.unavailable ?? false;
     this.unanswered = init.unanswered ?? false;
@@ -136,7 +149,7 @@ export function asOrdersError(e: unknown): OrdersError {
 
 /** How long each kind of request may take. All but a read: before it answers
  *  one of those the server may read a price and look for a trade. */
-export const REQUEST_LIMIT_MS = { read: 15_000, place: PLACE_ANSWER_WITHIN_MS, begin: 35_000, report: 35_000, cancel: 30_000, permission: 45_000 } as const;
+export const REQUEST_LIMIT_MS = { read: 15_000, place: PLACE_ANSWER_WITHIN_MS, begin: 35_000, report: 35_000, cancel: 30_000, permission: 45_000, back: 45_000 } as const;
 
 export interface CallOptions {
   /** Stops the request. The fetcher then throws an `OrdersError` "ABORTED". */
@@ -231,6 +244,8 @@ function refused(res: Response, body: Json | null, reads: boolean): OrdersError 
     status: res.status,
     message,
     priceUsd,
+    swap: isSwap(body?.swap) ? body.swap : undefined,
+    open: areOpen(body?.open) ? body.open : undefined,
     retryAfterMs: wait,
     unavailable: code === "UNAUTHORIZED" || code === "ORDERS_NOT_READY" || (reads && code === "ORDERS_DISABLED"),
     // A fault with no decision in it: whether the request was carried out is
@@ -394,6 +409,10 @@ function unreadable(status: number): OrdersError {
 
 const isObject = (v: unknown): v is Json => !!v && typeof v === "object" && !Array.isArray(v);
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+/** So much of a coin, in base units. */
+const isUnits = (v: unknown): v is string => typeof v === "string" && /^\d{1,30}$/.test(v);
+const isSwap = (v: unknown): v is SwapAsked => isObject(v) && [v.key, v.chain, v.wallet].every((s) => typeof s === "string" && s) && isUnits(v.units);
+const areOpen = (v: unknown): v is SwapOpen[] => Array.isArray(v) && v.every((it) => isObject(it) && typeof it.key === "string" && it.key && finite(it.ago));
 /** A gain in percent, or none. */
 const isGain = (v: unknown) => v === null || v === undefined || finite(v);
 
@@ -678,6 +697,29 @@ export async function givePermission(askId: string, signature: string, opts: Cal
   return said.given as PermitGiven;
 }
 
+const back = (body: unknown, opts: CallOptions) => call({ method: "POST", path: "/api/orders/back", body, signal: opts.signal, limitMs: REQUEST_LIMIT_MS.back, reads: false });
+
+/** Say what has come of these swaps, and hear what of the coin in this account's wallets
+ *  is to be made dollars again; or have what is gone of it written down, and nothing more. */
+export async function askBack(came: readonly SwapEnd[], { onlyLooks = false, ...opts }: CallOptions & { onlyLooks?: boolean } = {}): Promise<CoinsBack> {
+  const { body, status } = await back({ do: onlyLooks ? "look" : "back", came }, opts);
+  const { swap, open, later } = body;
+  if ((swap !== null && !isSwap(swap)) || !areOpen(open) || typeof later !== "boolean") throw unreadable(status);
+  return { swap, open, later };
+}
+
+/**
+ * How much of its chain's own coin in this wallet is for its owner's limit buys, or on its
+ * way in or out for one, in base units. That is not there for anything else: what swaps
+ * coin back into dollars, what tops a wallet up, and what a screen calls MAX leave so much
+ * alone. `but`: the order that is being paid for right now, which is not counted.
+ */
+export async function coinInOrders(chain: string, wallet: string, { but, ...opts }: CallOptions & { but?: string } = {}): Promise<bigint> {
+  const { body, status } = await back({ do: "aside", chain, wallet, but }, opts);
+  if (!isUnits(body.units)) throw unreadable(status);
+  return BigInt(body.units);
+}
+
 // ─────────────────────────── sending again ───────────────────────────
 
 /** The pauses before a request that got no answer is sent again. Two minutes of
@@ -760,7 +802,8 @@ export async function sendUntilAnswered<T>(run: () => Promise<T>, { from = Date.
   /** An earlier try that nobody answered may have been carried out: one of this
    *  call, or of the call before it. */
   let unheard = lostAt !== null;
-  let error = new OrdersError({ code: "NETWORK", status: 0, message: NO_ANSWER, unanswered: true });
+  // (What is said where its turn came too late, and it was not sent at all.)
+  let error = tooSlow();
   const inTime = (wait = 0) => {
     const gone = Date.now() - from;
     return gone >= 0 && gone + wait <= RESEND_FOR_MS;
@@ -780,8 +823,10 @@ export async function sendUntilAnswered<T>(run: () => Promise<T>, { from = Date.
       }
       const unseen = error.unanswered || refusedUnseen(error);
       // Any other refusal than `forEveryTry` is the last word on the try that
-      // was lost once that one cannot be at work any more.
-      const early = !!late && !unseen && lostAt !== null && askedAt - lostAt < LATE_ASK_MS && !forEveryTry(error);
+      // was lost once that one cannot be at work any more. (One that names a swap is no
+      // last word at all: the order is asked for again after it, dollars.ts.)
+      const goesOn = error.swap !== undefined || error.open !== undefined;
+      const early = !!late && !unseen && !goesOn && lostAt !== null && askedAt - lostAt < LATE_ASK_MS && !forEveryTry(error);
       if (!early && !(unheard && unseen)) return { ok: false, error, unsure: false, lostAt };
       let wait = attempt < RESEND_WAITS_MS.length ? Math.max(RESEND_WAITS_MS[attempt], error.retryAfterMs ?? 0) : Number.POSITIVE_INFINITY;
       // Asked for the last time as soon as that minute is over.

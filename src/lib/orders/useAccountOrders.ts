@@ -31,6 +31,9 @@
 //   permission  the owner's, for their orders to fill by themselves: the same
 //               as there (usePermission.ts).
 //
+// With `opts.dollars` what an order that is over leaves goes back into its owner's
+// dollars, as there (dollars.ts).
+//
 // It does not ask the server to LOOK (that is per asset, and the page showing
 // the asset's chart does it): it reads the list again, gently, while the tab
 // is visible, so a view left open follows the watcher; and once a minute, or
@@ -40,8 +43,11 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { asOrdersError, cancelOrder, listOrders, notDone, putAwayOrder, sendUntilAnswered, serverNow, tapTime, type OrdersError } from "./client";
+import type { DollarSwaps } from "./dollars";
+import { changedElsewhere, usePageVisible } from "./errand";
 import { isLive, type OrderSystemView, type SpotOrderView } from "./types";
-import { changedElsewhere, usePermission, type OrderPermission } from "./usePermission";
+import { useDollars } from "./useDollars";
+import { usePermission, type OrderPermission } from "./usePermission";
 import {
   NO_PAUSE,
   NO_REFUSALS,
@@ -57,7 +63,6 @@ import {
   stands,
   useJustFilled,
   useOwed,
-  usePageVisible,
   useSeenTo,
   type CancelResult,
   type Pause,
@@ -131,7 +136,7 @@ interface Scope {
   ctl: AbortController;
 }
 
-export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number } = {}): AccountOrders {
+export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number; dollars?: DollarSwaps } = {}): AccountOrders {
   const enabled = opts.enabled ?? true;
   const every = Math.max(ACCOUNT_ORDERS_MIN_POLL_MS, opts.pollMs ?? ACCOUNT_ORDERS_POLL_MS);
 
@@ -297,12 +302,9 @@ export function useAccountOrders(opts: { enabled?: boolean; pollMs?: number } = 
     return () => window.clearInterval(timer);
   }, [enabled, visible, hasLive]);
 
-  const permission = usePermission({
-    fills: view.system?.fillsWhileAway ?? null,
-    visible,
-    follows: enabled ? "every asset" : null,
-    live: view.listed ? liveIds(view.orders) : null,
-  });
+  const screen = { visible, follows: enabled ? "every asset" : null, live: view.listed ? liveIds(view.orders) : null };
+  const permission = usePermission(view.system?.fillsWhileAway ?? null, screen);
+  useDollars(opts.dollars, screen);
   const readAgain = useCallback(() => {
     if (scopeRef.current?.alive) void requestList(scopeRef.current);
   }, [requestList]);

@@ -33,19 +33,15 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { OrdersError, askPermission, givePermission, notDone, sendUntilAnswered, serverNow, tapTime, type NotDone } from "./client";
+import { createErrand, inTime, inTurn, useErrand, type Followed } from "./errand";
 import { createPermitPage, type PermitHands, type PermitView } from "./permit/browser";
 import { heardThat } from "./permit/due";
 import { RULES_VERSION, type PermitState, type PermitWallet } from "./permit/types";
 
-/** A page that is left open is a new visit after this long: a permission is made
- *  to last anew while its owner still comes by. */
-export const VISIT_MS = 60 * 60_000;
 /** The wallet kit is waited for no longer than this at a time. (What is signed later
  *  is not taken any more.) */
 export const KIT_LIMIT_MS = 60_000;
-/** How long this page waits for its turn. A tab that the phone has put to sleep in
- *  the middle of its own lets nobody else have one, and two at once do no harm: two
- *  devices do not take turns either. */
+/** How long this page waits for its turn. */
 export const TURN_LIMIT_MS = 20_000;
 const TURN = "sigma:orders:permission";
 
@@ -53,34 +49,6 @@ const TURN = "sigma:orders:permission";
 let kit: PermitHands | null = null;
 /** The work came to where it needs the kit, and there was none. */
 let wanted = false;
-let visitedAt: number | null = null;
-/** The live orders that this page last saw, by what the screen follows. */
-const stood = new Map<string, string>();
-
-const inTime = <T>(work: Promise<T>): Promise<T> =>
-  new Promise((done, fail) => {
-    const timer = setTimeout(() => fail(new Error("the wallet kit did not answer")), KIT_LIMIT_MS);
-    void work.then(done, fail).finally(() => clearTimeout(timer));
-  });
-
-async function inTurn<T>(run: () => Promise<T>): Promise<T> {
-  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-  if (!locks) return run();
-  let begun = false;
-  const waits = new AbortController();
-  const timer = setTimeout(() => waits.abort(), TURN_LIMIT_MS);
-  try {
-    return await locks.request(TURN, { signal: waits.signal }, () => {
-      begun = true;
-      return run();
-    });
-  } catch (e) {
-    if (begun) throw e;
-    return run();
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 const page = createPermitPage({
   ask(what) {
@@ -95,41 +63,29 @@ const page = createPermitPage({
     wanted = its === null;
     return (
       its && {
-        putKeyOn: (...of) => inTime(its.putKeyOn(...of)),
-        takeKeysOff: (...of) => inTime(its.takeKeysOff(...of)),
-        signList: (...of) => inTime(its.signList(...of)),
+        putKeyOn: (...of) => inTime(its.putKeyOn(...of), KIT_LIMIT_MS),
+        takeKeysOff: (...of) => inTime(its.takeKeysOff(...of), KIT_LIMIT_MS),
+        signList: (...of) => inTime(its.signList(...of), KIT_LIMIT_MS),
       }
     );
   },
   now: serverNow,
   sleep: (ms) => new Promise((goOn) => setTimeout(goOn, ms)),
   random: Math.random,
-  alone: inTurn,
+  alone: (run) => inTurn(TURN, TURN_LIMIT_MS, run),
 });
 page.follow(() => {
   const { state, wallets } = page.view();
   if (state !== null) heardThat(state, wallets.map((w) => w.address));
 });
 
-/** A page that was opened, or has been open for another while. */
-function visit(): void {
-  const now = Date.now();
-  if (visitedAt !== null && Math.abs(now - visitedAt) < VISIT_MS) return;
-  visitedAt = now;
-  page.look(true);
-}
+/** (A permission is made to last anew while its owner still comes by.) */
+const errand = createErrand(page.look);
 
 /** For the app's shell, where it is time (permit/due.ts). */
 export function renewPermission(hands: PermitHands): void {
   kit = hands;
-  visit();
-}
-
-/** What the wallets' lists must hold has changed, and no screen that follows it is
- *  open to tell: the page had moved on by the time the server answered. */
-export function changedElsewhere(): void {
-  // (Null: this page has not been told that orders fill by themselves here.)
-  if (visitedAt !== null) page.look();
+  errand.visit();
 }
 
 const UNHEARD: PermitView = { state: null, wallets: [], busy: false };
@@ -153,12 +109,10 @@ export interface OrderPermission {
 }
 
 /** `fills`: do orders fill by themselves here (`system.fillsWhileAway`)? Null: not
- *  heard yet. `follows`: what the screen has the orders of, and `live`: those of them
- *  that can still act, null until a list has said. */
-export function usePermission({ fills, visible, follows, live }: { fills: boolean | null; visible: boolean; follows: string | null; live: readonly string[] | null }): OrderPermission {
+ *  heard yet. */
+export function usePermission(fills: boolean | null, screen: Followed): OrderPermission {
   const { ready, authenticated, orderPermission } = usePrivySnapshot();
   const view = useSyncExternalStore(page.follow, page.view, onServer);
-  const on = fills === true;
 
   const has = ready && authenticated ? orderPermission : null;
   useEffect(() => {
@@ -168,21 +122,7 @@ export function usePermission({ fills, visible, follows, live }: { fills: boolea
     page.look();
   }, [has]);
 
-  useEffect(() => {
-    if (!on || !visible) return;
-    visit();
-    const again = setInterval(visit, VISIT_MS / 4);
-    return () => clearInterval(again);
-  }, [on, visible]);
-
-  // An order was placed, changed, taken down or filled, here or anywhere else.
-  const ids = live === null ? null : [...live].sort().join();
-  useEffect(() => {
-    if (!on || follows === null || ids === null) return;
-    const were = stood.get(follows);
-    stood.set(follows, ids);
-    if (were !== undefined && were !== ids) page.look();
-  }, [on, follows, ids]);
+  useErrand(errand, fills === true, screen);
 
   const { state, wallets, busy } = view;
   const of = useCallback(
