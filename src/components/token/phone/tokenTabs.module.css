@@ -61,9 +61,9 @@ button.segShut {
   color: #fff;
 }
 
-/* The chart page's own money sign (MarketSign has the founder's words), as tall as
-   the back arrow it stands beside: a square with round corners, the mark grey,
-   and a very low blue light under it. */
+/* The chart page's own money sign (MarketSign has the founder's words), as tall and
+   as round as the back arrow it stands beside: the mark grey, and a very low blue
+   light under it. */
 .marketSign {
   position: relative;
   display: inline-flex;
@@ -72,7 +72,7 @@ button.segShut {
   justify-content: center;
   width: 36px;
   height: 36px;
-  border-radius: 11.5px;
+  border-radius: 18px;
 }
 
 /* Beside a ticker, no taller than the row its marks stand in. */
@@ -80,7 +80,7 @@ button.segShut {
   width: 30px;
   height: 30px;
   margin: -4px 0 -4px 2px;
-  border-radius: 9.5px;
+  border-radius: 15px;
 }
 
 /* And its look, which is every money sign's until a market is seeded
@@ -187,6 +187,13 @@ div.closedWhen {
   color: #fff;
 }
 
+.tag {
+  padding: 0;
+  color: #4de6fb;
+  font: inherit;
+  letter-spacing: inherit;
+}
+
 .postCard {
   margin-top: 11px;
 }
@@ -242,7 +249,6 @@ button.sign::after {
 .odds {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
   font-size: 16px;
   font-weight: 800;
   line-height: 20px;
@@ -425,13 +431,13 @@ h1.askTiny {
   color: #fb7185;
 }
 
-/* Waiting for its second tap: filled, as an armed amount is. */
-.sideYes.sideArmed {
+/* On its way: filled, as an amount in the drawer is. */
+.sideYes.sideOn {
   background: #3ea6ff;
   color: #04203a;
 }
 
-.sideNo.sideArmed {
+.sideNo.sideOn {
   background: #fb7185;
   color: #2b0a10;
 }

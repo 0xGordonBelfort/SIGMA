@@ -20,7 +20,9 @@
 // ... Square rounded corner boarder with the money symbol inside. With a very low
 // blue glow under the greyed out icon." It stood left of Open / Closed until
 // 2026-12-29, when it changed places with the alarm clock (OrderMenu has the
-// founder's words). A market's own page has none.
+// founder's words). ROUND since 2026-12-30: "make the boarder round instead of
+// square rounded. I think it will look more unison", as the back arrow beside it
+// is; the cards' keep their corners. A market's own page has none.
 
 import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import { MARKET_SIGN } from "@/components/thesis/ThesisBubble";

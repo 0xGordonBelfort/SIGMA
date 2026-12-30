@@ -47,7 +47,6 @@ export function PhonePost({
   post,
   pinned = false,
   rowRef,
-  handleRef,
   pills,
   children,
   acts,
@@ -56,8 +55,6 @@ export function PhonePost({
   post: PostCardData;
   pinned?: boolean;
   rowRef?: Ref<HTMLElement>;
-  /** Where the author's one diamond flies to. */
-  handleRef?: Ref<HTMLSpanElement>;
   /** What the author has disclosed about it. */
   pills?: ReactNode;
   /** Under the words. */
@@ -74,7 +71,7 @@ export function PhonePost({
   const live = useLiveAt(post.author.id);
   return (
     <article ref={rowRef} className={cn(x.post, s.row)} data-post={post.id} onClick={onOpen ? (e) => onThePost(e) && onOpen() : undefined}>
-      <span className={x.postPic} data-author="" style={again || pinned ? { marginTop: 22 } : undefined}>
+      <span className={x.postPic} style={again || pinned ? { marginTop: 22 } : undefined}>
         <LiveFace at={live}>
           <Avatar src={avatarUrl} alt={displayName ?? username} size={28} profileHandle={page ? username : undefined} />
         </LiveFace>
@@ -104,7 +101,7 @@ export function PhonePost({
               <BadgeRow badges={badges} size={14} />
             </span>
           ) : null}
-          <span ref={handleRef} className={s.handle}>
+          <span className={s.handle}>
             {displayName ? `@${username}` : ""}
           </span>
           <span className={s.when}>

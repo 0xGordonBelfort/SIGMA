@@ -6,11 +6,11 @@
 
 import { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { useRouter } from "next/navigation";
 import { ArrowLeft, Check, Loader2, Search as SearchIcon, Users, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
 import { cn } from "@/lib/utils";
 import { usePeopleSearch, usePeopleSuggestions, type Person } from "./usePeoplePicker";
+import { GROUP, useStartChat } from "./useStartChat";
 
 // NO FILLER LIST HERE. The suggestions used to fall back to six `mock-N`
 // ids under DEMO_MODE when an account had no follows/followers — which is
@@ -24,13 +24,11 @@ import { usePeopleSearch, usePeopleSuggestions, type Person } from "./usePeopleP
 // with GroupMembersModal (add people to a group, beta item 1).
 
 export function NewMessageModal({ onClose }: { onClose: () => void }) {
-  const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [q, setQ] = useState("");
   const { people, loading: loadingList } = usePeopleSuggestions();
   const { results, searching } = usePeopleSearch(q);
-  const [creating, setCreating] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { creating, error, openDM, createGroup: startGroup } = useStartChat(onClose);
   // Group-creation mode: multi-select people + an optional name.
   const [groupMode, setGroupMode] = useState(false);
   const [selected, setSelected] = useState<Person[]>([]);
@@ -44,62 +42,15 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  async function openDM(u: Person) {
-    if (creating) return;
-    setCreating(u.id);
-    setError(null);
-    try {
-      const res = await fetch("/api/conversations", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ userId: u.id }),
-      });
-      const data = await res.json();
-      const id: string | undefined = data?.conversation?.id;
-      if (res.ok && id) {
-        onClose();
-        router.push(`/messages/${id}`);
-        return;
-      }
-    } catch {
-      /* fall through to the shared error state */
-    }
-    setError(`Couldn't start a conversation with @${u.username}. Try again.`);
-    setCreating(null);
-  }
-
   function toggleSelect(u: Person) {
     setSelected((s) =>
       s.some((x) => x.id === u.id) ? s.filter((x) => x.id !== u.id) : [...s, u]
     );
   }
 
-  async function createGroup() {
-    if (creating || selected.length < 2) return;
-    setCreating("__group__");
-    setError(null);
-    try {
-      const res = await fetch("/api/conversations", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          userIds: selected.map((s) => s.id),
-          title: groupTitle.trim() || undefined,
-        }),
-      });
-      const data = await res.json();
-      const id: string | undefined = data?.conversation?.id;
-      if (res.ok && id) {
-        onClose();
-        router.push(`/messages/${id}`);
-        return;
-      }
-    } catch {
-      /* fall through to the shared error state */
-    }
-    setError("Couldn't create the group. Try again.");
-    setCreating(null);
-  }
+  const createGroup = () => {
+    if (selected.length >= 2) void startGroup(selected, groupTitle);
+  };
 
   const searchMode = q.trim().length > 0;
   const list = searchMode ? results : people;
@@ -244,7 +195,7 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
                 <button
                   key={u.id}
                   type="button"
-                  onClick={() => (groupMode ? toggleSelect(u) : openDM(u))}
+                  onClick={() => (groupMode ? toggleSelect(u) : void openDM(u))}
                   disabled={!!creating && !groupMode}
                   className={cn(
                     "flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition hover:bg-white/[0.05] disabled:opacity-60",
@@ -286,10 +237,10 @@ export function NewMessageModal({ onClose }: { onClose: () => void }) {
             <button
               type="button"
               onClick={createGroup}
-              disabled={selected.length < 2 || creating === "__group__"}
+              disabled={selected.length < 2 || creating === GROUP}
               className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-green-500 text-[15px] font-extrabold text-black transition hover:bg-green-400 active:scale-[0.98] disabled:opacity-50 disabled:hover:bg-green-500"
             >
-              {creating === "__group__" ? (
+              {creating === GROUP ? (
                 <Loader2 size={16} className="animate-spin" />
               ) : (
                 `Create Group${selected.length >= 2 ? ` (${selected.length})` : ""}`

@@ -8,6 +8,7 @@ import { fmtUsd } from "@/lib/thesis/math";
 import type { LiveThesisMarket, MarketHold, MarketSide, MarketTrade, OddsPoint } from "@/lib/thesis/market";
 import type { TokenThesis } from "@/lib/thesis/tokenTheses";
 import type { ClosedHolder } from "@/lib/holders/types";
+import { cashtags } from "./cashtag";
 import { usdCompact, usdFull } from "./phoneTokenMath";
 
 const real = (n: number | null | undefined): n is number => typeof n === "number" && Number.isFinite(n);
@@ -92,6 +93,8 @@ export function twoSides(a: number, b: number): [number, number] | null {
 // no ... we would display odds on whatever one is in the lead. Like a
 // percentage wheel that turns red for no, blue for yes and shows which one is
 // in the lead ... Could display the math breakdown in small greyed out text".
+// (The wheel went on 2026-12-30: "the yes or no with the % doesn't need the
+// wheel".)
 //
 // EVERY THESIS MARKET RESOLVES AT A DOLLAR (the founder again, the same day:
 // "All markets resolve at a dollar. We have this called out already"; the
@@ -409,14 +412,25 @@ export function orderTheses<T extends Pick<TokenThesis, "at" | "repostedBy" | "h
   return [...rows].sort(newest);
 }
 
-export type TextPart = { kind: "text"; text: string } | { kind: "link"; text: string; href: string } | { kind: "post"; handle: string; href: string };
+export type TextPart =
+  | { kind: "text"; text: string }
+  | { kind: "tag"; ticker: string }
+  | { kind: "link"; text: string; href: string }
+  | { kind: "post"; handle: string; href: string };
 
 /** A thesis's words, with its links drawn apart: a post on X by its author
- *  ("@name's post"), any other link by its site. Only http(s) is a link. */
+ *  ("@name's post"), any other link by its site. Only http(s) is a link. A
+ *  "$TICKER" is its chart's (cashtag.ts). */
 export function textParts(text: string): TextPart[] {
   const out: TextPart[] = [];
   const add = (s: string) => {
-    if (s) out.push({ kind: "text", text: s });
+    let done = 0;
+    for (const { at, ticker } of cashtags(s)) {
+      if (at > done) out.push({ kind: "text", text: s.slice(done, at) });
+      out.push({ kind: "tag", ticker });
+      done = at + 1 + ticker.length;
+    }
+    if (done < s.length) out.push({ kind: "text", text: s.slice(done) });
   };
   let from = 0;
   for (const m of text.matchAll(/https?:\/\/[^\s<>"')\]]+/g)) {

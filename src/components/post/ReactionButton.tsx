@@ -180,8 +180,10 @@ export function ReactionButton({
     setPickerOpen(true)
   );
 
-  /** The heart pill's live rect — the origin of the reward animation. */
-  const heartRect = () => btnRef.current?.getBoundingClientRect() ?? null;
+  /** The heart pill's live rect — the origin of the reward animation. On a
+   *  phone it is the heart's own: the button there is a quarter of the row. */
+  const heartRect = () =>
+    ((phone && btnRef.current?.querySelector("svg")) || btnRef.current)?.getBoundingClientRect() ?? null;
 
   /** Place the portaled picker. Reproduces the old inline offsets exactly —
    *  left edge 8px left of the heart wrapper (so the picker's px-2 padding

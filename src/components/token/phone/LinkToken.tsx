@@ -41,7 +41,7 @@ import { useTerminalColumns } from "@/lib/terminal/useTerminalColumns";
 import type { PromptAsset } from "@/lib/thesis/postTradePrompt";
 import { NFT_TAKE, serverQuery } from "@/lib/thesis/searchAssets";
 import { cn } from "@/lib/utils";
-import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type FoundToken } from "./linkable";
+import { evmStocks, foundLaunch, foundNfts, foundPerps, foundRow, linkable, tokenId, type Found, type FoundToken, type Lists } from "./linkable";
 import { PANE } from "./TargetField";
 import { useKeyboardRoom } from "./useKeyboardRoom";
 import { useRead } from "./useRead";
@@ -105,8 +105,8 @@ function useOthers(query: string, nft: boolean) {
   };
 }
 
-/** `nft`: NFT collections too. `real`: no samples, which the Demo switch has among them. */
-export function useFound(query: string, nft: boolean, real = false) {
+/** `nft`: NFT collections too, by `query`. `real`: no samples, which the Demo switch has among them. */
+export function useLists(query: string, nft: boolean, real = false) {
   const demo = useDemoMode();
   const board = useWorkspaceTokens();
   const live = useTerminalColumns("trending", { seedFromLastGood: true });
@@ -124,19 +124,25 @@ export function useFound(query: string, nft: boolean, real = false) {
   const rows = useMemo(() => [...board.rows.filter((r) => !(real && r.sample)).map((r) => foundRow(r)), ...evmStocks(marks)], [board.rows, marks, real]);
   const every = useMemo(() => board.every.filter((r) => !(real && r.sample)).map((r) => foundRow(r)), [board.every, real]);
   const others = useOthers(query, nft);
-  const found = useMemo(
-    () => linkable(query, { launches, stocks, board: rows, every, others: others.found }),
-    [query, launches, stocks, rows, every, others.found]
-  );
+  const lists = useMemo<Lists>(() => ({ launches, stocks, board: rows, every, others: others.found }), [launches, stocks, rows, every, others.found]);
+  const waiting = !board.loaded || others.waiting;
   return {
-    found,
-    waiting: !board.loaded || others.waiting,
+    lists,
+    waiting,
+    /** The launches are in as well. */
+    settled: !waiting && (mock !== undefined || !live.loading),
     failed: (board.failed && board.rows.length === 0) || others.failed,
     reload: () => {
       board.reload();
       others.reload();
     },
   };
+}
+
+export function useFound(query: string, nft: boolean, real = false) {
+  const { lists, waiting, failed, reload } = useLists(query, nft, real);
+  const found = useMemo(() => linkable(query, lists), [query, lists]);
+  return { found, waiting, failed, reload };
 }
 
 export function LinkTokenSheet({

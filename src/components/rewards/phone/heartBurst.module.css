@@ -1,0 +1,99 @@
+/* A couple of small diamonds off a heart (HeartBurst). Everything stands on its
+   point by its own middle, and moves by transforms alone. */
+.pop,
+.over,
+.one {
+  position: absolute;
+  color: #86efac;
+  filter: drop-shadow(0 0 4px rgba(74, 222, 128, 0.7));
+}
+
+.pop {
+  animation: pop 820ms both;
+}
+
+@keyframes pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.2);
+    animation-timing-function: cubic-bezier(0.16, 0.84, 0.34, 1);
+  }
+  12% {
+    opacity: 1;
+  }
+  58% {
+    opacity: 1;
+    transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y))) rotate(var(--turn)) scale(1);
+    animation-timing-function: ease-in;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y) + 6px)) rotate(var(--turn)) scale(0.7);
+  }
+}
+
+/* The one that goes over to the count: across by itself, up and down by the
+   span inside it. It is gone as it lands. */
+.over {
+  animation: over var(--lands) cubic-bezier(0.5, 0, 0.3, 1) both;
+}
+
+@keyframes over {
+  from {
+    transform: translate(-50%, -50%);
+  }
+  to {
+    transform: translate(calc(-50% + var(--x)), calc(-50% + var(--y)));
+  }
+}
+
+.arc {
+  display: block;
+  animation: arc var(--lands) both;
+}
+
+@keyframes arc {
+  0% {
+    opacity: 0;
+    transform: scale(0.3);
+    animation-timing-function: ease-out;
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-15px) rotate(18deg);
+    animation-timing-function: ease-in;
+  }
+  96% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: none;
+  }
+}
+
+.one {
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 12px;
+  animation: one 950ms ease-out var(--lands) both;
+}
+
+@keyframes one {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.6);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -20px);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -24px);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -28px);
+  }
+}

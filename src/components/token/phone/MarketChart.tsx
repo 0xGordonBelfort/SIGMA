@@ -15,7 +15,7 @@
 // finger held on it reads it. WHAT IS DRAWN IN IT IS THE PHOTO'S: two smooth
 // lines that fade in at the left, each ending in a dot in a round,
 // against a scale in percent. Each line's tag stands where the token's price
-// tag does. The colours are the wheel's: blue for Yes, red for No.
+// tag does. The colours are the odds' own: blue for Yes, red for No.
 //
 // One history draws both lines. A price holds until the next trade moves it
 // (tabMath.oddsAcross), so a quiet market is a flat line, never a slope drawn
@@ -24,7 +24,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import type { LiveThesisMarket } from "@/lib/thesis/market";
 import { ChartGrid } from "./ChartGrid";
-import { SIDE_COLOUR } from "./OddsWheel";
+import { SIDE_COLOUR } from "./OddsTag";
 import { LIVE_LEAD, timeLabel } from "./phoneTokenMath";
 import {
   marketWindow,

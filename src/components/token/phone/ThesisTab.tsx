@@ -20,8 +20,9 @@
 // seeded a market on it the crowd has a say, so a plain thesis shows that
 // instead, as his message of the same day has it: "Instead of bearish or
 // bullish. It should be yes or no. And then we would display odds on whatever
-// one is in the lead. Like a percentage wheel". A perp keeps its side beside
-// the wheel: he asked for the multiplier there.
+// one is in the lead". (The percentage wheel that stood there went on
+// 2026-12-30: it "doesn't need the wheel".) A perp keeps its side beside the
+// odds: he asked for the multiplier there.
 //
 // THE MONEY SIGN is dark until there is a market and green from then on
 // (MarketSign). Dark, it opens the way to seed one. Green, the whole row opens
@@ -29,18 +30,20 @@
 //
 // NOBODY'S MARGIN is on a card here, nor where a trade would be liquidated:
 // "What I don't want is for others to see ppls margin metrics" (founder,
-// 2026-12-26). The reader's own open trade has both, on its own card
-// (features/perps/phone/PerpTradeCard).
+// 2026-12-26). The reader's own open trade says where it would be liquidated, on
+// its own card (features/perps/phone/PerpTradeCard), and its margin no more:
+// "On perps thesis markets it shouldn't show ones margin" (2026-12-30).
 
 import { useMemo } from "react";
 import { Heart, MessageCircle, MoreHorizontal, Repeat2 } from "lucide-react";
+import { openTag } from "@/components/profile/phone/openPerson";
 import { FitWidth, ThesisAssetBubble, ThesisMetricsCard } from "@/components/thesis/ThesisBubble";
 import { Avatar } from "@/components/ui/Avatar";
-import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { thesisFigures, type TokenThesis } from "@/lib/thesis/tokenTheses";
 import { cn } from "@/lib/utils";
 import { MarketSign, SIGN_GLOW } from "./MarketSign";
-import { OddsTag, oddsSpoken } from "./OddsWheel";
+import { Gems } from "./Gems";
+import { OddsTag, oddsSpoken } from "./OddsTag";
 import { age, countShort, marketOdds, metricText, orderTheses, textParts, type ThesisOrder } from "./tabMath";
 import { EmptyList, ReadAgain, WaitingRows } from "./TabParts";
 import x from "./tokenTabs.module.css";
@@ -73,13 +76,17 @@ export interface CardActions extends Pick<ThesisActions, "onMarket" | "onSeed"> 
 }
 
 /** A thesis's words. A link in them is drawn as one: a post on X by whose it
- *  is, anything else by its site. */
+ *  is, anything else by its site. A "$TICKER" opens its chart. */
 export function Words({ text }: { text: string }) {
   return (
     <p className={x.postText}>
       {textParts(text).map((part, i) =>
         part.kind === "text" ? (
           <span key={i}>{part.text}</span>
+        ) : part.kind === "tag" ? (
+          <button key={i} type="button" className={x.tag} data-tag="" onClick={() => openTag(part.ticker)}>
+            ${part.ticker}
+          </button>
         ) : (
           <a key={i} className={x.postLink} href={part.href} target="_blank" rel="noopener noreferrer nofollow">
             {part.kind === "post" ? `@${part.handle}'s post` : part.text} ↗
@@ -128,7 +135,7 @@ export function ThesisCard({
       leverage={t.leverage}
       say={(n) => metricText(n, f.unit)}
       targetLabel={f.targetLabel}
-      odds={odds ? <OddsTag odds={odds} bare={perp} /> : null}
+      odds={odds ? <OddsTag odds={odds} /> : null}
       narrow
     />
   );
@@ -205,7 +212,7 @@ function Post({ t, now, priceUsd, capUsd, on }: { t: TokenThesis; now: number; p
   );
   return (
     <article className={x.post}>
-      <span className={x.postPic} data-author="" style={t.repostedBy ? { marginTop: 22 } : undefined}>
+      <span className={x.postPic} style={t.repostedBy ? { marginTop: 22 } : undefined}>
         <Avatar src={avatarUrl} alt={name ?? handle} size={28} profileHandle={sample ? undefined : handle} />
       </span>
       <div className={x.postBody}>
@@ -259,10 +266,7 @@ function Post({ t, now, priceUsd, capUsd, on }: { t: TokenThesis; now: number; p
               {again}
             </span>
           )}
-          <span className={x.gems} data-gems="" aria-label={`${t.diamonds} diamonds`}>
-            <DiamondGlyph size={13} />
-            {t.diamonds > 0 ? <span className="tabular-nums">{countShort(t.diamonds)}</span> : null}
-          </span>
+          <Gems count={t.diamonds} />
           <button type="button" className={x.dots} aria-haspopup="dialog" aria-label="More" onClick={() => on.onMore(t)}>
             <MoreHorizontal size={17} strokeWidth={2.2} aria-hidden="true" />
           </button>

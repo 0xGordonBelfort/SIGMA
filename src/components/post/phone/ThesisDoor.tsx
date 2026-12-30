@@ -14,23 +14,22 @@
 
 import { useEffect, useRef } from "react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
-import { useOpenTokenSemi } from "@/components/dock/useOpenTokenSemi";
+import { useOpenTokenSemi, type OpenTokenSemiOpts } from "@/components/dock/useOpenTokenSemi";
 import { useWorkspaceTokens } from "@/components/feed/creators/useWorkspaceTokens";
-import { boardTokenFor } from "@/components/feed/home/LaunchRows";
 import type { FakeSigmaLaunch } from "@/components/launchpad/fakeLaunches";
-import { foundLaunch, foundThesis } from "@/components/token/phone/linkable";
 import type { PageOpen } from "@/components/token/phone/TokenTabs";
 import { usePerpUniverse } from "@/features/perps/hooks";
-import { lastBoard } from "@/lib/terminal/useTerminalColumns";
 import type { PostThesis } from "@/lib/thesis/tokenTheses";
 import { toast } from "@/lib/ui/toast";
 import { useOnTop } from "./onTop";
+import { tokenFor } from "./tokenFor";
 
 export interface DoorAsk {
   to: "chart" | "market" | "seed";
   card: PostThesis;
-  /** The token itself, where the post came with it. */
+  /** The token itself, where the post came with it, and how its list opens it. */
   launch?: FakeSigmaLaunch;
+  opts?: OpenTokenSemiOpts;
 }
 
 export function ThesisDoor({ ask, onGone }: { ask: DoorAsk; onGone: () => void }) {
@@ -44,7 +43,7 @@ export function ThesisDoor({ ask, onGone }: { ask: DoorAsk; onGone: () => void }
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
-    const { to, card, launch } = ask;
+    const { to, card, launch, opts } = ask;
     const t = card.thesis;
     const open: PageOpen | undefined = to === "chart" ? undefined : { kind: to === "market" ? "page" : "seed", thesis: t };
     if (t.assetClass === "PERP") {
@@ -52,12 +51,10 @@ export function ThesisDoor({ ask, onGone }: { ask: DoorAsk; onGone: () => void }
       return;
     }
     if (launch) {
-      openTokenSemi(launch, open && { open });
+      openTokenSemi(launch, { ...opts, open });
       return;
     }
-    const columns = lastBoard("trending", demo);
-    const launches = columns ? [...columns.graduated, ...columns.mid, ...columns.new].map((e) => foundLaunch(boardTokenFor(e), e.launch)) : [];
-    const found = foundThesis(t, launches, every, card)?.open();
+    const found = tokenFor(card, every, demo);
     if (found) openTokenSemi(found.launch, { ...found.opts, open });
     else onGone();
   }, [ask, demo, every, onGone, openPerp, openTokenSemi]);

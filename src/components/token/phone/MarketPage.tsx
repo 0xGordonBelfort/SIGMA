@@ -49,7 +49,7 @@ import { HolderRow, ThesisBlock } from "./HolderRow";
 import { fillWhen } from "./holderPosition";
 import { MarketBar, MarketQuick, useQuickSides } from "./MarketBuy";
 import { MarketChart, type MarketShow } from "./MarketChart";
-import { SIDE_COLOUR } from "./OddsWheel";
+import { SIDE_COLOUR } from "./OddsTag";
 import { OrderClock } from "./OrderMenu";
 import { CandlesIcon, MarksIcon, Tri, restAt, tone } from "./pageParts";
 import { usdCompact, usdFull } from "./phoneTokenMath";

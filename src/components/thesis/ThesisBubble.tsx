@@ -146,8 +146,8 @@ export function ThesisAssetBubble({
    *  out ... the [volume] that market has produced thus far"). Null with no
    *  market open: there is no line. */
   volumeUsd?: number | null;
-  /** In the volume's place, on the reader's own open perps trade: the margin it
-   *  stands on and what that has gained (features/perps/phone/PerpTradeCard). */
+  /** In the volume's place, on the reader's own open perps trade: what it has
+   *  gained, in percent (features/perps/phone/PerpTradeCard). */
   under?: ReactNode;
   /** In the place of Position and Profit, for a token that is nobody's post: the
    *  phone timeline's "Discover" (feed/PhoneDiscover). */
@@ -258,7 +258,7 @@ export function ThesisMetricsCard({
         <MetricPair k={targetLabel} v={say(targetUsd)} narrow={narrow} />
         {exitUsd !== undefined ? <MetricPair k="Exit" v={say(exitUsd)} narrow={narrow} /> : null}
       </span>
-      <span className={cn("flex items-center gap-3", narrow && "gap-[9px]")}>
+      <span className={cn("flex items-center gap-3", narrow && "items-baseline gap-[13px]")}>
         {stance && (
           <span className={cn(narrow ? "text-[15px]" : "text-[13px]", "font-extrabold leading-[18px] tracking-[0.04em]")} style={{ color: tint }}>
             {stanceLabel({ assetClass, stance, leverage })}

@@ -91,6 +91,8 @@ export interface CreateThesisBody {
   stance: ThesisStance;
   targetPriceUsd?: number | null;
   fill?: { venue: "hl-testnet"; oid: number } | null;
+  /** Already uploaded (POST /api/upload/post-media). */
+  media?: readonly { url: string; kind: "image" | "video" }[];
 }
 
 /** The subject key a thesis row is stored under. Every class is prefixed, so

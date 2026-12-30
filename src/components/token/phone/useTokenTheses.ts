@@ -6,9 +6,10 @@
 //
 // A HEART is the feed's own. A thesis with a post behind it likes the post,
 // and a second tap takes it back; a call made without one has the callout
-// heart (lib/hearts/postCalloutHeart), which is given and kept. The diamond
-// flies as it does on every other card: on a heart that was not there before,
-// once an hour for each thesis.
+// heart (lib/hearts/postCalloutHeart), which is given and kept. A couple of
+// small diamonds come off every heart that is given, and the thesis's ◆ goes up
+// as one of them lands on it (rewards/phone/HeartBurst). What is held to once an
+// hour for each thesis is the reader's own total.
 // A REPOST is the post's own, so a call without a post has none.
 // What the server refuses is put back, and why is said.
 //
@@ -39,6 +40,8 @@ interface Own {
   reposts?: number;
   /** A market they seeded on a sample, or on a practice run. */
   market?: LiveThesisMarket;
+  /** Their heart's diamond is on its way to the ◆. */
+  inAir?: boolean;
 }
 
 export const isSample = (t: Pick<TokenThesis, "id">): boolean => t.id.startsWith("demo-");
@@ -50,12 +53,17 @@ function laid(t: TokenThesis, own: Own | undefined): TokenThesis {
   const reposted = own?.reposted ?? t.reposted;
   const count = (mine: boolean, was: boolean, now: number, kept: number | undefined) =>
     mine === was || kept === undefined ? now : mine ? Math.max(now, kept) : kept;
+  const hearts = count(liked, t.liked, t.hearts, own?.hearts);
+  // The feed's own sum (PostCard): what the thesis earned, and one for every
+  // heart on its post. A sample's figure is whole as it is written, and nobody
+  // is paid for the hearts of a call without a post: the reader's own goes on
+  // top of those.
+  const given = t.postId !== null && !isSample(t) ? hearts : Number(liked);
   return {
     ...t,
     liked,
-    hearts: count(liked, t.liked, t.hearts, own?.hearts),
-    // The feed's own sum: what the thesis earned, and one for this heart.
-    diamonds: t.diamonds + (liked ? 1 : 0),
+    hearts,
+    diamonds: t.diamonds + given - (own?.inAir && liked ? 1 : 0),
     reposted,
     reposts: t.reposts === null ? null : count(reposted, t.reposted, t.reposts, own?.reposts),
     market: t.market ?? own?.market ?? null,
@@ -134,20 +142,18 @@ export function useTokenTheses({
 
   const fly = useCallback(
     (t: TokenThesis, from: Element) => {
-      if (!rewards || !claimHeartReward(heartRewardKey(t.postId ? "post" : "callout", t.postId ?? t.id, null))) return;
-      const card = from.closest("article");
-      const box = (mark: string): DOMRect | null => {
-        const el = card?.querySelector(mark);
-        return el ? (visualRect(el) as DOMRect) : null;
-      };
+      if (!rewards) return;
+      const first = claimHeartReward(heartRewardKey(t.postId ? "post" : "callout", t.postId ?? t.id, null));
+      const gem = from.closest("article")?.querySelector("[data-gems] svg");
+      mark(t.id, { inAir: true });
       rewards.rewardFromHeart({
-        heartRect: visualRect(from) as DOMRect,
-        diamondRect: box("[data-gems]"),
-        creatorRect: box("[data-author]"),
-        amount: 1,
+        heartRect: visualRect(from.querySelector("svg") ?? from) as DOMRect,
+        diamondRect: gem ? (visualRect(gem) as DOMRect) : null,
+        uncredited: !first,
+        small: { onLand: () => mark(t.id, { inAir: false }) },
       });
     },
-    [rewards]
+    [rewards, mark]
   );
 
   const heart = useCallback(
