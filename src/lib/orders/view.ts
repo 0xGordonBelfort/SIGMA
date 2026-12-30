@@ -41,7 +41,9 @@ const num = (text: string | null): number | null => (text === null ? null : Numb
  * several. A buy whose proof could not give its dollars (the coin's rate was
  * not to be had) spent what it was for: that is what its slide was told to.
  */
-function filledAs(o: OrderRecord): { tokens: number | null; usd: number | null; priceUsd: number | null } {
+export function filledAs(
+  o: Pick<OrderRecord, "kind" | "status" | "sizeUsd" | "filledUsd" | "filledTokens" | "sharesPerToken">
+): { tokens: number | null; usd: number | null; priceUsd: number | null } {
   if (o.status !== "filled") return { tokens: null, usd: null, priceUsd: null };
   const tokens = o.filledTokens === null ? null : o.filledTokens * (o.sharesPerToken ?? 1);
   const usd = o.filledUsd ?? (ORDER_SIDE[o.kind] === "buy" ? o.sizeUsd : null);

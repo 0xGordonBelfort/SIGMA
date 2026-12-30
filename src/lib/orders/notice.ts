@@ -7,7 +7,8 @@
 // settled (machine.ts `moveRings`). It is READ later, and by then the order may
 // have filled, been cancelled, or gone back to waiting. So the line is worded
 // from the order as it is WHEN THE ROW IS READ, never from the moment the row
-// was written: only an order that is still ready invites a slide.
+// was written: only an order that is still ready invites a slide. A desktop has it
+// as one line, a phone's alerts in parts.
 
 import { stockTokenFor } from "@/lib/stocks/spotEquities";
 import { fmtUsd } from "@/lib/thesis/math";
@@ -33,6 +34,9 @@ export interface OrderNotice {
   /** It was to fill by itself, and there was not enough of what was set aside for it as
    *  this row was written. */
   spent?: boolean;
+  /** Of one that has filled: the dollars that were traded, and at what price. */
+  filledUsd?: number | null;
+  filledPriceUsd?: number | null;
 }
 
 /**
@@ -76,6 +80,33 @@ export function orderNoticeLine(n: OrderNotice): string {
   if (n.ended && n.status === "expired") return endedLine({ kind: n.kind, label, levelText, date: true });
   if (n.status === "triggered") return readyLine({ kind: n.kind, label, levelText, spent: n.spent });
   return `— your ${what} on ${label} reached ${levelText}.`;
+}
+
+/** What stands out of an order that has filled, on a phone. */
+const FILLED_WORDS: Record<OrderKind, string> = {
+  "limit-buy": "Limit order filled",
+  "limit-sell": "Limit order filled",
+  "take-profit": "Take profit hit",
+  "stop-loss": "Stop loss hit",
+};
+
+/**
+ * The same news in the parts that a phone's alerts have (components/alerts/phone): the
+ * words that stand out, what follows them, and a line under both.
+ *
+ *   filled          "Limit order filled" / "$100 of DOGE at $0.12"
+ *   anything else   the line above: "Your stop loss on DOGE" "reached $0.12" /
+ *                   "Slide to fill it"
+ */
+export function orderNoticeParts(n: OrderNotice): { lead: string; says: string; under: string | null } {
+  const label = n.label.trim() || "this token";
+  if (n.status === "filled") {
+    const [usd, price] = [n.filledUsd, n.filledPriceUsd].map((x) => (typeof x === "number" ? orderLevelText(x) : null));
+    return { lead: FILLED_WORDS[n.kind] ?? "Order filled", says: "", under: `${usd ? `${usd} of ` : ""}${label}${price ? ` at ${price}` : ""}` };
+  }
+  const lead = `— your ${ORDER_KIND_WORDS[n.kind] ?? "order"} on ${label}`;
+  const [says, ...more] = orderNoticeLine(n).slice(lead.length + 1, -1).split(". ");
+  return { lead: lead.replace("— y", "Y"), says, under: more.join(". ") || null };
 }
 
 /**

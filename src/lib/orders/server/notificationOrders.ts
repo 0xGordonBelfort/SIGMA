@@ -24,6 +24,8 @@ import { MONEY_SPENT } from "../copy";
 import { MOVE_EVENT } from "../machine";
 import type { OrderNotice } from "../notice";
 import type { OrderKind, OrderStatus } from "../types";
+import { filledAs } from "../view";
+import { numberOf } from "./prismaRows";
 
 // The database's spellings, as the contract's. Typed by the database's own
 // enums, so a kind or a status added there does not build until it is here.
@@ -70,7 +72,7 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         order: {
           select: {
             id: true, userId: true, kind: true, status: true, chain: true, address: true, label: true, levelUsd: true,
-            tpPct: true, slPct: true,
+            tpPct: true, slPct: true, sizeUsd: true, filledUsd: true, filledTokens: true, sharesPerToken: true,
           },
         },
       },
@@ -81,6 +83,8 @@ export async function ordersForNotifications(notificationIds: readonly string[])
       const kind = KIND[row.order.kind];
       const status = STATUS[row.order.status];
       if (!kind || !status) continue;
+      const { sizeUsd, filledUsd, filledTokens, sharesPerToken } = row.order;
+      const traded = filledAs({ kind, status, sizeUsd: numberOf(sizeUsd), filledUsd: numberOf(filledUsd), filledTokens: numberOf(filledTokens), sharesPerToken: numberOf(sharesPerToken) });
       out.set(row.notificationId, {
         id: row.order.id,
         kind,
@@ -93,6 +97,8 @@ export async function ordersForNotifications(notificationIds: readonly string[])
         ended: row.type === MOVE_EVENT.expire,
         carried: row.order.tpPct !== null || row.order.slPct !== null,
         spent: row.type === MOVE_EVENT["hand-back"] && row.detail?.endsWith(MONEY_SPENT) === true,
+        filledUsd: traded.usd,
+        filledPriceUsd: traded.priceUsd,
       });
     }
     return out;

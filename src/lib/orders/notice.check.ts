@@ -7,7 +7,7 @@
 // every state and every way an order's ticker or level can be written.
 import { EVM_STOCK_TOKENS, allSpotEquities } from "@/lib/stocks/spotEquities";
 import { ORDER_KIND_WORDS } from "./copy";
-import { orderLevelText, orderNoticeHref, orderNoticeLine, type OrderNotice } from "./notice";
+import { orderLevelText, orderNoticeHref, orderNoticeLine, orderNoticeParts, type OrderNotice } from "./notice";
 import { ORDER_KINDS, ORDER_STATUSES, type OrderStatus } from "./types";
 
 let pass = 0;
@@ -74,6 +74,38 @@ const notice = (over: Partial<OrderNotice> = {}): OrderNotice => ({
   }
   const unread = orderNoticeLine(notice({ kind: "limit-sell", status: "expired", ended: true, levelUsd: "0", label: " " }));
   check("a level that cannot be read is not printed as one", !unread.includes("$") && unread.includes("on this token") && /has ended/.test(unread), unread);
+}
+
+// ─────────────────────────── the same in parts, for a phone ───────────────────────────
+{
+  const parts = (over: Partial<OrderNotice>) => {
+    const { lead, says, under } = orderNoticeParts(notice(over));
+    return [lead, says, under].map((x) => x ?? "-").join(" | ");
+  };
+  const words: Record<OrderStatus, string> = {
+    open: "Your stop loss on DOGE | reached $0.12 | -",
+    triggered: "Your stop loss on DOGE | reached $0.12 | Slide to fill it",
+    filling: "Your stop loss on DOGE | reached $0.12 | -",
+    filled: "Stop loss hit |  | $49.50 of DOGE at $0.119",
+    failed: "Your stop loss on DOGE | at $0.12 has ended | -",
+    cancelled: "Your stop loss on DOGE | reached $0.12 | -",
+    expired: "Your stop loss on DOGE | reached $0.12 | -",
+  };
+  for (const status of ORDER_STATUSES) check(`in parts: an order that is ${status}`, parts({ status, filledUsd: 49.5, filledPriceUsd: 0.119 }) === words[status], parts({ status, filledUsd: 49.5, filledPriceUsd: 0.119 }));
+  const filled = ORDER_KINDS.map((kind) => orderNoticeParts(notice({ kind, status: "filled" })).lead);
+  check("what filled, by its kind", filled.join() === ORDER_KINDS.map((k) => ({ "limit-buy": "Limit order filled", "limit-sell": "Limit order filled", "take-profit": "Take profit hit", "stop-loss": "Stop loss hit" })[k]).join(), filled);
+  const under = (over: Partial<OrderNotice>) => orderNoticeParts(notice({ status: "filled", ...over })).under;
+  check("of what is not known of a fill nothing is said", under({}) === "DOGE" && under({ filledUsd: 100, filledPriceUsd: null }) === "$100 of DOGE" && under({ filledUsd: null, filledPriceUsd: 0.5 }) === "DOGE at $0.50" && under({ filledUsd: 0, filledPriceUsd: NaN }) === "DOGE");
+  // Not a word more or less than the line has.
+  const wrong: string[] = [];
+  for (const kind of ORDER_KINDS)
+    for (const status of ORDER_STATUSES.filter((s) => s !== "filled"))
+      for (const more of [{}, { ended: true }, { carried: true }, { spent: true }, { label: " St. Mark. Coin ", levelUsd: "1400" }, { label: "", levelUsd: "" }]) {
+        const n = notice({ kind, status, ...more });
+        const { lead, says, under: last } = orderNoticeParts(n);
+        if (`— ${lead.replace("Y", "y")} ${says}.${last ? ` ${last}.` : ""}` !== orderNoticeLine(n)) wrong.push(`${kind}/${status}/${JSON.stringify(more)}: ${lead} | ${says} | ${last}`);
+      }
+  check("the parts are the line, for every kind and state", wrong.length === 0, wrong[0]);
 }
 
 // ─────────────────────────── the rules, for every order ───────────────────────────

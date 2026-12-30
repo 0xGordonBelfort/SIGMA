@@ -1644,7 +1644,7 @@ async function bellAndWiring(): Promise<void> {
   /* eslint-enable @typescript-eslint/no-require-imports */
   const order = (over: Row = {}): Row => ({
     id: "ord1", userId: "ann", kind: "STOP_LOSS", status: "TRIGGERED", chain: "solana", address: MINT, label: "MEME",
-    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, ...over,
+    levelUsd: new Prisma.Decimal("0.000000012340000000"), tpPct: null, slPct: null, sizeUsd: null, filledUsd: null, filledTokens: null, sharesPerToken: null, ...over,
   });
   const event = (id: string, over: Row = {}, orderOver: Row = {}): Row => ({ id, notificationId: id, type: "triggered", notification: { recipientId: "ann" }, order: order(orderOver), ...over });
   events.push(
@@ -1655,7 +1655,7 @@ async function bellAndWiring(): Promise<void> {
     event("n5", { order: null })
   );
   const got = await ordersForNotifications(["n1", "n2", "n3", "n4", "n5", "n6", "n1"]);
-  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, carried: false, spent: false }), got.get("n1"));
+  check("a bell row's order, as it is now, its level in full", eq(got.get("n1"), { id: "ord1", kind: "stop-loss", status: "triggered", chain: "solana", address: MINT, label: "MEME", levelUsd: "0.00000001234", ended: false, carried: false, spent: false, filledUsd: null, filledPriceUsd: null }), got.get("n1"));
   check("whether the row is about its end, and whether a buy had exits of its own", got.get("n2")?.ended === true && got.get("n2")?.status === "expired" && got.get("n3")?.carried === true && got.get("n3")?.kind === "limit-buy", [got.get("n2"), got.get("n3")]);
   check("an order that is somebody else's is not told of, nor one that is not there", eq([...got.keys()], ["n1", "n2", "n3"]), [...got.keys()]);
   const kinds = { LIMIT_BUY: "limit-buy", LIMIT_SELL: "limit-sell", TAKE_PROFIT: "take-profit", STOP_LOSS: "stop-loss" };
@@ -1675,6 +1675,12 @@ async function bellAndWiring(): Promise<void> {
   );
   const spent = await ordersForNotifications(["gone", "else", "none", "another"]);
   check("a buy whose money had left the wallet says so, and only as it was handed back for that", eq(["gone", "else", "none", "another"].map((e) => spent.get(e)?.spent), [true, false, false, false]), [...spent.values()].map((o) => o.spent));
+  // What a fill came to is what its owner's list says of it (view.ts): of a stock by the share.
+  const d = (n: number) => new Prisma.Decimal(n);
+  const came = { kind: "LIMIT_BUY", status: "FILLED", sizeUsd: d(100), filledUsd: d(99), filledTokens: d(3), sharesPerToken: d(10) };
+  events.push(event("came", {}, came), event("no dollars", {}, { ...came, filledUsd: null, sharesPerToken: null }), event("a sale", {}, { ...came, kind: "TAKE_PROFIT", filledUsd: null }), event("not yet", {}, { ...came, status: "OPEN" }));
+  const fillsOf = [...(await ordersForNotifications(["came", "no dollars", "a sale", "not yet"])).values()].map((o) => [o.filledUsd, o.filledPriceUsd]);
+  check("the dollars of one that has filled, and the price it filled at, where they are known", eq(fillsOf, [[99, 3.3], [100, 100 / 3], [null, null], [null, null]]), fillsOf);
   events.push(event("tp", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50) }), event("sl", {}, { kind: "LIMIT_BUY", slPct: new Prisma.Decimal(20) }), event("both", {}, { kind: "LIMIT_BUY", tpPct: new Prisma.Decimal(50), slPct: new Prisma.Decimal(20) }), event("neither", {}, { kind: "LIMIT_BUY" }));
   const carried = await ordersForNotifications(["tp", "sl", "both", "neither"]);
   check("a buy with a take profit, a stop or both has exits of its own, and one with neither has none", eq([...carried.values()].map((o) => o.carried), [true, true, true, false]), [...carried.values()].map((o) => o.carried));

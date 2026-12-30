@@ -1,6 +1,8 @@
 // npx tsx --tsconfig tsconfig.json src/components/alerts/phone/alerts.check.ts
 
 import type { NotificationRowData } from "@/lib/demoNotifications";
+import type { OrderNotice } from "@/lib/orders/notice";
+import { allSpotEquities } from "@/lib/stocks/spotEquities";
 import { ago, alertOf, bellTabOf, byDay, underPill, type AlertRow } from "./alerts";
 
 let passed = 0;
@@ -60,6 +62,19 @@ check("a day's move", words(priced({ metric: "CHANGE_24H", threshold: "-10", dir
 check("nothing measured, nothing said", priced({ triggeredValue: null }).under === null && priced({ threshold: "x" }).says === "moved past the price you set");
 check("a price has the coin's picture, nobody's face", priced({}).who === null && priced({}).on?.marketMint === "MINT" && priced({}).kind === "prices");
 check("an alert that is gone has no row", alertOf(note({ type: "PRICE_ALERT", alert: null }), ME) === null);
+
+// ── orders ──
+const order = (over: Partial<OrderNotice>) =>
+  of({ type: "SPOT_ORDER", actor: { id: ME, username: "max", displayName: "Max", avatarUrl: null }, order: { id: "o1", kind: "limit-buy", status: "filled", chain: "solana", address: "MINT", label: "GOAT", levelUsd: "0.12", filledUsd: 100, filledPriceUsd: 0.119, ...over } });
+const bought = order({});
+check("a limit buy that filled", words(bought) === "Limit order filled" && bought.under === "$100 of GOAT at $0.119" && bought.kind === "orders", bought);
+check("... stands under Orders with the coin's picture, nobody's name, and leads to the coin", bought.who === null && bought.on?.marketMint === "MINT" && bought.way.to === "page" && bought.way.href === "/trade-view-v2/MINT?order=o1", bought);
+check("one at its price, which its owner is to slide", words(order({ kind: "stop-loss", status: "triggered" })) === "Your stop loss on GOAT reached $0.12" && order({ kind: "stop-loss", status: "triggered" }).under === "Slide to fill it", order({ kind: "stop-loss", status: "triggered" }));
+check("one that has ended", words(order({ status: "expired", ended: true })) === "Your limit buy on GOAT at $0.12 has ended" && order({ status: "expired", ended: true }).under === "Its end date passed");
+const share = allSpotEquities()[0];
+const ofShare = order({ chain: "solana", address: share.mint, label: share.symbol });
+check("a stock has its company's picture, and its chart opens", ofShare.on?.assetClass === "STOCK" && ofShare.on.imageUrl !== null && ofShare.way.to === "chart" && ofShare.way.on.marketMint === `solana:${share.mint}`, ofShare);
+check("an order that is gone has no row", alertOf(note({ type: "SPOT_ORDER", order: null }), ME) === null);
 
 // ── money, markets, plans ──
 check("their purchase of the reader's coin leads to the coin", (of({ type: "TOKEN_BUY", meta: { tokenTicker: "FWOG", tokenAmount: "1.2M", tokenMint: "M/1" } }).way as { href: string }).href === "/trade-view-v2/M%2F1");
