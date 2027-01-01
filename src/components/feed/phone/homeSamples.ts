@@ -16,7 +16,7 @@ import type { SampleToken } from "@/components/token/phone/tabSamples";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
 import { DEMO_FOLLOWED_HANDLES, PERSONAS, demoPointsLeaderboard } from "@/lib/mock-content";
 import { demoProfilePortfolio } from "@/lib/profile-demo";
-import { newestFirst, whoOf, type Act, type FeedTrade, type Trader } from "./feedRows";
+import { LARGE_USD, newestFirst, whoOf, type Act, type FeedTrade, type Trader } from "./feedRows";
 import { recapOf, type RecapData } from "./recapWords";
 
 export interface HomeSamples extends TimelineSamples {
@@ -30,8 +30,6 @@ export interface HomeSamples extends TimelineSamples {
 }
 
 const HOUR = 3_600_000;
-/** The least a trade comes to that For You brings up by itself. */
-const LARGE_USD = 400;
 /** The round sums a milestone is made of, and one for each account. */
 const SUMS = [100_000, 50_000, 25_000, 10_000, 5_000, 2_500, 1_000, 500];
 

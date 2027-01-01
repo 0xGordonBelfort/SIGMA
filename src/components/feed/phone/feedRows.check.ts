@@ -8,7 +8,7 @@ import type { SampleToken } from "@/components/token/phone/tabSamples";
 import type { UniverseMarket } from "@/features/perps/hl/universe";
 import type { PostThesis } from "@/lib/thesis/tokenTheses";
 import { boundsError, chipsOf, EVERYTHING, isEverything, kept, passes, TYPES, type Facts, type FeedFilter } from "./feedFilter";
-import { factsOf, newestFirst, rowsOf, type Act, type FeedTrade, type Row, type Trader } from "./feedRows";
+import { endOfActs, factsOf, newestFirst, rowsOf, type Act, type FeedTrade, type Row, type Trader } from "./feedRows";
 import { priced, recapOf } from "./recapWords";
 
 let bad = 0;
@@ -70,6 +70,20 @@ check("For You keeps the feed's order, with a trade after the second row and eve
 check("and at its end what is left", drawn("foryou", eight.slice(0, 2), [trade("a", 1), trade("b", 2)]) === "p1 p2 a b");
 check("no posts at all are the trades alone", drawn("following", [], [trade("t60", 60), trade("t1", 1)]) === "t1 t60" && drawn("following", [], []) === "");
 check("a filter goes over both", drawn("following", [post("p5", 5)], [trade("big", 10, { usd: 5000 }), trade("small", 1)], f({ size: "1K" })) === "p5 big" && drawn("foryou", eight, [trade("a", 1)], f({ without: ["posts"] })) === "a");
+const old = post("old", 9000, { repostedBy: { id: "ben" } });
+const hidden = f({ without: ["posts"] });
+check("with no post that passes, the trades are there as far back as the posts were read", drawn("following", [post("p5", 5), post("p30", 30), old], [trade("t1", 1), trade("t10", 10), trade("t60", 60)], hidden, true) === "t1 t10" && drawn("following", [old], [trade("t1", 1)], hidden, true) === "", drawn("following", [post("p5", 5), post("p30", 30), old], [trade("t1", 1), trade("t10", 10), trade("t60", 60)], hidden, true));
+
+// ── where more of the trades go in ──────────────────────────────────────────────────────
+const goesIn = (tab: "foryou" | "following", items: readonly FeedItem[], acts: readonly Act[], filter = EVERYTHING, more = false) => {
+  const sorted = newestFirst(acts);
+  return endOfActs(rowsOf({ tab, items, acts: sorted, filter, more }), sorted, filter);
+};
+const pair = [trade("t1", 1), trade("t10", 10)];
+check("behind the last that is drawn, and at the top while there is none", goesIn("following", [post("p5", 5), post("p30", 30)], pair) === 3 && goesIn("foryou", eight, pair) === 7 && goesIn("foryou", eight, []) === 0 && goesIn("following", [], pair) === 2);
+check("nowhere while some of them wait for the posts", goesIn("following", [post("p5", 5)], pair, EVERYTHING, true) === null && goesIn("foryou", eight.slice(0, 2), pair, EVERYTHING, true) === null);
+check("those that the filter leaves out wait for nothing", goesIn("following", [post("p5", 5)], [trade("big", 1, { usd: 5000 }), trade("small", 10)], f({ size: "1K" }), true) === 1);
+check("nowhere for somebody who wants no trades", goesIn("following", [post("p5", 5)], pair, f({ without: ["trades", "closed"] })) === null && goesIn("following", [post("p5", 5)], pair, f({ without: ["closed"] })) === 3);
 
 // ── what a row is ───────────────────────────────────────────────────────────────────────
 const type = (row: Row, under?: Map<string, PostThesis>) => factsOf(row, under).type;

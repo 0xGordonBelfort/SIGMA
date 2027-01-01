@@ -63,7 +63,7 @@ const MULTICALL3 = "0xcA11bde05977b3631167028862bE2a173976CA11" as const;
 
 const within = <T,>(p: Promise<T>, ms: number): Promise<T> => Promise.race([p, new Promise<T>((_, no) => setTimeout(() => no(new Error("timed out")), ms))]);
 
-const positive = (v: unknown): number | null => {
+export const positive = (v: unknown): number | null => {
   const n = v === null || v === undefined ? NaN : Number(v);
   return Number.isFinite(n) && n > 0 ? n : null;
 };
@@ -139,7 +139,7 @@ async function solanaTape(owners: string[]): Promise<Tape> {
 }
 
 /** An EVM address as either writer of a tape may have spelled it. */
-const spellings = (addresses: readonly string[]): string[] => addresses.flatMap((a) => [a, getAddress(a)]);
+export const spellings = (addresses: readonly string[]): string[] => addresses.flatMap((a) => [a, getAddress(a)]);
 
 /** The Robinhood launches' tape, in ETH and whole tokens. */
 async function robinhoodTape(owners: string[]): Promise<Tape> {
@@ -185,7 +185,7 @@ async function perpTape(userId: string): Promise<Map<string, PerpFill[]>> {
 }
 
 /** A database without the table has recorded nothing. */
-const orNone = async <T,>(read: Promise<T>, none: T): Promise<T> =>
+export const orNone = async <T,>(read: Promise<T>, none: T): Promise<T> =>
   read.catch((e: unknown) => {
     if (isMissingTable(e)) return none;
     throw e;
@@ -254,7 +254,7 @@ const launchAs = (r: { mint: string; chain: string; name: string; ticker: string
 
 /** What the newest trade of each launch paid for a whole token, in the coin of
  *  its tape: on Solana whichever tape is newer, the curve's or the pool's. */
-async function newestRates(solana: readonly string[], robinhood: readonly string[]): Promise<Map<string, number>> {
+export async function newestRates(solana: readonly string[], robinhood: readonly string[]): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (solana.length > 0) {
     const rows = await prisma.$queryRaw<{ mint: string; rate: number }[]>`
@@ -292,7 +292,7 @@ async function newestRates(solana: readonly string[], robinhood: readonly string
   return out;
 }
 
-const stockAs = (s: StockToken): Held => ({
+export const stockAs = (s: StockToken): Held => ({
   assetClass: "STOCK",
   name: s.name,
   ticker: s.symbol,
@@ -302,7 +302,7 @@ const stockAs = (s: StockToken): Held => ({
 });
 
 /** A coin from outside, as the market has it now. */
-interface CoinNow {
+export interface CoinNow {
   name: string;
   ticker: string;
   imageUrl: string | null;
@@ -312,7 +312,7 @@ interface CoinNow {
 
 /** What these coins are called and cost: the board's own row where it has one, or
  *  else the feed, asked by address. Absent: neither could say. */
-async function coinsNow(all: readonly CoinFills[]): Promise<Map<string, CoinNow>> {
+export async function coinsNow(all: readonly CoinFills[]): Promise<Map<string, CoinNow>> {
   const out = new Map<string, CoinNow>();
   // ETH on Base goes by an address that is no token's, so no list has it.
   for (const c of all) {
@@ -342,7 +342,7 @@ async function coinsNow(all: readonly CoinFills[]): Promise<Map<string, CoinNow>
   return out;
 }
 
-const coinAs = (c: Coin, now: CoinNow): Held => ({
+export const coinAs = (c: Coin, now: CoinNow): Held => ({
   assetClass: "MEME",
   name: now.name,
   ticker: now.ticker.replace(/^\$+/, ""),
@@ -354,7 +354,7 @@ const coinAs = (c: Coin, now: CoinNow): Held => ({
 /** An order goes by its place in the list: its own id is nobody else's business. */
 const ordered = (key: string, fills: readonly OrderFill[]): TapeFill[] => fills.map(({ side, quote, tokens, at }, i) => ({ key: `${key}:${i}`, side, quote, tokens, at }));
 
-const perpAs = (coin: string): Held => ({
+export const perpAs = (coin: string): Held => ({
   assetClass: "PERP",
   name: describeCoin(coin, CRYPTO_NAMES[baseSymbol(coin).symbol] ?? null).name ?? tickerOf(coin),
   ticker: tickerOf(coin),

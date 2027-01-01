@@ -18,9 +18,10 @@ import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabP
 import { MilestoneRow, TradeRow } from "./ActRow";
 import { dressItem } from "./dress";
 import { chipsOf, isEverything, type FeedFilter } from "./feedFilter";
-import { rowsOf, type Act } from "./feedRows";
+import { endOfActs, rowsOf, type Act } from "./feedRows";
 import type { HomeSamples } from "./homeSamples";
 import { Recap } from "./Recap";
+import { useActs } from "./useActs";
 import s from "./homeFeed.module.css";
 
 /** One of the two lists, as the page reads it (FeedTabs). */
@@ -80,7 +81,23 @@ export function HomeFeed({
   }, [demoOn, samples]);
   const made = demoOn && !samples && !late;
 
+  // With the Demo switch on the samples trade, and with it off people do.
+  const real = useActs(tab, demoOn ? null : (viewerUserId ?? null), filter);
+  const samplesOf = tab === "following" ? samples?.followed : samples?.others;
+  const acts = demoOn ? (samplesOf ?? NONE) : real.acts;
+  const { drop } = real;
+  const blocked = useCallback(
+    (authorId: string) => {
+      drop(authorId);
+      onAuthorBlocked(authorId);
+    },
+    [drop, onAuthorBlocked]
+  );
+
   const { items, done, loading, failed, settled } = list;
+  // Posts and theses both off: no more of the feed would show.
+  const wanted = !(filter.without.includes("posts") && filter.without.includes("theses"));
+  const more = !done && wanted;
   const rows = useMemo(() => {
     const drawn = (tab === "foryou" ? phoneFeed(items, samples?.suggested ?? []) : items).map((item) => dressItem(item, demoOn));
     // Among the sample posts are some that have just been given a date of today.
@@ -88,23 +105,35 @@ export function HomeFeed({
     return rowsOf({
       tab,
       items: drawn,
-      acts: tab === "following" ? (samples?.followed ?? NONE) : (samples?.others ?? NONE),
+      acts,
       filter,
-      more: !done,
+      more,
       under: samples?.under,
       worth: samples?.worth,
     });
-  }, [tab, items, done, samples, filter, demoOn]);
+  }, [tab, items, more, samples, acts, filter, demoOn]);
   const chips = chipsOf(filter);
   // A swipe along the chips is theirs, and never turns the page.
   const chipsRef = useRef<HTMLDivElement>(null);
   useOwnSwipes(chipsRef, chips.length > 0);
   const above = (i: number) => (id: string) => rows.slice(0, i).some((row) => row.kind === "post" && row.post.id === id);
 
-  // Posts and theses both off: no more of the feed would show.
-  const wanted = !(filter.without.includes("posts") && filter.without.includes("theses"));
-  const more = !done && wanted;
-  const empty = rows.length === 0 && !loading && !failed && settled && (!more || isEverything(filter));
+  const end = demoOn ? null : endOfActs(rows, acts, filter);
+  // Without one post there may still be somebody's trades.
+  const coming = real.coming && end !== null;
+  const empty = rows.length === 0 && !loading && !failed && settled && !coming && (!more || isEverything(filter));
+  const lines = rows.map((row, i) =>
+    row.kind === "post" ? (
+      <PostCard key={row.post.id} post={row.post} viewerUserId={viewerUserId} onDeleted={list.onDeleted} onAuthorBlocked={blocked} sample={samples?.under.get(row.post.id)} />
+    ) : row.kind === "trade" ? (
+      <TradeRow key={row.trade.id} trade={row.trade} onChart={openChart} />
+    ) : row.kind === "milestone" ? (
+      <MilestoneRow key={row.milestone.id} milestone={row.milestone} />
+    ) : (
+      <PhoneSuggestion key={row.id} item={row} above={above(i)} viewerUserId={viewerUserId} />
+    )
+  );
+  if (end !== null) lines.splice(end, 0, <div key="acts-end" ref={real.edge} aria-hidden="true" />);
 
   return (
     <>
@@ -118,23 +147,13 @@ export function HomeFeed({
           ))}
         </div>
       ) : null}
-      <div className={s.feed}>
+      <div ref={real.list} className={s.feed}>
         {made ? (
           <WaitingRows />
         ) : (
           <>
             {tab === "foryou" && samples?.recap && isEverything(filter) ? <Recap data={samples.recap} onChart={openChart} /> : null}
-            {rows.map((row, i) =>
-              row.kind === "post" ? (
-                <PostCard key={row.post.id} post={row.post} viewerUserId={viewerUserId} onDeleted={list.onDeleted} onAuthorBlocked={onAuthorBlocked} sample={samples?.under.get(row.post.id)} />
-              ) : row.kind === "trade" ? (
-                <TradeRow key={row.trade.id} trade={row.trade} onChart={openChart} />
-              ) : row.kind === "milestone" ? (
-                <MilestoneRow key={row.milestone.id} milestone={row.milestone} />
-              ) : (
-                <PhoneSuggestion key={row.id} item={row} above={above(i)} viewerUserId={viewerUserId} />
-              )
-            )}
+            {lines}
             {empty ? (
               isEverything(filter) ? (
                 tab === "foryou" ? (
@@ -148,12 +167,12 @@ export function HomeFeed({
             ) : null}
             {/* A sample feed is whole: a read that failed under it is not said. */}
             {failed && !loading && !(demoOn && rows.length > 0) ? <ReadAgain onAgain={list.onAgain} /> : null}
-            {rows.length === 0 && (loading || !settled) ? (
+            {rows.length === 0 && (loading || !settled || (coming && !failed)) ? (
               <WaitingRows />
             ) : (
               <div className={s.end}>
                 {loading ? <Loader2 size={18} className="animate-spin" aria-label="Loading" /> : null}
-                {!more && !loading && !failed && rows.length > 0 ? "You're caught up." : null}
+                {!more && !coming && !loading && !failed && rows.length > 0 ? "You're caught up." : null}
               </div>
             )}
             {more ? <div ref={sentinelRef} aria-hidden="true" /> : null}

@@ -52,6 +52,9 @@ export interface FeedMilestone {
 export type Act = { kind: "trade"; trade: FeedTrade } | { kind: "milestone"; milestone: FeedMilestone };
 export type Row = FeedItem | Act;
 
+/** The least a trade comes to that For You brings up by itself. */
+export const LARGE_USD = 400;
+
 const atOf = (act: Act): number => (act.kind === "trade" ? act.trade.at : act.milestone.at);
 export const whoOf = (act: Act): Trader => (act.kind === "trade" ? act.trade.who : act.milestone.who);
 export const newestFirst = (acts: readonly Act[]): Act[] => [...acts].sort((a, b) => atOf(b) - atOf(a));
@@ -78,20 +81,22 @@ export function factsOf(row: Row, under?: ReadonlyMap<string, PostThesis>, worth
   };
 }
 
+/** When a post was written. Null for a row that does not stand at its own time. */
+const writtenAt = (item: FeedItem): number | null => (item.kind === "post" && !item.post.repostedBy ? Date.parse(item.post.createdAt) : null);
+
 /** Newest first. The posts keep the order they came in: one that somebody reposted stands where
- *  the repost does, and has the date of its writing. */
-function byTime(items: readonly FeedItem[], acts: readonly Act[], more: boolean): Row[] {
+ *  the repost does, and has the date of its writing. `down`: the posts are read as far back as
+ *  this. */
+function byTime(items: readonly FeedItem[], acts: readonly Act[], down: number): Row[] {
   const rows: Row[] = [];
   let next = 0;
   for (const item of items) {
-    if (item.kind === "post" && !item.post.repostedBy) {
-      const at = Date.parse(item.post.createdAt);
-      while (next < acts.length && atOf(acts[next]) > at) rows.push(acts[next++]);
-    }
+    const at = writtenAt(item);
+    while (at !== null && next < acts.length && atOf(acts[next]) > at) rows.push(acts[next++]);
     rows.push(item);
   }
-  // What is older than the last post waits for the posts that go before it.
-  return more ? rows : [...rows, ...acts.slice(next)];
+  // What is older than that waits for the posts that go before it.
+  return [...rows, ...acts.slice(next).filter((act) => atOf(act) > down)];
 }
 
 /** After the second row, and after every third from there. */
@@ -119,5 +124,17 @@ export function rowsOf(o: {
   worth?: ReadonlyMap<string, number>;
 }): Row[] {
   const pass = (row: Row) => passes(o.filter, factsOf(row, o.under, o.worth));
-  return (o.tab === "following" ? byTime : between)(o.items.filter(pass), o.acts.filter(pass), o.more);
+  const [items, acts] = [o.items.filter(pass), o.acts.filter(pass)];
+  if (o.tab === "foryou") return between(items, acts, o.more);
+  // By the last post that was read, also where the filter hides it.
+  const last = o.items.map(writtenAt).filter((at) => at !== null).pop();
+  return byTime(items, acts, o.more ? (last ?? Infinity) : -Infinity);
+}
+
+/** Where the next ones go in when more of the acts are read: behind the last that is drawn. Null
+ *  while some that are known wait for posts, and where the filter wants no trades. */
+export function endOfActs(rows: readonly Row[], acts: readonly Act[], filter: FeedFilter): number | null {
+  if (filter.without.includes("trades") && filter.without.includes("closed")) return null;
+  const drawn = rows.flatMap((row, i) => (row.kind === "trade" || row.kind === "milestone" ? [i + 1] : []));
+  return drawn.length < acts.filter((act) => passes(filter, factsOf(act))).length ? null : (drawn.pop() ?? 0);
 }
