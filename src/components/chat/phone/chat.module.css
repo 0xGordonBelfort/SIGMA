@@ -1,0 +1,1204 @@
+/* A chat on the phone: ChatShell.tsx and what stands in it. The bubbles' two colours are the
+   desktop's chats', the box to write in is the reply bar of a post's page
+   (post/phone/phonePost.module.css .bar), the round button the phone's glass
+   (nav/bottomNav.module.css .glass). Measured on 390 x 844. */
+
+/* ── The page ── */
+
+.page {
+  /* How much of the messages its head and its foot stand over: ChatShell measures both. */
+  --chat-over: 64px;
+  --chat-under: 94px;
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+  /* A sideways finger is the page's own: back (useSwipeBack.ts). */
+  touch-action: pan-y;
+}
+
+.wall {
+  position: absolute;
+  inset: 0;
+  background-size: 260px 260px;
+}
+
+/* It begins at its foot: see ChatShell.tsx. */
+.scroll {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column-reverse;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.list {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100%;
+  padding: var(--chat-over) 0 var(--chat-under);
+}
+
+/* A room the reader is in has its bubble over the foot of every page
+   (liveroom/phone/real/RoomAway.tsx): the newest message stands clear of it. */
+:global(html[data-room-away]) .page:not(.typing) .list {
+  padding-bottom: calc(var(--chat-under) + 84px);
+}
+
+.older {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 44px;
+  color: #8b938b;
+}
+
+.older button {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #c9cac9;
+}
+
+.middle {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: center;
+}
+
+/* No doodle runs through the words. */
+.middle > * {
+  background: radial-gradient(closest-side, #000 50%, rgba(0, 0, 0, 0));
+}
+
+.over,
+.under {
+  position: absolute;
+  right: 0;
+  left: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* Black to under the head, so no message shows beside a name; what is pinned stands in it. */
+.over {
+  top: 0;
+  padding-bottom: 10px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0) 0, rgba(0, 0, 0, 0.8) 13px, #000 20px);
+}
+
+.under {
+  bottom: 0;
+}
+
+.over > *,
+.under > * {
+  pointer-events: auto;
+}
+
+/* Over the box, in the black it fades into: nothing moves for it. */
+.under > .say {
+  position: absolute;
+  right: 12px;
+  bottom: calc(100% - 30px);
+  left: 12px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.say p {
+  margin: 0;
+  padding: 9px 14px;
+  border: 1px solid #2a2e2a;
+  border-radius: 12px;
+  background: #171a17;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  animation: menuRise 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* ── The head ── */
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+}
+
+.round {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.round:active {
+  transform: scale(0.94);
+}
+
+/* A chevron looks centred when it stands a little to the side it points to. */
+.roundBack {
+  margin-left: -3px;
+}
+
+.headWho {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 44px;
+  padding: 0;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.headPicture {
+  display: block;
+  flex: none;
+  width: 40px;
+  height: 40px;
+}
+
+.headWords {
+  display: block;
+  flex: 1;
+  min-width: 0;
+}
+
+.headName {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 16.5px;
+  line-height: 21px;
+}
+
+.headName b {
+  overflow: hidden;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headUnder {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #9a9ba3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headAside {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── What is pinned ── */
+
+.pinned {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 50px;
+  margin: 0 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 14px;
+  background: rgba(18, 20, 18, 0.84);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+.pinnedOpen {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 4px 0 11px;
+  color: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pinnedSteps {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 3px;
+  height: 32px;
+}
+
+.pinnedSteps i {
+  flex: 1;
+  border-radius: 2px;
+  background: rgba(74, 222, 128, 0.3);
+}
+
+.pinnedSteps .pinnedHere {
+  background: #4ade80;
+}
+
+.pinnedWords {
+  display: block;
+  min-width: 0;
+}
+
+.pinnedWords b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 650;
+  line-height: 16px;
+  color: #4ade80;
+}
+
+.pinnedWords span {
+  display: block;
+  overflow: hidden;
+  font-size: 14px;
+  line-height: 18px;
+  color: #e4e4e7;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pinnedAct {
+  position: relative;
+  flex: none;
+  height: 32px;
+  margin-left: 4px;
+  padding: 0 14px;
+  border-radius: 10px;
+  background: #4ade80;
+  font-size: 14px;
+  font-weight: 650;
+  color: #052e16;
+}
+
+.pinnedAct:last-child {
+  margin-right: 9px;
+}
+
+.pinnedAct::after {
+  position: absolute;
+  inset: -8px -4px;
+  content: "";
+}
+
+.pinnedOff {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  color: #a1a1aa;
+}
+
+/* ── A message ── */
+
+.row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 2px 10px 0;
+}
+
+.rowFirst {
+  padding-top: 9px;
+}
+
+.rowMine {
+  align-items: flex-end;
+}
+
+/* Where several write, whose it is stands beside it, at the foot of the last one. */
+.rowWho {
+  padding-left: 50px;
+}
+
+.who {
+  position: absolute;
+  bottom: 0;
+  left: -40px;
+  display: grid;
+}
+
+.who a {
+  position: relative;
+}
+
+.who a::after {
+  position: absolute;
+  inset: -6px;
+  content: "";
+}
+
+.said {
+  position: relative;
+  max-width: 86%;
+}
+
+.rowWho .said {
+  max-width: 92%;
+}
+
+/* The corner on its own side is a sharp one where it meets its neighbour, and under it. */
+.bubble {
+  position: relative;
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 7px 11px 8px;
+  border-radius: 5px 15px 15px 5px;
+  background: #1c1f1c;
+  color: #fff;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.mine {
+  border-radius: 15px 5px 5px 15px;
+  background: #4ade80;
+  color: #04200f;
+}
+
+.first {
+  border-top-left-radius: 15px;
+  border-top-right-radius: 15px;
+}
+
+.waits {
+  opacity: 0.82;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  margin-bottom: 1px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 18px;
+  color: #4ade80;
+}
+
+.name > a,
+.name > span:first-child {
+  overflow: hidden;
+  color: inherit;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A finger has the bubble's own edge over it too. The words under it are not its own. */
+.name > a {
+  margin: -7px -8px -4px -11px;
+  padding: 7px 8px 4px 11px;
+}
+
+.words {
+  position: relative;
+  margin: 0;
+  font-size: 16px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.time,
+.timeRoom,
+.timeOver {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 14px;
+  white-space: pre;
+}
+
+.time {
+  position: absolute;
+  right: -2px;
+  bottom: -3px;
+  color: #9a9ba3;
+}
+
+.mine .time {
+  color: rgba(4, 32, 15, 0.66);
+}
+
+.timeRoom {
+  height: 10px;
+  margin-left: 9px;
+  visibility: hidden;
+}
+
+/* On a picture, and under a card. */
+.timeOver {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 7px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+}
+
+.bubbleGone {
+  background: #111311;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07);
+}
+
+.gone {
+  font-size: 15px;
+  color: #8b938b;
+}
+
+.bubbleGone .time {
+  color: #6b6c76;
+}
+
+.quote {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin: 2px 0 5px;
+  padding: 5px 9px;
+  border-left: 3px solid #4ade80;
+  border-radius: 4px 8px 8px 4px;
+  background: rgba(255, 255, 255, 0.07);
+  text-align: left;
+  color: inherit;
+}
+
+.quote b,
+.quote span {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote b {
+  font-weight: 650;
+  color: #4ade80;
+}
+
+.quote span {
+  color: #b9bab9;
+}
+
+.mine .quote {
+  border-left-color: #04200f;
+  background: rgba(4, 32, 15, 0.12);
+}
+
+.mine .quote b {
+  color: #04200f;
+}
+
+.mine .quote span {
+  color: rgba(4, 32, 15, 0.76);
+}
+
+/* A picture goes to the bubble's edge, and the words keep their distance. */
+.withPicture {
+  padding: 3px 3px 8px;
+}
+
+.withPicture .name,
+.withPicture .words {
+  margin-right: 8px;
+  margin-left: 8px;
+}
+
+.withPicture .name {
+  margin-top: 4px;
+  margin-bottom: 4px;
+}
+
+.withPicture .quote {
+  margin: 0 0 3px;
+}
+
+.withPicture .words {
+  margin-top: 6px;
+}
+
+.bare {
+  padding-bottom: 3px;
+}
+
+.picture {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 320px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+/* Its size is not known yet. */
+.pictureComing {
+  width: 240px;
+  height: 180px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.mine .pictureComing {
+  background: rgba(4, 32, 15, 0.14);
+}
+
+.lost {
+  display: block;
+  padding: 12px 10px;
+  font-size: 14px;
+  line-height: 19px;
+  color: #9a9ba3;
+}
+
+.mine .lost {
+  color: rgba(4, 32, 15, 0.7);
+}
+
+/* A card has its own ground: the bubble is no more than its frame. */
+.withCard {
+  background: none;
+  padding: 0;
+}
+
+.withCard .words {
+  padding: 6px 11px 8px;
+  margin: 4px 0 0;
+  border-radius: 15px;
+  background: #1c1f1c;
+}
+
+.mine.withCard .words {
+  background: #4ade80;
+}
+
+.withCard .time {
+  right: 9px;
+  bottom: 5px;
+}
+
+/* ── Under a message ── */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 86%;
+  padding: 4px 2px 2px;
+}
+
+.rowMine .chips {
+  justify-content: flex-end;
+}
+
+.chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  box-sizing: border-box;
+  min-width: 40px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid #2a2e2a;
+  border-radius: 14px;
+  background: #161916;
+  font-size: 15px;
+  line-height: 1;
+  color: #d4d4d8;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.chip::after {
+  position: absolute;
+  inset: -9px -3px;
+  content: "";
+}
+
+.chip b {
+  font-size: 13px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.chipMine {
+  border-color: #328550;
+  background: #12291a;
+  color: #4ade80;
+}
+
+.unsent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 14px;
+  padding: 0 3px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #9a9ba3;
+}
+
+.rowMine .unsent {
+  justify-content: flex-end;
+}
+
+.unsent > span {
+  padding-top: 4px;
+}
+
+.failed > span {
+  color: #fb7185;
+}
+
+.unsent button {
+  height: 44px;
+  margin: -4px 0 -8px;
+  padding: 0 4px;
+  font-weight: 650;
+  color: #fff;
+}
+
+.unsent .drop {
+  color: #9a9ba3;
+}
+
+/* ── Between the messages ── */
+
+.day,
+.notice {
+  display: flex;
+  justify-content: center;
+  padding: 14px 24px 5px;
+}
+
+.notice {
+  padding-top: 9px;
+}
+
+.day span,
+.notice span {
+  padding: 4px 10px;
+  border-radius: 9px;
+  background: rgba(20, 23, 20, 0.9);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 16px;
+  color: #a1a1aa;
+  text-align: center;
+}
+
+.notice .noticeWarn {
+  background: rgba(46, 32, 6, 0.92);
+  color: #fbbf24;
+}
+
+.notice .noticeOut {
+  background: rgba(46, 12, 18, 0.92);
+  color: #fb7185;
+}
+
+.waiting {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 10px 4px;
+}
+
+.waitLine {
+  display: block;
+  height: 38px;
+  border-radius: 15px;
+  background: #161816;
+  animation: wait 1.5s ease-in-out infinite;
+}
+
+.waitMine {
+  align-self: flex-end;
+  background: #12291a;
+}
+
+@keyframes wait {
+  50% {
+    opacity: 0.5;
+  }
+}
+
+/* ── The box to write in ── */
+
+.composer {
+  box-sizing: border-box;
+  padding: 34px 12px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0) 0, #000 44px);
+}
+
+/* Over the keyboard there is no edge of the screen to stand off from. */
+.typing .composer {
+  padding-bottom: 10px;
+}
+
+/* The black it fades into is no wall: a finger there scrolls the messages. */
+.under > .composer {
+  pointer-events: none;
+}
+
+.composer > * {
+  pointer-events: auto;
+}
+
+.composerRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 48px;
+  max-height: 136px;
+  margin: 0;
+  padding: 13px 16px;
+  border: 0;
+  border-radius: 14px;
+  background: #171a17;
+  font-size: 16px;
+  line-height: 22px;
+  color: #fff;
+  outline: none;
+  overflow-y: auto;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.fieldFaces {
+  padding-right: 46px;
+}
+
+.field::placeholder {
+  color: #8b938b;
+}
+
+.field:focus::placeholder {
+  color: transparent;
+}
+
+.smile {
+  position: absolute;
+  right: 1px;
+  bottom: 2px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: #7d847d;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.smileOn {
+  color: #4ade80;
+}
+
+.send,
+.photo {
+  display: grid;
+  flex: none;
+  box-sizing: border-box;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid #262a26;
+  border-radius: 14px;
+  background: #171a17;
+  color: #6b6c76;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.photo {
+  color: #c9cac9;
+}
+
+.sendOn {
+  border-color: #4ade80;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.sendOn:active,
+.photo:active {
+  transform: scale(0.96);
+}
+
+.wrong {
+  margin: 0 4px 8px;
+  font-size: 13px;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+.reply {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  background: #171a17;
+  overflow: hidden;
+}
+
+.reply::before {
+  flex: none;
+  width: 3px;
+  height: 30px;
+  margin-left: 11px;
+  border-radius: 2px;
+  background: #4ade80;
+  content: "";
+}
+
+.replyWords {
+  flex: 1;
+  min-width: 0;
+  padding-left: 10px;
+}
+
+.replyWords b,
+.replyWords span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.replyWords b {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 17px;
+  color: #4ade80;
+}
+
+.replyWords span {
+  font-size: 13.5px;
+  line-height: 18px;
+  color: #c9cac9;
+}
+
+.replyOff {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 46px;
+  height: 48px;
+  padding: 0;
+  color: #a1a1aa;
+}
+
+.faces {
+  display: flex;
+  margin: 0 -12px 6px;
+  padding: 0 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  touch-action: pan-x;
+}
+
+.faces::-webkit-scrollbar {
+  display: none;
+}
+
+.faces button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  font-size: 25px;
+  line-height: 1;
+}
+
+.staged {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: 8px;
+}
+
+.stagedPicture {
+  display: block;
+  max-width: 200px;
+  max-height: 128px;
+  border: 1px solid #262a26;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.stagedGoing {
+  opacity: 0.45;
+}
+
+.stagedWait {
+  position: absolute;
+  top: calc(50% - 10px);
+  left: calc(50% - 10px);
+  color: #fff;
+}
+
+.stagedOff {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 13px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+}
+
+.stagedOff::after {
+  position: absolute;
+  inset: -9px;
+  content: "";
+}
+
+.note {
+  font-size: 14px;
+  line-height: 22px;
+  color: #a1a1aa;
+  text-align: center;
+}
+
+/* ── What can be done with a message ── */
+
+.menuOver {
+  position: fixed;
+  inset: 0;
+  z-index: 140;
+  background: rgba(0, 0, 0, 0.56);
+  -webkit-backdrop-filter: blur(9px);
+  backdrop-filter: blur(9px);
+  color: #fff;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  animation: menuOver 0.16s ease-out;
+}
+
+@keyframes menuOver {
+  from {
+    background: rgba(0, 0, 0, 0);
+    -webkit-backdrop-filter: blur(0);
+    backdrop-filter: blur(0);
+  }
+}
+
+/* As high up as the message was, and between the edges of what is seen of the page. */
+.menu {
+  --top: calc(var(--seen-top) + env(safe-area-inset-top) + 8px);
+  --foot: calc(var(--seen-foot) + env(safe-area-inset-bottom) + 10px);
+  position: absolute;
+  top: clamp(var(--top), var(--want), calc(100% - var(--foot) - var(--tall)));
+  right: 10px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-height: calc(100% - var(--top) - var(--foot));
+}
+
+.menuMine {
+  align-items: flex-end;
+}
+
+.menuUnplaced {
+  visibility: hidden;
+}
+
+.menuEmojis {
+  display: flex;
+  flex: none;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 3px;
+  overflow-x: auto;
+  border: 1px solid var(--drawer-edge);
+  border-radius: 25px;
+  background: var(--drawer-solid);
+  scrollbar-width: none;
+  touch-action: pan-x;
+  animation: menuRise 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.menuEmojis::-webkit-scrollbar {
+  display: none;
+}
+
+.menuEmoji {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  font-size: 26px;
+  line-height: 1;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.menuEmoji:active {
+  transform: scale(1.16);
+}
+
+.menuOurs {
+  background: rgba(74, 222, 128, 0.2);
+  box-shadow: inset 0 0 0 1px #328550;
+}
+
+.menuHidden {
+  visibility: hidden;
+}
+
+.menuCopy {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-height: 36px;
+  overflow: hidden;
+}
+
+/* One longer than the screen shows its beginning. */
+.menuCut {
+  -webkit-mask: linear-gradient(0deg, transparent 0, #000 56px);
+  mask: linear-gradient(0deg, transparent 0, #000 56px);
+}
+
+.menuRows {
+  flex: none;
+  box-sizing: border-box;
+  width: 232px;
+  overflow: hidden;
+  border: 1px solid var(--drawer-edge);
+  border-radius: 16px;
+  background: var(--drawer-solid);
+  animation: menuRise 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.menuRow {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  height: 48px;
+  padding: 0 16px;
+  font-size: 16px;
+  font-weight: 550;
+  color: #fff;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.menuRow + .menuRow {
+  border-top: 1px solid var(--drawer-line);
+}
+
+.menuRow:active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.menuRow svg {
+  color: #c9cac9;
+}
+
+.menuRed,
+.menuRed svg {
+  color: #fb7185;
+}
+
+.menuSlide {
+  flex: none;
+  align-self: stretch;
+  animation: menuRise 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes menuRise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .waitLine,
+  .say p,
+  .menuOver,
+  .menuEmojis,
+  .menuRows,
+  .menuSlide {
+    animation: none;
+  }
+}

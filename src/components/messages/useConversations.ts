@@ -17,6 +17,7 @@ import {
   useSeenDemoConversations,
 } from "@/components/messages/useUnreadMessages";
 import type { UserBadge } from "@/components/org/BadgeIcon";
+import { useKeepList, useListAsItWas } from "./phone/listPlace";
 
 export interface ConvUser {
   id: string;
@@ -69,15 +70,19 @@ function withDemo(real: Conversation[], demo: boolean): Conversation[] {
 }
 
 export function useConversations({ activeId, query }: { activeId?: string; query?: string }) {
-  const [convos, setConvos] = useState<Conversation[]>([]);
-  const [loading, setLoading] = useState(true);
+  // Null but for a phone on its way back from a conversation: then the list is
+  // there at once, as it was left, and is read again behind it.
+  const was = useListAsItWas();
+  const [convos, setConvos] = useState<Conversation[]>(was?.convos ?? []);
+  const [loading, setLoading] = useState(was === null);
   const [loadError, setLoadError] = useState(false);
   const [viewerId, setViewerId] = useState<string | null>(null);
   // Keyset paging (GET /api/conversations?cursor=…). The first page is
   // re-read on every inbox tick; older pages stay loaded underneath it.
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(was?.nextCursor ?? null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const pagedRef = useRef(false);
+  const pagedRef = useRef(was?.paged ?? false);
+  useKeepList({ convos, nextCursor, paged: pagedRef.current });
   // Server-side search results — the local filter only sees loaded pages.
   const [searchHits, setSearchHits] = useState<Conversation[]>([]);
   const seenIds = useSeenDemoConversations();

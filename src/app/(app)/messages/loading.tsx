@@ -4,10 +4,11 @@
 //
 // Why it exists: the message routes are force-dynamic, so without a
 // loading.tsx a route transition freezes the previous screen until the
-// fetch resolves. The 3-column shell itself lives in messages/layout.tsx
+// fetch resolves. The 3-column shell itself lives in MessagesColumns
 // (a client component with MessagesSidebar), so it paints instantly and
 // stays put — this fallback only fills the layout's children slot, i.e.
-// the right-hand column.
+// the right-hand column. A phone has the conversation it opens there, with
+// its messages still to come (ThreadWaiting).
 //
 // This single loading.tsx covers BOTH message routes, and the /messages
 // index — the more common landing — renders MessagesEmptyState (a clean
@@ -19,8 +20,17 @@
 // there too).
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+import { ThreadWaiting } from "@/components/messages/phone/ThreadWaiting";
 
 export default function MessagesLoading() {
+  return (
+    <ThreadWaiting>
+      <DesktopWaiting />
+    </ThreadWaiting>
+  );
+}
+
+function DesktopWaiting() {
   return (
     <div className="flex h-full flex-col items-center justify-center px-8 text-center animate-pulse">
       {/* Icon tile — same 96×96 rounded-[18px] square as MessagesEmptyState. */}
