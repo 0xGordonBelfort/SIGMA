@@ -1,7 +1,6 @@
-// Resolves the current user's referral payout wallet for DEX swaps — the
-// VOLUME side of the referral program (REFERRAL_VOLUME_BPS — 10 bps today,
-// not the 0.15% this line used to type — up to $15M market cap; see
-// src/lib/referralProgram.ts for the rate and the ceiling semantics).
+// Resolves the current user's referral payout wallet for a swap on Sigma's own
+// exchange. Only a coin that did not launch here pays a referrer there
+// (src/lib/referralProgram.ts, section 3, has where the rest of the trading side is).
 //
 // A valid ?ref=<code> link wins; otherwise the user's signup referrer; else
 // null, in which case the on-chain swap leaves the slice with the CREATOR

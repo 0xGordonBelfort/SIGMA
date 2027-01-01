@@ -3,7 +3,7 @@
 // affiliate program (every account, since 2026-12-23). Server-only: touches
 // Prisma.
 //
-// The program's numbers (39% / 20% / 0.15% / $15M) live in the pure rule
+// The program's numbers (39% / 20% / 25% of the fee) live in the pure rule
 // sheet src/lib/referralProgram.ts. This file owns the "may this user earn
 // at all?" question and the wallet resolution that feeds the on-chain swap.
 import "server-only";
@@ -15,7 +15,7 @@ import { badgesGrantReferralAccess } from "@/lib/referralProgram";
 /* ══ WHO MAY EARN ═══════════════════════════════════════════════════════
  *
  * THE single server-side answer to "may this user earn referral money?".
- * Every earning path (the on-chain volume slice and the recurring
+ * Every earning path (the share of a trade's fee and the recurring
  * subscription payout) still passes through this before crediting anyone.
  *
  * THE ANSWER IS YES FOR EVERY ACCOUNT. Founder, 2026-12-23: "Referrals will
@@ -116,7 +116,8 @@ export async function resolveReferrer(
 
 /**
  * Resolve the referrer SOL wallet that should earn the on-chain referral fee
- * for a trader, in priority order:
+ * of a swap on Sigma's own exchange in a coin that did not launch here (the only
+ * swap that has one: referralProgram.ts), in priority order:
  *   1. A ?ref=<code> link (runtime override) — if it resolves to a valid,
  *      non-self referrer WITH a payout wallet, it wins.
  *   2. The trader's signup referrer (the Affiliate record) — fallback.
@@ -136,8 +137,7 @@ export async function resolveReferrer(
  * precedence and about where a rule belongs if one returns.
  *
  * ── THE VOLUME-SIDE GATE ──
- * This is where the volume slice is gated (REFERRAL_VOLUME_BPS — 10 bps
- * today; this line typed the superseded 0.15%). A candidate who does not hold the
+ * This is where that fee is gated. A candidate who does not hold the
  * $18 Matrix subscription or a $9 Delta seat is dropped to null BEFORE
  * precedence is applied, so:
  *   • an unentitled ?ref= referrer does not shadow an entitled signup

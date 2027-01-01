@@ -22,7 +22,8 @@ const MOCK_TOKEN: TokenReferralSummary = {
     referredCount: 3,
     launchVolumeSol: 41.2,
     dexVolumeSol: 128.6,
-    dexEarningsSol: 0.1929,
+    dexEarningsSol: 0,
+    tradeEarningsUsd: 17.36,
   },
   referred: [
     {

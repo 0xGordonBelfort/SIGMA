@@ -3,7 +3,12 @@
 `POST /api/affiliates/claim` batches a user's `pending` AffiliatePayout
 rows into ONE USDC transfer from a dedicated **referral-payouts hot
 wallet** and marks the rows `paid` (with `paidAt` + `externalId` = the
-tx signature). Minimum claim $10; 3 attempts/hour per user. Until the
+tx signature). The same transfer pays their shares of the trades their
+people made: 25% of Sigma's fee on coins that did not launch here, kept on
+each order (`CrossChainIntent.quote.referral`, `src/lib/referralTrades.ts`)
+with the same three states, `owed → processing → paid`. Those are offered
+only where Sigma's own programs run on mainnet; until then they add up and
+wait. Minimum claim $10 for the two together; 3 attempts/hour per user. Until the
 keypair below is configured, the endpoint answers
 `503 { "error": "CLAIMS_NOT_CONFIGURED" }` and the Referrals screen
 shows "claims opening soon" — pending balances keep accruing safely.
@@ -17,8 +22,10 @@ dispenser. Blast radius = its float only.
 solana-keygen new --no-bip39-passphrase -o referral-payouts.json
 # fund it:
 #   • a little SOL for tx fees + claimant-ATA rent (~0.01 is plenty to start)
-#   • USDC float ≈ the outstanding pending-payout total (check:
-#     SELECT SUM("amountUsdCents")/100 FROM "AffiliatePayout" WHERE status='pending';)
+#   • USDC float ≈ the outstanding pending-payout total (check both:
+#     SELECT SUM("amountUsdCents")/100 FROM "AffiliatePayout" WHERE status='pending';
+#     SELECT SUM((quote->'referral'->>'microUsd')::bigint)/1000000.0 FROM "CrossChainIntent"
+#       WHERE state IN ('FILLED','PARTIAL') AND quote->'referral'->>'state'='owed';)
 ```
 
 Set the env var (server only, same shape as DIAMONDS_DISPENSER_SECRET_KEY):
@@ -58,8 +65,12 @@ guard (a racing claim 409s).
   pay twice. **Manual recovery:** look the signature up on the explorer.
   - Landed & succeeded →
     `UPDATE "AffiliatePayout" SET status='paid', "paidAt"=now(), "externalId"='<sig>' WHERE status='processing' AND "payeeId"='<user>';`
+    `UPDATE "CrossChainIntent" SET quote=jsonb_set(quote,'{referral}',(quote->'referral')||'{"state":"paid","tx":"<sig>"}') WHERE quote->'referral'->>'state'='processing' AND quote->'referral'->>'userId'='<user>';`
   - Dead →
     `UPDATE "AffiliatePayout" SET status='pending' WHERE status='processing' AND "payeeId"='<user>';`
+    `UPDATE "CrossChainIntent" SET quote=jsonb_set(quote,'{referral,state}','"owed"') WHERE quote->'referral'->>'state'='processing' AND quote->'referral'->>'userId'='<user>';`
+
+  Both statements, each time: one transfer paid (or did not pay) both kinds.
 
 ## 3. Notes
 

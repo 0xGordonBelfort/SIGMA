@@ -340,7 +340,8 @@ export interface CreatorRevenueVM {
     monthlyUsd: number;
     lifetimeUsd: number;
     volumeTotalSol: number;
-    volumeUnderCapSol: number;
+    /** The part of it in coins that did not launch on Sigma: the part that pays. */
+    volumeOutsideSol: number;
     volumeEarnedSol: number;
     matrixCutUsd: number;
     founderCutUsd: number;

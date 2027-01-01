@@ -122,24 +122,26 @@ const BOOTSTRAP_HANDLE = /^[a-z0-9_]{3,20}$/;
 
 /**
  * The end of the profile steps:
- *   1. POST /api/me/bootstrap, best effort (the one-time account work: the
- *      referrer saved at sign-in, following the founder). Sent the handle the
+ *   1. POST /api/me/bootstrap, best effort and asked twice (the one-time account
+ *      work: who invited them, following the founder). Sent the handle the
  *      account already holds, so it can never rename anyone.
  *   2. POST /api/me/onboarded: presets for a skipped picture or banner, then
  *      the durable "onboarded" flag. This one has to land; it throws if not.
  */
-export async function finishOnboarding(username: string): Promise<void> {
-  if (BOOTSTRAP_HANDLE.test(username)) {
+export async function finishOnboarding(username: string, invitedBy: string | null): Promise<void> {
+  const body = JSON.stringify({ username, ...(invitedBy ? { referrer: invitedBy } : {}) });
+  for (let tries = BOOTSTRAP_HANDLE.test(username) ? 2 : 0; tries > 0; tries--) {
     try {
       const res = await fetchWithin(
         "/api/me/bootstrap",
-        { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username }) },
+        { method: "POST", headers: { "content-type": "application/json" }, body },
         10_000
       );
-      if (!res.ok) {
-        const data = await readJson(res);
-        console.warn("[onboarding] bootstrap did not complete — continuing", res.status, data.error);
-      }
+      if (res.ok) break;
+      const data = await readJson(res);
+      console.warn("[onboarding] bootstrap did not complete — continuing", res.status, data.error);
+      // A refusal is an answer; only a server in trouble is asked again.
+      if (res.status < 500) break;
     } catch (err) {
       console.warn("[onboarding] bootstrap unreachable — continuing", err);
     }

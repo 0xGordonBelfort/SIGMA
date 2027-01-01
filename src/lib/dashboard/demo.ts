@@ -47,7 +47,7 @@ import {
   REF_MONTHLY_USD,
   REF_LIFETIME_USD,
   REF_VOLUME_TOTAL_SOL,
-  REF_VOLUME_UNDER_CAP_SOL,
+  REF_VOLUME_OUTSIDE_SOL,
   REF_VOLUME_EARNED_SOL,
   PAID_OUT_LIFETIME_USD,
 } from "@/lib/portfolio/demoStory";
@@ -527,7 +527,7 @@ export function getCreatorRevenueDemo(demo: boolean): CreatorRevenueVM | null {
       monthlyUsd: REF_MONTHLY_USD,
       lifetimeUsd: REF_LIFETIME_USD,
       volumeTotalSol: REF_VOLUME_TOTAL_SOL,
-      volumeUnderCapSol: REF_VOLUME_UNDER_CAP_SOL,
+      volumeOutsideSol: REF_VOLUME_OUTSIDE_SOL,
       volumeEarnedSol: REF_VOLUME_EARNED_SOL,
       matrixCutUsd: REF_MATRIX_CUT_USD,
       founderCutUsd: REF_FOUNDER_CUT_USD,

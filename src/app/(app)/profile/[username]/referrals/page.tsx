@@ -11,9 +11,12 @@ import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_SUB_PCT_FOUNDER,
   REFERRAL_DURATION_LABEL,
+  REFERRAL_TRADE_COINS,
+  REFERRAL_TRADE_LABEL,
   REFERRAL_UNLOCK_LABEL,
   badgesGrantReferralAccess,
 } from "@/lib/referralProgram";
+import { referralMoney } from "@/lib/referralTrades";
 import { getBadgesForUser } from "@/lib/badges";
 // Demo switch only. Both are null/[] with the viewer's switch off, so the
 // notFound() and the empty state below are the real ones.
@@ -71,7 +74,7 @@ export default async function ProfileReferralsPage({
    * reading 218 over "No referrals yet" is the contradiction this avoids.
    *
    * NO MONEY IS INVENTED. The owner's Earnings / Pending panel below stays on
-   * the REAL affiliatePayout aggregate ($0.00 here), because a fabricated
+   * the REAL payouts (referralMoney, $0.00 here), because a fabricated
    * payout figure is exactly the thing this codebase must never print. A
    * referral count is not a payout. */
   const demoReferrals =
@@ -112,22 +115,8 @@ export default async function ProfileReferralsPage({
       : false;
 
   // Earnings (owner only)
-  let paidCents = 0;
-  let pendingCents = 0;
-  if (isOwner && user) {
-    const [paid, pending] = await Promise.all([
-      prisma.affiliatePayout.aggregate({
-        where: { payeeId: user.id, status: "paid" },
-        _sum: { amountUsdCents: true },
-      }),
-      prisma.affiliatePayout.aggregate({
-        where: { payeeId: user.id, status: "pending" },
-        _sum: { amountUsdCents: true },
-      }),
-    ]);
-    paidCents = paid._sum.amountUsdCents ?? 0;
-    pendingCents = pending._sum.amountUsdCents ?? 0;
-  }
+  const { paid: paidCents, pending: pendingCents } =
+    isOwner && user ? await referralMoney(user.id) : { paid: 0, pending: 0 };
 
   return (
     <div className="-mx-4">
@@ -174,7 +163,7 @@ export default async function ProfileReferralsPage({
             {!isOwner
               ? `@${username} hasn't referred anyone.`
               : ownerHasReferralAccess
-                ? `Share your code to earn ${REFERRAL_SUB_PCT_MATRIX}% of every Matrix payment and ${REFERRAL_SUB_PCT_FOUNDER}% of every org payment they make — paid ${REFERRAL_DURATION_LABEL}.`
+                ? `Share your code to earn ${REFERRAL_SUB_PCT_MATRIX}% of every Matrix payment, ${REFERRAL_SUB_PCT_FOUNDER}% of every org payment they make, and ${REFERRAL_TRADE_LABEL} when they trade ${REFERRAL_TRADE_COINS} — paid ${REFERRAL_DURATION_LABEL}.`
                 : `${REFERRAL_UNLOCK_LABEL}. Until then your code earns nothing on new payments; anything you have already earned stays yours.`}
           </p>
         </div>

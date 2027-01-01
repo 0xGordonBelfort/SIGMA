@@ -2,6 +2,9 @@
 // AffiliatePayout owed to the viewer into ONE on-chain USDC transfer
 // from the referral-payouts hot wallet, then mark the rows paid.
 //
+// Their shares of the trades their people made (src/lib/referralTrades.ts) are in
+// the same batch and the same transfer, and go through the same three states.
+//
 // ⚠️ DELIBERATELY NOT ENTITLEMENT-GATED. The referral program is gated
 // behind the $18 Matrix subscription / $9 Delta badge (see
 // src/lib/referralProgram.ts), but that gate governs ACCRUAL, not
@@ -67,10 +70,13 @@ import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { payoutWallet } from "@/lib/referralCore";
 import { getReferralPayoutsKeypair } from "@/lib/referralPayouts";
+import { settleShares, takeShares } from "@/lib/referralTrades";
 import { SOLANA_RPC_URL, USDC_MINT } from "@/lib/solanaConfig";
 
 /** Minimum claim — keeps dust batches from wasting network fees. */
 const MIN_CLAIM_CENTS = 10 * 100;
+/** USDC has six decimals, so its raw units are micro-dollars. */
+const RAW_PER_CENT = 10_000n;
 /** Hard confirmation ceiling (same belt-and-suspenders as WithdrawModal). */
 const CONFIRM_TIMEOUT_MS = 60_000;
 
@@ -108,7 +114,8 @@ export async function POST() {
 
   // ── Batch + double-send guard: pending → processing, atomically ──
   let ids: string[] = [];
-  let totalCents = 0;
+  let shares: string[] = [];
+  let amountAtomic = 0n;
   try {
     await prisma.$transaction(async (tx) => {
       const rows = await tx.affiliatePayout.findMany({
@@ -116,8 +123,11 @@ export async function POST() {
         select: { id: true, amountUsdCents: true },
       });
       ids = rows.map((r) => r.id);
-      totalCents = rows.reduce((s, r) => s + r.amountUsdCents, 0);
-      if (totalCents < MIN_CLAIM_CENTS) {
+      const taken = await takeShares(tx, me.id);
+      shares = taken.ids;
+      amountAtomic =
+        BigInt(rows.reduce((s, r) => s + r.amountUsdCents, 0)) * RAW_PER_CENT + taken.microUsd;
+      if (amountAtomic < BigInt(MIN_CLAIM_CENTS) * RAW_PER_CENT) {
         throw new Error("MINIMUM_NOT_MET");
       }
       const flipped = await tx.affiliatePayout.updateMany({
@@ -135,7 +145,7 @@ export async function POST() {
       return NextResponse.json(
         {
           error: "MINIMUM_NOT_MET",
-          pendingCents: totalCents,
+          pendingCents: Number(amountAtomic / RAW_PER_CENT),
           minimumCents: MIN_CLAIM_CENTS,
         },
         { status: 400 }
@@ -147,20 +157,31 @@ export async function POST() {
     throw e;
   }
 
-  const revertToPending = () =>
-    prisma.affiliatePayout
-      .updateMany({
+  /** Both kinds together: paid by this transfer, or waiting again. */
+  const settle = (paidBy: string | null) =>
+    prisma.$transaction(async (tx) => {
+      await tx.affiliatePayout.updateMany({
         where: { id: { in: ids }, status: "processing" },
-        data: { status: "pending" },
-      })
-      .catch(() => {});
+        data: paidBy
+          ? { status: "paid", paidAt: new Date(), externalId: paidBy }
+          : { status: "pending" },
+      });
+      await settleShares(tx, shares, paidBy);
+    });
+  const revertToPending = () => settle(null).catch(() => {});
+  const paid = (signature: string) =>
+    NextResponse.json({
+      ok: true,
+      signature,
+      claimedCents: Number(amountAtomic / RAW_PER_CENT),
+      payouts: ids.length + shares.length,
+      destination,
+    });
 
   const connection = new Connection(SOLANA_RPC_URL, "confirmed");
   const destPk = new PublicKey(destination);
   const hotAta = getAssociatedTokenAddressSync(USDC_MINT, hot.publicKey);
   const destAta = getAssociatedTokenAddressSync(USDC_MINT, destPk);
-  // USDC has 6 decimals; amounts are stored in cents → ×10^4.
-  const amountAtomic = BigInt(totalCents) * 10_000n;
 
   // Float check — fail closed BEFORE broadcasting (rows revert).
   try {
@@ -256,17 +277,8 @@ export async function POST() {
       }
       if (settled === "unknown") throw sendErr; // → 202 processing below
       // settled === "confirmed": it landed despite the thrown send.
-      await prisma.affiliatePayout.updateMany({
-        where: { id: { in: ids }, status: "processing" },
-        data: { status: "paid", paidAt: new Date(), externalId: signedSig },
-      });
-      return NextResponse.json({
-        ok: true,
-        signature: signedSig,
-        claimedCents: totalCents,
-        payouts: ids.length,
-        destination,
-      });
+      await settle(signedSig);
+      return paid(signedSig);
     }
 
     const conf = await Promise.race([
@@ -288,17 +300,8 @@ export async function POST() {
       return NextResponse.json({ error: "CLAIM_SEND_FAILED" }, { status: 502 });
     }
 
-    await prisma.affiliatePayout.updateMany({
-      where: { id: { in: ids }, status: "processing" },
-      data: { status: "paid", paidAt: new Date(), externalId: signedSig },
-    });
-    return NextResponse.json({
-      ok: true,
-      signature: signedSig,
-      claimedCents: totalCents,
-      payouts: ids.length,
-      destination,
-    });
+    await settle(signedSig);
+    return paid(signedSig);
   } catch (e) {
     if (!sig || e instanceof TransactionExpiredBlockheightExceededError) {
       // Pre-broadcast failure, or provably-dead tx — retry is safe.
@@ -309,7 +312,7 @@ export async function POST() {
     // `processing` (excluded from future claims) for MANUAL review;
     // never auto-retry, a second send would pay twice.
     console.error(
-      `[affiliates/claim] UNKNOWN OUTCOME — payouts ${ids.join(",")} left processing; verify sig ${sig} on the explorer (recovery: docs/referral-payouts.md)`
+      `[affiliates/claim] UNKNOWN OUTCOME — payouts ${ids.join(",")} and trades ${shares.join(",")} left processing; verify sig ${sig} on the explorer (recovery: docs/referral-payouts.md)`
     );
     return NextResponse.json(
       { status: "processing", signature: sig },

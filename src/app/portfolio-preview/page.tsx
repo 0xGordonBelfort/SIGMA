@@ -92,7 +92,8 @@ export default function PortfolioPreviewPage() {
                 referredCount: 12,
                 launchVolumeSol: 412.8,
                 dexVolumeSol: 1864.2,
-                dexEarningsSol: 1.864,
+                dexEarningsSol: 0,
+                tradeEarningsUsd: 167.76,
               },
               referred: [
                 {

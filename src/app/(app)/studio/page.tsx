@@ -5,6 +5,7 @@ import { Card } from "@/components/ui/Card";
 import { Avatar } from "@/components/ui/Avatar";
 import { Radio, PenSquare, Video, BarChart3, Sparkles } from "lucide-react";
 import { hasReferralProgramAccess } from "@/lib/referral";
+import { referralMoney } from "@/lib/referralTrades";
 import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_UNLOCK_LABEL,
@@ -26,17 +27,14 @@ export default async function StudioPage() {
   const [
     streamCount,
     postCount,
-    totalEarningsAgg,
+    referralPaid,
     superChatTotalAgg,
     superChatCount,
     recentSuperChats,
   ] = await Promise.all([
     prisma.stream.count({ where: { creatorId: user.id } }),
     prisma.post.count({ where: { authorId: user.id } }),
-    prisma.affiliatePayout.aggregate({
-      where: { payeeId: user.id, status: "paid" },
-      _sum: { amountUsdCents: true },
-    }),
+    referralMoney(user.id).then((m) => m.paid),
     // CHARITY tips are recorded with platformAmountCents = 0 and their
     // creatorAmountCents went to the stream's charity wallet, not to the
     // creator — so they are not the creator's payout and are left out here.
@@ -92,7 +90,7 @@ export default async function StudioPage() {
         </Card>
         <Card className="p-4">
           <div className="text-3xl font-bold">
-            ${((totalEarningsAgg._sum.amountUsdCents ?? 0) / 100).toFixed(2)}
+            ${(referralPaid / 100).toFixed(2)}
           </div>
           <div className="text-sm text-ink-400">Affiliate earnings</div>
         </Card>

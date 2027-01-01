@@ -9,14 +9,10 @@ import {
   REFERRAL_FOUNDER_PLAN_USD,
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_SUB_PCT_FOUNDER,
-  REFERRAL_VOLUME_BPS,
-  REFERRAL_VOLUME_LABEL,
-  REFERRAL_VOLUME_MAX_MARKET_CAP_USD,
+  REFERRAL_TRADE_LABEL,
+  REFERRAL_TRADE_PCT,
   referralSubCutCents,
   referralSubCutAtListUsd,
-  referralVolumeBpsAtMarketCap,
-  referralVolumeCut,
-  isAboveReferralVolumeCeiling,
   verifyReferralRuleSheet,
   badgesGrantReferralAccess,
 } from "../src/lib/referralProgram";
@@ -25,6 +21,9 @@ import {
   computeTradeFees,
   getTokenTradeFees,
   computeTradeFeeAmounts,
+  computeCrossChainFeeMicroUsd,
+  referralShare,
+  DEX_LARGE_TIER_MARKET_CAP_USD,
   FEE_TIERS,
 } from "../src/lib/launchpad/fees";
 
@@ -135,70 +134,36 @@ console.log(
   )}  (rate applies to the whole invoice — pre-existing behaviour)`
 );
 
-/* ── 2. VOLUME SIDE — the DEX referral leg, as a rate on volume ─────── */
-// ⚠️ THE HEADING TYPED 0.15% WHILE EVERY ASSERTION BELOW READ 0.10%. The
-// migration that moved the DEX referral leg to 10 bps updated the checks and
-// left the two labels, so this gate PRINTED the superseded rate to whoever ran
-// it, directly above eight green ticks proving the other number. Interpolated
-// from REFERRAL_VOLUME_LABEL now, so the heading cannot disagree with the
-// constant it is introducing.
-console.log(`\n[volume side · ${REFERRAL_VOLUME_LABEL} under the ceiling]`);
+/* ── 2. TRADING SIDE — a quarter of Sigma's fee, on coins from elsewhere ── */
+// Founder, 2027-01-01: "25% of all volumne for tokens not launched with us". Until
+// then this section proved 0.10% of volume under a $15M market cap, a rate no
+// referrer was paid after the fee split (referralProgram.ts, section 3).
+console.log(`\n[trading side · ${REFERRAL_TRADE_LABEL}, on coins that did not launch on Sigma]`);
+const cash = (micro: bigint) => `$${(Number(micro) / 1e6).toFixed(4)}`;
+const order = (dollars: number) => BigInt(dollars) * 1_000_000n;
+const solanaFee = (o: bigint) => (o * BigInt(FEE_TIERS.nonplatform_solana.totalBps)) / 10_000n;
 console.log(
-  `\n  ${padL("volume USD", 14)} ${padL("bps", 5)} ${padL("referral cut", 14)}`
+  `\n  ${padL("order USD", 12)} ${padL("Solana fee", 14)} ${padL("referrer", 12)} ${padL("other fee", 14)} ${padL("referrer", 12)}`
 );
-console.log(`  ${"-".repeat(35)}`);
-const volumes = [100, 1_000, 10_000, 250_000, 1_000_000];
-const UNDER = 5_000_000; // a market cap comfortably under the ceiling
-for (const v of volumes) {
+console.log(`  ${"-".repeat(68)}`);
+for (const d of [2, 50, 1_000, 250_000]) {
+  const here = solanaFee(order(d));
+  const away = computeCrossChainFeeMicroUsd(order(d));
   console.log(
-    `  ${padL(v.toLocaleString(), 14)} ${padL(
-      String(referralVolumeBpsAtMarketCap(UNDER)),
-      5
-    )} ${padL(usd(referralVolumeCut(v, UNDER)), 14)}`
+    `  ${padL(d.toLocaleString(), 12)} ${padL(cash(here), 14)} ${padL(cash(referralShare(here)), 12)} ${padL(cash(away), 14)} ${padL(cash(referralShare(away)), 12)}`
   );
 }
-ok(`${REFERRAL_VOLUME_LABEL} of $100 = $0.10`, referralVolumeCut(100, UNDER) === 0.1);
-ok(`${REFERRAL_VOLUME_LABEL} of $1,000 = $1.00`, referralVolumeCut(1_000, UNDER) === 1);
-ok(`${REFERRAL_VOLUME_LABEL} of $10,000 = $10.00`, referralVolumeCut(10_000, UNDER) === 10);
-ok(`${REFERRAL_VOLUME_LABEL} of $250,000 = $250.00`, referralVolumeCut(250_000, UNDER) === 250);
-ok(`${REFERRAL_VOLUME_LABEL} of $1,000,000 = $1,000.00`, referralVolumeCut(1_000_000, UNDER) === 1000);
-ok("rate is 10 bps", REFERRAL_VOLUME_BPS === 10);
+ok("the share is 25% of the fee", REFERRAL_TRADE_PCT === 25);
+ok("$1,000 on Solana: a $7.00 fee, $1.75 of it theirs", solanaFee(order(1_000)) === 7_000_000n && referralShare(7_000_000n) === 1_750_000n);
+ok("$1,000 anywhere else: a $5.00 fee, $1.25 of it theirs", computeCrossChainFeeMicroUsd(order(1_000)) === 5_000_000n && referralShare(5_000_000n) === 1_250_000n);
+const newcomers = computeCrossChainFeeMicroUsd(order(1_000), { referred: true });
+ok("the newcomer's own 10% off leaves $4.50, and a quarter of that", newcomers === 4_500_000n && referralShare(newcomers) === 1_125_000n);
+ok("a quarter of what was charged, whatever the size", [2, 50, 1_000, 250_000].every((d) => referralShare(solanaFee(order(d))) * 4n === solanaFee(order(d))));
+ok("the odd unit stays with Sigma", referralShare(7n) === 1n && referralShare(3n) === 0n);
+ok("no fee, no share", referralShare(0n) === 0n && referralShare(-5n) === 0n);
 
-/* ── 3. THE $15M CEILING — at / just under / just over ──────────────── */
-console.log("\n[$15M market-cap ceiling · evaluated PER-TRADE at trade time]");
-const CEIL = REFERRAL_VOLUME_MAX_MARKET_CAP_USD;
-const capCases: { label: string; mc: number | null }[] = [
-  { label: "$14,999,999.99 (just under)", mc: CEIL - 0.01 },
-  { label: "$14,999,999 (just under)", mc: CEIL - 1 },
-  { label: "$15,000,000 (exactly AT)", mc: CEIL },
-  { label: "$15,000,001 (just over)", mc: CEIL + 1 },
-  { label: "$50,000,000 (well over)", mc: 50_000_000 },
-  { label: "null market cap (defaults below)", mc: null },
-];
-const TRADE = 10_000; // $10k notional
-console.log(
-  `\n  ${pad("market cap", 32)} ${padL("above?", 7)} ${padL("bps", 5)} ${padL(
-    `cut on ${usd(TRADE)}`, 16
-  )}`
-);
-console.log(`  ${"-".repeat(63)}`);
-for (const c of capCases) {
-  console.log(
-    `  ${pad(c.label, 32)} ${padL(
-      String(isAboveReferralVolumeCeiling(c.mc)),
-      7
-    )} ${padL(String(referralVolumeBpsAtMarketCap(c.mc)), 5)} ${padL(
-      usd(referralVolumeCut(TRADE, c.mc)),
-      16
-    )}`
-  );
-}
-ok("just UNDER $15M → 10 bps", referralVolumeBpsAtMarketCap(CEIL - 1) === 10);
-ok("EXACTLY $15M → 0 bps (boundary is inclusive-above)", referralVolumeBpsAtMarketCap(CEIL) === 0);
-ok("just OVER $15M → 0 bps", referralVolumeBpsAtMarketCap(CEIL + 1) === 0);
-ok("null market cap → 10 bps (treated as below)", referralVolumeBpsAtMarketCap(null) === 10);
-
-/* ── 4. The slice NEVER reaches House — undelegated or above the cap ── */
+/* ── 3. The team wallet's slice NEVER reaches House — undelegated or above the cap ── */
+const CEIL = DEX_LARGE_TIER_MARKET_CAP_USD;
 // TWO DIFFERENT QUESTIONS, AND NEITHER ANSWER IS "HOUSE":
 //   · BELOW the cap with nobody named — the common case — the 10 bps stays in
 //     the CREATOR's leg it was carved from. Sigma's leg is byte-identical to
@@ -297,7 +262,7 @@ ok(
   above.recipients.house < belowNoRef.recipients.house
 );
 
-/* ── 5. Bonding curve pays a referral too — but NOT the same rate ────── */
+/* ── 4. The same slice on the bonding curve ─────────────────────────── */
 console.log("\n[bonding curve · pre-graduation]");
 const bonding = computeTradeFees("bonding", { hasReferrer: true });
 const bondingAmts = computeTradeFeeAmounts(10_000, bonding);
@@ -308,28 +273,12 @@ console.log(
     bondingAmts.recipients.creator
   )}`
 );
-// ⚠️ THE TWO RATES HAVE CONVERGED, AND THIS SECTION NO LONGER ASSERTS THEY
-// DIFFER. It used to, and the reasoning was sound at the time: the bonding
-// referral leg (10 bps, part of a 130 bps bonding schedule) and the DEX volume
-// rate (then 15 bps) were independent numbers, and an earlier version of this
-// file asserted they were EQUAL — which failed on correct code, because the
-// fee tables had never had that relationship.
-//
-// The creator-pays migration moved the DEX referral leg to 10 bps, so both now
-// read 10. That does NOT restore the equality this section once wrongly
-// asserted: they are still independent constants that happen to coincide, and
-// re-adding `BONDING_REFERRAL_BPS === REFERRAL_VOLUME_BPS` would re-encode the
-// same false relationship — it would simply pass today by accident.
-//
-// So this checks each against its OWN source and says nothing about the pair.
+// Checked against its own tier, never against the DEX's: the two are independent
+// numbers that happen to be the same today.
 const BONDING_REFERRAL_BPS = FEE_TIERS.bonding.split.referral;
 ok(
   `bonding referral is ${BONDING_REFERRAL_BPS} bps, read from its own tier`,
   bonding.recipients.referral === BONDING_REFERRAL_BPS
-);
-ok(
-  `DEX volume rate is ${REFERRAL_VOLUME_BPS} bps, read from dex_standard — independently of the above`,
-  REFERRAL_VOLUME_BPS === FEE_TIERS.dex_standard.split.referral
 );
 ok(
   `bonding referral on $10k = ${usd((10_000 * BONDING_REFERRAL_BPS) / 10_000)}`,

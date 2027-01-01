@@ -4,6 +4,26 @@
 // candidates into chooseReferrerWallet.
 import { isValidSolana } from "@/lib/wallets";
 
+/** An account this young may always be told who brought it in… */
+const SIGNUP_MS = 30 * 60_000;
+/** …and one whose profile steps were never finished, for this long: somebody who
+ *  signs in, closes the page and comes back tomorrow was still invited. */
+const UNFINISHED_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * Is this account still signing up, so that whoever invited it can be kept?
+ *
+ * Who referred an account is paid from what it trades, so an old one must never be
+ * able to name somebody (a second account of its own). Both facts here are the
+ * server's: an account's age cannot be changed through the app, and `finished` is
+ * the flag only the server writes when the profile steps end
+ * (onboardedAtFromMeta), never one of the fields its owner can empty again.
+ */
+export function stillSigningUp(a: { createdAt: Date; finished: boolean }, now: number = Date.now()): boolean {
+  const age = now - a.createdAt.getTime();
+  return age <= SIGNUP_MS || (!a.finished && age <= UNFINISHED_MS);
+}
+
 export type ReferrerCandidate = {
   id: string;
   embeddedWalletAddress: string | null;

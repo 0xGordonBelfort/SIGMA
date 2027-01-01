@@ -5,11 +5,12 @@
 // effects, so server components can use the values here (a value exported
 // from a "use client" module is only a client reference on the server).
 import type { SignInMethod } from "./account";
+import type { Inviter } from "./invite";
 import type { PlatformId } from "./presets";
 
-export type StepId = "platforms" | "name" | "photos" | "bio";
+export type StepId = "platforms" | "name" | "invite" | "photos" | "bio";
 
-export const STEP_IDS: readonly StepId[] = ["platforms", "name", "photos", "bio"];
+export const STEP_IDS: readonly StepId[] = ["platforms", "name", "invite", "photos", "bio"];
 
 export function isStepId(v: unknown): v is StepId {
   return typeof v === "string" && (STEP_IDS as readonly string[]).includes(v);
@@ -19,6 +20,7 @@ export function isStepId(v: unknown): v is StepId {
 export const STEP_TITLES: Record<StepId, string> = {
   platforms: "Sigma: platforms you have used",
   name: "Sigma: name and handle",
+  invite: "Sigma: who invited you",
   photos: "Sigma: picture and banner",
   bio: "Sigma: bio",
 };
@@ -57,6 +59,9 @@ export interface ProfileStepsProps {
     avatarUrl: string | null;
     bannerUrl: string | null;
     platforms: PlatformId[];
+    /** Whoever brought them, as far as the account knows: the sender of the
+     *  invite link they came through, or the name given on an earlier visit. */
+    invitedBy: Inviter | null;
     /** No step shows it since Connect X left the steps (2026-12-21). */
     signInMethod: SignInMethod;
   };
