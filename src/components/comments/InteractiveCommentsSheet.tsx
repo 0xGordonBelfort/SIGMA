@@ -920,7 +920,7 @@ function CommentItem({
 
   return (
     <li className="py-2.5 flex items-start gap-2.5">
-      <div className="h-8 w-8 rounded-full bg-ink-700 shrink-0 inline-flex items-center justify-center text-[12px] font-extrabold text-white">
+      <div className="h-8 w-8 rounded-full max-lg:rounded-[5px] bg-ink-700 shrink-0 inline-flex items-center justify-center text-[12px] font-extrabold text-white">
         {comment.author.slice(0, 1).toUpperCase()}
       </div>
       <div className="min-w-0 flex-1">

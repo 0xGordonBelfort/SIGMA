@@ -29,6 +29,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BadgeCheck, Loader2, Search, Users, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { PRESALES_SURFACED } from "@/lib/launchpad/presaleSurface";
+import { creatorWalletOf } from "./goLive";
 
 /** Base58 Solana mint shape — the same guard /api/launchpad/[mint] applies to
  *  its path param, so we never spend a request on something it will 400. */
@@ -49,21 +50,6 @@ export interface LinkedToken {
    *  viewer's wallets to decide Creator vs Community. Fixture rows carry it
    *  explicitly; serializeForCard rows put the creator address in `creator`. */
   creatorWallet: string | null;
-}
-
-/** Pull a creator wallet out of a launch-shaped object.
- *  • fixtures: explicit optional `creatorWallet`.
- *  • real rows (serializeForCard): `creator` IS `row.creatorAddress ?? "anon"`,
- *    so accept it only when it actually looks like an address (fixtures put a
- *    @handle in the same field). */
-function creatorWalletOf(l: {
-  creatorWallet?: string | null;
-  creator?: string | null;
-}): string | null {
-  if (typeof l.creatorWallet === "string" && l.creatorWallet.trim())
-    return l.creatorWallet.trim();
-  const c = typeof l.creator === "string" ? l.creator.trim() : "";
-  return MINT_RE.test(c) ? c : null;
 }
 
 /** Shape of the one field we read off GET /api/launchpad/[mint]. Kept

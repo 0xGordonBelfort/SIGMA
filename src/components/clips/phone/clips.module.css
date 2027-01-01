@@ -1,0 +1,140 @@
+/* Clips on a phone: ClipsPhone.tsx, and the page while it is on its way (clips/loading.tsx).
+   A card is the Live tab's (feed/phone/liveGrid.module.css); what is here is the page round
+   them and the screen one is played on. */
+
+.page {
+  min-height: calc(100dvh - 6.5rem - env(safe-area-inset-bottom));
+  padding-top: env(safe-area-inset-top);
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* While it is on its way, over the app's own ground and under its bottom bar. */
+.coming {
+  position: fixed;
+  inset: 0;
+  padding: env(safe-area-inset-top) 16px 0;
+  overflow: hidden;
+  background: #000;
+  color: #fff;
+}
+
+.top {
+  height: 44px;
+  padding-top: 8px;
+}
+
+/* A finger has more room than the button shows. */
+.back {
+  position: relative;
+}
+
+.back::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.blank {
+  width: 36px;
+  height: 36px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 18px;
+  background: #090a09;
+}
+
+.title {
+  margin: 8px 0 14px;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  line-height: 34px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding-bottom: 16px;
+}
+
+.card.card {
+  aspect-ratio: 175 / 250;
+}
+
+.wait {
+  aspect-ratio: 175 / 250;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #16171a, #0c0c0e);
+}
+
+.long {
+  align-self: flex-end;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.55);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 20px;
+}
+
+/* ── one of them, over the whole screen ── */
+.screen {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  background: #000;
+  animation: clipIn 0.2s ease-out;
+}
+
+.reel {
+  position: absolute;
+  inset: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+}
+
+.close {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 8px);
+  right: 8px;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* The reel's own round buttons. */
+.close::before {
+  position: absolute;
+  inset: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 18px;
+  background: rgba(0, 0, 0, 0.65);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  content: "";
+}
+
+.close svg {
+  position: relative;
+}
+
+.close:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: -2px;
+}
+
+@keyframes clipIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen {
+    animation: none;
+  }
+}

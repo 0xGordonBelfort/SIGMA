@@ -11,6 +11,9 @@
 // when content swaps in) plus pulsing hero + card-grid placeholders.
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+//
+// It also stands in for the pages behind this one (/streams/new, a room's own
+// link). None of them looks like it on a phone, which waits on its own black.
 import Link from "next/link";
 import { Mic, Search } from "lucide-react";
 
@@ -48,7 +51,16 @@ function RowSkeleton() {
 
 export default function StreamsLoading() {
   return (
-    <div className="mx-auto max-w-[1600px]">
+    <>
+      <div className="fixed inset-0 bg-black lg:hidden" role="status" aria-label="Loading" />
+      <DesktopWaiting />
+    </>
+  );
+}
+
+function DesktopWaiting() {
+  return (
+    <div className="mx-auto max-w-[1600px] max-lg:hidden">
       {/* ── Header: copied 1:1 from StreamsView (title + search + Go Live) so
           it stays pinned in place when the real page replaces this. ── */}
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">

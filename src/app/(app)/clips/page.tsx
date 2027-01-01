@@ -5,8 +5,12 @@
 // it (left nav from the (app) layout, Docking Station + right rail —
 // /clips is in DOCK_PAGE_PREFIXES so both render automatically).
 // The old explainer sections (how-to, Atlas teaser) and the inline
-// ClipsFeed were retired with this layout; deep links and the mobile
-// drawer land here and get the reel directly.
+// ClipsFeed were retired with this layout; deep links land here and get
+// the reel directly.
+//
+// A phone has a page of its own (clips/phone/ClipsPhone): the same clips two
+// to a row, and the same reel over the whole screen behind a tap.
+import { ClipsPhone } from "@/components/clips/phone/ClipsPhone";
 import { ClipReel } from "@/components/post/ClipViewerModal";
 import { getCurrentUser } from "@/lib/auth";
 import { demoReelClips } from "@/lib/clips/demoClips";
@@ -14,6 +18,8 @@ import { readReelClips } from "@/lib/clips/reelClips";
 import { shapeReelClip } from "@/lib/clips/reelClipShape";
 import type { MockClip } from "@/lib/mock-content";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 
 // Real clips are read from the DB at request time — and carry the viewer's
 // own like / repost / bookmark state, so this page is per-viewer.
@@ -42,17 +48,30 @@ export default async function ClipsPage() {
   // backfill an empty (or unreachable) table in demo mode so investor
   // demos never show a dead end — a prisma failure degrades to the
   // empty state instead of the (app) error boundary.
-  const demo = await getDemoMode();
+  const [demo, onPhone] = await Promise.all([getDemoMode(), likelyPhone()]);
   let real: MockClip[] = [];
+  let failed = false;
   try {
     real = await realClips(demo);
   } catch (err) {
+    failed = true;
     console.error("[/clips] realClips failed:", err);
   }
   // demoReelClips(demo) is itself gated on the viewer's switch (returns []
   // with it off), so this can never backfill a real empty reel.
   const clips = real.length === 0 && demo ? demoReelClips(demo) : real;
 
+  const phone = <ClipsPhone clips={clips} failed={failed} />;
+  return (
+    <TwoLayouts
+      desktop={onPhone ? phone : <ClipsDesktop clips={clips} />}
+      phone={phone}
+      likelyPhone={onPhone}
+    />
+  );
+}
+
+function ClipsDesktop({ clips }: { clips: MockClip[] }) {
   return (
     // --clips-chrome = vertical layout chrome around the frame: the
     // MainColumn's mobile bottom-bar reservation (pb-[5rem+safe]) below

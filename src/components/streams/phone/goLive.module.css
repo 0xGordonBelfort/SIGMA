@@ -1,0 +1,366 @@
+/* The phone's Go Live page. Its frame and rows are the dashboard's (rewards.module.css), its
+   face the create page's (create.module.css), and a drawer's choices the live room's
+   (roomDrawers.module.css). A class that stands on an element beside another file's is written
+   twice: which file loads last is not the same in development and in a build. */
+
+.page.page {
+  padding-bottom: calc(144px + env(safe-area-inset-bottom));
+}
+
+/* A finger has more room than the button shows. */
+.back {
+  position: relative;
+}
+
+.back::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.head {
+  margin: 8px 0 0;
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.022em;
+  line-height: 34px;
+}
+
+/* ── the graphic, in the shape the feed shows a live room in ── */
+.graphic {
+  position: relative;
+  margin-top: 14px;
+}
+
+.pick {
+  position: relative;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 320 / 172;
+  border-radius: 14px;
+  background-color: #0b0d0b;
+  background-image: radial-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-position: 7px 7px;
+  background-size: 14px 14px;
+  color: #c9cad1;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.pick img {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* A profile picture is upright: the feed looks at it a third of the way down. */
+.pick .face {
+  object-position: 50% 32%;
+}
+
+.ask {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+/* Over a picture it stands on the glass of the room's own buttons. */
+.askOver {
+  padding: 9px 13px 9px 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(10, 11, 10, 0.62);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  color: #fff;
+}
+
+.sending {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+}
+
+.takeOff {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.takeOff::before {
+  position: absolute;
+  inset: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  background: rgba(10, 11, 10, 0.62);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  content: "";
+}
+
+.takeOff svg {
+  position: relative;
+}
+
+.wrong {
+  margin: 6px 0 0;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #fb7185;
+}
+
+/* ── its words ── */
+.title,
+.about {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  resize: none;
+  overflow: hidden;
+}
+
+.title {
+  min-height: 28px;
+  margin: 18px 0 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  line-height: 28px;
+}
+
+.about {
+  min-height: 46px;
+  margin: 8px 0 0;
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 23px;
+}
+
+.title::placeholder,
+.about::placeholder {
+  color: #62646d;
+}
+
+/* A tap takes the greyed words away and leaves a cursor (founder, 2026-12-24). */
+.title:focus::placeholder,
+.about:focus::placeholder {
+  color: transparent;
+}
+
+/* ── a line of it ── */
+.bare.bare {
+  overflow: hidden;
+  border: 0;
+  background: none;
+}
+
+.door {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  align-self: stretch;
+  min-width: 0;
+  text-align: left;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.off {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-right: -13px;
+  color: #9899a3;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* ── the foot ── */
+.foot {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 4;
+  padding: 34px 16px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, transparent 0, #000 44px);
+  pointer-events: none;
+}
+
+.slide {
+  pointer-events: auto;
+}
+
+/* It went through. It stands as the slide did. */
+.gone {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 56px;
+  margin: 0;
+  border: 1px solid rgba(74, 222, 128, 0.34);
+  border-radius: 14px;
+  background: linear-gradient(rgba(74, 222, 128, 0.16), rgba(74, 222, 128, 0.16)), #111311;
+  color: #4ade80;
+  font-size: clamp(14px, 4.3vw, 17px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* ── in the drawers ── */
+
+/* Each of three is as wide as its words, and a share of what is left: on a narrow phone the
+   longest of them has as much room round it as the others. */
+.three {
+  display: flex;
+  gap: 8px;
+}
+
+.three > button {
+  flex: 1 1 auto;
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 44px;
+  border-radius: 10px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.wheel.wheel.wheel {
+  border-radius: 12px;
+  border-color: var(--drawer-line) !important;
+  background: var(--drawer-field) !important;
+}
+
+.more {
+  padding: 2px 8px 0;
+}
+
+.part + .part {
+  margin-top: 8px;
+}
+
+.part {
+  display: grid;
+  gap: 10px;
+}
+
+.label {
+  margin: 4px 0 -2px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #9899a3;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 12px;
+  background: var(--drawer-field);
+}
+
+.field:focus-within {
+  border-color: rgba(77, 230, 251, 0.45);
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.field input::placeholder {
+  color: #62646d;
+}
+
+.field input:focus::placeholder {
+  color: transparent;
+}
+
+.knows {
+  padding: 11px 12px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 12px;
+  background: var(--drawer-field);
+}
+
+.knows:focus-within {
+  border-color: rgba(77, 230, 251, 0.45);
+}
+
+.sheetFoot {
+  flex: none;
+  padding: 10px 0 calc(14px + env(safe-area-inset-bottom));
+}
+
+.done {
+  width: 100%;
+  height: 48px;
+  border-radius: 14px;
+  background: #4ade80;
+  color: #052e16;
+  font-size: 16px;
+  font-weight: 700;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.done:active {
+  background: #5ee38f;
+}
+
+.pick:focus-visible,
+.takeOff:focus-visible,
+.door:focus-visible,
+.off:focus-visible,
+.done:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: -2px;
+}

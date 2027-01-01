@@ -7,9 +7,41 @@
 // glyph — so the reel swap doesn't reflow anything.
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+//
+// A phone waits on its own page (clips/phone/ClipsPhone): which of the two is
+// seen is the stylesheet's to say, so the right one is there from the first paint.
+import c from "@/components/clips/phone/clips.module.css";
+
 export default function ClipsLoading() {
   return (
-    <div className="flex items-center justify-center [--clips-chrome:7rem] lg:[--clips-chrome:3rem] min-h-[calc(100dvh-var(--clips-chrome))] py-2">
+    <>
+      <PhoneWaiting />
+      <DesktopWaiting />
+    </>
+  );
+}
+
+function PhoneWaiting() {
+  return (
+    <div className="lg:hidden">
+      <div className={c.coming}>
+        <div className={c.top}>
+          <div className={c.blank} />
+        </div>
+        <h1 className={c.title}>Clips</h1>
+        <div className={c.grid} role="status" aria-label="Loading">
+          {[1, 0.8, 0.55, 0.3].map((opacity) => (
+            <span key={opacity} className={c.wait} style={{ opacity }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DesktopWaiting() {
+  return (
+    <div className="flex max-lg:hidden items-center justify-center [--clips-chrome:7rem] lg:[--clips-chrome:3rem] min-h-[calc(100dvh-var(--clips-chrome))] py-2">
       <div
         className="relative w-full rounded-3xl border border-ink-600 bg-black overflow-hidden flex items-center justify-center"
         style={{
