@@ -4,6 +4,7 @@ import { PublicKey } from "@solana/web3.js";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { readTransaction } from "@/lib/solanaTransaction";
 import { resolveAllWallets } from "@/lib/wallets/resolve";
 import { expectedTreasury, serverConnection } from "@/lib/solana/nftTreasury";
 import { MAX_NFT_ROYALTY_BPS, royaltyConfigPda, verifyCollectionRoyaltyWiring } from "@/lib/solana/nftCore";
@@ -108,7 +109,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const collection = new PublicKey(body.collectionMint);
-  const tx = await connection.getTransaction(body.createTxSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+  const tx = await readTransaction(connection, body.createTxSig);
   if (!tx) {
     return NextResponse.json(
       { error: "TX_NOT_FOUND", message: "That transaction is not confirmed yet. Try again in a moment." },

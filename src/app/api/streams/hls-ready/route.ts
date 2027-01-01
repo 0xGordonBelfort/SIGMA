@@ -5,11 +5,11 @@
 // production. This route is a server-to-server bearer endpoint kept for manual/ops use and
 // internal tooling (e.g. backfilling or clearing an hlsUrl for a specific stream by hand).
 //
-// Auth: server-to-server bearer matching SIGMA_INTERNAL_TOKEN or CRON_SECRET (reuses the
-// internal-token pattern from the cron routes).
-import { timingSafeEqual } from "crypto";
+// Auth: server-to-server bearer matching SIGMA_INTERNAL_TOKEN or CRON_SECRET (hasCronToken:
+// the cron routes' token, without their signed-in admin).
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { hasCronToken } from "@/lib/cronAuth";
 import { prisma } from "@/lib/prisma";
 
 // Uses node:crypto + Prisma — Node runtime, never edge.
@@ -21,20 +21,8 @@ const Schema = z.object({
   hlsUrl: z.string().url().nullable(),
 });
 
-function authorized(req: Request): boolean {
-  const header = req.headers.get("authorization") ?? "";
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
-    (t): t is string => !!t
-  );
-  return tokens.some((t) => {
-    const provided = Buffer.from(header);
-    const expected = Buffer.from(`Bearer ${t}`);
-    return provided.length === expected.length && timingSafeEqual(provided, expected);
-  });
-}
-
 export async function POST(req: Request) {
-  if (!authorized(req)) {
+  if (!hasCronToken(req)) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
   let body: z.infer<typeof Schema>;

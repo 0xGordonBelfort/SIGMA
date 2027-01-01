@@ -34,7 +34,7 @@ interface DegenWebhookEvent {
 const MINT_BASE58_REGEX = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
 /** Constant-time, exact-case secret compare — the codebase standard (see
- *  webhooks/solana, diamonds/cron/reconcile-vault). `===` short-circuits at the
+ *  webhooks/solana and src/lib/cronAuth.ts). `===` short-circuits at the
  *  first differing byte, leaking the secret prefix-by-prefix to a caller who can
  *  time this route, and case-folding the secret before comparing would discard
  *  the case bit of every alphabetic character. Length is compared first because

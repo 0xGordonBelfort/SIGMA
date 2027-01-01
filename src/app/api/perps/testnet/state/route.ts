@@ -9,6 +9,7 @@ import {
   executionBlockedReason,
   isHalted,
 } from "@/features/perps/server/testnet";
+import { readRefused } from "@/features/perps/server/testnetAccess";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -16,6 +17,8 @@ export const runtime = "nodejs";
 export async function GET() {
   const blocked = executionBlockedReason();
   if (blocked) return NextResponse.json({ enabled: false, reason: blocked });
+  const refused = await readRefused();
+  if (refused) return NextResponse.json({ enabled: false, reason: refused.error }, { status: refused.status });
   try {
     return NextResponse.json({
       enabled: true,

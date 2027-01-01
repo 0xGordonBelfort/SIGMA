@@ -14,6 +14,7 @@ import {
   fromThisApp,
   setLeverage,
 } from "@/features/perps/server/testnet";
+import { readRefused, sendRefused } from "@/features/perps/server/testnetAccess";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,6 +22,8 @@ export const runtime = "nodejs";
 export async function GET(req: Request) {
   const blocked = executionBlockedReason();
   if (blocked) return NextResponse.json({ ok: false, error: blocked }, { status: 403 });
+  const refused = await readRefused();
+  if (refused) return NextResponse.json({ ok: false, error: refused.error }, { status: refused.status });
   const coin = new URL(req.url).searchParams.get("coin");
   if (!coin) return NextResponse.json({ ok: false, error: "No market was named." }, { status: 400 });
   try {
@@ -36,6 +39,8 @@ export async function POST(req: Request) {
   if (!fromThisApp(req)) {
     return NextResponse.json({ ok: false, error: "The request did not come from Sigma." }, { status: 403 });
   }
+  const refused = await sendRefused();
+  if (refused) return NextResponse.json({ ok: false, error: refused.error }, { status: refused.status });
   const body = (await req.json().catch(() => null)) as { coin?: unknown; leverage?: unknown } | null;
   if (typeof body?.coin !== "string" || typeof body.leverage !== "number") {
     return NextResponse.json({ ok: false, error: "The leverage change is incomplete." }, { status: 400 });

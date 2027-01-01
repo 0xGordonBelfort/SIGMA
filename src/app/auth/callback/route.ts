@@ -5,7 +5,8 @@
 // src/components/signin/consentCookie.ts) that is recorded on the account
 // here, server-side, once the account exists, then cleared, but only when its
 // agreement id matches the ?ag= this sign-in came back with. A second cookie
-// brings the sheet's optional third row the same way. A sign-in that cannot
+// brings the sheet's optional third row the same way (only while that row's
+// link is switched on: src/lib/equities/linkSwitch.ts). A sign-in that cannot
 // finish goes back to the front screen with a reason, so it can say what
 // happened.
 //
@@ -23,6 +24,7 @@ import {
   agreementFrom,
 } from "@/lib/consent-shared";
 import { recordConsent } from "@/lib/consent";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import type { SigninFailure } from "@/components/signin/signinParams";
 import { LINK_VIA, isLinkErrorCode, linkFallbackHref } from "@/components/signin/signinParams";
 
@@ -103,12 +105,14 @@ export async function GET(request: Request) {
  *
  *  The sheet's optional third row (Robinhood equities) rides in a second
  *  cookie holding the same agreement id: recorded with this agreement when
- *  the ids are equal, and not at all otherwise. */
+ *  the ids are equal, and not at all otherwise. Switched off, that cookie is
+ *  neither read nor touched. */
 async function recordPendingConsent(userId: string | undefined, agreement: string | null) {
   const store = await cookies();
   const id = agreementFrom(store.get(CONSENT_COOKIE)?.value)?.id;
   if (!id || !agreement || id !== agreement) return;
-  const equities = store.get(CONSENT_EQUITIES_COOKIE)?.value === id;
+  const linkOn = equitiesLinkOn();
+  const equities = linkOn && store.get(CONSENT_EQUITIES_COOKIE)?.value === id;
   if (userId) {
     try {
       await recordConsent(userId, "signin", { equities });
@@ -117,7 +121,7 @@ async function recordPendingConsent(userId: string | undefined, agreement: strin
     }
   }
   store.delete(CONSENT_COOKIE);
-  store.delete(CONSENT_EQUITIES_COOKIE);
+  if (linkOn) store.delete(CONSENT_EQUITIES_COOKIE);
 }
 
 /** A provider or Supabase refusal, which arrives as ?error=&error_code=. */

@@ -13,6 +13,7 @@ import "server-only";
 
 import { PublicKey } from "@solana/web3.js";
 import { getConnection } from "@/lib/solanaConfig";
+import { readParsedTransaction } from "@/lib/solanaTransaction";
 import { SIGMA_PROGRAM_ID, isSigmaConfigured } from "@/lib/solana/programs";
 
 export type CreateLaunchCheck =
@@ -60,16 +61,13 @@ export async function verifyCreateLaunch(opts: {
 
   let tx;
   try {
-    tx = await getConnection().getParsedTransaction(sig, {
-      maxSupportedTransactionVersion: 0,
-      // "confirmed", NOT the default. getParsedTransaction defaults to
-      // FINALIZED, and the client only waits for confirmed before POSTing
-      // (useSigma.ts:512 confirmTransaction on a "confirmed" Connection).
-      // Finalization is ~13 further slots, so with the default this returned
-      // null for essentially every fresh launch — NOT_FOUND — and the route
-      // 400'd CREATE_TX_UNVERIFIED on a create that had genuinely succeeded.
-      commitment: "confirmed",
-    });
+    // Read at "confirmed", NOT the node's default. That is FINALIZED, and the
+    // client only waits for confirmed before POSTing (useSigma.ts:512
+    // confirmTransaction on a "confirmed" Connection). Finalization is ~13
+    // further slots, so with the default this returned null for essentially
+    // every fresh launch — NOT_FOUND — and the route 400'd
+    // CREATE_TX_UNVERIFIED on a create that had genuinely succeeded.
+    tx = await readParsedTransaction(getConnection(), sig);
   } catch (err) {
     // An RPC outage is NOT a failed launch. The caller keeps the row PENDING
     // and the indexer still reconciles it — never mark it failed from here.

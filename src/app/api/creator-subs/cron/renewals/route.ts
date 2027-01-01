@@ -80,10 +80,8 @@
 // Auth: bearer token matching SIGMA_INTERNAL_TOKEN or CRON_SECRET
 // (Vercel Cron invokes GET with the latter), admin-user fallback for
 // manual runs.
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import {
   runCreatorSubLifecycle,
   sendCreatorSubRenewalPrompts,
@@ -93,28 +91,11 @@ import {
 // migrated" and this cron answered 200 through a two-day outage.
 import { pgTableExistsStrict } from "@/lib/pgProbe";
 
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 // Explicit cap (the other crons' 60 s) rather than the plan default, so a
 // slow sweep is cut at a known bound and the next tick picks up the rest.
 export const maxDuration = 60;
-
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return (
-    provided.length === expected.length && timingSafeEqual(provided, expected)
-  );
-}
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [
-    process.env.SIGMA_INTERNAL_TOKEN,
-    process.env.CRON_SECRET,
-  ].filter((t): t is string => !!t);
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
 
 async function runCreatorSubRenewals() {
   // ⚠️ A CRON THAT CANNOT REACH THE DATABASE MUST NOT ANSWER 2xx.

@@ -4,13 +4,20 @@
 // `getBadgesForUsers` (lib/badges.ts) so any client surface can hydrate the same
 // gold-check / delta / matrix badges the rest of the app shows. Used by the
 // trade-view holders/trades table to render real badges next to @handles when a
-// handle resolves to a real user. Badges are public info; no auth required.
+// handle resolves to a real user. Badges are public info; no auth required,
+// so it is limited per address. A table or a room asks once for many handles:
+// two calls a second is far above either.
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { getBadgesForUsers } from "@/lib/badges";
+import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export async function POST(req: Request) {
+  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = await rateLimit(`badges:by-handle:${ip}`, { max: 120, windowMs: 60_000 });
+  if (!gate.ok) return rateLimited(gate.retryAfterMs);
+
   let handles: unknown;
   try {
     ({ handles } = await req.json());

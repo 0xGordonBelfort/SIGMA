@@ -9,11 +9,12 @@
 // X is anybody's; ChatGPT, Grok and Claude unlock with MAXX AI, as the server
 // decides it; a locked one is its mark and its name, greyed; and every one of
 // them says "Connect" until it is connected (the founder, 2026-12-21: "The label
-// describes the action, not the build status").
+// describes the action, not the build status"). Robinhood stands first, and only
+// while its link is switched on (lib/equities/linkSwitch): off since 2027-01-01.
 //
 // ⚠️ This deployment has no ChatGPT client and no Robinhood client yet. A tap on
 // either says that it can't be connected now, and changes nothing. A practice run
-// (token/phone/practice) draws all five connecting, and sends nothing anywhere.
+// (token/phone/practice) draws every one connecting, and sends nothing anywhere.
 
 import dynamic from "next/dynamic";
 import Image from "next/image";
@@ -38,6 +39,7 @@ import {
   type ConnectedAppId,
   type KeyProvider,
 } from "@/lib/connected-apps/providers";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { cn } from "@/lib/utils";
 import f from "./funds.module.css";
 import { XMark } from "./marks";
@@ -45,7 +47,7 @@ import { XMark } from "./marks";
 const MaxSubscribeDrawer = dynamic(() => import("@/components/feed/home/MaxSubscribeDrawer").then((m) => m.MaxSubscribeDrawer), { ssr: false });
 
 type AppId = ConnectedAppId | "robinhood";
-const APPS: readonly AppId[] = ["robinhood", "x", "chatgpt", "grok", "claude"];
+const APPS: readonly AppId[] = equitiesLinkOn() ? ["robinhood", "x", "chatgpt", "grok", "claude"] : ["x", "chatgpt", "grok", "claude"];
 const NAME: Record<AppId, string> = { ...APP_LABEL, robinhood: "Robinhood" };
 /** The ones that come with MAXX AI. */
 const withMaxx = (app: AppId) => app === "chatgpt" || app === "grok" || app === "claude";

@@ -11,7 +11,8 @@
 //           request that proves it comes from this app's own pages (same
 //           origin, Content-Type application/json: both callers send
 //           exactly that). Any other request records the consent as it
-//           always has, and nothing for the row.
+//           always has, and nothing for the row. Nor does any request while
+//           the link is switched off (src/lib/equities/linkSwitch.ts).
 // Writes app_metadata through the service role (recordConsent), so the record
 // can't be written or edited from the browser. Answers 204. The sheet's
 // cookies are not touched here: the code step has already used up its own
@@ -20,6 +21,7 @@ import { NextResponse } from "next/server";
 import { getAuthUser } from "@/lib/auth";
 import { recordConsent } from "@/lib/consent";
 import { type ConsentRecord } from "@/lib/consent-shared";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { isJsonRequest, isSameOrigin } from "@/lib/sameOriginRequest";
 
@@ -46,7 +48,8 @@ export async function POST(req: Request) {
     via = v as ConsentRecord["via"];
     // The third row's tick, only from this app's own pages. The consent
     // above is recorded either way, exactly as before the row existed.
-    equities = fields.equities === true && isSameOrigin(req) && isJsonRequest(req);
+    equities =
+      equitiesLinkOn() && fields.equities === true && isSameOrigin(req) && isJsonRequest(req);
   } catch {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }

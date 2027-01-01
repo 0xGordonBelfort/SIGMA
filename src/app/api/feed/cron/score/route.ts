@@ -17,12 +17,10 @@
 // (external scheduler / manual admin run with SIGMA_INTERNAL_TOKEN)
 // works too — same auth check as the other cron routes.
 
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import {
   FEED_SCORE_TAU_HOURS,
   FEED_SCORE_WINDOW_DAYS,
@@ -34,31 +32,6 @@ export const runtime = "nodejs";
 // Explicit cap (the other crons' 60 s) rather than the plan default, so a
 // slow sweep is cut at a known bound and the next tick picks up the rest.
 export const maxDuration = 60;
-
-// Exact-case, constant-time compare — case-folding the secret before the
-// check would throw away the case bit of every alphabetic character, and a
-// short-circuiting `===` leaks how many bytes matched.
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
-}
-
-/**
- * Authorize a cron invocation. Accepts a bearer token matching either
- * SIGMA_INTERNAL_TOKEN (the subscription-cron pattern) or CRON_SECRET
- * (injected by Vercel Cron), and falls back to an admin session for
- * manual runs.
- */
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
-    (t): t is string => !!t
-  );
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
 
 const BATCH_SIZE = 500;
 const MAX_POSTS_PER_RUN = 5_000;

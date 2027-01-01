@@ -1,0 +1,291 @@
+{
+  "scripts/devnet-read-mirror.ts": {
+    "@typescript-eslint/no-explicit-any": 4
+  },
+  "scripts/devnet-seed-launch.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "scripts/devnet-smoke.ts": {
+    "@typescript-eslint/no-explicit-any": 7
+  },
+  "scripts/evm/deploy-pool.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "scripts/graduation-keeper.ts": {
+    "@typescript-eslint/no-explicit-any": 6
+  },
+  "scripts/launchpad-e2e.ts": {
+    "@typescript-eslint/no-explicit-any": 19
+  },
+  "scripts/pull-pyth-calibrations.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "scripts/verify-caller-accounts.ts": {
+    "@typescript-eslint/no-explicit-any": 12,
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "scripts/verify-client-ordinals.ts": {
+    "@typescript-eslint/no-explicit-any": 8,
+    "@typescript-eslint/no-require-imports": 13
+  },
+  "scripts/verify-keeper-quote-detection.ts": {
+    "@typescript-eslint/no-require-imports": 2
+  },
+  "scripts/verify-lp-valuation.ts": {
+    "@typescript-eslint/no-require-imports": 3
+  },
+  "scripts/verify-marketing.ts": {
+    "@typescript-eslint/no-require-imports": 2
+  },
+  "scripts/verify-presale-surface.ts": {
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "scripts/verify-profile-pass.ts": {
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "scripts/verify-pump-pairs.ts": {
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "scripts/verify-quote-registry.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "scripts/verify-render-pagination.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "scripts/verify-token-decimals.ts": {
+    "@typescript-eslint/no-explicit-any": 2,
+    "prefer-const": 1
+  },
+  "scripts/verify-trading-modal.ts": {
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "scripts/verify-transport-claims.ts": {
+    "@typescript-eslint/no-require-imports": 1
+  },
+  "src/app/(app)/admin/max-lore/MaxLoreManager.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/admin/page.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/bookmarks/page.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/layout.tsx": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/app/(app)/merch/MerchCheckoutCard.tsx": {
+    "@typescript-eslint/no-explicit-any": 5,
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/orgs/new/page.tsx": {
+    "react/no-unescaped-entities": 2
+  },
+  "src/app/(app)/orgs/page.tsx": {
+    "react/no-unescaped-entities": 2
+  },
+  "src/app/(app)/profile/[username]/streams/page.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/settings/NotificationsSettings.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/settings/SubscriptionCard.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/settings/SubscriptionsPanel.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/app/(app)/settings/page.tsx": {
+    "@typescript-eslint/no-explicit-any": 11
+  },
+  "src/app/(app)/streams/test-audio-space/TestAudioSpaceRoom.tsx": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/app/(app)/terms/page.tsx": {
+    "react/no-unescaped-entities": 4
+  },
+  "src/app/api/me/linked-accounts/[id]/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/me/linked-accounts/[id]/switch/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/me/linked-accounts/route.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/app/api/merch/[id]/checkout/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/notifications/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/points/gift/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/posts/[id]/like/route.ts": {
+    "@typescript-eslint/no-explicit-any": 3
+  },
+  "src/app/api/posts/[id]/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/posts/following/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/streams/[id]/pinned-state/route.ts": {
+    "@typescript-eslint/no-explicit-any": 3
+  },
+  "src/app/api/streams/[id]/reminder/route.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/app/api/streams/[id]/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/streams/[id]/token/route.ts": {
+    "@typescript-eslint/no-explicit-any": 4
+  },
+  "src/app/api/streams/live/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/api/upload/diagnostics/route.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/app/api/users/[username]/follow/route.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/app/preview/CollectionPreviewClient.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/components/comments/InteractiveCommentsSheet.tsx": {
+    "react/no-unescaped-entities": 2
+  },
+  "src/components/dashboard/EarningsHero.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/components/dock/DockSemiExpanded.tsx": {
+    "no-duplicate-imports — the re-export above is": 1,
+    "react-hooks/rules-of-hooks": 1
+  },
+  "src/components/dock/DockStation.tsx": {
+    "prefer-const": 1
+  },
+  "src/components/launchpad/AgentDashboardModal.tsx": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/components/liveroom/NewLiveRoomPreview.tsx": {
+    "@typescript-eslint/no-explicit-any": 5
+  },
+  "src/components/liveroom/stage/SpeakerTile.tsx": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/components/post/PostCard.tsx": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/components/prediction-markets/LivePredictionCard.tsx": {
+    "react/no-unescaped-entities": 2
+  },
+  "src/components/prediction-markets/PredictionPageRightRail.tsx": {
+    "react/no-unescaped-entities": 1
+  },
+  "src/components/search/UserSearch.tsx": {
+    "react/no-unescaped-entities": 3
+  },
+  "src/components/stream/AudioSpaceLayout.tsx": {
+    "@typescript-eslint/no-explicit-any": 14,
+    "react/no-unescaped-entities": 4
+  },
+  "src/components/stream/CoHostInviteToast.tsx": {
+    "react/no-unescaped-entities": 2
+  },
+  "src/components/stream/MobileLiveLayout.tsx": {
+    "@typescript-eslint/no-explicit-any": 23,
+    "react/no-unescaped-entities": 4
+  },
+  "src/components/stream/TradeViewLayout.tsx": {
+    "@typescript-eslint/no-explicit-any": 2,
+    "react/no-unescaped-entities": 1
+  },
+  "src/components/streams/NewStreamComposer.tsx": {
+    "react/no-unescaped-entities": 3
+  },
+  "src/components/wallet/ChainLogos.tsx": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/components/wallet/ConnectWalletButton.tsx": {
+    "@typescript-eslint/no-explicit-any": 5
+  },
+  "src/lib/auth.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/lib/execution/solana/discovery.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/lib/livekit.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/lib/max/lore.ts": {
+    "@typescript-eslint/no-explicit-any": 1
+  },
+  "src/lib/notifications.ts": {
+    "@typescript-eslint/no-explicit-any": 3
+  },
+  "src/lib/pinned-state.ts": {
+    "@typescript-eslint/no-explicit-any": 4
+  },
+  "src/lib/posts.ts": {
+    "@typescript-eslint/no-explicit-any": 10
+  },
+  "src/lib/s3.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "src/lib/stream/loadStreamRoomData.ts": {
+    "@typescript-eslint/no-explicit-any": 5
+  },
+  "tests/bagwork-reflections.ts": {
+    "@typescript-eslint/no-explicit-any": 19
+  },
+  "tests/bagwork.ts": {
+    "@typescript-eslint/no-explicit-any": 42
+  },
+  "tests/big-red.ts": {
+    "@typescript-eslint/no-explicit-any": 68,
+    "@typescript-eslint/no-require-imports": 10
+  },
+  "tests/bounty-escrow.test.ts": {
+    "@typescript-eslint/no-explicit-any": 4,
+    "prefer-const": 1
+  },
+  "tests/fee-sharing.ts": {
+    "@typescript-eslint/no-explicit-any": 8
+  },
+  "tests/fee-split.ts": {
+    "@typescript-eslint/no-explicit-any": 9
+  },
+  "tests/full-cycle.ts": {
+    "@typescript-eslint/no-explicit-any": 2
+  },
+  "tests/gold.ts": {
+    "@typescript-eslint/no-explicit-any": 8
+  },
+  "tests/launch-delay.ts": {
+    "@typescript-eslint/no-explicit-any": 4
+  },
+  "tests/launch-referral.ts": {
+    "@typescript-eslint/no-explicit-any": 30
+  },
+  "tests/marketing-bolt-on.ts": {
+    "@typescript-eslint/no-explicit-any": 6
+  },
+  "tests/sigma-nft-auction.test.ts": {
+    "@typescript-eslint/no-explicit-any": 10
+  },
+  "tests/sigma-nft-royalty.test.ts": {
+    "@typescript-eslint/no-explicit-any": 8
+  },
+  "tests/zerocap-marketing.ts": {
+    "@typescript-eslint/no-explicit-any": 8
+  },
+  "tests/zerocap.ts": {
+    "@typescript-eslint/no-explicit-any": 9
+  }
+}

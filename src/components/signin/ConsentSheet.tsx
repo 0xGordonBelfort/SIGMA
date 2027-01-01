@@ -22,11 +22,14 @@
 // (consentCookie.ts, src/lib/equities/robinhoodLink.ts). Nothing else
 // happens here: no redirect, no second window, no error. Agree never waits
 // for it, and left unticked the link is made later from Settings. Its
-// sentence is this build's, not the design board's.
+// sentence is this build's, not the design board's. It is drawn only while the
+// link is switched on (src/lib/equities/linkSwitch.ts): off since 2027-01-01,
+// and the sheet is the two rows it was drawn with.
 
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { cn } from "@/lib/utils";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { EQUITIES_LINK_NAME } from "@/lib/equities/robinhoodLink";
 import { PRIMARY_CLASS, PRIMARY_DISABLED_CLASS } from "./tokens";
 import { CheckGlyph } from "./icons";
@@ -232,16 +235,18 @@ export function ConsentSheet({
           >
             I agree to the <NewTabLink href="/terms">Terms of Service</NewTabLink>.
           </ConsentRow>
-          <ConsentRow
-            id={`${rowsId}-equities`}
-            title={EQUITIES_LINK_NAME}
-            checked={ticks.equities}
-            disabled={busy}
-            onToggle={() => onTicksChange({ ...ticks, equities: !ticks.equities })}
-          >
-            I authorize Sigma to connect to my Robinhood account, read all my Robinhood accounts
-            and trade stocks in a separate agentic trading account there.
-          </ConsentRow>
+          {equitiesLinkOn() ? (
+            <ConsentRow
+              id={`${rowsId}-equities`}
+              title={EQUITIES_LINK_NAME}
+              checked={ticks.equities}
+              disabled={busy}
+              onToggle={() => onTicksChange({ ...ticks, equities: !ticks.equities })}
+            >
+              I authorize Sigma to connect to my Robinhood account, read all my Robinhood accounts
+              and trade stocks in a separate agentic trading account there.
+            </ConsentRow>
+          ) : null}
         </div>
         <div className="flex text-[14px] font-semibold">
           <Link

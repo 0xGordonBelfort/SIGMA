@@ -13,8 +13,19 @@
  * (consentCookie.ts) runs against a cookie jar and a sessionStorage made
  * here, not in a browser.
  *
+ * ── SWITCHED OFF, AND ON ──
+ * The link is off since 2027-01-01 (src/lib/equities/linkSwitch.ts), unless
+ * the deployment says otherwise. Everything numbered below holds while it is
+ * on; "off" stands beside each part that has an off state: nothing of the
+ * link shows, its cookie and its record are neither read nor written, its
+ * route is a 404 that reads nothing, and the sheet is, mark for mark, the one
+ * without the third row (drawn here in both states, as 0).
+ *
  * ── WHAT IT PROVES ──
- *   1. robinhoodLink.ts, the shared contract: imports nothing; the record's
+ *   0. The sheet, drawn twice: off, it has two rows and no word of Robinhood,
+ *      and is exactly the one drawn on with its third row taken out.
+ *   1. linkSwitch.ts: imports nothing; on for "1" and for nothing else.
+ *      robinhoodLink.ts, the shared contract: imports nothing; the record's
  *      shape; hasEquitiesAuthorization is true for a current record only;
  *      stateFromResponse takes the three states and nothing else; its own
  *      app_metadata key; the route its URL names exists.
@@ -30,24 +41,29 @@
  *      earlier one; the code step reads the tick only for its own live
  *      agreement and its own address, and uses both cookies up; a tick left
  *      by an earlier agreement never attaches to a later one; a copy of the
- *      tab made before the code went out gets nothing.
+ *      tab made before the code went out gets nothing. Off: the second cookie
+ *      is never set, read or cleared.
  *   4. consent.ts, the record: ticked → the consent and the authorization in
  *      ONE write with one time; unticked → the consent alone, the other key
- *      not touched; recordConsent is consent.ts's only export.
+ *      not touched; recordConsent is consent.ts's only export. Off: the
+ *      consent alone, whatever the caller says.
  *   5. POST /api/me/consent: signed out → 401, nothing written; only a
  *      literal `equities: true` records the authorization, and only on a
  *      same-origin JSON request (any other request records the consent as
- *      before and nothing for the row); a bad body → 400.
+ *      before and nothing for the row); a bad body → 400. Off: the consent
+ *      alone.
  *   6. /auth/callback: the tick is recorded only when its cookie holds the
  *      id of the agreement this sign-in came back with; both cookies are
- *      cleared after; no match → nothing recorded, nothing cleared.
+ *      cleared after; no match → nothing recorded, nothing cleared. Off: the
+ *      second cookie is neither read nor cleared.
  *   7. POST /api/me/equities-link: sign-in, origin, JSON and rate-limit
  *      refusals; otherwise the link's state; a thrown error is a JSON 500
  *      that logs no message. It never calls the Auth admin API, so it
  *      records no authorization (the settings card shows no authorization
  *      sentence, so no record may claim one was read there); every answer
  *      the gate produces is no-store. A frozen account is refused because
- *      getCurrentUser answers null for one (read from src/lib/auth.ts).
+ *      getCurrentUser answers null for one (read from src/lib/auth.ts). Off:
+ *      404 to everybody, before the session or the limit is read.
  *   8. Source: Agree waits for the first two boxes only; the third row is a
  *      plain tick, unticked by default on both screens; the sheet makes no
  *      request and no redirect, and both parents hand it a plain state
@@ -60,14 +76,19 @@
  *      the server's state; no other file under src/ names the
  *      authorization's key; and no file under src/ names a robinhood.com
  *      host outside Robinhood Chain's (no start, no redirect, no token
- *      call).
+ *      call). Every file that shows, reads or writes the link asks the
+ *      switch, and nobody else does: the sheet, its cookie, the two routes
+ *      and the record, the settings page, the Connect route, and the phone's
+ *      Connect apps with the row that opens it.
  *
  * ── RUNNING ──
  *   npx tsx scripts/verify-equities-link.ts    # or: npm run verify:equities-link
  * Some modules under test start with `import "server-only"`, which throws
  * under Node's default export condition; like scripts/verify-connected-apps.ts,
  * this file detects the plain invocation and re-executes itself under
- * `--conditions=react-server`. Exit 0 = all pass, 1 = any failure.
+ * `--conditions=react-server`. Part 0 draws with react-dom, which that
+ * condition takes away, so it runs first, before that. Exit 0 = all pass, 1 =
+ * any failure.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
@@ -83,13 +104,70 @@ function serverOnlyIsInert(): boolean {
     return false;
   }
 }
+
+/** The switch under test, as a deployment sets it. */
+const FLAG = "NEXT_PUBLIC_SIGMA_EQUITIES_LINK";
+function link(on: boolean): void {
+  if (on) process.env[FLAG] = "1";
+  else delete process.env[FLAG];
+}
+
+/* ── 0. The sheet, drawn in both states ──────────────────────────────── */
+/** Draws the real sheet with the link off and on. How many checks failed. */
+function drawTheSheet(): number {
+  console.log("\n── 0. ConsentSheet.tsx, drawn with the link off and on ──");
+  let failed = 0;
+  const check = (ok: boolean, msg: string): void => {
+    if (!ok) failed++;
+    console.log(`  ${ok ? "OK  " : "FAIL"}  ${msg}`);
+  };
+  /* eslint-disable @typescript-eslint/no-require-imports -- after the switch is set, and only in this process */
+  require("./lib/css-modules");
+  const { createElement } = require("react") as typeof import("react");
+  const { renderToStaticMarkup } = require("react-dom/server") as typeof import("react-dom/server");
+  const { ConsentSheet } = require("../src/components/signin/ConsentSheet") as typeof import("../src/components/signin/ConsentSheet");
+  /* eslint-enable @typescript-eslint/no-require-imports */
+  const draw = (on: boolean, mode: "overlay" | "gate"): string => {
+    link(on);
+    return renderToStaticMarkup(
+      createElement(ConsentSheet, {
+        open: true,
+        mode,
+        ticks: { trading: true, terms: true, equities: true },
+        onTicksChange: () => undefined,
+        onAgree: () => undefined,
+      })
+    );
+  };
+  const rows = (html: string): number => (html.match(/role="checkbox"/g) ?? []).length;
+  const ROW = '<div class="flex items-start gap-3">';
+  const AFTER_ROWS = '</div><div class="flex text-[14px] font-semibold">';
+  for (const mode of ["overlay", "gate"] as const) {
+    const off = draw(false, mode);
+    const on = draw(true, mode);
+    check(rows(off) === 2 && !/robinhood|equit/i.test(off), `${mode}, off: two rows, and no word of Robinhood`);
+    check(rows(on) === 3 && on.includes("Robinhood equities"), `${mode}, on: the third row stands`);
+    const from = on.lastIndexOf(ROW);
+    const to = on.indexOf(AFTER_ROWS);
+    check(from > 0 && to > from && on.slice(0, from) + on.slice(to) === off, `${mode}: off is the same sheet, mark for mark, with that row taken out`);
+  }
+  return failed;
+}
+
 if (!serverOnlyIsInert()) {
+  let drawn = 1;
+  try {
+    drawn = drawTheSheet();
+  } catch (e) {
+    console.log(`  FAIL  the sheet could not be drawn: ${e instanceof Error ? e.message : String(e)}`);
+  }
   const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --conditions=react-server`.trim();
   const r = spawnSync(join(ROOT, "node_modules/.bin/tsx"), [__filename], {
     stdio: "inherit",
     env: { ...process.env, NODE_OPTIONS: nodeOptions },
   });
-  process.exit(r.status ?? 1);
+  if (drawn > 0) console.log(`verify-equities-link: ${drawn} FAILED in part 0, above`);
+  process.exit(drawn > 0 ? 1 : (r.status ?? 1));
 }
 
 // Imports of the modules under test come AFTER the re-exec guard on purpose
@@ -137,12 +215,23 @@ async function main(): Promise<void> {
     );
   const same = (a: unknown, b: unknown): boolean => canon(a) === canon(b);
   const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8");
+  // On from here; a part that has an off state asks for it with switchedOff.
+  link(true);
+  const switchedOff = async (body: () => Promise<void> | void): Promise<void> => {
+    link(false);
+    try {
+      await body();
+    } finally {
+      link(true);
+    }
+  };
   /** A source file as code: comments out, strings and JSX text kept. */
   const code = (rel: string): string => stripComments(read(rel), rel);
   /** Every module a file imports (static, dynamic or require). */
   const importsOf = (src: string): string[] =>
     [...src.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bimport\s+)["']([^"']+)["']/g)].map((m) => m[1]!);
 
+  const SWITCH = "src/lib/equities/linkSwitch.ts";
   const SHARED = "src/lib/equities/robinhoodLink.ts";
   const STATE = "src/lib/equities/linkState.ts";
   const SHEET = "src/components/signin/ConsentSheet.tsx";
@@ -151,6 +240,8 @@ async function main(): Promise<void> {
   const CODE_STEP = "src/components/signin/EmailCodeFlow.tsx";
   const CARD = "src/app/(app)/settings/RobinhoodEquitiesCard.tsx";
   const SETTINGS = "src/app/(app)/settings/page.tsx";
+  const APPS = "src/components/profile/phone/ConnectApps.tsx";
+  const APPS_DOOR = "src/components/profile/phone/MoreCash.tsx";
 
   const L = await import("../src/lib/equities/robinhoodLink");
   const CS = await import("../src/lib/consent-shared");
@@ -162,7 +253,21 @@ async function main(): Promise<void> {
   const FAILED = { status: "failed", reason: "UNAVAILABLE" };
 
   /* ── 1. The shared contract ──────────────────────────────────────────── */
-  await section("1. robinhoodLink.ts: the shared contract", () => {
+  await section("1. linkSwitch.ts: the switch; robinhoodLink.ts: the shared contract", async () => {
+    const K = await import("../src/lib/equities/linkSwitch");
+    check(importsOf(code(SWITCH)).length === 0 && same(Object.keys(K), ["equitiesLinkOn"]), "the switch imports nothing and is one question");
+    check(
+      new RegExp(`return process\\.env\\.${FLAG} === "1";`).test(code(SWITCH)),
+      "…with its setting's name written out, so the build puts the value into the browser's code"
+    );
+    link(false);
+    check(K.equitiesLinkOn() === false, "a deployment that says nothing has it off");
+    for (const said of ["", "0", "false", "true", "on", " 1", "1 ", "11"]) {
+      process.env[FLAG] = said;
+      check(K.equitiesLinkOn() === false, `…and so has one that says ${JSON.stringify(said)}`);
+    }
+    link(true);
+    check(K.equitiesLinkOn() === true, '"1" turns it on');
     check(importsOf(code(SHARED)).length === 0, "it imports nothing, so the sheet, the card, the server and this gate can all import it", importsOf(code(SHARED)).join(", "));
     const rec = L.equitiesAuthorization("signin", ISO);
     check(same(rec, { v: L.EQUITIES_AUTH_VERSION, at: ISO, via: "signin" }), "the record is { v, at, via }, at the current version");
@@ -376,6 +481,23 @@ async function main(): Promise<void> {
       C.forgetTabAgreement();
       check(firstId() === kept && jar.get(TICK)?.value === kept && !storage.has(MARK), "forgetTabAgreement drops only this tab's mark (another tab's agreement may be in use)");
       check(C.takeAgreementForEmail(A) === null, "…and this tab then takes nothing");
+
+      // k. Switched off: as if the second cookie did not exist.
+      await switchedOff(() => {
+        const ofTick = (): string[] => writes.filter((w) => w.startsWith(`${TICK}=`));
+        fresh();
+        const quiet = C.agreeInThisTab({ equities: true });
+        check(firstId() === quiet && !jar.has(TICK), "off: an Agree that says it was ticked sets no second cookie");
+        // One left from before the switch went off, holding this very agreement.
+        jar.set(TICK, { value: quiet, maxAge: 1800, attrs: [] });
+        C.bindAgreementToEmail(A);
+        check(same(C.takeAgreementForEmail(A), { equities: false }), "off: a second cookie that is there already is not read");
+        check(!jar.has(FIRST) && jar.get(TICK)?.value === quiet, "off: …nor cleared, and the agreement itself is used up as ever");
+        C.agreeInThisTab();
+        C.bindAgreementToEmail(A);
+        C.bindAgreementToEmail(B);
+        check(ofTick().length === 0, "off: no step writes it, not even to clear it", ofTick().join(" | "));
+      });
     } finally {
       // The server modules below must not see a browser.
       for (const k of ["document", "window"] as const) {
@@ -399,11 +521,13 @@ async function main(): Promise<void> {
   /** What getCurrentUser answers: the member's app row, or null (signed out,
    *  or frozen: src/lib/auth.ts). */
   let appRow: { id: string } | null = null;
+  let sessionReads = 0;
   let currentUserThrows: Error | null = null;
   let limitAnswer: { ok: true } | { ok: false; retryAfterMs: number } = { ok: true };
   let limitKeys: string[] = [];
   let exchangeAnswer: { data: { user: AuthUser | null }; error: { code?: string } | null } = { data: { user: null }, error: null };
   const serverJar = new Map<string, string>();
+  const serverRead: string[] = [];
   const serverDeleted: string[] = [];
 
   stubModule(local("src/lib/supabase/server"), {
@@ -428,6 +552,7 @@ async function main(): Promise<void> {
   stubModule(local("src/lib/auth"), {
     getAuthUser: async () => authUser,
     getCurrentUser: async () => {
+      sessionReads++;
       if (currentUserThrows) throw currentUserThrows;
       return appRow;
     },
@@ -455,7 +580,10 @@ async function main(): Promise<void> {
   });
   stubModule(require.resolve("next/headers"), {
     cookies: async () => ({
-      get: (name: string) => (serverJar.has(name) ? { name, value: serverJar.get(name)! } : undefined),
+      get: (name: string) => {
+        serverRead.push(name);
+        return serverJar.has(name) ? { name, value: serverJar.get(name)! } : undefined;
+      },
       delete: (name: string) => {
         serverDeleted.push(name);
         serverJar.delete(name);
@@ -472,7 +600,9 @@ async function main(): Promise<void> {
     limitKeys = [];
     exchangeAnswer = { data: { user: null }, error: null };
     serverJar.clear();
+    serverRead.length = 0;
     serverDeleted.length = 0;
+    sessionReads = 0;
   };
   const written = (i = 0): Record<string, unknown> => adminWrites[i]?.attrs.app_metadata ?? {};
   const isIso = (v: unknown): boolean => typeof v === "string" && !Number.isNaN(Date.parse(v)) && new Date(v).toISOString() === v;
@@ -514,6 +644,15 @@ async function main(): Promise<void> {
     let threw = 0;
     await R.recordConsent(UID, "signin", { equities: true }).catch(() => threw++);
     check(threw === 1, "a write the Auth server refuses throws (nobody is told it was saved)");
+
+    await switchedOff(async () => {
+      resetServer();
+      await R.recordConsent(UID, "signin", { equities: true });
+      check(
+        adminWrites.length === 1 && same(Object.keys(written()), [CS.CONSENT_META_KEY]) && CS.hasCurrentConsent(written()),
+        "off: a ticked agreement is the consent alone; the authorization's key is not touched, so one given earlier stays"
+      );
+    });
 
     check(same(Object.keys(R).sort(), ["recordConsent"]), "recordConsent is consent.ts's only export: the authorization has no other writer there", Object.keys(R).join(", "));
   });
@@ -633,6 +772,15 @@ async function main(): Promise<void> {
       a = await post({ via: "signin", equities: true }, headers);
       check(a.status === 204 && L.hasEquitiesAuthorization(written()), `with ${name}: the tick is recorded`);
     }
+
+    await switchedOff(async () => {
+      for (const via of ["signin", "gate"]) {
+        resetServer();
+        authUser = { id: UID };
+        a = await post({ via, equities: true });
+        check(a.status === 204 && adminWrites.length === 1 && same(Object.keys(written()), [CS.CONSENT_META_KEY]), `off: { via: "${via}", equities: true } → 204, the consent alone`);
+      }
+    });
   });
 
   /* ── 6. /auth/callback ───────────────────────────────────────────────── */
@@ -698,6 +846,16 @@ async function main(): Promise<void> {
     serverJar.set(CS.CONSENT_EQUITIES_COOKIE, AG);
     a = await land(`code=x&${CS.AGREEMENT_PARAM}=${AG}`);
     check(adminWrites.length === 0 && serverDeleted.length === 0, "a sign-in that did not finish → nothing recorded, nothing cleared");
+
+    await switchedOff(async () => {
+      resetServer();
+      signedIn();
+      serverJar.set(CS.CONSENT_COOKIE, CS.consentCookieValue(AG));
+      serverJar.set(CS.CONSENT_EQUITIES_COOKIE, AG);
+      a = await land(`code=x&${CS.AGREEMENT_PARAM}=${AG}`);
+      check(a.headers.get("location") === `${ORIGIN}/feed` && adminWrites.length === 1 && same(Object.keys(written()), [CS.CONSENT_META_KEY]), "off: a tick cookie that is there already changes nothing: the consent alone");
+      check(!serverRead.includes(CS.CONSENT_EQUITIES_COOKIE) && same(serverDeleted, [CS.CONSENT_COOKIE]), "off: …it is neither read nor cleared; the consent's own cookie is", `${serverRead.join(", ")} / ${serverDeleted.join(", ")}`);
+    });
   });
 
   /* ── 7. POST /api/me/equities-link ───────────────────────────────────── */
@@ -794,6 +952,17 @@ async function main(): Promise<void> {
     check(a.status === 500 && same(a.body, { ok: false, error: "SERVER_ERROR" }) && a.noStore, "a thrown error → 500 SERVER_ERROR, as JSON, never cached");
     check(logged.length === 1 && /P1001/.test(logged[0]!) && !logged[0]!.includes("do-not-log-me"), "…logged as the error's name and code, never its message", logged.join(" | "));
 
+    await switchedOff(async () => {
+      resetServer();
+      member({ [KEY]: L.equitiesAuthorization("signin", ISO) });
+      a = await post();
+      check(refusal(a, 404, "NOT_FOUND"), "off: 404 NOT_FOUND to a member, one who holds the authorization too");
+      check(sessionReads === 0 && limitKeys.length === 0, "off: …before the session or the limit is read");
+      resetServer();
+      a = await post({ "sec-fetch-site": "cross-site" });
+      check(refusal(a, 404, "NOT_FOUND"), "off: …and the same to anybody else");
+    });
+
     check(!("GET" in R) && !("DELETE" in R) && !("PUT" in R), "the route answers POST only");
     const route = code("src/app/api/me/equities-link/route.ts");
     check(
@@ -820,7 +989,10 @@ async function main(): Promise<void> {
       /onTicksChange=\{setTicks\}/.test(code(FRONT)) && /onTicksChange=\{setTicks\}/.test(code(GATE)),
       "…and both parents hand the sheet a plain state setter, so a tick only changes state until Agree"
     );
-    check((sheet.match(/<ConsentRow\b/g) ?? []).length === 3, "the sheet has three rows");
+    check(
+      (sheet.match(/<ConsentRow\b/g) ?? []).length === 3 && /\{equitiesLinkOn\(\) \? \(\s*<ConsentRow\s+id=\{`\$\{rowsId\}-equities`\}/.test(sheet),
+      "the sheet has three rows, the third behind the switch (0 draws both)"
+    );
 
     const defaults = /useState<ConsentTicks>\(\{\s*trading: false,\s*terms: false,\s*equities: false,?\s*\}\)/;
     check(defaults.test(code(FRONT)), "unticked by default on the front screen");
@@ -879,9 +1051,23 @@ async function main(): Promise<void> {
       /answered\?\.status === "connected"\) setState\(answered\)/.test(card) && (card.match(/setState\(/g) ?? []).length === 1,
       'the card turns "connected" only on the server\'s word'
     );
+    const settings = code(SETTINGS);
     check(
-      /const equitiesLink = equitiesLinkState\(\(await getAuthUser\(\)\)\?\.app_metadata\);/.test(code(SETTINGS)) && /<RobinhoodEquitiesCard initial=\{equitiesLink\} \/>/.test(code(SETTINGS)),
-      "the settings page decides the state on the server, from the live account"
+      /const equitiesLink = equitiesLinkOn\(\)\s*\? equitiesLinkState\(\(await getAuthUser\(\)\)\?\.app_metadata\)\s*: null;/.test(settings) &&
+        (settings.match(/equitiesLinkState\(/g) ?? []).length === 1,
+      "the settings page decides the state on the server, from the live account; off, it reads nothing"
+    );
+    check(
+      /\{equitiesLink \? <RobinhoodEquitiesCard initial=\{equitiesLink\} \/> : null\}/.test(settings) && (settings.match(/<RobinhoodEquitiesCard\b/g) ?? []).length === 1,
+      "…and off, no card is drawn there"
+    );
+    check(
+      /const APPS: readonly AppId\[\] = equitiesLinkOn\(\) \? \["robinhood", "x", "chatgpt", "grok", "claude"\] : \["x", "chatgpt", "grok", "claude"\];/.test(code(APPS)),
+      "the phone's Connect apps: off, the same apps without Robinhood"
+    );
+    check(
+      /under=\{equitiesLinkOn\(\) \? "Robinhood, X, ChatGPT, Grok and Claude" : "X, ChatGPT, Grok and Claude"\}/.test(code(APPS_DOOR)),
+      "…and the row that opens them doesn't name it"
     );
 
     // Every source file under src/: who imports the server's state, and
@@ -899,6 +1085,8 @@ async function main(): Promise<void> {
     const clientImporters: string[] = [];
     const addressing: string[] = [];
     const keyUsers: string[] = [];
+    const askers: string[] = [];
+    const cookieUsers: string[] = [];
     // Every robinhood.com host that is not Robinhood Chain's
     // (*.chain.robinhood.com: the chain's RPC and explorer, which this gate
     // is not about): the sign-in page, the API and its token endpoint, the
@@ -908,7 +1096,7 @@ async function main(): Promise<void> {
       (text.match(ROBINHOOD_HOST) ?? []).some((host) => !/(^|\.)chain\.robinhood\.com$/i.test(host));
     for (const p of files) {
       const raw = readFileSync(p, "utf8");
-      if (!/linkState|robinhood\.com|EQUITIES_META_KEY|sigma_equities/i.test(raw)) continue;
+      if (!/linkState|robinhood\.com|EQUITIES_META_KEY|sigma_equities|linkSwitch|equitiesLinkOn|CONSENT_EQUITIES_COOKIE|sigma_consent_equities/i.test(raw)) continue;
       const rel = relative(ROOT, p);
       const src = stripComments(raw, rel);
       if (importsOf(src).some((m) => /(^|\/)equities\/linkState$|^\.\/linkState$/.test(m))) {
@@ -917,7 +1105,22 @@ async function main(): Promise<void> {
       }
       if (namesBrokerage(src)) addressing.push(rel);
       if (/EQUITIES_META_KEY|sigma_equities/.test(src)) keyUsers.push(rel);
+      if (rel !== SWITCH && /\bequitiesLinkOn\(\)/.test(src)) askers.push(rel);
+      if (/CONSENT_EQUITIES_COOKIE|sigma_consent_equities/.test(src)) cookieUsers.push(rel);
     }
+    check(
+      same(
+        askers.sort(),
+        [SHEET, "src/components/signin/consentCookie.ts", "src/lib/consent.ts", "src/app/api/me/consent/route.ts", "src/app/auth/callback/route.ts", "src/app/api/me/equities-link/route.ts", SETTINGS, APPS, APPS_DOOR].sort()
+      ),
+      "every file that shows, reads or writes the link asks the switch, and no other does (Robinhood Chain never looks there)",
+      askers.join(", ")
+    );
+    check(
+      same(cookieUsers.sort(), ["src/lib/consent-shared.ts", "src/components/signin/consentCookie.ts", "src/app/auth/callback/route.ts"].sort()),
+      "the tick's cookie is named where it is defined and in the two files that ask the switch first",
+      cookieUsers.join(", ")
+    );
     check(
       same(keyUsers.sort(), [SHARED, "src/lib/consent.ts"].sort()),
       "no other file under src/ names the authorization's key: the contract defines it and consent.ts writes it",

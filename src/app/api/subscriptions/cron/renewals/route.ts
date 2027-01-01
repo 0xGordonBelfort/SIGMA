@@ -53,14 +53,14 @@
 // Auth: bearer token matching SIGMA_INTERNAL_TOKEN or CRON_SECRET
 // (Vercel Cron invokes GET with the latter), admin-user fallback for
 // manual runs.
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { runCreatorSubLifecycle } from "@/lib/creatorSubs";
 import { addOneMonth } from "@/lib/utils";
 
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 // Four passes of up to 500 rows each — well past the 10-15s default
 // serverless budget if the DB is slow or a backlog has built up, and a
 // truncated run silently drops whatever pass it died in. 60s is the
@@ -74,14 +74,6 @@ const ORG_PAST_DUE_GRACE_MS = 7 * ONE_DAY_MS;
 const ORG_BASE_USD = 99;
 const ORG_SEAT_USD = 9;
 
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return (
-    provided.length === expected.length && timingSafeEqual(provided, expected)
-  );
-}
-
 /** Bulk whitelist lookup for a batch of org owners — the per-user
  *  isUserOrgWhitelisted would be one round-trip per scanned org. */
 async function whitelistedOwnerIds(ownerIds: string[]): Promise<Set<string>> {
@@ -92,17 +84,6 @@ async function whitelistedOwnerIds(ownerIds: string[]): Promise<Set<string>> {
     select: { userId: true },
   });
   return new Set(rows.map((r) => r.userId));
-}
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [
-    process.env.SIGMA_INTERNAL_TOKEN,
-    process.env.CRON_SECRET,
-  ].filter((t): t is string => !!t);
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
 }
 
 async function runRenewals() {

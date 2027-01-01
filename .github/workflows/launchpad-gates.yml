@@ -58,6 +58,8 @@ jobs:
         run: npm run verify:equities-link
       - name: Spot orders (no signer, moves, watcher rules, additive SQL)
         run: npm run verify:orders
+      - name: every route that writes asks who is calling
+        run: npm run verify:api-auth
       # The whole app does not type-check inside Node's default ~2 GB heap.
       - name: type check (app)
         run: npx tsc --noEmit -p tsconfig.json --incremental false
@@ -72,14 +74,15 @@ jobs:
       # server/src/routes/max-bot.ts sat on main un-parsable because of that.
       - name: type check (realtime sidecar)
         run: npm ci --prefix server && npx --prefix server tsc --noEmit -p server/tsconfig.json
-      # ESLint (flat config: eslint.config.mjs; `next lint` is deprecated in
-      # 15.5). NON-BLOCKING on purpose: the first run measured a baseline of
-      # 509 errors / 392 warnings across 1,717 files (2026-11-12), and gating
-      # on that would turn every PR red over old code. Drop continue-on-error
-      # once the baseline is clean so lint becomes a real gate.
-      - name: lint (non-blocking until the baseline is clean)
-        run: npm run lint
-        continue-on-error: true
+      # ESLint (flat config: eslint.config.mjs). The old code's errors are written
+      # down in scripts/lint-baseline.json: their number may fall, never rise.
+      - uses: actions/cache@v4
+        with:
+          path: .next/cache/lint-baseline.json
+          key: lint-${{ hashFiles('package-lock.json', 'eslint.config.mjs') }}-${{ github.sha }}
+          restore-keys: lint-${{ hashFiles('package-lock.json', 'eslint.config.mjs') }}-
+      - name: lint (no more errors than before)
+        run: npm run verify:lint-baseline
 
   program-tests:
     runs-on: ubuntu-latest

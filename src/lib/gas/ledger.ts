@@ -17,6 +17,7 @@ import type { Connection } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import type { MintChain } from "@/lib/mint/chains";
 import { nativeToMicroUsd } from "@/lib/gas/usdQuote";
+import { readTransaction } from "@/lib/solanaTransaction";
 
 export type RecordGasArgs = {
   /** Chain tx hash / signature. The idempotency key. */
@@ -115,10 +116,7 @@ export async function recordSolanaGasFromSignature(args: {
     // A just-confirmed signature can lag on getTransaction for a beat.
     for (let attempt = 0; attempt < 3 && fee === null; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 2000));
-      const tx = await args.connection.getTransaction(args.signature, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
+      const tx = await readTransaction(args.connection, args.signature);
       if (tx?.meta) fee = tx.meta.fee;
     }
     if (fee === null) {

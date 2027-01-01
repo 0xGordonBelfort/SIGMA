@@ -10,6 +10,9 @@
 // agreement: src/lib/equities/robinhoodLink.ts.) The body carries nothing:
 // {} is sent.
 //
+// While the link is switched off (src/lib/equities/linkSwitch.ts) there is no
+// such route: 404 NOT_FOUND to everybody, before anything is read.
+//
 // In this order:
 //   1. signed in and not frozen, else 401 UNAUTHENTICATED (getCurrentUser
 //      answers null for both: src/lib/auth.ts);
@@ -29,6 +32,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { startEquitiesLink } from "@/lib/equities/linkState";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import {
   type EquitiesLinkResponse,
   type EquitiesLinkRouteError,
@@ -61,6 +65,7 @@ function errorTag(e: unknown): string {
 }
 
 export async function POST(req: Request): Promise<NextResponse> {
+  if (!equitiesLinkOn()) return refused("NOT_FOUND", 404);
   try {
     const user = await getCurrentUser();
     if (!user) return refused("UNAUTHENTICATED", 401);

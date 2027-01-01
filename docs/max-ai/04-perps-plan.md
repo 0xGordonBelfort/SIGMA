@@ -109,8 +109,11 @@ through the mid. Prices and sizes are formatted by the SDK's `formatPrice` / `fo
 | `NEXT_PUBLIC_SIGMA_PERPS` | `1` |
 | `NEXT_PUBLIC_SIGMA_PERPS_TESTNET_EXECUTION` (the second flag) | `1` |
 | `NEXT_PUBLIC_SIGMA_PERPS_REGION_GATE` | `open` |
-| build | development — the route refuses in a production build, because it is one shared test wallet behind an unauthenticated route |
+| build | development — the routes refuse in a production build, because it is one shared test wallet |
 | `HL_TESTNET_AGENT_PRIVATE_KEY`, `HL_TESTNET_USER_ADDRESS` | set |
+
+Who may use them (`server/testnetAccess.ts`): a signed-in account reads the state and the
+leverage; an admin sends (order, cancel, close, TP/SL, leverage, halt and resume).
 
 Further refusals in the route: the request must carry `confirmed: true` (sent only by the
 Confirm order button); an order's size must be finite and above $0; nothing is sent while

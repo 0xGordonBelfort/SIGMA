@@ -6,10 +6,12 @@ type Answer = (to: string | URL | Request, init?: RequestInit) => Promise<Respon
 
 const real = globalThis.fetch;
 const addressOf = (to: string | URL | Request) => String(to instanceof Request ? to.url : to);
-/** What was asked of somebody that does not answer here. */
+/** Who was asked that does not answer here. Only the host: the rest of a node's
+ *  address is its key, and this is printed when a check fails. */
 export const turnedAway: string[] = [];
 export function nobody(to: string | URL | Request): Promise<Response> {
-  turnedAway.push(addressOf(to));
+  const url = addressOf(to);
+  turnedAway.push(URL.canParse(url) ? new URL(url).host : "no address");
   return Promise.reject(new Error("nobody answers that here"));
 }
 

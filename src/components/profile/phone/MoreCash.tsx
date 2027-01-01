@@ -34,6 +34,7 @@ import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
 import { Avatar } from "@/components/ui/Avatar";
 import { shortWallet } from "@/lib/dashboard/preLaunch";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { invalidateLedgerBalance, microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
@@ -232,7 +233,7 @@ export function MoreCash({
           <div className={f.ways}>
             <Way mark={<ArrowUpRight size={21} strokeWidth={2.4} />} name="Withdraw" under="To a wallet or an exchange" onClick={() => setStep({ at: "where" })} />
             {solana ? <Way mark={<SendHorizontal size={19} strokeWidth={2.2} />} name="Send" under="To anybody on Sigma" onClick={() => setStep({ at: "who" })} /> : null}
-            <Way mark={<Blocks size={20} strokeWidth={2.1} />} name="Connect apps" under="Robinhood, X, ChatGPT, Grok and Claude" onClick={() => setStep({ at: "apps" })} />
+            <Way mark={<Blocks size={20} strokeWidth={2.1} />} name="Connect apps" under={equitiesLinkOn() ? "Robinhood, X, ChatGPT, Grok and Claude" : "X, ChatGPT, Grok and Claude"} onClick={() => setStep({ at: "apps" })} />
           </div>
         </ChartSheet>
       ) : step.at === "apps" ? (

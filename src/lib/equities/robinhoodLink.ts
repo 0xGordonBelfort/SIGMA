@@ -3,6 +3,10 @@
 // Founder brief, 2026-12-21: the Max AI harness's equities pipe, beside the
 // crypto pipe (Privy wallets) and the perps pipe.
 //
+// SWITCHED OFF since 2027-01-01 (./linkSwitch.ts): what follows is what it is
+// and does while that switch is on. Off, nothing of it shows, and nothing is
+// read or written.
+//
 // NOT Robinhood Chain. That is the EVM chain (src/lib/wallets/chains.ts) and
 // everything named ROBINHOOD_ or `robinhood` elsewhere in this repo. The
 // link is always named "Robinhood equities"; "Robinhood" alone names the
@@ -139,6 +143,7 @@ export const EQUITIES_LINK_FAILURE_TEXT: Record<EquitiesLinkFailure, string> = {
 export const EQUITIES_LINK_URL = "/api/me/equities-link";
 
 export type EquitiesLinkRouteError =
+  | "NOT_FOUND"
   | "UNAUTHENTICATED"
   | "FORBIDDEN_ORIGIN"
   | "BAD_REQUEST"

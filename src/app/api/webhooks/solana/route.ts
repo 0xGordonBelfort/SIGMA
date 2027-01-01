@@ -8,7 +8,7 @@ import { NextResponse } from "next/server";
 // Uses node:crypto — Node runtime, never edge.
 export const runtime = "nodejs";
 
-// Constant-time secret check (same idiom as /api/streams/hls-ready): a plain
+// Constant-time secret check (same idiom as src/lib/cronAuth.ts): a plain
 // !== short-circuits on the first differing byte, which leaks how much of the
 // secret an attacker has guessed. timingSafeEqual requires equal-length
 // buffers, so length is compared first — that only reveals the secret's

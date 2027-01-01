@@ -16,6 +16,7 @@
 
 import { PublicKey, SystemProgram, type Connection } from "@solana/web3.js";
 import { isDexConfigured } from "@/lib/solana/dexPrograms";
+import { readTransaction } from "@/lib/solanaTransaction";
 import { decodeMarketAccount } from "@/lib/solana/marketDecode";
 import {
   CREATOR_HANDOFF_ACCOUNT_SIZE,
@@ -480,10 +481,10 @@ export async function readDistributionOutcome(
 ): Promise<DistributionOutcome | null> {
   if (!view.config || !view.addresses) return null;
   try {
-    let tx: Awaited<ReturnType<Connection["getTransaction"]>> = null;
+    let tx: Awaited<ReturnType<typeof readTransaction>> = null;
     for (let attempt = 0; attempt < 3 && !tx; attempt++) {
       if (attempt > 0) await new Promise((r) => setTimeout(r, 500));
-      tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+      tx = await readTransaction(connection, signature);
     }
     if (!tx?.meta || tx.meta.err) return null;
     const keys = tx.transaction.message.staticAccountKeys;
