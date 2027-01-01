@@ -214,6 +214,10 @@ model User {
   notificationsReceived Notification[] @relation("NotificationRecipient")
   notificationsSent     Notification[] @relation("NotificationActor")
   alerts                Alert[]
+  spotOrders            SpotOrder[]
+  spotOrderPermits      SpotOrderPermit[]
+  spotOrderCoins        SpotOrderCoin[]
+  spotOrderSwaps        SpotOrderSwap[]
 
   // Admin-controlled point gifts (see PointGift model below).
   pointGiftsSent     PointGift[] @relation("PointGiftSender")
@@ -1463,6 +1467,14 @@ enum NotificationType {
   ORG_SUBSCRIPTION_LAPSED
   // Someone asked to follow a private account (F131). actor = requester.
   FOLLOW_REQUEST
+  // News of one of the owner's own spot orders (model SpotOrder): it is ready to
+  // fill, its trade turned up after its slide was over, or it ended by itself.
+  // The row's line is worded from the order as it is when the row is READ.
+  // Recipient == actor (the owner), the PRICE_ALERT convention. The row carries
+  // no order column on purpose: the link is SpotOrderEvent.notificationId, so
+  // this table gains no column and every existing read of it is untouched.
+  // ⚠️ NOT YET APPLIED: prisma/sql/2026-12-23-spot-orders-notification-type.sql
+  SPOT_ORDER
 }
 
 model Notification {
@@ -1482,13 +1494,16 @@ model Notification {
   read           Boolean          @default(false)
   createdAt      DateTime         @default(now())
 
-  recipient    User          @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
-  actor        User          @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
-  post         Post?         @relation(fields: [postId], references: [id], onDelete: Cascade)
-  stream       Stream?       @relation(fields: [streamId], references: [id], onDelete: Cascade)
-  conversation Conversation? @relation(fields: [conversationId], references: [id], onDelete: Cascade)
-  callout      Callout?      @relation(fields: [calloutId], references: [id], onDelete: Cascade)
-  alert        Alert?        @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  recipient    User            @relation("NotificationRecipient", fields: [recipientId], references: [id], onDelete: Cascade)
+  actor        User            @relation("NotificationActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post         Post?           @relation(fields: [postId], references: [id], onDelete: Cascade)
+  stream       Stream?         @relation(fields: [streamId], references: [id], onDelete: Cascade)
+  conversation Conversation?   @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  callout      Callout?        @relation(fields: [calloutId], references: [id], onDelete: Cascade)
+  alert        Alert?          @relation(fields: [alertId], references: [id], onDelete: Cascade)
+  // SPOT_ORDER rows: the order's history line that wrote this row. Prisma-side
+  // only (the foreign key column is on SpotOrderEvent), so it emits no SQL here.
+  orderEvent   SpotOrderEvent?
 
   @@index([recipientId, createdAt])
   @@index([recipientId, read])
@@ -6134,4 +6149,400 @@ model EvmIndexCursor {
   lastBlock     BigInt
   lastBlockHash String?
   updatedAt     DateTime @default(now()) @updatedAt
+}
+
+// ──────────────────────────────────────────────────────────
+// SPOT ORDERS — a limit order and a take profit / stop loss on anything Sigma
+// can trade from a chart. docs/spot-orders-design-2026-12-23.md is the design;
+// src/lib/orders is the code.
+//
+// ⚠️ NOT YET APPLIED. prisma/sql/2026-12-23-spot-orders.sql creates these four
+// tables and their three enums, and needs the founder's explicit yes before it
+// runs against any database. NEVER via `prisma db push`: three of the rules
+// below are a partial unique index and CHECKs that Prisma cannot declare, and a
+// push would not create them (and would drop them later).
+//
+// Founder, 2026-12-23: a limit order from a small clock button on the phone's
+// chart, and a take profit and a stop loss from a target button beside it, on
+// anything in the app that has a chart.
+//
+// An order belongs to the ACCOUNT and names its asset by chain and address,
+// never by ticker. The server watches the price; when the level is reached the
+// owner is told and one slide fills it, signed in the owner's own browser. Or,
+// where they have allowed it and its own switch is on (`SpotOrderPermit` below),
+// it fills by itself. Nothing here is a key, in either.
+// ──────────────────────────────────────────────────────────
+enum SpotOrderKind {
+  LIMIT_BUY
+  LIMIT_SELL
+  TAKE_PROFIT
+  STOP_LOSS
+}
+
+enum SpotOrderStatus {
+  // Waiting for its level; the watcher is looking at it.
+  OPEN
+  // The level was reached and confirmed; the owner has been told. Goes back
+  // to OPEN if the price retreats before the owner acts.
+  TRIGGERED
+  // The owner slid: a trade was handed to the engine and the server is waiting
+  // for proof of it.
+  FILLING
+  // Proof of the trade was found. Never written on the browser's word alone.
+  FILLED
+  // A trade was reported and could not be proved either way in time.
+  FAILED
+  CANCELLED
+  EXPIRED
+}
+
+enum SpotOrderAssetKind {
+  // A Sigma launch, on its curve or its pool.
+  LAUNCH
+  // A registry stock.
+  STOCK
+}
+
+model SpotOrder {
+  id             String @id @default(cuid())
+  userId         String
+  // `${userId}:${the caller's key}`: a retried placement is the same order,
+  // never a second one.
+  idempotencyKey String @unique
+
+  assetKind  SpotOrderAssetKind
+  // The app's own chain slug ("solana", "robinhood", "base").
+  chain      String
+  // The Robinhood network the order was placed on (the test network and the
+  // main one share this database). NULL on every other chain.
+  evmChainId Int?
+  // The Solana cluster a launch's order was placed on. NULL for a stock (always
+  // the main network) and off Solana.
+  cluster    String?
+  // The bare mint or contract address; an EVM one in lower case.
+  address    String
+  // The ticker as the SERVER read it at placement. Display only, never a key.
+  label      String
+
+  kind           SpotOrderKind
+  // Dollars per token; per SHARE on a stock. Twelve whole digits and eighteen
+  // places: a stock and a sub-cent token both fit.
+  levelUsd       Decimal       @db.Decimal(30, 18)
+  // Dollars: what a buy spends, or what a sell is worth when it is made.
+  sizeUsd        Decimal?      @db.Decimal(20, 6)
+  // A sell's share of the position held when it fills: a whole percent, 1 to 100.
+  sizePct        Decimal?      @db.Decimal(5, 2)
+  // Whole tokens: the size of an exit that a limit buy carried, and of nothing
+  // else. It sells what that buy brought in.
+  sizeTokens     Decimal?      @db.Decimal(40, 18)
+  // The take profit and the stop a LIMIT BUY carries, as gains in percent on
+  // its own level. They wait with it; when it fills each becomes an order of
+  // its own, with `parentId` the buy's id, in the same transaction.
+  tpPct          Decimal?      @db.Decimal(9, 2)
+  slPct          Decimal?      @db.Decimal(5, 2)
+  parentId       String?
+  // Sigma's own figure when the order was placed, in hundredths of a percent.
+  slippageBps    Int
+  // The owner's wallet that the order is for: it is to pay for it, or holds what
+  // it is to sell. NULL on a stock, which the balance pays for.
+  wallet         String?
+  // A launch's limit buy: how much of its chain's own coin its dollars came to as
+  // it was placed, in base units. So much is set aside for it, and it never pays
+  // more. And how much of that was made of its owner's dollars: what it does not spend
+  // of it is its wallet's to use, or goes back into dollars (`SpotOrderCoin`). NULL on
+  // every other order.
+  payMostRaw     Decimal?      @db.Decimal(78, 0)
+  swappedRaw     Decimal?      @db.Decimal(78, 0)
+  // What the server saw the asset trade at when the order was placed.
+  placedPriceUsd Decimal       @db.Decimal(30, 18)
+  // A stock's only: how many shares one token stands for, as the prices on this
+  // row have it. When the stock splits they are all put into the new shares,
+  // the level too, in one write. NULL on a launch.
+  sharesPerToken Decimal?      @db.Decimal(30, 18)
+
+  status    SpotOrderStatus @default(OPEN)
+  // Who fills it. "notify": the owner is told and fills it with one slide.
+  // "signer": it fills by itself, on the permission its owner gave
+  // (`SpotOrderPermit`). "handed": it would have, and this time it is the
+  // owner's to slide.
+  executor  String          @default("notify")
+  // Shared by a take profit and the stop loss it is paired with: when one
+  // fills, every other live order with the same link is cancelled.
+  linkId    String?
+  // NULL: good until cancelled. An exit with a `parentId` is given one only
+  // when its buy is over while it is mid-slide: it ends then, if that slide
+  // comes to nothing.
+  expiresAt DateTime?
+
+  // What the watcher knows. pendingSince is the first sighting of the level,
+  // while it waits for the second one that confirms it.
+  pendingSince    DateTime?
+  pendingPriceUsd Decimal?  @db.Decimal(30, 18)
+  lastCheckedAt   DateTime?
+  // The last FRESH price it was judged against, and when that was read.
+  lastPriceUsd    Decimal?  @db.Decimal(30, 18)
+  lastPriceAt     DateTime?
+
+  triggeredAt       DateTime?
+  triggeredPriceUsd Decimal?  @db.Decimal(30, 18)
+  triggerCount      Int       @default(0)
+  lastNotifiedAt    DateTime?
+
+  // The one slide in flight: a random token only its holder may report against.
+  fillClaimId     String?
+  // The wallet the LAST slide trades with, as its browser named it. A trade the
+  // server finds by itself that came from another one is not that slide's.
+  fillWallet      String?
+  // Whole tokens the LAST slide of a sell was told to sell, where the server
+  // counted them out because the rest belong to another plan of its owner's.
+  fillTokens      Decimal?  @db.Decimal(40, 18)
+  // When the LAST slide was accepted, and when it was over as far as anybody
+  // knows (NULL: it may still be going on). Kept after that slide ends, so a
+  // trade that turns up late can be held against the slide it belongs to, and
+  // one the owner made by hand long after it is not taken for it.
+  fillStartedAt   DateTime?
+  fillEndedAt     DateTime?
+  fillAttempts    Int       @default(0)
+  // What the browser said of the slide in flight: when it said a trade went
+  // out, and the name it gave for it (`sig:…`, `tx:…`). A CLAIM: it holds
+  // nothing, and two orders may be told the same name.
+  fillReportedAt  DateTime?
+  fillReportedRef String?
+  // When the server last looked for the trade of a slide it had let go of
+  // (NULL: not since that slide was over).
+  fillSearchedAt  DateTime?
+  // The trade that PROVED the fill: `sig:…`, `tx:…` or `intent:…`. Written only
+  // by the fill itself. One trade proves one order ("SpotOrder_fillRef_uq", in
+  // the SQL file).
+  fillRef         String?
+  attention       String?
+  filledAt        DateTime?
+  // What the server saw the asset trade at when the fill was proved; not the
+  // fill's own price.
+  filledPriceUsd  Decimal?  @db.Decimal(30, 18)
+  filledTokensRaw Decimal?  @db.Decimal(78, 0)
+  filledQuoteRaw  Decimal?  @db.Decimal(78, 0)
+  // Whole tokens traded, where the proof said.
+  filledTokens    Decimal?  @db.Decimal(40, 18)
+  // ... and the dollars they were traded for.
+  filledUsd       Decimal?  @db.Decimal(20, 6)
+  // The owner's wallet that traded, where the proof named one, and whether a
+  // sell left nothing in it. A buy made before such a sale is over with it,
+  // also where its own proof comes later.
+  filledWallet    String?
+  soldAll         Boolean   @default(false)
+  // Sigma made the trade that filled it, and not a page of its owner's.
+  filledAway      Boolean   @default(false)
+  // When a filled limit buy stopped being shown as a trade that is held: one of
+  // its exits sold it, or its owner put it away.
+  putAwayAt       DateTime?
+  // When what an order that is over had left of its chain's coin was put in its
+  // wallet's book (`SpotOrderCoin`).
+  bookedAt        DateTime?
+
+  closedAt    DateTime?
+  closeReason String?
+
+  // When its owner last asked for something of it, to have it placed or to have
+  // it taken down: their tap, by the server's clock as their page knew it. A
+  // request can arrive a while later, and an older one does not undo what they
+  // have asked for since.
+  askedAt   DateTime
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user   User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  events SpotOrderEvent[]
+  try    SpotOrderTry?
+
+  // Three rules live in prisma/sql/2026-12-23-spot-orders.sql because Prisma
+  // cannot express them:
+  //   "SpotOrder_one_live_exit_uq"  one live take profit and one live stop loss
+  //                                 per account per asset, beside the ones that
+  //                                 limit buys carried (PARTIAL unique);
+  //   "SpotOrder_fillRef_uq"        one trade proves one order (PARTIAL unique);
+  //   the CHECKs on the level, the placed price, a stock's shares, the size
+  //   for the kind, what is set aside for a buy, the exits it carries, the
+  //   slippage, that FILLED has its proof and FILLING its claim, and that only
+  //   a filled buy is put away.
+  // Do not "simplify" either unique into an @@unique here: both predicates are
+  // load-bearing (a cancelled take profit must not block the next one).
+
+  // An account's orders, newest first, and its live ones.
+  @@index([userId, status, createdAt])
+  // An account's orders on one asset.
+  @@index([userId, chain, address, status])
+  // The watcher's access path: the live orders. By status alone, on purpose:
+  // the watcher stamps `lastCheckedAt` on every live order several times a
+  // minute, and a column that is indexed makes each of those writes rewrite
+  // every index on the row.
+  @@index([status])
+  @@index([linkId])
+}
+
+// One line of an order's history: placed, triggered, rearmed, claimed,
+// recovered, reported, released, filled, failed, cancelled, expired, put-away.
+// Written in the same transaction as the move it records.
+model SpotOrderEvent {
+  id             String   @id @default(cuid())
+  orderId        String
+  type           String
+  priceUsd       Decimal? @db.Decimal(30, 18)
+  detail         String?
+  // The bell row this line wrote (a SPOT_ORDER notification), if any. The
+  // bell finds the order through it.
+  notificationId String?  @unique
+  createdAt      DateTime @default(now())
+
+  order        SpotOrder     @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  notification Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+
+  @@index([orderId, createdAt])
+}
+
+// What the chain's own coin in ONE of an owner's wallets is for, as far as their orders
+// go (src/lib/orders/book.ts). An order is in dollars and a launch is paid for in its
+// chain's coin, so the owner's page makes the one of the other as an order is placed, and
+// dollars again of what it leaves. Nothing here holds any money: that is in the wallet.
+model SpotOrderCoin {
+  userId  String
+  // "solana" or "robinhood", and which network of it: the cluster, or the
+  // network's id as text.
+  chain   String
+  network String
+  // The wallet: a bare address, an EVM one in lower case.
+  wallet  String
+
+  // How much of the coin, in base units, was made of dollars or brought in by a sale
+  // that Sigma made, and no order has. It pays for the next one, or goes back. (Less than
+  // nothing while an order has some of a swap that nobody has told the end of yet.)
+  restRaw Decimal @default(0) @db.Decimal(78, 0)
+  // Goes up with everything that is written here, and with each buy that is placed on
+  // this wallet: what was worked out from an older one is not written.
+  turn    Int     @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, chain, network, wallet])
+}
+
+// One swap between an owner's dollars and that coin, that their page was asked to make.
+// Written before it begins, so that whichever of their devices they open next can find
+// out what came of it. (The swap itself is the app's own, and goes by this id there.)
+model SpotOrderSwap {
+  id      String @id @default(cuid())
+  userId  String
+  chain   String
+  network String
+  wallet  String
+
+  // Out of the coin and into dollars.
+  back     Boolean
+  // How much of the coin was missing, or goes.
+  unitsRaw Decimal  @db.Decimal(78, 0)
+  // Of one into the coin: how much of it the order needed then, all in all, and the
+  // placement that asked, by its caller's own key.
+  needsRaw Decimal? @db.Decimal(78, 0)
+  askKey   String?
+
+  begunAt  DateTime
+  // When it was told what came of it, and how much of the coin came in, or went.
+  // NULL: nobody has said so yet.
+  endedAt  DateTime?
+  movedRaw Decimal?  @db.Decimal(78, 0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, endedAt])
+}
+
+// ──────────────────────────────────────────────────────────
+// Orders that fill by themselves. Two small tables beside the four above, and
+// off unless SPOT_ORDERS_AUTOFILL_ENABLED says so: with that switch off they are
+// read only for a trade that was already out, and for an owner who takes Sigma's
+// key off their wallet.
+//
+// ⚠️ NOT YET APPLIED. prisma/sql/2026-12-29-spot-order-permits.sql creates them,
+// after the file above, and needs the founder's explicit yes as well. NEVER via
+// `prisma db push`.
+// ──────────────────────────────────────────────────────────
+
+// What an owner has allowed Sigma's trading key to do with ONE of their wallets
+// while they are away. The permission itself is a list of rules kept at Privy,
+// beside the wallet's own key, that only the owner can write; this row is what
+// Sigma knows of it. Nothing in it is a key, and changing it allows nothing.
+// There is a row from the moment that the owner agreed to it, and never before.
+model SpotOrderPermit {
+  id      String @id @default(cuid())
+  userId  String
+  // "solana" or "robinhood", and which network of it: the cluster, or the
+  // network's id as text.
+  chain   String
+  network String
+  // The wallet: a bare address, an EVM one in lower case.
+  wallet  String
+
+  // Privy's names for the wallet, for the list and for the key it allows.
+  privyWalletId String?
+  listId        String?
+  signerId      String?
+  // What the list was last SEEN to hold there: what each order was given
+  // (src/lib/orders/permit/types.ts, `Grant`), and which rules it was written
+  // by. NULL: nothing was ever seen on it.
+  grants        Json?
+  rulesVersion  Int       @default(0)
+  verifiedAt    DateTime?
+
+  // What the owner's browser was last asked to sign, and until when that is
+  // good. NULL when it has been answered. `askTakenAt`: the answer is being sent
+  // on right now, so nothing else is asked meanwhile.
+  askId        String?
+  askGrants    Json?
+  askExpiresAt DateTime?
+  askTakenAt   DateTime?
+
+  // When the owner turned it all off. Their orders tell them, as before.
+  offAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, chain, network, wallet])
+}
+
+// Where Sigma's own trade for ONE order stands. The order itself says which
+// trade was sent for it (`SpotOrder.fillClaimId` and `fillReportedRef`); this is
+// what is needed to send that one again and to know when it can no longer land.
+model SpotOrderTry {
+  orderId String    @id
+  // The order's `triggeredAt` when these tries began. They count from nothing
+  // again when it gets ready another time.
+  readyAt DateTime
+  // Trades that were sent for it and did not go through, and when the next one
+  // may be begun.
+  tries   Int       @default(0)
+  nextAt  DateTime?
+
+  // Which of the order's slides this was written of (`SpotOrder.fillAttempts`):
+  // the last of Sigma's own. `settled`: it is known to have traded nothing.
+  slide   Int     @default(0)
+  settled Boolean @default(false)
+
+  // Its trade, until it is known what became of that: its name, and what was
+  // signed. It can land until Solana's block of that height, or Robinhood's
+  // clock, has passed; after that it never can.
+  ref       String?
+  signed    String?
+  lastBlock BigInt?
+  deadline  DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  order SpotOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
 }

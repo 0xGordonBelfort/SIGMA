@@ -71,6 +71,7 @@ import {
 import type { Transaction } from "@solana/web3.js";
 import type { PrivyChainType } from "@/lib/wallets/chains";
 import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
+import type { PermitHands } from "@/lib/orders/permit/browser";
 import type {
   SignedTestnetApproval,
   TestnetApprovalRequest,
@@ -262,6 +263,15 @@ export type PrivySnapshot = {
   fundPerpsWallet: (args: { expected: string; chainId: number; amount: string }) => Promise<{
     status: "completed" | "cancelled";
   }>;
+  /** The owner's permission for their own orders to fill by themselves
+   *  (src/lib/orders/permit/browser.ts, the one caller), and no general way to
+   *  let somebody sign with a wallet. Three things, on an EMBEDDED wallet of
+   *  this account's and on no other: Sigma's trading key is put on it WITH the
+   *  list that holds it to its trades, never without one; every such key is
+   *  taken off; and one list is signed for, whose rules are built inside the
+   *  bridge (src/lib/orders/permit/request.ts). Do not add a generic
+   *  addSigners or generateAuthorizationSignature here. */
+  orderPermission: PermitHands;
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -292,6 +302,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signHyperliquidTestnetWithdraw: SDK_NOT_MOUNTED,
   depositPerpsTestnet: SDK_NOT_MOUNTED,
   fundPerpsWallet: SDK_NOT_MOUNTED,
+  orderPermission: { putKeyOn: SDK_NOT_MOUNTED, takeKeysOff: SDK_NOT_MOUNTED, signList: SDK_NOT_MOUNTED },
   smartWalletReady: false,
 };
 

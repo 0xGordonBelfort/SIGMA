@@ -8,6 +8,7 @@ import { requireUser } from "@/lib/auth";
 import { resolvePostGates } from "@/lib/creatorSubs";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { cachedFixtureCalloutIds } from "@/lib/callouts/fixtureSubject";
+import { ordersForNotifications } from "@/lib/orders/server/notificationOrders";
 
 export async function GET(req: Request) {
   let me;
@@ -93,6 +94,15 @@ export async function GET(req: Request) {
     },
   });
 
+  // SPOT_ORDER rows name a spot order, and the Notification table has no
+  // order column (the link is SpotOrderEvent.notificationId), so the read
+  // above is exactly what it was. The orders behind those rows are asked for
+  // here, once. Never throws: with no orders tables yet, or on any failed
+  // read, the map is empty and the row says only what it knows.
+  const orderNotices = await ordersForNotifications(
+    rows.filter((n) => n.type === "SPOT_ORDER").map((n) => n.id)
+  );
+
   // Subscriber-only redaction (P4 security sweep) — a MENTION/QUOTE
   // notification can reference someone ELSE's gated post; the preview
   // snippet must not leak its body to a non-subscribing recipient.
@@ -157,6 +167,10 @@ export async function GET(req: Request) {
             triggeredValue: n.alert.triggeredValue?.toString() ?? null,
           }
         : null,
+      // The spot order behind a SPOT_ORDER row, as it is now. Null for
+      // every other type, and where there is no order to name. The same
+      // field the /notifications page puts on its rows.
+      order: orderNotices.get(n.id) ?? null,
     })),
   });
 }

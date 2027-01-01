@@ -8,6 +8,8 @@
 import type { Held, Position } from "@/components/profile/phone/book";
 import { usdCompact, usdPrice } from "@/components/token/phone/phoneTokenMath";
 import type { NotificationRowData } from "@/lib/demoNotifications";
+import { orderNoticeAt, orderNoticeHref, orderNoticeParts } from "@/lib/orders/notice";
+import { companyFor, stockTokenFor } from "@/lib/stocks/spotEquities";
 
 /** The page's three tabs. */
 export type BellTab = "alerts" | "messages" | "frats";
@@ -143,6 +145,17 @@ export function alertOf(n: NotificationRowData, me: string): AlertRow | null {
         on: { assetClass: "MEME", name: alert.subjectLabel, ticker: alert.subjectLabel, imageUrl: null, chain: null, marketMint: alert.subjectId },
         way: page(`/trade-view-v2/${encodeURIComponent(alert.subjectId)}`),
       });
+    }
+    // One of the reader's own orders (src/lib/orders): that it filled, or what became of it.
+    case "SPOT_ORDER": {
+      if (!n.order) return null;
+      const { chain, address, label } = n.order;
+      const stock = stockTokenFor(chain, address);
+      const on: Held = stock
+        ? { assetClass: "STOCK", name: stock.name, ticker: label, imageUrl: companyFor(chain, address)?.logo ?? null, chain: null, marketMint: `${chain}:${address}` }
+        : { assetClass: "MEME", name: label, ticker: label, imageUrl: null, chain: null, marketMint: address };
+      // (A stock has no page of its own: its chart opens.)
+      return row({ kind: "orders", mark: null, at: orderNoticeAt(n.order, Date.parse(n.createdAt)), ...orderNoticeParts(n.order), on, way: stock ? { to: "chart", on } : page(orderNoticeHref(n.order)) });
     }
     // Whose plan it is follows from who it is from (NotificationRow.tsx): the reader's own is
     // Sigma's, anybody else's is that creator's.

@@ -106,6 +106,9 @@ import {
 } from "@/features/perps/hl/deposit";
 import { buildOnrampRequest } from "@/features/perps/hl/onramp";
 import { PERPS_NETWORK } from "@/features/perps/config";
+import type { PermitHands } from "@/lib/orders/permit/browser";
+import { dueNow } from "@/lib/orders/permit/due";
+import type { PermitWallet } from "@/lib/orders/permit/types";
 import type {
   EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
@@ -173,6 +176,16 @@ type PrivySdk = {
       opts?: { address?: string }
     ) => Promise<{ signature: string }>;
   };
+  /** Other keys on the owner's wallets, and the owner's signature over a request
+   *  to Privy. Both reached ONLY through the order-permission bridge below. */
+  useSigners?: () => {
+    addSigners: (input: { address: string; signers: { signerId: string; policyIds: string[] }[] }) => Promise<unknown>;
+    removeSigners: (input: { address: string }) => Promise<unknown>;
+  };
+  useAuthorizationSignature?: () => {
+    generateAuthorizationSignature: (input: unknown) => Promise<{ signature: string }>;
+  };
+  useUser?: () => { refreshUser: () => Promise<unknown> };
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
@@ -471,8 +484,10 @@ assertProvisioningConfig();
  * context whenever the underlying data changes.
  */
 function SnapshotPublisher({
+  appId,
   onSnapshot,
 }: {
+  appId: string;
   onSnapshot: (snapshot: PrivySnapshot) => void;
 }) {
   // Hooks must be called unconditionally (rules of hooks); stub any
@@ -631,6 +646,25 @@ function SnapshotPublisher({
       },
     }));
   const { signTypedData: evmSignTyped } = useSignTyped();
+  // Held for the order-permission bridge ONLY (see orderPermission below).
+  const useSignersHook =
+    sdk.useSigners ??
+    (() => {
+      const none = async () => {
+        throw new Error("SIGNERS_UNAVAILABLE — SDK has no useSigners");
+      };
+      return { addSigners: none, removeSigners: none };
+    });
+  const { addSigners, removeSigners } = useSignersHook();
+  const useRequestSignature =
+    sdk.useAuthorizationSignature ??
+    (() => ({
+      generateAuthorizationSignature: async () => {
+        throw new Error("REQUEST_SIGNATURE_UNAVAILABLE — SDK has no useAuthorizationSignature");
+      },
+    }));
+  const { generateAuthorizationSignature: signRequest } = useRequestSignature();
+  const { refreshUser } = (sdk.useUser ?? (() => ({ refreshUser: async () => undefined })))();
 
   const signRef = useRef({
     solSign,
@@ -641,6 +675,10 @@ function SnapshotPublisher({
     sendEvmTx,
     signEvmTx,
     evmSignTyped,
+    addSigners,
+    removeSigners,
+    signRequest,
+    refreshUser,
     wallets,
   });
   signRef.current = {
@@ -652,6 +690,10 @@ function SnapshotPublisher({
     sendEvmTx,
     signEvmTx,
     evmSignTyped,
+    addSigners,
+    removeSigners,
+    signRequest,
+    refreshUser,
     wallets,
   };
 
@@ -919,6 +961,65 @@ function SnapshotPublisher({
     []
   );
 
+  // ORDERS THAT FILL BY THEMSELVES — their owner's permission
+  // (src/lib/orders/permit), and nothing like a general way to let somebody sign.
+  // The caller names one of this account's own wallets, by an address that is
+  // looked up among the embedded ones; a key goes on only together with the list
+  // that holds it to its trades; and what is signed is one request, for this build's
+  // own network and for minutes, whose rules are built here from figures
+  // (permit/request.ts). Privy ask their user nothing for any of the three: whoever
+  // calls this has asked.
+  const orderPermission = useMemo((): PermitHands => {
+    /** As the kit spells it. */
+    const own = ({ chain, address }: PermitWallet): string =>
+      chain === "solana" ? walletFor(address).address : embeddedEvm(address, "let an order fill by itself").embedded.address;
+    /** For these two the kit looks the wallet up in what it knows of its user,
+     *  which after a sign-up can be older than the wallets are (WHERE THE WALLETS
+     *  ACTUALLY ARE, above). So where it cannot, that is read anew, and whoever
+     *  asked for this asks again in a moment. */
+    const orKnowBetter = async (work: Promise<unknown>): Promise<void> => {
+      try {
+        await work;
+      } catch (e) {
+        await signRef.current.refreshUser().catch(() => undefined);
+        throw e;
+      }
+    };
+    return {
+      async putKeyOn(wallet, signerId, listId) {
+        if (!signerId || !listId) throw new Error("Refused: a key goes on a wallet only with its list.");
+        await orKnowBetter(signRef.current.addSigners({ address: own(wallet), signers: [{ signerId, policyIds: [listId] }] }));
+      },
+      async takeKeysOff(wallet) {
+        await orKnowBetter(signRef.current.removeSigners({ address: own(wallet) }));
+      },
+      async signList(wallet, listId, grants, expiresAt) {
+        // (Fetched when a list is first signed: most visits never do.)
+        const [{ listRequest, mayBeSigned }, { networkOf, placesOn }] = await Promise.all([import("@/lib/orders/permit/request"), import("@/lib/orders/permit/places")]);
+        own(wallet);
+        const places = placesOn(wallet.chain);
+        if (!places || wallet.network !== networkOf(wallet.chain)) throw new Error("Refused: Sigma has no market on that network here.");
+        if (!mayBeSigned(expiresAt, Date.now())) throw new Error("Refused: a list is signed for minutes.");
+        const { signature } = await signRef.current.signRequest(listRequest({ appId, wallet, places, listId, grants, expiresAt }));
+        return signature;
+      },
+    };
+    // (The two that look a wallet up read the refs, as every bridge here does.)
+  }, [appId]);
+  // That permission is made to last anew while its owner comes by, whatever page they
+  // open (src/lib/orders/permit/due.ts). Nothing is loaded or asked for anybody who
+  // has not given one in this browser.
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    const see = () => {
+      if (document.visibilityState !== "visible" || !dueNow(linkedWallets.map((w) => w.address))) return;
+      void import("@/lib/orders/usePermission").then((its) => its.renewPermission(orderPermission)).catch(() => undefined);
+    };
+    see();
+    document.addEventListener("visibilitychange", see);
+    return () => document.removeEventListener("visibilitychange", see);
+  }, [ready, authenticated, linkedWallets, orderPermission]);
+
   const stableSendEvmSmartWalletTransaction = useCallback(
     async ({
       evmChainId,
@@ -997,6 +1098,7 @@ function SnapshotPublisher({
       signHyperliquidTestnetWithdraw: stableSignHyperliquidTestnetWithdraw,
       depositPerpsTestnet: stableDepositPerpsTestnet,
       fundPerpsWallet: stableFundPerpsWallet,
+      orderPermission,
       smartWalletReady: !!smartWalletClient,
     });
   });
@@ -1082,7 +1184,7 @@ export default function PrivySdkHost({
           getClientForChain, which useSignAndSubmit surfaces rather than
           silently charging the user. */}
       <SmartWalletsProvider config={{ paymasterContext: paymasterContext() }}>
-        <SnapshotPublisher onSnapshot={onSnapshot} />
+        <SnapshotPublisher appId={appId} onSnapshot={onSnapshot} />
       </SmartWalletsProvider>
     </RealPrivyProvider>
   );
