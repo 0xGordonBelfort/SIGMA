@@ -222,7 +222,8 @@ export function useMatrixPlan({
         // + stamps it into the session metadata (400 on garbage input).
         body: JSON.stringify({
           referral: referral.trim() || null,
-          ...(phone ? { from: "dashboard" } : {}),
+          // Back to where it was started: the settings have their own way home.
+          ...(phone && !window.location.pathname.startsWith("/settings") ? { from: "dashboard" } : {}),
         }),
       });
       if (res.status === 400) {

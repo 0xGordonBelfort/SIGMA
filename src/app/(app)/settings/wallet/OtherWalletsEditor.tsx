@@ -12,85 +12,25 @@
 // (WALLET_NOT_ATTESTED), because that column anchors token gates and diamond
 // accrual. It is set by connecting the wallet above.
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Check, Loader2 } from "lucide-react";
-import { isValidBitcoin, isValidDogecoin, isValidEthereum } from "@/lib/wallets";
-
-type Field = "bitcoinAddress" | "ethereumAddress" | "dogecoinAddress";
-
-const FIELDS: { key: Field; label: string; placeholder: string; valid: (v: string) => boolean }[] = [
-  { key: "bitcoinAddress", label: "Bitcoin", placeholder: "bc1…", valid: isValidBitcoin },
-  { key: "ethereumAddress", label: "Ethereum", placeholder: "0x…", valid: isValidEthereum },
-  { key: "dogecoinAddress", label: "Dogecoin", placeholder: "D…", valid: isValidDogecoin },
-];
+import { OTHER_WALLETS, useOtherWallets, type OtherWallet } from "./useOtherWallets";
 
 export function OtherWalletsEditor({
   initial,
 }: {
-  initial: Record<Field, string | null>;
+  initial: Record<OtherWallet, string | null>;
 }) {
-  const router = useRouter();
-  const [saved, setSaved] = useState<Record<Field, string>>({
-    bitcoinAddress: initial.bitcoinAddress ?? "",
-    ethereumAddress: initial.ethereumAddress ?? "",
-    dogecoinAddress: initial.dogecoinAddress ?? "",
-  });
-  const [draft, setDraft] = useState(saved);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-
-  const changed = FIELDS.filter((f) => draft[f.key].trim() !== saved[f.key]);
-  const invalid = FIELDS.find((f) => {
-    const v = draft[f.key].trim();
-    return v !== "" && !f.valid(v);
-  });
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    if (busy || changed.length === 0) return;
-    if (invalid) {
-      setError(`That ${invalid.label} address doesn't look right.`);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    setDone(false);
-    const body: Partial<Record<Field, string>> = {};
-    for (const f of changed) body[f.key] = draft[f.key].trim();
-    try {
-      const res = await fetch("/api/me", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        const msg =
-          typeof data.detail === "string"
-            ? data.detail
-            : typeof data.error === "string" && /\s/.test(data.error)
-              ? data.error
-              : `Couldn't save (${res.status}).`;
-        throw new Error(msg);
-      }
-      const next = { ...saved };
-      for (const f of changed) next[f.key] = draft[f.key].trim();
-      setSaved(next);
-      setDraft(next);
-      setDone(true);
-      router.refresh();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const { draft, type, changed, busy, error, done, save } = useOtherWallets(initial);
 
   return (
-    <form onSubmit={save} className="space-y-3 rounded-xl border border-ink-700/80 bg-ink-900/40 px-4 py-4">
-      {FIELDS.map((f) => (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+      className="space-y-3 rounded-xl border border-ink-700/80 bg-ink-900/40 px-4 py-4"
+    >
+      {OTHER_WALLETS.map((f) => (
         <label key={f.key} className="block">
           <span className="text-xs uppercase font-bold tracking-wider text-ink-400">
             {f.label}
@@ -98,10 +38,7 @@ export function OtherWalletsEditor({
           <input
             type="text"
             value={draft[f.key]}
-            onChange={(e) => {
-              setDone(false);
-              setDraft((d) => ({ ...d, [f.key]: e.target.value }));
-            }}
+            onChange={(e) => type(f.key, e.target.value)}
             placeholder={f.placeholder}
             spellCheck={false}
             autoComplete="off"

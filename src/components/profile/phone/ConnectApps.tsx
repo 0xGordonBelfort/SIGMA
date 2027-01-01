@@ -182,7 +182,7 @@ function AppStep({ app, link, drawn, onBack, onClose, onReplace, onEnded }: { ap
   );
 }
 
-export function ConnectApps({ username, xHandle, back, onBack, onClose }: { username: string; /** The X account linked to them, as the page knows it. */ xHandle: string | null; back: XReturn | null; onBack: () => void; onClose: () => void }) {
+export function ConnectApps({ username, xHandle, back, onBack, onClose }: { username: string; /** The X account linked to them, as the page knows it. */ xHandle: string | null; back: XReturn | null; /** What it was opened from. None where it stands by itself. */ onBack?: () => void; onClose: () => void }) {
   const [drawn] = useState(practiceOn);
   const [step, setStep] = useState<Step>({ at: "list" });
   const read = useRead<unknown>(drawn ? null : CONNECTED_APPS_URL);

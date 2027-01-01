@@ -22,6 +22,7 @@
 import { useMemo, useState } from "react";
 import { Check, Copy, RadioTower, Eye, EyeOff } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
+import { RTMP_URL, deriveStreamKey, maskStreamKey } from "./streamKey";
 
 interface StreamSetupCardProps {
   /** User id (or any stable per-account identifier). Drives the
@@ -29,35 +30,11 @@ interface StreamSetupCardProps {
   userId: string;
 }
 
-/** Stable, low-entropy stream-key derivation. NOT cryptographically
- *  secure — this is a stand-in for the real server-issued key. The
- *  same userId always returns the same key string so the user can
- *  paste it once into OBS and reuse it across sessions. Output shape
- *  matches the spec example: `sigma_live_8f3k9p2m7x` (lowercase
- *  alphanumerics, 10 chars after the prefix). */
-function deriveStreamKey(userId: string): string {
-  // FNV-1a 32-bit hash — small, deterministic, no deps.
-  let hash = 2166136261;
-  for (let i = 0; i < userId.length; i++) {
-    hash ^= userId.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  // Spread the hash into 10 base36 chars by mixing two passes so the
-  // tail isn't all the same low-entropy nibble.
-  const a = (hash >>> 0).toString(36).padStart(7, "0");
-  let h2 = hash;
-  h2 ^= h2 << 13;
-  h2 ^= h2 >>> 17;
-  h2 ^= h2 << 5;
-  const b = (h2 >>> 0).toString(36).padStart(7, "0");
-  return `sigma_live_${(a + b).slice(0, 10)}`;
-}
-
 export function StreamSetupCard({ userId }: StreamSetupCardProps) {
   // The viewer's demo switch — the placeholder credentials follow it.
   const demo = useDemoMode();
   const streamKey = useMemo(() => deriveStreamKey(userId), [userId]);
-  const rtmpUrl = "rtmp://ingest.sigma.app/live";
+  const rtmpUrl = RTMP_URL;
 
   const [copied, setCopied] = useState<"KEY" | "URL" | null>(null);
   // Stream key is sensitive — start hidden behind a mask so over-the-
@@ -74,15 +51,7 @@ export function StreamSetupCard({ userId }: StreamSetupCardProps) {
     }
   }
 
-  // Masked view of the key — keep the `sigma_live_` prefix visible so
-  // the user knows what kind of value they're looking at, then bullet
-  // out the secret tail. Length matches the real value so the layout
-  // doesn't shift when the user toggles reveal.
-  const maskedKey = useMemo(() => {
-    const prefix = "sigma_live_";
-    const tail = streamKey.slice(prefix.length);
-    return prefix + "•".repeat(tail.length);
-  }, [streamKey]);
+  const maskedKey = useMemo(() => maskStreamKey(streamKey), [streamKey]);
 
   if (!demo) {
     return (

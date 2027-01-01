@@ -13,16 +13,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { ChevronRight, Loader2, Lock, X } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-
-interface BlockRow {
-  id: string;
-  user: {
-    id: string;
-    username: string;
-    displayName: string | null;
-    avatarUrl: string | null;
-  };
-}
+import { useBlocks } from "./useBlocks";
 
 export function BlockedAccountsRow() {
   const [open, setOpen] = useState(false);
@@ -55,9 +46,7 @@ export function BlockedAccountsRow() {
 }
 
 function BlockedAccountsModal({ onClose }: { onClose: () => void }) {
-  // null = still loading.
-  const [blocks, setBlocks] = useState<BlockRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { blocks, error, unblock } = useBlocks();
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -66,37 +55,6 @@ function BlockedAccountsModal({ onClose }: { onClose: () => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
-
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/me/blocks")
-      .then(async (res) => {
-        if (!res.ok) {
-          const data = await res.json().catch(() => ({}));
-          throw new Error(data.error ?? `Load failed (${res.status})`);
-        }
-        return res.json();
-      })
-      .then((data) => {
-        if (!cancelled) setBlocks(data.blocks ?? []);
-      })
-      .catch((err) => {
-        if (!cancelled) setError((err as Error).message);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
-
-  async function unblock(username: string) {
-    const prev = blocks;
-    setBlocks((bs) => (bs ?? []).filter((b) => b.user.username !== username));
-    const res = await fetch(`/api/users/${username}/block`, {
-      method: "DELETE",
-    }).catch(() => null);
-    // Revert on failure.
-    if (!res || !res.ok) setBlocks(prev);
-  }
 
   // Portal to <body>: the settings wrapper carries `@container`
   // (container-type establishes a containing block), which would trap

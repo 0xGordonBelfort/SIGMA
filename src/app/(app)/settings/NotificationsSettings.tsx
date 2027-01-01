@@ -4,30 +4,11 @@
 //   1. Per-type notification toggles — sent to PATCH /api/me.
 //   2. Reminders list — every account the viewer has Follow.notifyOn != NONE
 //      for, with a quick toggle to turn it off.
-import { useState } from "react";
+// What they save, and how, is useNotifSettings.ts.
 import Link from "next/link";
 import { Bell, BellOff } from "lucide-react";
 import { Avatar } from "@/components/ui/Avatar";
-
-type NotifyOn = "NONE" | "POSTS" | "POSTS_AND_REPLIES";
-
-export interface NotifPrefs {
-  notifLikes: boolean;
-  notifComments: boolean;
-  notifReposts: boolean;
-  notifQuotes: boolean;
-  notifMentions: boolean;
-  notifFollowsLive: boolean;
-  notifNewFollower: boolean;
-}
-
-export interface ReminderRow {
-  id: string;
-  username: string;
-  displayName: string | null;
-  avatarUrl: string | null;
-  notifyOn: NotifyOn;
-}
+import { useNotifSettings, type NotifPrefs, type NotifyOn, type ReminderRow } from "./useNotifSettings";
 
 const PREF_LABELS: { key: keyof NotifPrefs; title: string; sub: string }[] = [
   {
@@ -74,43 +55,9 @@ export function NotificationsSettings({
   prefs: NotifPrefs;
   reminders: ReminderRow[];
 }) {
-  const [prefs, setPrefs] = useState(initialPrefs);
-  const [reminders, setReminders] = useState(initialReminders);
-
-  async function togglePref(key: keyof NotifPrefs) {
-    const next = !prefs[key];
-    setPrefs({ ...prefs, [key]: next });
-    // Mirrors setReminder below: AWAIT the response and revert unless it is
-    // ok. A bare .catch() only fires on a network throw, and /api/me answers
-    // 400 INVALID_BODY / 401 on an expired session — both RESOLVE, so the
-    // switch stayed in its new position and silently reverted on next load.
-    try {
-      const res = await fetch("/api/me", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ [key]: next }),
-      });
-      if (!res.ok) setPrefs((p) => ({ ...p, [key]: !next }));
-    } catch {
-      setPrefs((p) => ({ ...p, [key]: !next }));
-    }
-  }
-
-  async function setReminder(username: string, notifyOn: NotifyOn) {
-    const prev = reminders;
-    setReminders((rs) =>
-      rs
-        .map((r) => (r.username === username ? { ...r, notifyOn } : r))
-        // Drop the row if user turned it off — frees up the list.
-        .filter((r) => r.notifyOn !== "NONE")
-    );
-    const res = await fetch(`/api/users/${username}/follow`, {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ notifyOn }),
-    });
-    if (!res.ok) setReminders(prev);
-  }
+  const { prefs, reminders: rows, togglePref, setReminder } = useNotifSettings(initialPrefs, initialReminders);
+  // Drop the row if user turned it off — frees up the list.
+  const reminders = rows.filter((r) => r.notifyOn !== "NONE");
 
   return (
     <div className="space-y-6">

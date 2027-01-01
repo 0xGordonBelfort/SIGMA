@@ -22,13 +22,22 @@
 // Server-rendered with `dynamic = "force-dynamic"` because we read
 // the current user via the auth helper to surface their saved
 // secondary addresses.
+//
+// That is the desktop's. A phone has a page of its own at the same
+// address (components/settings/phone/WalletPage).
 
 import { notFound } from "next/navigation";
 import { Wallet } from "lucide-react";
 import { getCurrentUser } from "@/lib/auth";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { demoProfilePortfolio } from "@/lib/profile-demo";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { WalletPhone } from "@/components/settings/phone/SettingsPhone";
 import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import { WalletMenu } from "@/components/profile/WalletMenu";
 import { BackToSettings } from "@/components/nav/BackToSettings";
+import { xHandleOf } from "../reads";
 import { OtherWalletsEditor } from "./OtherWalletsEditor";
 
 export const dynamic = "force-dynamic";
@@ -39,10 +48,43 @@ export const metadata = {
     "Manage your built-in Sigma Wallet, view your balances, and add additional wallets for display.",
 };
 
+type Viewer = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
+
 export default async function WalletSettingsPage() {
   const user = await getCurrentUser();
   if (!user) return notFound();
+  const onPhone = await likelyPhone();
+  const phone = <OwnPhoneWallet user={user} />;
+  return (
+    <TwoLayouts
+      desktop={onPhone ? phone : <DesktopWallet user={user} />}
+      phone={phone}
+      likelyPhone={onPhone}
+    />
+  );
+}
 
+const shownWallets = (user: Viewer) => ({
+  bitcoinAddress: user.bitcoinAddress ?? null,
+  ethereumAddress: user.ethereumAddress ?? null,
+  dogecoinAddress: user.dogecoinAddress ?? null,
+});
+
+async function OwnPhoneWallet({ user }: { user: Viewer }) {
+  const [demo, xHandle] = await Promise.all([getDemoMode(), xHandleOf(user.id)]);
+  const book = demoProfilePortfolio(user.username, demo);
+  return (
+    <WalletPhone
+      username={user.username}
+      xHandle={xHandle}
+      outside={user.walletAddress ?? null}
+      others={shownWallets(user)}
+      book={book ? { valueUsd: book.valueUsd, cashUsd: book.cashUsd } : null}
+    />
+  );
+}
+
+function DesktopWallet({ user }: { user: Viewer }) {
   // Whether the user has any manually-added secondary addresses.
   // We use this to decide whether to render the "Other wallets"
   // section at all — when it's empty the user gets a friendlier
@@ -99,13 +141,7 @@ export default async function WalletSettingsPage() {
           )}
         </div>
 
-        <OtherWalletsEditor
-          initial={{
-            bitcoinAddress: user.bitcoinAddress ?? null,
-            ethereumAddress: user.ethereumAddress ?? null,
-            dogecoinAddress: user.dogecoinAddress ?? null,
-          }}
-        />
+        <OtherWalletsEditor initial={shownWallets(user)} />
       </section>
 
       {/* Footnote — calm explainer that ties Sigma Wallet to the
