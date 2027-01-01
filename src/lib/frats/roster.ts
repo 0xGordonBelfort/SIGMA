@@ -5,15 +5,18 @@
 // handle predicate (isVerifiedHandle, the demo cast's flag-gated attestation —
 // a pinned keeper in src/lib/frats/demo.ts, read here, never changed).
 //
-//   • NEED_ONE_MEMBER — a frat is at least MIN_MEMBERS people, the founder
-//     included (the founder always stays and always counts).
+//   • NEED_TWO_MEMBERS — a frat is at least MIN_MEMBERS (3) people, the
+//     founder included (the founder always stays and always counts). A frat
+//     made before that rule, or one people have left, stays and works: only
+//     taking somebody off is held to it (editBreaksMinimum, and a Kick or a
+//     Ban), so its founder can still add people one at a time.
 //   • PAYOUTS_NEEDS_3_VERIFIED — a payouts frat keeps ≥ PAYOUT_MIN_VERIFIED
 //     verified teammates (Matrix or higher), re-derived from badges by the
 //     caller, never trusted from a client meter.
 //
 // Refusing is the only thing these do: neither can switch payouts on (see
 // the "PAYOUTS IS AN OPT-IN" note in the members route). A Leave cannot be
-// refused on them (consent is the point of Leave): a roster it leaves
+// refused on them, however few it leaves (consent is the point of Leave): a roster it leaves
 // breaking the payouts rule switches payouts OFF instead, in the same commit
 // as the removal (lib/rooms/moderationWrites' leaveFratInTx).
 //
@@ -21,11 +24,15 @@
 // account each seat binds to, and the ROSTER_STALE refusal that stops a
 // stale list re-seating someone a Kick, Ban or Leave just took off.
 
-import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
+import { FRAT_MIN_MEMBERS, isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
 
-export const MIN_MEMBERS = 2;
+/** The same number the forms count towards. */
+export const MIN_MEMBERS = FRAT_MIN_MEMBERS;
 
-export type RosterRule = "NEED_ONE_MEMBER" | "PAYOUTS_NEEDS_3_VERIFIED";
+export type RosterRule = "NEED_TWO_MEMBERS" | "PAYOUTS_NEEDS_3_VERIFIED";
+
+/** NEED_TWO_MEMBERS for somebody making a frat, in words. */
+export const NEED_TWO_WORDS = "A frat needs at least 3 people: you and two others.";
 
 /** One seat on a roster: a bound account, or a handle with no account. */
 export interface RosterSeat {
@@ -36,6 +43,20 @@ export interface RosterSeat {
 /** Does a roster of `size` people (founder included) meet the minimum? */
 export function meetsMinMembers(size: number): boolean {
   return size >= MIN_MEMBERS;
+}
+
+/** Does a roster edit take somebody off and leave fewer than MIN_MEMBERS?
+ *  The PATCH replaces the whole roster and the panel sends one change at a
+ *  time, so judging the size alone would lock a frat below the minimum out
+ *  of ever growing back: an edit that only adds is never refused here.
+ *  `handles` are the submitted ones, normalised, without the founder's. */
+export function editBreaksMinimum(
+  priorRows: readonly { handle: string; role: "FOUNDER" | "MEMBER" }[],
+  handles: readonly string[]
+): boolean {
+  if (meetsMinMembers(handles.length + 1)) return false;
+  const kept = new Set(handles);
+  return priorRows.some((r) => r.role === "MEMBER" && !kept.has(r.handle.toLowerCase()));
 }
 
 /** Verified teammates on a roster, as the members PATCH counts them: a BOUND
@@ -85,7 +106,7 @@ export function rosterRuleViolation(args: {
   payoutsEnabled: boolean;
   verified: number;
 }): RosterRule | null {
-  if (!meetsMinMembers(args.size)) return "NEED_ONE_MEMBER";
+  if (!meetsMinMembers(args.size)) return "NEED_TWO_MEMBERS";
   if (args.payoutsEnabled && !meetsPayoutsRule(args.verified)) {
     return "PAYOUTS_NEEDS_3_VERIFIED";
   }

@@ -1,16 +1,18 @@
 // GET /api/frats/[id] — one frat with its roster, for the /sq/[id] room
 // and the Frat Profile page. Public read (the room's members-only wall is
 // a UI/membership concern; the frat's existence and roster are board-
-// public exactly like the leaderboard rows).
+// public exactly like the leaderboard rows). `?badges=1` adds what its
+// members wear beside their names, for a list of them (lib/frats/badges).
 
 import { NextResponse } from "next/server";
 import { readFratWithRoster } from "@/lib/frats/read";
+import { withBadges } from "@/lib/frats/badges";
 import { serializeFrat } from "@/lib/frats/serialize";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
@@ -29,5 +31,8 @@ export async function GET(
     return NextResponse.json({ ok: false, error: "NOT_FOUND" }, { status: 404 });
   }
 
+  if (new URL(req.url).searchParams.get("badges") === "1") {
+    return NextResponse.json({ ok: true, frat: await withBadges(serializeFrat(frat)) });
+  }
   return NextResponse.json({ ok: true, frat: serializeFrat(frat) });
 }

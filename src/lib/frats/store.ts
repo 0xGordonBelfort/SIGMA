@@ -7,6 +7,7 @@
 // mirror + the optimistic overlay layer for server frats.
 
 import { demoExtrasFor } from "@/lib/communities/demo";
+import type { LastSaid } from "./last";
 import type { SerializedFrat } from "./serialize";
 import type { FratMemberVM, FratVM } from "./demo";
 
@@ -33,6 +34,8 @@ export function fratFromServer(sf: SerializedFrat): FratVM {
       // Carried through so the room decides membership by ACCOUNT, not by the
       // frozen roster handle — see the note in FratRoom.
       userId: m.userId,
+      username: m.username,
+      ...(m.badges ? { badges: m.badges } : {}),
     })),
     ageDays: sf.ageDays,
     linkedMint: sf.linkedMint,
@@ -62,6 +65,25 @@ export async function fetchServerFrats(opts?: {
     return data.frats.map(fratFromServer);
   } catch {
     return [];
+  }
+}
+
+export type MyFrat = FratVM & { last: LastSaid | null };
+
+/** GET /api/frats?mine=1 with what was last said in each (My Frats). Null on
+ *  any failure: nobody is told they are in none because a read was lost. */
+export async function fetchMyFrats(): Promise<MyFrat[] | null> {
+  try {
+    const res = await fetch("/api/frats?mine=1", { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      ok?: boolean;
+      frats?: (SerializedFrat & { last?: LastSaid | null })[];
+    };
+    if (!data.ok || !Array.isArray(data.frats)) return null;
+    return data.frats.map((f) => ({ ...fratFromServer(f), last: f.last ?? null }));
+  } catch {
+    return null;
   }
 }
 

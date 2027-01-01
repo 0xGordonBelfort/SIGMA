@@ -1,0 +1,316 @@
+/* A frat on the phone: its own page, who is in it, and what its room has that a chat has not
+   (chat/phone/chat.module.css is the chat). The page's head is the profile's
+   (profile/phone/profile.module.css), a row of somebody the people drawer's
+   (profile/phone/people.module.css). */
+
+/* ── its picture, whatever the size ── */
+.art {
+  position: relative;
+  display: block;
+  flex: none;
+  overflow: hidden;
+  background: #0b0d0b;
+}
+
+/* ── the drawers ── */
+.over {
+  position: relative;
+  flex: none;
+  padding: 0 0 8px;
+}
+
+.over h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 34px;
+  color: #fff;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A finger's room round the arrow, which stands where the other drawers have it. */
+.back {
+  position: absolute;
+  top: -5px;
+  left: -11px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.row {
+  width: 100%;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+button.row:active {
+  opacity: 0.7;
+}
+
+/* The founder's own way to change who is in it. */
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 10px;
+  background: rgba(74, 222, 128, 0.12);
+  color: #4ade80;
+}
+
+.payouts {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 1px 0 0;
+  /* On one line of a narrow phone too. */
+  font-size: clamp(12.5px, 3.6vw, 13.5px);
+  font-weight: 550;
+  line-height: 18px;
+  color: #868d86;
+}
+
+.payouts svg {
+  flex: none;
+}
+
+.unlocked {
+  color: #4ade80;
+}
+
+.crown {
+  flex: none;
+  color: #facc15;
+}
+
+/* The desktop's pill. */
+.verified {
+  flex: none;
+  height: 22px;
+  margin-left: 10px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: rgba(74, 222, 128, 0.11);
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 22px;
+  color: #4ade80;
+}
+
+.check {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: 12px;
+  border: 2px solid #3a403a;
+  border-radius: 8px;
+}
+
+.checkOn {
+  border-color: transparent;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.foot {
+  flex: none;
+  padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
+}
+
+.need {
+  margin: 0 0 11px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #868d86;
+  text-align: center;
+}
+
+.no {
+  color: #fb7185;
+}
+
+/* What is being linked while the server is asked. */
+.going {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* ── its page ── */
+.page {
+  min-height: 100svh;
+}
+
+/* A finger needs more than the button's 36. */
+.reach {
+  position: relative;
+}
+
+.reach::after {
+  position: absolute;
+  inset: -5px;
+  content: "";
+}
+
+.about {
+  margin: 3px 0 0;
+  font-size: 16px;
+  line-height: 21px;
+  color: #9899a3;
+  overflow-wrap: anywhere;
+}
+
+.lock {
+  flex: none;
+  color: #868d86;
+}
+
+.open {
+  min-width: 112px;
+}
+
+.faces {
+  display: inline-flex;
+}
+
+.faces > * {
+  border: 1.5px solid #000;
+  border-radius: 7px;
+}
+
+.faces > * + * {
+  margin-left: -6px;
+}
+
+.part {
+  padding: 16px 16px 2px;
+}
+
+.part h2 {
+  margin: 0 0 8px;
+  font-size: 16.5px;
+  font-weight: 650;
+  line-height: 22px;
+  color: #fff;
+}
+
+.people {
+  padding: 16px 8px calc(96px + env(safe-area-inset-bottom));
+}
+
+.people h2 {
+  margin: 0 8px 4px;
+  font-size: 16.5px;
+  font-weight: 650;
+  line-height: 22px;
+  color: #fff;
+}
+
+.pane {
+  padding: 4px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 15px;
+  background: #0c0e0c;
+}
+
+/* As high as the token it waits for: what stands under it does not move. */
+.pane .waits {
+  display: flex;
+  align-items: center;
+  height: 58.5px;
+}
+
+.pane .waits > * {
+  flex: 1;
+  padding: 0 8px;
+}
+
+.pane .waits > * > * {
+  margin: 0;
+}
+
+.paid {
+  padding: 13px 14px;
+}
+
+.paid .payouts {
+  justify-content: flex-start;
+  margin: 0;
+}
+
+.paid p + p {
+  margin: 7px 0 0;
+  font-size: 14px;
+  line-height: 19px;
+  color: #868d86;
+}
+
+/* ── what its room has in the chat's head ── */
+.under {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.total {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heart {
+  color: #fb7185;
+}
+
+.diamond {
+  color: #4ade80;
+}
+
+/* ── who is banned ── */
+.why {
+  display: block;
+  overflow: hidden;
+  font-size: 13px;
+  line-height: 17px;
+  color: #6b6c76;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lift {
+  position: relative;
+  flex: none;
+  height: 34px;
+  margin-left: 12px;
+  padding: 0 13px;
+  border: 1px solid #262a26;
+  border-radius: 9px;
+  box-shadow: 0 5px 14px -4px rgba(96, 165, 250, 0.38);
+  background: #0b0d0b;
+  font-size: 14px;
+  font-weight: 650;
+  color: #fff;
+}
+
+.lift::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}
+
+.lifting {
+  border-color: #328550;
+  color: #4ade80;
+}

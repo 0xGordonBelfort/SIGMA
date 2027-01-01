@@ -16,7 +16,9 @@
 //   MEMBER_BANNED { handle }  — a seat would bind to an account with a live
 //                               ban in this frat's room (Unban first)
 // Both are decided inside the write's transaction, under the roster lock the
-// moderation PATCH's frat Kick / Ban also takes (lib/rooms/locks) — and so is
+// moderation PATCH's frat Kick / Ban also takes (lib/rooms/locks) — and so are
+// the minimum (422 NEED_TWO_MEMBERS: the edit takes somebody off and would
+// leave fewer than three; adding to a smaller frat is always allowed) and
 // the payouts rule (422 PAYOUTS_NEEDS_3_VERIFIED), counted on the seats the
 // edit actually writes, with 409 ROSTER_CHANGED when the badges read before
 // the transaction were for a different roster.
@@ -33,8 +35,8 @@ import { serializeFrat } from "@/lib/frats/serialize";
 import {
   badgesCoverSeats,
   countVerifiedSeats,
+  editBreaksMinimum,
   firstBannedSeat,
-  meetsMinMembers,
   meetsPayoutsRule,
   normalizeRosterHandle,
   planRosterEdit,
@@ -119,8 +121,8 @@ export async function PATCH(
       base.add(normalizeRosterHandle(m));
     }
   }
-  // Founder always stays — counts toward the totals.
-  if (!meetsMinMembers(handles.length + 1)) return bad("NEED_ONE_MEMBER", 422);
+  // Founder always stays — counts toward the totals. (The minimum is judged
+  // under the lock, on who this edit takes off.)
   if (handles.length + 1 > MAX_MEMBERS) return bad("TOO_MANY_MEMBERS", 422);
 
   const users = await prisma.user.findMany({
@@ -206,7 +208,7 @@ export async function PATCH(
     await takeRoomLock(tx, fratRosterLockKey(id));
     const priorRows = await tx.fratMember.findMany({
       where: { fratId: id },
-      select: { handle: true, userId: true },
+      select: { handle: true, userId: true, role: true },
     });
     const plan = planRosterEdit({ handles, base, priorRows, idByHandle });
     if (!plan.ok) {
@@ -214,6 +216,15 @@ export async function PATCH(
         ok: false as const,
         status: 409,
         body: { ok: false, error: plan.error, handles: plan.handles },
+      };
+    }
+    // Nobody is taken off a frat that would be left with fewer than three, as
+    // a Kick or a Ban is refused; on the rows as they stand under the lock.
+    if (editBreaksMinimum(priorRows, handles)) {
+      return {
+        ok: false as const,
+        status: 422,
+        body: { ok: false, error: "NEED_TWO_MEMBERS" },
       };
     }
     // ── THE PAYOUTS RULE, ON THE SEATS THIS WRITES, UNDER THE LOCK ──
@@ -297,7 +308,7 @@ export async function PATCH(
 //  DELETE /api/frats/[id]/members — LEAVE A FRAT YOU NEVER AGREED TO JOIN.
 // ══════════════════════════════════════════════════════════════════════════
 // Membership is created by the frat's CREATOR naming handles (POST /api/frats
-// requires at least one, and PATCH above replaces the roster wholesale). Those
+// requires at least two, and PATCH above replaces the roster wholesale). Those
 // handles are resolved to real accounts on the spot, with no invitation and no
 // acceptance — and until this route existed, the only roster mutation in the
 // codebase was the creator-only PATCH above. So being named was permanent from
@@ -311,6 +322,8 @@ export async function PATCH(
 //
 // This gives the named person the one thing they had no way to do: get out.
 // It removes their OWN row only; the creator's roster powers are untouched.
+// It is never refused for how few it leaves: nobody is held in a frat to keep
+// it at three.
 //
 // ⚠️ WHAT THIS DELIBERATELY DOES NOT FIX. It is removal after the fact, not
 // consent before it. A real invite needs a PENDING state on FratMember, which

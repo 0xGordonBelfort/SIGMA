@@ -34,6 +34,7 @@ import { demoExtrasFor } from "@/lib/communities/demo";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import {
   FRAT_MAX_MEMBERS,
+  FRAT_MIN_MEMBERS,
   FRAT_POOL,
   PAYOUT_MIN_VERIFIED,
   isVerifiedHandleShown,
@@ -111,8 +112,9 @@ export function FratCreateForm({
   const payoutsUnlocked = verifiedRegistered >= PAYOUT_MIN_VERIFIED;
 
   const MAX_OTHERS = FRAT_MAX_MEMBERS - 1;
+  const MIN_OTHERS = FRAT_MIN_MEMBERS - 1;
   const nameOk = name.trim().length >= 3;
-  const crewOk = selected.length >= 1 && selected.length <= MAX_OTHERS;
+  const crewOk = selected.length >= MIN_OTHERS && selected.length <= MAX_OTHERS;
   // Payouts ON turns the informational meter into a HARD gate — the
   // server re-derives the same rule and would 422 anyway; blocking here
   // keeps the meter honest instead of round-tripping to fail.
@@ -121,7 +123,7 @@ export function FratCreateForm({
   const hint = !nameOk
     ? "Name needs at least 3 characters."
     : !crewOk
-      ? "Register at least 1 team member."
+      ? `Register at least ${MIN_OTHERS} team members.`
       : payoutsBlocked
         ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
         : null;
@@ -251,6 +253,8 @@ export function FratCreateForm({
       setSubmitError(
         data?.error === "PAYOUTS_NEEDS_3_VERIFIED"
           ? `Payouts need ${PAYOUT_MIN_VERIFIED} Verified members registered.`
+          : data?.error === "NEED_TWO_MEMBERS"
+          ? `Register at least ${MIN_OTHERS} team members.`
           : // The route now 403s this when "Subscribers only" is on but the
             // founder has no subscription product. Without its own branch the
             // generic "try again" would send them round a loop that can never

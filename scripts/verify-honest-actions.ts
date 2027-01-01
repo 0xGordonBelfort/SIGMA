@@ -1766,7 +1766,7 @@ async function sectionH() {
       const REFUSALS: [string, typeof fetch, string][] = [
         ["403 NOT_ADMIN", json(403, { ok: false, error: "NOT_ADMIN" }), "NOT_ADMIN"],
         ["400 CANNOT_MODERATE_OWNER", json(400, { ok: false, error: "CANNOT_MODERATE_OWNER" }), "CANNOT_MODERATE_OWNER"],
-        ["422 NEED_ONE_MEMBER", json(422, { ok: false, error: "NEED_ONE_MEMBER" }), "NEED_ONE_MEMBER"],
+        ["400 NEED_TWO_MEMBERS", json(400, { ok: false, error: "NEED_TWO_MEMBERS" }), "NEED_TWO_MEMBERS"],
         ["429 RATE_LIMITED", json(429, { ok: false, error: "RATE_LIMITED" }), "RATE_LIMITED"],
         ["502 from a proxy (HTML)", (async () => new Response("<html>bad gateway</html>", { status: 502 })) as unknown as typeof fetch, ss.MODERATION_NO_ANSWER],
         ["200 that is not ok", json(200, { ok: false }), ss.MODERATION_NO_ANSWER],
@@ -2485,7 +2485,7 @@ async function sectionH() {
       ["a Warn answered ok", "warn", ok(N("warn"), false), "patch | feed | host:warn:u-bob:bob:false"],
       ["a Kick answered ok with no notice (an older server)", "kick", ok(null, false), "patch | toast:@bob was removed. | host:kick:u-bob:bob:false"],
       ["a Kick refused (409 NOT_A_MEMBER)", "kick", { ok: false, status: 409, error: "NOT_A_MEMBER" }, "patch | toast:refused NOT_A_MEMBER"],
-      ["a Ban refused by the roster rules (422)", "ban", { ok: false, status: 422, error: "NEED_ONE_MEMBER" }, "patch | toast:refused NEED_ONE_MEMBER"],
+      ["a Ban refused by the roster rules (400)", "ban", { ok: false, status: 400, error: "NEED_TWO_MEMBERS" }, "patch | toast:refused NEED_TWO_MEMBERS"],
       ["a Kick with no answer", "kick", { ok: false, status: null, error: ss.MODERATION_NO_ANSWER }, `patch | toast:refused ${ss.MODERATION_NO_ANSWER}`],
       ["a Kick answered ok after the room changed under it", "kick", ok(N("kick"), true), "patch", { roomChanges: true }],
       ["a second tap while one is out", "kick", ok(N("kick"), true), "toast:Wait for the last moderation to finish, then try again.", { busy: true }],

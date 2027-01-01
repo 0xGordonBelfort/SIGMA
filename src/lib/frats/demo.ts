@@ -28,6 +28,9 @@ export interface FratMemberVM {
    *  Absent on demo/local frats. Identity checks compare THIS, never `handle`:
    *  a roster handle is frozen at write time and drifts when someone renames. */
   userId?: string | null;
+  /** That account's name today, and what it wears beside it (server frats). */
+  username?: string | null;
+  badges?: UserBadge[];
 }
 
 export interface FratVM {
@@ -69,9 +72,10 @@ export interface FratVM {
   creatorId?: string;
 }
 
-// A group chat needs you + at least one other; the cap is generous —
-// frats are social, not competitive rosters.
-export const FRAT_MIN_MEMBERS = 2;
+// Three people at least, the founder one of them (founder 2026-12-30: "at
+// least 3 members, including the founder"); the cap is generous — frats are
+// social, not competitive rosters.
+export const FRAT_MIN_MEMBERS = 3;
 export const FRAT_MAX_MEMBERS = 32;
 
 /* ── The pickable-people pool ───────────────────────────────────────────
