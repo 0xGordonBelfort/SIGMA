@@ -57,7 +57,7 @@ const say = (ok: boolean, what: string, got?: unknown) => {
 const ME = "somebody";
 let signedIn: { id: string } | null = { id: ME };
 /** What a route still does once its answer is out. */
-const later: Promise<unknown>[] = [];
+const later: Array<() => Promise<unknown>> = [];
 
 const load = createRequire(__filename);
 const stoodIn = new Set<string>();
@@ -69,7 +69,7 @@ const stand = (id: string, exports: unknown) => {
 stand("server-only", {});
 stand("next/server", {
   NextResponse: load("next/dist/server/web/spec-extension/response").NextResponse,
-  after: (work: () => Promise<unknown>) => void later.push(work()),
+  after: (work: () => Promise<unknown>) => void later.push(work),
 });
 stand("@/lib/auth", {
   getCurrentUser: async () => signedIn,
@@ -80,13 +80,26 @@ stand("@/lib/marketplace/holdings", { splBalances: async () => new Map() }); // 
 
 /** The wallet of an account from before wallets had a table of their own. */
 let legacy: string | null = null;
+/** Who brought them to Sigma, the code they signed up with, and how long after signing up
+ *  the friend was written down. */
+let invitedBy: string | null = null;
+let cameWith: string | null = null;
+let afterMs = 0;
+const SIGNED_UP = new Date("2026-06-01T12:00:00Z");
+const invite = (friend: string | null, code: string | null = friend && "a-code", after = 0) => {
+  invitedBy = friend;
+  cameWith = code;
+  afterMs = after;
+};
 const me = () => ({
   id: ME,
   username: "me",
   displayName: null,
   avatarUrl: null,
   isPrivate: false,
-  referredByCode: null,
+  createdAt: SIGNED_UP,
+  referredByCode: cameWith,
+  asReferred: invitedBy ? { referrerId: invitedBy, createdAt: new Date(SIGNED_UP.getTime() + afterMs) } : null,
   embeddedWalletAddress: null,
   walletAddress: legacy,
   wallets: [{ address: OWNER.toBase58(), chainType: "SOLANA", provider: "PRIVY_EMBEDDED" }],
@@ -98,8 +111,7 @@ const thesis = () => ({
   subjectName: "It", assetTicker: "IT", assetChain: "solana", assetImageUrl: null, user: { ...me(), xAccount: null }, post: null, rewards: [],
 });
 
-/** Who brought them to Sigma, and the money watchers at work. */
-let invitedBy: string | null = null;
+/** The money watchers at work. */
 let watchers: string[] = [];
 
 const db = new ImitationDb();
@@ -110,7 +122,6 @@ const client = Object.assign(db.client(), {
   ...Object.fromEntries(others.map((table) => [table, empty])),
   tokenLaunch: { ...empty, ...tokenLaunch },
   user: { findUnique: async () => me(), findMany: async () => [me()], findFirst: async () => null },
-  affiliate: { findUnique: async () => (invitedBy ? { referrerId: invitedBy } : null) },
   watcherLease: { findMany: async () => watchers.map((holder) => ({ holder })) },
   follow: { findMany: async () => [{ followingId: ME }] },
   callout: { findMany: async () => [thesis()] },
@@ -139,12 +150,16 @@ const ROUTES = {
 } as const;
 
 type Said = { status: number; body: any }; // eslint-disable-line @typescript-eslint/no-explicit-any
+/** What the last answer waited for: so many milliseconds, and these questions to the node. */
+let waited = { ms: 0, asks: [] as string[] };
 async function call(route: keyof typeof ROUTES, o: { body?: object; id?: string; search?: string } = {}): Promise<Said> {
   const [at, how] = ROUTES[route];
+  const from = { at: Date.now(), asks: chain.asks.length };
   const req = new Request(`https://x.test/${o.search ?? ""}`, o.body ? { method: "POST", body: JSON.stringify(o.body) } : {});
   const res: Response = await load(`@/app/api/${at}/route`)[how](req, { params: Promise.resolve({ id: o.id }) });
   const said = { status: res.status, body: await res.json() };
-  await Promise.all(later.splice(0));
+  waited = { ms: Date.now() - from.at, asks: chain.asks.slice(from.asks) };
+  await Promise.all(later.splice(0).map((work) => work()));
   if (route !== "submit") {
     for (const s of [said.body.detail, ...(said.body.blockers ?? []).map((b: { detail: string }) => b.detail)]) {
       if (typeof s === "string" && PLUMBING.test(s) && !leaks.includes(s)) leaks.push(s);
@@ -165,7 +180,7 @@ async function start(balance = 100, w: World = START) {
   chain.height = 5_000;
   signedIn = { id: ME };
   legacy = null;
-  invitedBy = null;
+  invite(null);
   watchers = [];
   delete process.env.RAIL_FEE_TREASURY_SOLANA;
   restart();
@@ -1015,7 +1030,7 @@ async function main() {
   }
   for (const [what, ask] of [["into SOL", toSol], ["and back", toDollars]] as const) {
     await collecting();
-    invitedBy = "a friend";
+    invite("a friend");
     await through(await ask());
     const { feeLeg, referral } = orders()[0].quote;
     say(reached() === 0n && feeLeg === undefined && referral === undefined && orders()[0].state === "FILLED", `a step on the way ${what} pays nobody`, orders()[0].quote);
@@ -1037,7 +1052,7 @@ async function main() {
     ["bytes_not_ours", "Jupiter pays the network, and nothing can be added", undefined, broke()],
   ] as Array<[string, string, (() => unknown)?, World?]>) {
     await collecting(100, w);
-    invitedBy = "a friend";
+    invite("a friend");
     await first?.();
     const had = holds(USDC);
     await through(await buy());
@@ -1076,7 +1091,7 @@ async function main() {
   out("\na quarter of it for whoever brought them in");
   for (const [what, ask, w, fee] of [["a purchase", buy, START, 173_783n], ["a sale", sell, coins, 174_790n]] as const) {
     await collecting(100, w);
-    invitedBy = "a friend";
+    invite("a friend");
     const r = await ask();
     say(r.body.quote.sigmaFeeMicroUsd === String(fee), `${what} costs them no more`, r);
     await through(r);
@@ -1088,9 +1103,37 @@ async function main() {
     await through(await buy());
     say(orders()[0].quote.referral === undefined, "nobody brought them: nobody gets any");
     await collecting();
-    invitedBy = ME;
+    invite(ME);
     await through(await buy());
     say(orders()[0].quote.referral === undefined, "and nobody brings themselves");
+    await collecting();
+    invite("a friend", null);
+    await through(await buy());
+    say(orders()[0].quote.referral === undefined, "nor does a friend whose code was only used to pay a subscription", orders()[0].quote);
+
+    const { invitationOf } = load("@/lib/execution/tradeFee") as typeof import("@/lib/execution/tradeFee");
+    const told = async (...a: Parameters<typeof invite>) => (invite(...a), invitationOf(ME));
+    same("what they signed up with stands when the friend has left", await told(null, "a-code"), { referred: true, referrerId: null });
+    same("and a subscription does not make it", await told("a friend", null), { referred: false, referrerId: null });
+    same("both", await told("a friend"), { referred: true, referrerId: "a friend" });
+    const day = 24 * 60 * 60_000;
+    same("somebody who took days over signing up", await told("a friend", "a-code", 6 * day), { referred: true, referrerId: "a friend" });
+    same("a code that led to nobody, and a friend named by a subscription long after", await told("a friend", "a-code", 30 * day), { referred: true, referrerId: null });
+  }
+
+  out("\na treasury nobody can say anything about");
+  {
+    await collecting();
+    const { whereTheFeeGoes } = load("@/lib/execution/tradeFee") as typeof import("@/lib/execution/tradeFee");
+    type Node = Parameters<typeof whereTheFeeGoes>[0];
+    let answer = (_: unknown) => {};
+    const silent = { getAccountInfo: () => new Promise((done) => (answer = done)) } as unknown as Node;
+    const from = Date.now();
+    const to = await whereTheFeeGoes(silent);
+    say(to.treasury === null && to.problem === "checks_unavailable" && Date.now() - from < 2_500, "holds no trade for long", { to, ms: Date.now() - from });
+    answer(chain.world.get(accountOf(USDC, TREASURY).toBase58()));
+    await new Promise((r) => setTimeout(r, 5));
+    say((await whereTheFeeGoes(silent)).treasury?.equals(TREASURY) === true, "and what it says later is there for the next one");
   }
 
   out("\na fee whose order was given back comes off the next one");
@@ -1102,7 +1145,7 @@ async function main() {
       Object.assign(orders()[0], { state: "REFUNDED", createdAt: new Date(Date.now() - 60_000) });
     };
     await returned();
-    invitedBy = "a friend";
+    invite("a friend");
     const small = await buy({ amountMicroUsd: "10000000" });
     const big = orders()[1];
     say(small.body.quote.sigmaFeeMicroUsd === "0" && small.body.quote.notionalMicroUsd === "10000000", "$10 more: nothing is taken, all of it is the order", small);
@@ -1123,18 +1166,60 @@ async function main() {
     const again = await buy();
     say(given.body.quote.sigmaFeeMicroUsd === again.body.quote.sigmaFeeMicroUsd, "an order that came to nothing has used none of it", { given, again });
 
+    for (const n of [2, 3]) {
+      const went: number[] = [];
+      for (let i = 0; i < 30; i++) {
+        await returned();
+        db.turn = () => new Promise((r) => setTimeout(r, Math.random() * 3));
+        // The third comes while the first two are being told apart.
+        const soon = (k: number) => new Promise((r) => setTimeout(r, Math.random() * (k === 2 ? 60 : 10)));
+        const all = await Promise.all(Array.from({ length: n }, (_, k) => soon(k).then(() => buy())));
+        db.turn = async () => {};
+        const there = orders().slice(1).filter((o) => o.state !== "FAILED");
+        const ok = all.filter((r) => r.status === 200);
+        const fair =
+          ok.length === there.length &&
+          books().locked === there.reduce((s, o) => s + o.notionalMicroUsd + o.feeMicroUsd, 0n) &&
+          there.filter((o) => o.quote.feeCredit).length <= 1 &&
+          ok.every((r) => BigInt(r.body.quote.sigmaFeeMicroUsd) <= 173_783n) &&
+          all.every((r) => r.status === 200 || (r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && /Nothing was charged/.test(r.body.detail)));
+        if (fair) went.push(ok.length);
+      }
+      say(went.length === 30 && went.every((m) => m >= 1), `${n} at once, 30 times over: one of them always goes on, one alone is let off, and nobody pays more than the fee`, went);
+    }
+
+    // Nobody has looked at it since it was sent, and the other end gave it back.
+    await collecting();
+    const sent = await buy();
+    await submit(sent.body.intentId, signed(sent.body.payload));
+    const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
+    Object.assign(orders()[0], { provider: "RELAY", providerOrderId: "r1", buyCaip2: caip2For("base"), state: "BRIDGE_PENDING", createdAt: new Date(Date.now() - 3_600_000) });
+    const { providerFor } = load("@/lib/execution/router") as typeof import("@/lib/execution/router");
+    Object.assign(providerFor("RELAY"), { status: async () => ({ state: "REFUNDED" }) });
+    const first = await buy();
+    say(orders()[0].state === "REFUNDED" && BigInt(first.body.quote.sigmaFeeMicroUsd) < 10_000n, "one that was given back while nobody looked comes off the very next one", { first, order: orders()[0] });
+
+    // Let off, and never signed. Its bytes are long dead.
     await returned();
-    db.turn = () => new Promise((r) => setTimeout(r, Math.random() * 3));
-    const both = await Promise.all([buy(), buy()]);
-    db.turn = async () => {};
-    const went = orders().slice(1).filter((o) => o.state !== "FAILED");
-    say(went.length <= 1 && both.filter((r) => r.status === 200).length === went.length && books().locked === went.reduce((s, o) => s + o.notionalMicroUsd + o.feeMicroUsd, 0n), "two at once are not both let off the same", { both, went });
-    say(both.filter((r) => r.status !== 200).every((r) => r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && /Nothing was charged/.test(r.body.detail)), "and the other is told to try again", both);
+    await buy();
+    Object.assign(orders()[1], { createdAt: new Date(Date.now() - 50_000), quoteExpiresAt: new Date(Date.now() - 40_000) });
+    chain.height += 5_000;
+    const after = await buy();
+    say(orders()[1].state === "EXPIRED" && BigInt(after.body.quote.sigmaFeeMicroUsd) < 10_000n, "and one that used it up and was never signed leaves it to the next", { after, order: orders()[1] });
 
     await start();
     await through(await buy());
     Object.assign(orders()[0], { state: "REFUNDED", createdAt: new Date(Date.now() - 60_000) });
     say((await buy()).body.quote.sigmaFeeMicroUsd === "173783", "a fee that was only written down is not owed back: the refund had it in it");
+
+    // One let off and not signed yet, and a node that won't say what became of it.
+    await returned();
+    await buy();
+    const turned = await toSol();
+    say(turned.status === 200 && !waited.asks.includes("getEpochInfo"), "a step on the way has no fee for it to come off, and doesn't look", { turned, waited });
+    chain.quiet = "getEpochInfo";
+    const dear = await buy({ amountMicroUsd: "90000000" });
+    say(dear.status === 402 && waited.ms < 4_800, "a purchase waits for that node once, whatever it wants to know", { dear, waited });
   }
 
   /* ───────────── what is there ───────────── */

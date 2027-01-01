@@ -35,11 +35,10 @@ export async function GET() {
     // Subscriptions and trades together (referralTrades.ts).
     //
     // `processing` is its OWN bucket, not folded into pending: those rows are
-    // mid-claim (or parked awaiting manual review after an unknown-outcome
-    // broadcast — see the claim route), so they are owed but NOT claimable,
-    // and the claim batch only ever picks up `pending`. Reporting them
-    // separately is what stops accrued money from disappearing out of every
-    // total for the duration of a claim.
+    // in a claim whose transfer is not known yet to have landed (see the claim
+    // route), so they are owed but NOT claimable, and a claim only ever takes
+    // what is `pending`. Reporting them separately is what stops accrued money
+    // from disappearing out of every total for the duration of a claim.
     referralMoney(user.id),
     prisma.affiliatePayout.findMany({
       where: { payeeId: user.id },
@@ -58,10 +57,11 @@ export async function GET() {
     // Accrued money is NOT gated (perk-only lapse). Three buckets covering
     // every status the payout writers actually produce, so nothing owed is
     // invisible: paid (settled), pending (claimable now), processing (claim
-    // in flight / awaiting manual review).
+    // in flight).
     paidUsdCents: money.paid,
     pendingUsdCents: money.pending,
     processingUsdCents: money.processing,
-    recentPayouts,
+    // The transfer alone: one under way has more written beside it (referralClaim.ts).
+    recentPayouts: recentPayouts.map((p) => ({ ...p, externalId: p.externalId?.split("@")[0] ?? null })),
   });
 }

@@ -34,7 +34,7 @@ async function attempt(over: Partial<Order<string>>, pay: (order: Order<string>)
         if (account instanceof Error) throw account;
         return account as never;
       },
-      getLatestBlockhashAndContext: async () => ({ context: { slot: 7 }, value: { blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 150 } }),
+      getLatestBlockhash: async () => ({ blockhash: Keypair.generate().publicKey.toBase58(), lastValidBlockHeight: 150 }),
     },
     wallet: { address: me.publicKey.toBase58(), usdcBalance: 1_000, solBalance: 1 },
     signer: {

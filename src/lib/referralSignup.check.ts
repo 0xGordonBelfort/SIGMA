@@ -144,6 +144,7 @@ async function main() {
   somebodyNew();
   end = await theEnd("@nobody_here");
   say(end.status === 200 && end.referrerLinked === false && paid() === null, "a name nobody has brings in nobody, and the sign-up ends all the same", { end, row });
+  say(me.referredByCode === null, "…nor is it kept: it would lower this account's fees", me.referredByCode);
   end = await theEnd("@ben_trades");
   say(end.referrerLinked === true && paid() === BEN.id, "…and the right one can still be given after it", { end, row });
   somebodyNew();

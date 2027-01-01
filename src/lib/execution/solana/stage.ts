@@ -119,11 +119,13 @@ export const having = (...more: Array<[PublicKey, Account | null]>): World => {
   }
   return w;
 };
-export const chain: Chain & { down: string | null; asks: string[] } = {
+export const chain: Chain & { down: string | null; quiet: string | null; asks: string[] } = {
   world: START,
   blockhash: key().toBase58(),
   height: 5_000,
   down: null,
+  /** A question it thinks about for five seconds, and then can't answer. */
+  quiet: null,
   asks: [],
 };
 const node = createServer((req, res) => {
@@ -133,6 +135,7 @@ const node = createServer((req, res) => {
     const { id, method, params } = JSON.parse(Buffer.concat(parts).toString()) as { id: string; method: string; params: unknown[] };
     chain.asks.push(method);
     if (chain.down === method) return res.writeHead(503).end();
+    if (chain.quiet === method) return void setTimeout(() => res.writeHead(503).end(), 5_000);
     let answer: object;
     try {
       answer = { result: askNode(chain, method, params) };
@@ -502,5 +505,6 @@ export function fresh(w: World = START) {
   chain.fails = null;
   chain.behind = null;
   chain.down = null;
+  chain.quiet = null;
   chain.asks = [];
 }

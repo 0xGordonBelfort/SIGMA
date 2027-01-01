@@ -18,7 +18,7 @@ import { orderWithin } from "@/lib/execution/allIn";
 import { conversionKey, isNativeCoin } from "@/lib/execution/conversion";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { priceCheck } from "@/lib/execution/priceCheck";
-import { feeCreditOf, feeNotes, feeToCarry, referrerOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
+import { closeIfLetOffTwice, feeCreditOf, feeNotes, feeToCarry, invitationOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
 import { noRoute, notBuilt, notNow, notOutside, onlySoMuch, type Ordered } from "@/lib/execution/refusal";
 import { marketOf, type CoinMarket } from "@/lib/execution/solana/outsideCoin";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
@@ -445,10 +445,16 @@ export async function POST(req: Request) {
   // another person's code: fees.ts, CROSS_CHAIN_BANDS.
   //
   // Who brought them in is set at signup and never expires, so the discount is on
-  // every order rather than just their first. It is the record that names a person,
-  // and not whatever was typed: that same person gets a quarter of this fee.
-  const [referrerId, credit] = await Promise.all([referrerOf(user.id), feeCreditOf(user.id)]);
-  const referred = referrerId !== null;
+  // every order rather than just their first. That person gets a quarter of this fee.
+  /** What this person's earlier orders left behind, looked at once for this one. Both
+   *  that wait for it are done after 4 seconds. */
+  let looked: Promise<void> | undefined;
+  const bringUpToDate = () => (looked ??= catchUp(user.id, mainnet, 4_000));
+  const [{ referred, referrerId }, credit] = await Promise.all([
+    invitationOf(user.id),
+    // A conversion has no fee that anything could come off.
+    !body.conversion ? feeCreditOf(user.id, dryRun ? undefined : bringUpToDate) : 0n,
+  ]);
   // ── A SWAP ON SOLANA HAS ITS OWN RATE ──
   // Buying an xStock or an outside coin with Solana USDC never leaves Solana: it
   // is Sigma routing someone else's pair, which is what the non-platform tier is
@@ -504,7 +510,7 @@ export async function POST(req: Request) {
   // to date after the answer.
   let available = await availableBalance(user.id);
   if (available < notionalMicroUsd + feeMicroUsd) {
-    await catchUp(user.id, mainnet, 4_000);
+    await bringUpToDate();
     available = await availableBalance(user.id);
   } else {
     after(() => catchUp(user.id, mainnet));
@@ -1017,15 +1023,10 @@ export async function POST(req: Request) {
   }).catch(replayOnKeyConflict);
   if ("conflict" in created) return created.conflict;
   const row = created;
-  // The same fee let off twice, by two orders at once: neither of them goes on.
-  const creditUsedTwice = credit > 0n && (await feeCreditOf(user.id)) < 0n;
-  if (creditUsedTwice) {
-    await prisma.crossChainIntent.updateMany({
-      where: { id: row.id, state: "SIGNING" },
-      data: { state: "FAILED", failureCode: "FEE_CREDIT_USED", terminalAt: new Date() },
-    });
-  }
-  if (creditUsedTwice || (built.providerOrderId && (await closeIfShared({ id: row.id, userId: user.id, builtMessageHash })))) {
+  if (
+    (credit > 0n && (await closeIfLetOffTwice({ id: row.id, userId: user.id }))) ||
+    (built.providerOrderId && (await closeIfShared({ id: row.id, userId: user.id, builtMessageHash })))
+  ) {
     return NextResponse.json({ error: "QUOTE_STALE_RETRY",
         detail:
           "Prices moved while this was being prepared. Nothing was charged — try again." }, { status: 409 });

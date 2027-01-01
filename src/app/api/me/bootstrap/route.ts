@@ -363,8 +363,9 @@ export async function POST(req: Request) {
   //     silently kept as-is rather than swapped — moving a payout
   //     wallet requires the deliberate Settings → Wallet flow
   //     (PATCH /api/me), not a signup replay.
-  //   - username: first-time only. referredByCode: as it was given, beside the
-  //     referrer it may or may not have led to, so there is a paper trail.
+  //   - username: first-time only. referredByCode: as it was given, once it led
+  //     to somebody. It is what lowers this account's fees, so a code nobody has
+  //     is not kept.
   const updateData: Prisma.UserUpdateInput = {};
   const mergeWallet = (
     field:
@@ -442,7 +443,7 @@ export async function POST(req: Request) {
   if (firstTime) {
     updateData.username = data.username;
   }
-  if (invitedBy && invitedBy !== user.referredByCode) updateData.referredByCode = invitedBy;
+  if (referrer && invitedBy && invitedBy !== user.referredByCode) updateData.referredByCode = invitedBy;
 
   // The dupUsername pre-check above is NOT atomic with this write: two
   // signups can both see the handle free in the same tick and only one

@@ -1,17 +1,18 @@
 # Referral payout claims (ops)
 
-`POST /api/affiliates/claim` batches a user's `pending` AffiliatePayout
-rows into ONE USDC transfer from a dedicated **referral-payouts hot
+`POST /api/affiliates/claim` pays a user's `pending` AffiliatePayout
+rows in ONE USDC transfer from a dedicated **referral-payouts hot
 wallet** and marks the rows `paid` (with `paidAt` + `externalId` = the
 tx signature). The same transfer pays their shares of the trades their
-people made: 25% of Sigma's fee on coins that did not launch here, kept on
+people made (those who joined with their code, not somebody who only paid a
+subscription with it): 25% of Sigma's fee on coins that did not launch here, kept on
 each order (`CrossChainIntent.quote.referral`, `src/lib/referralTrades.ts`)
 with the same three states, `owed → processing → paid`. Those are offered
 only where Sigma's own programs run on mainnet; until then they add up and
 wait. Minimum claim $10 for the two together; 3 attempts/hour per user. Until the
 keypair below is configured, the endpoint answers
-`503 { "error": "CLAIMS_NOT_CONFIGURED" }` and the Referrals screen
-shows "claims opening soon" — pending balances keep accruing safely.
+`503 { "error": "CLAIMS_NOT_CONFIGURED" }`, and pending balances keep
+accruing safely.
 
 ## 1. Create + fund the hot wallet
 
@@ -49,28 +50,44 @@ Vercel: Settings → Environment Variables → add for Production →
 redeploy. Keep the float topped up — an underfunded wallet makes claims
 answer `503 PAYOUTS_UNDERFUNDED` (rows stay pending, nothing is lost).
 
-## 2. The row lifecycle (and the one manual recovery)
+## 2. What a reward goes through
 
-`pending → processing → paid` — the `processing` flip happens in a DB
-transaction BEFORE the transfer broadcasts, which is the double-send
-guard (a racing claim 409s).
+`pending → processing → paid`. The transfer is signed and tried out first, and sent
+last. In between, one database transaction takes its rewards and writes the transfer
+on each of them (`src/lib/referralClaim.ts`):
 
-- **Confirmed** → rows `paid`, `externalId` = signature. Done.
-- **Provably dead** (blockhash expired / failed on-chain) → rows revert
-  to `pending` automatically. User can retry.
-- **UNKNOWN outcome** (confirm timeout / RPC drop after broadcast) →
-  rows STAY `processing` and the server logs
-  `[affiliates/claim] UNKNOWN OUTCOME … verify sig <sig>`. This is
-  deliberate: the signed transfer may still land, so an auto-retry could
-  pay twice. **Manual recovery:** look the signature up on the explorer.
-  - Landed & succeeded →
-    `UPDATE "AffiliatePayout" SET status='paid', "paidAt"=now(), "externalId"='<sig>' WHERE status='processing' AND "payeeId"='<user>';`
-    `UPDATE "CrossChainIntent" SET quote=jsonb_set(quote,'{referral}',(quote->'referral')||'{"state":"paid","tx":"<sig>"}') WHERE quote->'referral'->>'state'='processing' AND quote->'referral'->>'userId'='<user>';`
-  - Dead →
-    `UPDATE "AffiliatePayout" SET status='pending' WHERE status='processing' AND "payeeId"='<user>';`
-    `UPDATE "CrossChainIntent" SET quote=jsonb_set(quote,'{referral,state}','"owed"') WHERE quote->'referral'->>'state'='processing' AND quote->'referral'->>'userId'='<user>';`
+- `AffiliatePayout.externalId` = `<signature>@<last block it can be in>` while it is
+  `processing`, the signature alone once it is `paid`;
+- on a trade, `quote.referral` = `{ …, state: 'processing', tx, till }`, then
+  `{ …, state: 'paid', tx, at }`.
 
-  Both statements, each time: one transfer paid (or did not pay) both kinds.
+Then:
+
+- **Seen on chain** → `paid`.
+- **Failed there, or too late to get there** → `pending` again. They can claim
+  again at once.
+- **Nobody can say yet** (a node that does not answer, a function that was cut
+  off) → it stays `processing`. The person's next claim ends it, and so does the
+  hourly `/api/subscriptions/cron/renewals` for everybody; `referralClaimsOpen` in
+  its answer is how many are left. Neither sends anything.
+
+"Too late" is believed only from a node that is up to date and knows other
+transactions of that same minute (`src/lib/solana/askLater.ts`). So a claim that stays
+open for hours says something about the node in `NEXT_PUBLIC_SOLANA_RPC_URL`, not about
+the claim: it has to keep blocks and transaction history.
+
+**Never set a whole person's `processing` rewards back by hand.** Each belongs to
+one transfer, and two claims can be under way at once. There is one kind of row
+nothing above can end: an `AffiliatePayout` that is `processing` with an EMPTY
+`externalId`, from before transfers were written down (until 2027-01-01). The hourly
+job's log says how many there are. Find its transfer among those of the payouts wallet
+by the payee's address and the sum of the rows of that claim, and then, for those ids
+only:
+
+- it is there →
+  `UPDATE "AffiliatePayout" SET status='paid', "paidAt"=now(), "externalId"='<sig>' WHERE id IN (…) AND status='processing' AND "externalId" IS NULL;`
+- it is not, more than an hour later →
+  `UPDATE "AffiliatePayout" SET status='pending' WHERE id IN (…) AND status='processing' AND "externalId" IS NULL;`
 
 ## 3. Notes
 

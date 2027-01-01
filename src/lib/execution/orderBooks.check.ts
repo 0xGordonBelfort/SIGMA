@@ -520,6 +520,16 @@ async function main() {
         };
       },
     },
+    ...[1_151, 1_400].map((height) => ({
+      name: `one that landed in the very last block it could is found, ${height === 1_151 ? "at once" : "however much later"}`,
+      set: async () => {
+        const { built } = bought();
+        const id = await place({ builtMessageHash: built.hash });
+        const tx = land(built, buyMoves(5_100_000n), { height: 1_151 });
+        chain.height = height;
+        return { run: () => bring(id), end: () => ended(id, { state: "FILLED", available: FREE - 10.07, left: 10, fees: 0.07, tx }) };
+      },
+    })),
     {
       name: "a node that is behind is not believed when it finds nothing",
       set: async () => {

@@ -646,8 +646,14 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
  * Fees that went to the treasury with their trade (execution/feeLeg.ts) and were
  * booked as if they were still in the trader's wallet. The quote route sends none
  * along while an older watcher holds a lease (tradeFee.ts), so this finds one that
- * was started by hand. Custody then reads short by exactly these fees: a WARN, and
- * somebody posts each as the pair that settlement.ts would have posted.
+ * was started by hand. A WARN, and somebody sets the books right, each order once, by
+ * what it was:
+ *   · a PURCHASE has its fee in PLATFORM_FEE as if the dollars were still in the wallet,
+ *     and custody reads short by it: DEBIT EXTERNAL_WORLD, CREDIT PLATFORM_FEE;
+ *   · a SALE was charged twice, by its own transaction and again out of what it brought,
+ *     and it is the seller who is short: DEBIT USER_AVAILABLE, CREDIT PLATFORM_FEE.
+ * Going back to an older version of the app would do the same to every open order. So
+ * unset RAIL_FEE_TREASURY_SOLANA first, and let what is open close.
  */
 export async function checkCarriedFees(db: Db = sharedPrisma): Promise<Finding> {
   const check = "carried_fees";
@@ -681,7 +687,7 @@ export async function checkCarriedFees(db: Db = sharedPrisma): Promise<Finding> 
       check,
       detail:
         `${rows.length}${rows.length === 20 ? "+" : ""} trade(s) paid Sigma's fee to the treasury on chain and were ` +
-        `booked without it (an older watcher settled them). Custody reads short by those fees.`,
+        `booked without it (an older watcher settled them): custody, or a seller, is short by those fees.`,
       data: { count: rows.length, first: rows[0].id },
     };
   } catch (e) {

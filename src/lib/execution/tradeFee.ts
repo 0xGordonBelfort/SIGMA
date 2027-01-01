@@ -14,7 +14,9 @@ import "server-only";
 // only written down is still in the trader's own wallet, and paying a quarter of it
 // out would be paying with money that never came in.
 
+import { Prisma } from "@prisma/client";
 import { PublicKey, type Connection } from "@solana/web3.js";
+import { OPEN_STATES } from "@/lib/execution/advanceIntent";
 import {
   collectedFee,
   everyWatcherKnows,
@@ -29,19 +31,37 @@ import {
 import { referralShare } from "@/lib/launchpad/fees";
 import { prisma } from "@/lib/prisma";
 import { hasReferralProgramAccess } from "@/lib/referral";
+import { stillSigningUp } from "@/lib/referralCore";
 import type { ReferralShareNote } from "@/lib/referralTrades";
 import { resolveUserIdByAddress } from "@/lib/wallets/resolve";
 
-/** Who brought this person to Sigma, by the one record that counts (Affiliate,
- *  written once). Null: nobody did. */
-export async function referrerOf(userId: string): Promise<string | null> {
-  const row = await prisma.affiliate.findUnique({
-    where: { referredId: userId },
-    select: { referrerId: true },
+export interface Invitation {
+  /** They signed up with somebody's code: 10% less to pay off Solana, for good. */
+  referred: boolean;
+  /** Who that was, and gets the share. Null: nobody, or they have left Sigma. */
+  referrerId: string | null;
+}
+
+/**
+ * Who brought this person to Sigma. Only signing up can say so, where
+ * `referredByCode` is written and never again (api/me/bootstrap).
+ *
+ * The Affiliate row alone is not enough. A subscription paid with somebody's code
+ * makes the same row (purchaseReferral.ts) at any time: an old account could name a
+ * second one of its own there, and have a quarter of its fees back from then on. So the
+ * row counts only where it is as old as the sign-up, whatever the code led to since.
+ */
+export async function invitationOf(userId: string): Promise<Invitation> {
+  const trader = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { createdAt: true, referredByCode: true, asReferred: { select: { referrerId: true, createdAt: true } } },
   });
-  return row && row.referrerId !== userId && (await hasReferralProgramAccess(row.referrerId))
-    ? row.referrerId
-    : null;
+  if (!trader?.referredByCode) return { referred: false, referrerId: null };
+  const brought = trader.asReferred;
+  const atSignUp = brought && stillSigningUp({ createdAt: trader.createdAt, finished: false }, brought.createdAt.getTime());
+  const friend = atSignUp ? brought.referrerId : null;
+  const earns = friend && friend !== userId && (await hasReferralProgramAccess(friend));
+  return { referred: true, referrerId: earns ? friend : null };
 }
 
 /* ───────────────────────────── the treasury ───────────────────────────── */
@@ -92,6 +112,9 @@ export type FeeTo = { treasury: PublicKey } | { treasury: null; problem: FeeLegB
 /** Everybody's orders are closed by whichever of these runs, if one does. */
 const MONEY_WATCHERS = ["sigma-intent-watcher", "usdc-deposit-watcher"];
 
+/** How long a trade waits for it, beyond its price. */
+const LOOK_MS = 1_500;
+
 /** Look it up. Never throws. */
 export async function whereTheFeeGoes(connection: Connection): Promise<FeeTo> {
   const named = namedTreasury();
@@ -100,20 +123,23 @@ export async function whereTheFeeGoes(connection: Connection): Promise<FeeTo> {
     return no(named.problem, `RAIL_FEE_TREASURY_SOLANA is not used: ${named.problem}`);
   }
   const { wallet } = named;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const [whose, old, account] = await Promise.all([
-      somebodys(wallet.toBase58()),
-      oldWatcher(),
-      connection.getAccountInfo(usdcAccountOf(wallet), "confirmed"),
+    const [whose, old, open] = await Promise.race([
+      Promise.all([somebodys(wallet.toBase58()), oldWatcher(""), canTake(wallet.toBase58(), connection)]),
+      // What comes later is kept for the next trade.
+      new Promise<never>((_, late) => {
+        timer = setTimeout(() => late(new Error("no answer in time")), LOOK_MS);
+      }),
     ]);
     if (whose) return no("treasury_forbidden", "RAIL_FEE_TREASURY_SOLANA is a wallet linked to a Sigma account");
     if (old) return no("watcher_not_ready", "a money watcher of an older version is running");
-    if (!takesUsdc(account, wallet)) {
-      return no("treasury_account_missing", "the fee treasury has no USDC account that can take a fee");
-    }
+    if (!open) return no("treasury_account_missing", "the fee treasury has no USDC account that can take a fee");
     return { treasury: wallet };
   } catch (e) {
     return no("checks_unavailable", "could not look up where the fee goes:", e);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -127,6 +153,13 @@ const somebodys = remember(5 * 60_000, async (address: string) =>
   (await resolveUserIdByAddress("solana", address)) !== null
 );
 
+/** Has it a USDC account that can take a fee? One that closes in the meantime costs the
+ *  next trades their transfer, and not themselves (withFee). */
+const canTake = remember(60_000, async (address: string, connection: Connection) => {
+  const wallet = new PublicKey(address);
+  return takesUsdc(await connection.getAccountInfo(usdcAccountOf(wallet), "confirmed"), wallet);
+});
+
 /** Is a watcher at work that would take the fee on a sale a second time? */
 const oldWatcher = remember(30_000, async () => {
   const leases = await prisma.watcherLease.findMany({
@@ -136,14 +169,13 @@ const oldWatcher = remember(30_000, async () => {
   return !everyWatcherKnows(leases.map((l) => l.holder));
 });
 
-/** The answer to the same question, for a while. A failure is asked again. */
-function remember<A extends string[]>(ms: number, ask: (...a: A) => Promise<boolean>) {
-  let last: { asked: string; until: number; answer: boolean } | null = null;
-  return async (...a: A): Promise<boolean> => {
-    const asked = a.join();
-    if (last?.asked === asked && last.until > Date.now()) return last.answer;
-    const answer = await ask(...a);
-    last = { asked, until: Date.now() + ms, answer };
+/** The answer about the same address, for a while. A failure is asked again. */
+function remember<A extends unknown[]>(ms: number, ask: (about: string, ...by: A) => Promise<boolean>) {
+  let last: { about: string; until: number; answer: boolean } | null = null;
+  return async (about: string, ...by: A): Promise<boolean> => {
+    if (last?.about === about && last.until > Date.now()) return last.answer;
+    const answer = await ask(about, ...by);
+    last = { about, until: Date.now() + ms, answer };
     return answer;
   };
 }
@@ -190,7 +222,7 @@ export function feeNotes(args: {
 /* ─────────────────── a fee whose order was given back ───────────────────── */
 
 /** Orders that never took anything, or whose dollars came back. */
-const UNDONE = new Set(["EXPIRED", "FAILED", "REFUNDED"]);
+const UNDONE = ["EXPIRED", "FAILED", "REFUNDED"];
 
 /**
  * What this person has paid in fees on orders that were then given back, and has not
@@ -201,12 +233,29 @@ const UNDONE = new Set(["EXPIRED", "FAILED", "REFUNDED"]);
  * Nobody may be charged for a trade that did not happen, and the fee itself is out of
  * our hands by then. So the next one costs that much less.
  *
- * Counted from the orders themselves, every time: each fee that left with an order
- * given back, less what later orders were let off (`quote.feeCredit`). An order that
- * was let off something and then came to nothing gives that back by itself.
+ * Counted from the orders themselves, every time (creditLeft). Whether one was given
+ * back, or was let off something and then never sent, is known only once somebody has
+ * looked, so with such an order still open `bringUpToDate` is asked to look first.
  */
-export async function feeCreditOf(userId: string): Promise<bigint> {
-  const returned = await prisma.crossChainIntent.findMany({
+export async function feeCreditOf(userId: string, bringUpToDate?: () => Promise<void>): Promise<bigint> {
+  const orders = await prisma.crossChainIntent.findMany({
+    where: { userId, state: { in: ["REFUNDED", "SIGNING", ...OPEN_STATES] } },
+    select: { state: true, quote: true, feeMicroUsd: true, sellCaip2: true, buyCaip2: true },
+  });
+  const undecided = orders.some(
+    (o) => o.state !== "REFUNDED" && (letOffIn(o.quote) > 0n || (o.buyCaip2 !== o.sellCaip2 && collectedFee(o) > 0n))
+  );
+  if (undecided) await bringUpToDate?.();
+  else if (!orders.some((o) => o.state === "REFUNDED" && collectedFee(o) > 0n)) return 0n;
+  const left = await creditLeft(userId, prisma);
+  return left > 0n ? left : 0n;
+}
+
+/** Each fee that left with an order given back, less what later orders were let off
+ *  (`quote.feeCredit`). One that was let off something and then came to nothing gives
+ *  that back by itself. Below zero: two orders were let off the same fee. */
+async function creditLeft(userId: string, db: Prisma.TransactionClient): Promise<bigint> {
+  const returned = await db.crossChainIntent.findMany({
     where: { userId, state: "REFUNDED" },
     orderBy: { createdAt: "asc" },
     select: { createdAt: true, quote: true, feeMicroUsd: true },
@@ -214,11 +263,46 @@ export async function feeCreditOf(userId: string): Promise<bigint> {
   const first = returned.find((o) => collectedFee(o) > 0n);
   if (!first) return 0n;
   const owed = returned.reduce((sum, o) => sum + collectedFee(o), 0n);
-  const since = await prisma.crossChainIntent.findMany({
-    where: { userId, createdAt: { gt: first.createdAt } },
-    select: { state: true, quote: true },
-  });
-  return since.reduce((left, o) => (UNDONE.has(o.state) ? left : left - letOffIn(o.quote)), owed);
+  // Not with their whole quotes: those are kilobytes each, and there may be thousands.
+  const [since] = await db.$queryRaw<{ off: bigint | null }[]>(Prisma.sql`
+    SELECT SUM(("quote"->>'feeCredit')::bigint)::bigint AS "off" FROM "CrossChainIntent"
+     WHERE "userId" = ${userId} AND "createdAt" > ${first.createdAt} AND "quote"->>'feeCredit' IS NOT NULL
+       AND "state"::text NOT IN (${Prisma.join(UNDONE)})`);
+  return owed - BigInt(since?.off ?? 0);
+}
+
+/**
+ * Two purchases at the same moment can both be let off the same fee. Asked about each
+ * once it is written down, one after the other, so that one of them goes on. True: it
+ * is not this one, which is closed.
+ */
+export async function closeIfLetOffTwice(order: { id: string; userId: string }): Promise<boolean> {
+  return prisma.$transaction(
+    async (tx) => {
+      // For the length of this transaction; the pooler hands out a connection for no longer.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`fee-credit:${order.userId}`}))`;
+      if ((await creditLeft(order.userId, tx)) >= 0n) return false;
+      await tx.crossChainIntent.updateMany({
+        where: { id: order.id, state: "SIGNING" },
+        data: { state: "FAILED", failureCode: "FEE_CREDIT_USED", terminalAt: new Date() },
+      });
+      return true;
+    },
+    { maxWait: 10_000, timeout: 15_000 }
+  );
+}
+
+/** What is in the treasury and not Sigma's, over everybody: each friend's share, paid out
+ *  or not (from a wallet of its own), and the fees still to come off a next purchase. */
+export async function feesPromised(): Promise<bigint> {
+  const [row] = await prisma.$queryRaw<{ micro: bigint | null }[]>(Prisma.sql`
+    SELECT SUM(
+             CASE WHEN "state" IN ('FILLED', 'PARTIAL') THEN COALESCE(("quote"->'referral'->>'microUsd')::bigint, 0) ELSE 0 END
+           + CASE WHEN "state" = 'REFUNDED' AND "quote"->'feeLeg'->>'status' = 'embedded' THEN "feeMicroUsd" ELSE 0 END
+           - CASE WHEN "state"::text NOT IN (${Prisma.join(UNDONE)}) THEN COALESCE(("quote"->>'feeCredit')::bigint, 0) ELSE 0 END
+           )::bigint AS "micro"
+      FROM "CrossChainIntent"`);
+  return BigInt(row?.micro ?? 0);
 }
 
 function letOffIn(quote: unknown): bigint {

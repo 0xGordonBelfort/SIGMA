@@ -13,7 +13,8 @@
 
 import { PublicKey, Transaction, type Connection } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
-import { askChain, landSigned, signatureOf } from "@/lib/solana/landSigned";
+import { askLater } from "@/lib/solana/askLater";
+import { landSigned, signatureOf } from "@/lib/solana/landSigned";
 import { SUPER_CHAT_MAX_USD } from "@/lib/super-chats-shared";
 import type { Said } from "./ask";
 
@@ -50,7 +51,7 @@ export interface Till {
   room: string;
   /** The room's server. */
   post: (path: string, body: object) => Promise<Said<object>>;
-  connection: Pick<Connection, "getLatestBlockhash" | "getMultipleAccountsInfo" | "getBalance" | "sendRawTransaction" | "getSignatureStatuses" | "getEpochInfo">;
+  connection: Pick<Connection, "getLatestBlockhash" | "getMultipleAccountsInfo" | "getBalance" | "sendRawTransaction" | "getSignatureStatuses" | "getEpochInfo" | "getBlocks" | "getBlock" | "getBlockSignatures">;
   /** The wallet's own coin of dollars, which its balance on the screen is of. */
   mint: string;
   keep: (payment: Payment | null) => void;
@@ -146,14 +147,16 @@ export async function pay({ room, post, connection, mint, keep, sleep }: Till, w
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-/** What became of one that was kept: asked until the chain says so, or nobody waits any more. */
+/** What became of one that was kept: asked until the chain says so. Null: nobody waits any
+ *  more, or the chain hasn't said for a minute. It stays kept then. */
 export async function becameOf({ connection, sleep = pause }: Pick<Till, "connection" | "sleep">, { signature, lastBlock }: Payment, waits: () => boolean): Promise<"sent" | "not" | null> {
-  while (waits()) {
+  for (let silent = 0; silent < 30 && waits(); ) {
     try {
-      const told = await askChain(connection, signature, lastBlock);
+      const told = await askLater(connection, signature, lastBlock);
       if (told) return told.landed && !told.err ? "sent" : "not";
     } catch {
-      // The chain could not be asked. That says nothing: ask again.
+      // The chain could not be asked, or can't tell. That says nothing: ask again.
+      silent++;
     }
     await sleep(2_000);
   }

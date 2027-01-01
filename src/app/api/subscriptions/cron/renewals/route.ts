@@ -9,7 +9,7 @@
 // scanned (their freeze logic is retired with the login wall — the app
 // is free to enter, so nobody may lose platform access over billing).
 //
-// Runs three passes on every invocation:
+// Runs five passes on every invocation (D and E are described where they run):
 //
 //   PASS A — T-24h prompt (SOLANA Matrix subs)
 //     For every ACTIVE / GRACE_PERIOD GREEN_MATRIX sub paid via SOLANA
@@ -57,11 +57,13 @@ import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { isCronAuthorized } from "@/lib/cronAuth";
 import { runCreatorSubLifecycle } from "@/lib/creatorSubs";
+import { closeOpenClaims, unnamedClaims } from "@/lib/referralClaim";
+import { getConnection } from "@/lib/solanaConfig";
 import { addOneMonth } from "@/lib/utils";
 
 // isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
 export const runtime = "nodejs";
-// Four passes of up to 500 rows each — well past the 10-15s default
+// Passes of up to 500 rows each — well past the 10-15s default
 // serverless budget if the DB is slow or a backlog has built up, and a
 // truncated run silently drops whatever pass it died in. 60s is the
 // ceiling on every Vercel plan, so this is safe to set unconditionally.
@@ -312,6 +314,18 @@ async function runRenewals() {
    * See runCreatorSubLifecycle. */
   const creatorSubs = await runCreatorSubLifecycle();
 
+  /* ─── PASS E — referral claims left under way ───────────────────
+   * A claim that broke off, or was not seen on chain in time, is ended
+   * by what the chain shows of its transfer: paid, or owed again. It
+   * sends nothing. Somebody whose rewards are all in such a claim has
+   * nothing to press that would do it. */
+  const referralClaimsOpen = await closeOpenClaims(getConnection()).catch((e: unknown) => {
+    console.error("[renewals] referral claims not looked at:", e instanceof Error ? e.message : e);
+    return null;
+  });
+  const unnamed = await unnamedClaims().catch(() => 0);
+  if (unnamed) console.error(`[renewals] ${unnamed} referral payouts are under way without a transfer: docs/referral-payouts.md, 2`);
+
   return NextResponse.json({
     ok: true,
     promptScanned: upcoming.length,
@@ -325,6 +339,7 @@ async function runRenewals() {
     orgsCanceled,
     creatorSubsGraced: creatorSubs.graced,
     creatorSubsLapsed: creatorSubs.lapsed,
+    referralClaimsOpen,
   });
 }
 

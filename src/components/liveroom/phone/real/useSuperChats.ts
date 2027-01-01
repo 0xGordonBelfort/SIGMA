@@ -86,8 +86,9 @@ export function useSuperChats({ id, me, enabled, aloud }: { id: string; me: Room
     let here = true;
     setPaying(true);
     void becameOf(till, kept, () => here).then((end) => {
-      if (end === null) return;
+      if (!here && end === null) return;
       setPaying(false);
+      if (end === null) return;
       if (end === "sent") return told(kept);
       keepPayment(id, null);
       toast("Your last Super Chat wasn't sent. Nothing was charged");

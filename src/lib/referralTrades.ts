@@ -12,7 +12,8 @@ import "server-only";
 // that pays them, POST /api/affiliates/claim, pays both in its one transfer.
 //
 // The state is changed in place, by one statement that names the state it expects, so
-// two claims at once can never both take an order.
+// two claims at once can never both take an order. One that is under way also says
+// which transfer pays it (referralClaim.ts).
 //
 // ── REAL DOLLARS ──
 // These orders are paid with real USDC whatever network Sigma's own programs run on,
@@ -31,10 +32,21 @@ export type ReferralShareNote = {
   /** Micro-dollars, as digits. */
   microUsd: string;
   state: "owed" | "processing" | "paid";
-  /** The transfer that paid it, and when. */
+  /** The transfer that pays it, or paid it. */
   tx?: string;
+  /** While that is under way: the last block it can be in. */
+  till?: number;
+  /** When it was paid. */
   at?: string;
 };
+
+/** The transfer that pays out a claim. */
+export interface Claim {
+  /** Its signature, known before it is sent. */
+  tx: string;
+  /** The last block it can be in. */
+  till: number;
+}
 
 const NOTE = Prisma.sql`("quote"->'referral')`;
 const MICRO = Prisma.sql`(${NOTE}->>'microUsd')::bigint`;
@@ -51,7 +63,7 @@ const OWED = IS_MAINNET ? "pending" : "held";
 /** All of a person's referral money, a row for each payout: 'plans' for a
  *  subscription, 'trades' for a trade. To be read FROM. */
 export const referralRows = (userId: string): Prisma.Sql => Prisma.sql`(
-  SELECT 'plans' AS "kind", "status", "createdAt", "paidAt", "externalId" AS "tx",
+  SELECT 'plans' AS "kind", "status", "createdAt", "paidAt", split_part("externalId", '@', 1) AS "tx",
          "amountUsdCents"::numeric AS "cents"
     FROM "AffiliatePayout" WHERE "payeeId" = ${userId}
   UNION ALL
@@ -79,22 +91,39 @@ export async function tradeEarningsUsd(userId: string): Promise<number> {
   return row?.usd ?? 0;
 }
 
-/** Take all that is owed into a claim. Inside the claim's own transaction, so that
- *  they are owed again when it comes to nothing. */
-export async function takeShares(db: Prisma.TransactionClient, userId: string): Promise<{ ids: string[]; microUsd: bigint }> {
-  if (!IS_MAINNET) return { ids: [], microUsd: 0n };
-  const taken = await db.$queryRaw<{ id: string; micro: bigint }[]>(Prisma.sql`
-    UPDATE "CrossChainIntent" SET "quote" = jsonb_set("quote", '{referral,state}', '"processing"')
-     WHERE ${earnedBy(userId)} AND ${NOTE}->>'state' = 'owed'
-    RETURNING "id", ${MICRO} AS "micro"`);
-  return { ids: taken.map((t) => t.id), microUsd: taken.reduce((sum, t) => sum + BigInt(t.micro), 0n) };
+/** What a claim can take now: each order with a share that is owed, and the share. */
+export async function owedShares(userId: string): Promise<{ id: string; microUsd: bigint }[]> {
+  if (!IS_MAINNET) return [];
+  const owed = await prisma.$queryRaw<{ id: string; micro: bigint }[]>(Prisma.sql`
+    SELECT "id", ${MICRO} AS "micro" FROM "CrossChainIntent" WHERE ${earnedBy(userId)} AND ${NOTE}->>'state' = 'owed'`);
+  return owed.map((o) => ({ id: o.id, microUsd: BigInt(o.micro) }));
 }
 
-/** What became of the claim that took them: paid by this transfer, or owed again. */
-export async function settleShares(db: Prisma.TransactionClient, ids: readonly string[], paidBy: string | null): Promise<void> {
-  if (ids.length === 0) return;
-  const now = paidBy ? { state: "paid", tx: paidBy, at: new Date().toISOString() } : { state: "owed" };
+/** Take these into a claim, and write its transfer on each. How many were still owed:
+ *  fewer than there are ids means that somebody else has the rest. Inside the claim's
+ *  own transaction, which is then given up. */
+export async function takeShares(db: Prisma.TransactionClient, ids: readonly string[], claim: Claim): Promise<number> {
+  if (ids.length === 0) return 0;
+  return db.$executeRaw(Prisma.sql`
+    UPDATE "CrossChainIntent" SET "quote" = jsonb_set("quote", '{referral}', ${NOTE} || ${JSON.stringify({ state: "processing", ...claim })}::jsonb)
+     WHERE "id" = ANY(${[...ids]}::text[]) AND ${NOTE}->>'state' = 'owed'`);
+}
+
+/** What became of the claim that took them: paid by that transfer, or owed again. */
+export async function settleShares(db: Prisma.TransactionClient, userId: string, tx: string, paid: boolean): Promise<void> {
+  if (!IS_MAINNET) return;
+  const now = paid ? { state: "paid", at: new Date().toISOString() } : { state: "owed" };
+  const over = paid ? ["till"] : ["tx", "till"];
   await db.$executeRaw(Prisma.sql`
-    UPDATE "CrossChainIntent" SET "quote" = jsonb_set("quote", '{referral}', ${NOTE} || ${JSON.stringify(now)}::jsonb)
-     WHERE "id" = ANY(${[...ids]}::text[]) AND ${NOTE}->>'state' = 'processing'`);
+    UPDATE "CrossChainIntent" SET "quote" = jsonb_set("quote", '{referral}', (${NOTE} - ${over}::text[]) || ${JSON.stringify(now)}::jsonb)
+     WHERE ${NOTE}->>'userId' = ${userId} AND ${NOTE}->>'tx' = ${tx} AND ${NOTE}->>'state' = 'processing'`);
+}
+
+/** The claims that still have shares under way, this person's or everybody's. */
+export async function openShareClaims(userId?: string): Promise<(Claim & { userId: string })[]> {
+  if (!IS_MAINNET) return [];
+  return prisma.$queryRaw<(Claim & { userId: string })[]>(Prisma.sql`
+    SELECT DISTINCT ${NOTE}->>'userId' AS "userId", ${NOTE}->>'tx' AS "tx", (${NOTE}->>'till')::float8 AS "till"
+      FROM "CrossChainIntent"
+     WHERE ${NOTE}->>'state' = 'processing' AND ${userId ? Prisma.sql`${NOTE}->>'userId' = ${userId}` : Prisma.sql`TRUE`}`);
 }

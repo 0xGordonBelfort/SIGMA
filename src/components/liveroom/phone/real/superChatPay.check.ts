@@ -170,12 +170,20 @@ async function main() {
   check("never verified: it stays kept for the next visit", !t.has && !t.dropped && t.asked > 5 && t.waits.reduce((a, b) => a + b, 0) >= 180_000, t);
 
   // ── One that was kept ──
-  const became = (seen: (look: number) => object | null, height = 100, waits: (n: number) => boolean = () => true) => {
+  const became = (seen: (look: number) => object | null, height = 100, waits: (n: number) => boolean = () => true, records = true) => {
     let looks = 0;
     let asks = 0;
     return becameOf(
       {
-        connection: { getSignatureStatuses: async () => (seen(++looks) === undefined ? Promise.reject(new Error("offline")) : { context: { slot: 2_000 }, value: [seen(looks)] }), getEpochInfo: async () => ({ blockHeight: height, absoluteSlot: 1_000 }) } as unknown as Till["connection"],
+        connection: {
+          getSignatureStatuses: async ([, ...neighbours]: string[]) =>
+            seen(++looks) === undefined ? Promise.reject(new Error("offline")) : { context: { slot: 2_000 }, value: [seen(looks), ...neighbours.map(() => (records ? CONFIRMED : null))] },
+          // No slot is empty here, and what landed in a block is called by its number.
+          getEpochInfo: async () => ({ blockHeight: height, absoluteSlot: height }),
+          getBlocks: async (_: number, to: number) => [to],
+          getBlock: async (slot: number) => ({ blockHeight: slot }),
+          getBlockSignatures: async (slot: number) => ({ signatures: [String(slot)] }),
+        } as unknown as Till["connection"],
         sleep: () => Promise.resolve(),
       },
       payment,
@@ -187,6 +195,7 @@ async function main() {
   check("one that is past its last block was not", (await became(() => null, 900)) === "not");
   check("the chain doesn't answer at first: asked again", (await became((look) => (look < 3 ? (undefined as unknown as null) : CONFIRMED))) === "sent");
   check("the reader has left before it is known: nothing is said", (await became(() => null, 100, (n) => n < 4)) === null);
+  check("a node that has lost that time says nothing, and isn't asked for ever", (await became(() => null, 900, () => true, false)) === null);
 
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

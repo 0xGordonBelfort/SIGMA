@@ -290,8 +290,25 @@ export class ImitationDb {
   private face(tx?: Open) {
     return {
       ...Object.fromEntries(TABLES.map((t) => [t, this.model(t, tx)])),
-      /** postTransfer's guarded balance move, the one raw statement there is. */
-      $executeRaw: (sql: TemplateStringsArray, ...values: unknown[]) => {
+      /** What later orders were let off an earlier one's fee (tradeFee.ts, creditLeft). */
+      $queryRaw: async (q: Prisma.Sql) => {
+        if (!q.sql.includes(`SUM(("quote"->>'feeCredit')::bigint)`)) throw new Error("imitation: unknown SQL");
+        await this.statement();
+        const [userId, after, ...undone] = q.values as [string, Date, ...string[]];
+        const off = this.view("crossChainIntent", tx)
+          .filter((o) => o.userId === userId && (o.createdAt as Date) > after && !undone.includes(String(o.state)))
+          .map((o) => (o.quote as { feeCredit?: string }).feeCredit)
+          .filter((n) => n !== undefined);
+        return [{ off: off.length ? off.reduce((sum, n) => sum + BigInt(n), 0n) : null }];
+      },
+      /** An advisory lock, or postTransfer's guarded balance move. */
+      $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+        if (sql[0]?.includes("pg_advisory_xact_lock")) {
+          if (!tx) throw new Error("imitation: a lock outside a transaction is gone at once");
+          await this.statement();
+          await this.take(`lock?${values[0]}`, tx);
+          return 1;
+        }
         if (!sql[0]?.includes('UPDATE "LedgerAccount"')) throw new Error("imitation: unknown SQL");
         const [delta, id] = values as [bigint, string];
         return this.write(tx, async (t) => {

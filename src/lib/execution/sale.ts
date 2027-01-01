@@ -30,7 +30,7 @@ import { providerFor, routeIntent, type RouteDecision } from "@/lib/execution/ro
 import { closeIfShared } from "@/lib/execution/settlement";
 import { readHolding } from "@/lib/execution/solana/holding";
 import { marketOf } from "@/lib/execution/solana/outsideCoin";
-import { feeNotes, feeToCarry, referrerOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
+import { feeNotes, feeToCarry, invitationOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
 import {
   InsufficientSellBalanceError,
   RoutePreflightUnavailableError,
@@ -180,7 +180,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     sender: wallet.address,
     ...(outsideCoin ? { outsideCoin } : {}),
   };
-  const referrerId = conversion ? null : await referrerOf(asked.userId);
+  const { referrerId } = conversion ? { referrerId: null } : await invitationOf(asked.userId);
   const checkPrice = priceCheck({ chain: "solana", token, side: "sell" });
   const feeGoesTo = conversion ? null : whereTheFeeGoes(connection); // it never throws
   const report: { considered?: RouteDecision["considered"] } = {};

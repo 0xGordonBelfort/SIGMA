@@ -187,8 +187,9 @@ const CLOCK_SLACK_MS = 2 * 60_000;
  * incomplete scan is not evidence of absence.
  *
  * ── THE LAST SLOT IT CAN BE IN ──
- * A slot holds one block at most. So the block at the deadline is at least as
- * many slots behind `head` as it is blocks behind it, and two things follow.
+ * The last block is the one after the deadline: a block that is being made does not
+ * count itself. A slot holds one block at most, so that block is at least as many
+ * slots behind `head` as it is blocks behind it, and two things follow.
  *  · A node is believed only once it has seen that slot. The height comes from
  *    one node and this history may come from another, a few blocks behind: what
  *    it has not seen yet it would report as absent, for a transaction that
@@ -222,9 +223,9 @@ export async function findLandedByMessageHash(
     throw new LandedScanUnavailable("no candidate sender addresses to scan");
   }
   const floorMs = row.createdAt.getTime() - CLOCK_SLACK_MS;
-  const deadline = row.lastValidBlockHeight;
-  const dead = deadline !== null && head.height > deadline;
-  const lastSlot = dead ? head.slot - Number(head.height - deadline) : head.slot;
+  const last = row.lastValidBlockHeight === null ? null : row.lastValidBlockHeight + 1n;
+  const dead = last !== null && head.height >= last;
+  const lastSlot = dead ? head.slot - Number(head.height - last) : head.slot;
 
   let scannedAny = false;
   for (const owner of owners) {

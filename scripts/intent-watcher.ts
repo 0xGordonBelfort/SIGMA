@@ -44,7 +44,7 @@ import {
   type ChainHead,
 } from "../src/lib/execution/landedScan";
 import { watcherHolder } from "../src/lib/execution/feeLeg";
-import { askChain } from "../src/lib/solana/landSigned";
+import { askLater } from "../src/lib/solana/askLater";
 import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 import { runReconciliation } from "../src/lib/ledger/reconcile";
 import { readOnChainCustody } from "../src/lib/ledger/custodyReader";
@@ -1319,7 +1319,7 @@ async function advanceWithdrawals(connection: Connection) {
         // past that block: the status above and a height read here can come from
         // two nodes, and one a few blocks behind does not know yet what landed
         // in the last block it could.
-        const told = await askChain(connection, w.txId, Number(w.lastValidBlockHeight));
+        const told = await askLater(connection, w.txId, Number(w.lastValidBlockHeight));
         if (told && !told.landed) {
           const res = await releaseWithdrawal(
             w as WithdrawalRow,
