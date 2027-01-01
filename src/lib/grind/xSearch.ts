@@ -20,6 +20,9 @@ import "server-only";
 // ⚠️ THE 402 IS THE CURRENT STATE OF THE WORLD, not a hypothetical branch.
 // Until credits are added, every call here fails that way by design.
 
+import { X_REQUEST_TIMEOUT_MS } from "@/lib/marketing/constants";
+import type { XAccountFacts } from "./fairPlay";
+
 const API = "https://api.x.com/2";
 
 /** Credit balance is zero. Distinct from every other failure because it is
@@ -48,17 +51,31 @@ export class XRateLimitedError extends Error {
   }
 }
 
+/** X refused THIS request — any 4xx but the three above: a query it will not
+ *  run (400), an endpoint the project's access does not include (403 — full-
+ *  archive search needs pay-per-use, X_AUTHORIZATION_SPEC §1). Unlike those
+ *  three it says nothing about the next request, so the grind pull answers it
+ *  per tag (skipped, named, walked again next run) and walks every other tag.
+ *  A 5xx stays a plain Error: X failing is not one tag's fault. */
+export class XRequestRejectedError extends Error {
+  readonly kind = "REQUEST_REJECTED" as const;
+  constructor(readonly status: number, readonly detail: string) {
+    super(`X API ${status}: ${detail}`);
+  }
+}
+
 function bearer(): string {
   const t = process.env.X_BEARER_TOKEN;
   if (!t) throw new XUnauthorizedError();
   return t;
 }
 
-async function call<T>(path: string, params: Record<string, string>): Promise<T> {
+async function call<T>(path: string, params: Record<string, string>, timeoutMs?: number): Promise<T> {
   const url = `${API}${path}?${new URLSearchParams(params).toString()}`;
   const res = await fetch(url, {
     headers: { Authorization: `Bearer ${bearer()}` },
     cache: "no-store",
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
 
   if (res.status === 401) throw new XUnauthorizedError();
@@ -66,6 +83,9 @@ async function call<T>(path: string, params: Record<string, string>): Promise<T>
   if (res.status === 429) {
     const reset = res.headers.get("x-rate-limit-reset");
     throw new XRateLimitedError(reset ? new Date(Number(reset) * 1000) : null);
+  }
+  if (res.status >= 400 && res.status < 500) {
+    throw new XRequestRejectedError(res.status, (await res.text()).slice(0, 300));
   }
   if (!res.ok) {
     throw new Error(`X API ${res.status}: ${(await res.text()).slice(0, 300)}`);
@@ -185,5 +205,46 @@ export async function searchHashtag(opts: {
     posts,
     nextCursor: j.meta?.next_token ?? null,
     readCount: j.meta?.result_count ?? posts.length,
+  };
+}
+
+/** Ids one lookup takes (posts and accounts alike). */
+export const X_LOOKUP_MAX = 100;
+
+/** An id X names in a 200's `errors`. Its problem type is an address whose
+ *  host has changed over the years, so only the end of it is read. */
+type Missing = { resource_id?: string; value?: string; type?: string };
+const NOT_THERE = /\/problems\/(?:resource-not-found|not-authorized-for-resource)$/;
+
+/** The ids X says are not there (deleted, suspended) or not open to everybody.
+ *  An id X says nothing about is in no list, and nothing is concluded from it. */
+function goneOf(errors: readonly Missing[] | undefined): Set<string> {
+  const gone = new Set<string>();
+  for (const e of errors ?? []) {
+    const id = e.resource_id ?? e.value;
+    if (id && e.type && NOT_THERE.test(e.type)) gone.add(id);
+  }
+  return gone;
+}
+
+/** Are these posts still on X? At most X_LOOKUP_MAX ids. */
+export async function lookupPosts(ids: readonly string[]): Promise<{ here: Set<string>; gone: Set<string> }> {
+  const j = await call<{ data?: { id: string }[]; errors?: Missing[] }>("/tweets", { ids: ids.join(",") }, X_REQUEST_TIMEOUT_MS);
+  return { here: new Set((j.data ?? []).map((p) => p.id)), gone: goneOf(j.errors) };
+}
+
+/** How old these accounts are and how many follow them. At most X_LOOKUP_MAX ids. */
+export async function lookupAccounts(ids: readonly string[]): Promise<{ accounts: XAccountFacts[]; gone: Set<string> }> {
+  const j = await call<{
+    data?: { id: string; created_at?: string; public_metrics?: { followers_count?: number } }[];
+    errors?: Missing[];
+  }>("/users", { ids: ids.join(","), "user.fields": "created_at,public_metrics" }, X_REQUEST_TIMEOUT_MS);
+  return {
+    accounts: (j.data ?? []).map((u) => ({
+      id: u.id,
+      createdAt: u.created_at ? new Date(u.created_at) : null,
+      followers: u.public_metrics?.followers_count ?? null,
+    })),
+    gone: goneOf(j.errors),
   };
 }

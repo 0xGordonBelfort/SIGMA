@@ -47,9 +47,11 @@ import { getCurrentUser } from "@/lib/auth";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { isEvmMintParam, isValidMintParam } from "@/lib/launchpad/mintParam";
 import { getConnection } from "@/lib/solanaConfig";
+import { readTransaction } from "@/lib/solanaTransaction";
 import { allocationPda, isMarketingProgramConfigured, marketingProgramId } from "@/lib/marketing/pda";
 import { readAllocation, readMarketingGate, readMarketingMembers } from "@/lib/marketing/onchain/solana";
 import { claimedSliceBps, readAllocationClaims } from "@/lib/marketing/client/curated";
+import { loadCountedScores } from "@/lib/grind/counted";
 import { MAX_SNAPSHOT_LEAVES } from "@/lib/marketing/constants";
 import { buildSnapshot, gateDrift, planModeLeaves, type ScoreRow } from "@/lib/marketing/poll";
 import { founderWalletSet, preLaunchSchemaReady, resolveWalletListsForUsers } from "@/lib/marketing/campaigns";
@@ -204,16 +206,11 @@ export const WINDOW_CLOSED_RESPONSE = () =>
 /* ── Scores (the farmed modes) ───────────────────────────────────────── */
 
 /** The campaign's score rows, from whichever scorer it has: GrindScore by
- *  hashtag (attributed authors only), XEngagementScore for a legacy ticker
- *  row. Points as exact decimal strings (the planner's input). */
+ *  hashtag (the snapshot's own reader, lib/grind/counted.ts), XEngagementScore
+ *  for a legacy ticker row. Points as exact decimal strings (the planner's
+ *  input). */
 export async function loadCampaignScores(campaign: Pick<PreLaunchCampaign, "id" | "hashtag">): Promise<ScoreRow[]> {
-  if (campaign.hashtag) {
-    const rows = await prisma.grindScore.findMany({
-      where: { tag: campaign.hashtag, userId: { not: null } },
-      select: { userId: true, score: true },
-    });
-    return rows.map((r) => ({ userId: r.userId as string, points: r.score.toFixed() }));
-  }
+  if (campaign.hashtag) return loadCountedScores(campaign.hashtag);
   const rows = await prisma.xEngagementScore.findMany({
     where: { campaignId: campaign.id },
     select: { userId: true, points: true },
@@ -299,7 +296,7 @@ export async function findCuratedPublishSignature(
   const sigs = await connection.getSignaturesForAddress(address, { limit: CURATED_LOOKUP_SIGNATURES }, "confirmed");
   for (const s of sigs) {
     if (s.err) continue;
-    const tx = await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const tx = await readTransaction(connection, s.signature);
     if (isCuratedPublishLog(tx?.meta?.logMessages)) return s.signature;
   }
   return null;
@@ -310,7 +307,7 @@ export async function findCuratedPublishSignature(
  *  before it is stored as `publishedTx`. */
 async function verifyCuratedPublishSignature(mint: string, signature: string, connection: Connection): Promise<boolean> {
   if (!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature)) return false;
-  const tx = await connection.getTransaction(signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+  const tx = await readTransaction(connection, signature);
   if (!tx || tx.meta?.err || !isCuratedPublishLog(tx.meta?.logMessages)) return false;
   const allocation = allocationPda(new PublicKey(mint)).toBase58();
   const program = marketingProgramId().toBase58();

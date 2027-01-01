@@ -517,6 +517,9 @@ export interface ModeLeavesPlan {
   eligible: number;
   /** Payable wallets past the cap — earned, not published (§3.10 #12). */
   cut: number;
+  /** userId → the wallet they are paid at: whose leaf is theirs, also where
+   *  two accounts share one (the leaf itself names nobody then). */
+  paidAt: ReadonlyMap<string, string>;
   /** Score rows (users) dropped, by why. */
   skipped: { noWallet: number; zero: number; removed: number; notApproved: number; founder: number };
 }
@@ -608,7 +611,7 @@ export function planModeLeaves(input: ModeLeavesInput): ModeLeavesPlan {
   const planned = planSnapshotLeaves(kept, chosen);
   skipped.zero = planned.skippedZero;
   const capped = capSnapshotLeaves(planned.leaves, input.maxLeaves ?? MAX_SNAPSHOT_LEAVES);
-  return { leaves: capped.leaves, eligible: planned.leaves.length, cut: capped.cut, skipped };
+  return { leaves: capped.leaves, eligible: planned.leaves.length, cut: capped.cut, paidAt: chosen, skipped };
 }
 
 /** Intent vs enforced (§3.5): null when they agree, else why the publish
@@ -1170,8 +1173,9 @@ export interface PollIo {
   /** XEngagementScore rows — the LEGACY ticker scorer's (no hashtag). */
   loadScores(campaignId: string): Promise<ScoreRow[]>;
   /** GrindScore rows for a hashtag campaign — attributed authors only
-   *  (userId set: the X account is bound to a Sigma account); an author who
-   *  never connected X has no wallet and is never a leaf. */
+   *  (userId set: the X account is bound to a Sigma account), from a count made
+   *  since they connected (lib/grind/counted.ts); an author who never connected
+   *  X has no wallet and is never a leaf. */
   loadGrindScores(tag: string): Promise<ScoreRow[]>;
   /** The campaign's GrindHashtag, kept in step with the chain: created from
    *  the adopted allocation when the registration could not write it (an
@@ -2187,7 +2191,7 @@ async function reconcileCuratedRecord(
 // above with nothing but Intl, regexes and node:crypto behind them.
 
 export async function defaultPollIo(): Promise<PollIo> {
-  const [{ prisma }, { Prisma }, tokenCrypto, oauth, api, campaignsLib, solana, evm, web3, encode, { getConnection }, bs58mod, preLaunch] =
+  const [{ prisma }, { Prisma }, tokenCrypto, oauth, api, campaignsLib, solana, evm, web3, encode, { getConnection }, bs58mod, preLaunch, { loadCountedScores }] =
     await Promise.all([
       import("@/lib/prisma"),
       import("@prisma/client"),
@@ -2202,6 +2206,7 @@ export async function defaultPollIo(): Promise<PollIo> {
       import("@/lib/solanaConfig"),
       import("bs58"),
       import("@/lib/marketing/preLaunchServer"),
+      import("@/lib/grind/counted"),
     ]);
   const bs58 = bs58mod.default;
   /** The settle's priority fee — the publish's own knob, read the same way
@@ -2410,16 +2415,7 @@ export async function defaultPollIo(): Promise<PollIo> {
       return rows.map((r) => ({ userId: r.userId, points: r.points.toString() }));
     },
 
-    async loadGrindScores(tag) {
-      const rows = await prisma.grindScore.findMany({
-        where: { tag, userId: { not: null } },
-        select: { userId: true, score: true },
-      });
-      // toFixed(), not toString(): a Decimal prints in exponent form past
-      // 1e21 or below 1e-7, which millipointsFromDecimalString would read as
-      // garbage (0n — dropped). Fixed notation is exact at any magnitude.
-      return rows.map((r) => ({ userId: r.userId as string, points: r.score.toFixed() }));
-    },
+    loadGrindScores: loadCountedScores,
 
     async syncGrindHashtag(campaign, clock) {
       const tag = campaign.hashtag;

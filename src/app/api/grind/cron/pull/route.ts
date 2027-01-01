@@ -88,6 +88,25 @@
 // holds its last-chance pull at or after it opened, followed by that publish
 // — and names the one gap a daily cadence cannot close (a window that opens
 // just after a pull starts closes just after the next one starts).
+//
+// ONE TAG'S REFUSAL IS THAT TAG'S (2026-10-18). X refusing one tag's search
+// — any 4xx but 401 / 402 / 429 (XRequestRejectedError: a 400 for a query it
+// will not run, a 403 on full-archive search, which needs pay-per-use per
+// X_AUTHORIZATION_SPEC §1) — used to fail the whole run with 500. The order
+// above brings a failing tag up early again every day, so one bad tag stalled
+// the pull for every campaign, and a campaign never walked never publishes
+// and burns. Now that tag is skipped with its state as it was (no board, no
+// stamp, its unread intervals unchanged — so it is not complete and nothing
+// publishes from it), named in its result and a warning line, and the run
+// walks the next tag. Credits, auth and the rate limit still stop the run,
+// and anything else — a database failure, a 5xx from X — is still the 500
+// (scripts/verify-cron-db-honesty.ts §4; verify-marketing §10 runs it).
+//
+// WHAT COUNTS (2027-01-01). Between a tag's walk and its board, X is asked
+// about the people who connected X: a post that is gone stops counting, an
+// account that is too new or nearly empty does not count, and one person's day
+// counts so many posts (lib/grind/fairPlay.ts has the rules, fairPlayRun.ts
+// the questions and their budget). Rows stay; they only stop counting.
 
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
@@ -98,9 +117,12 @@ import {
   getUsage,
   XCreditsDepletedError,
   XRateLimitedError,
+  XRequestRejectedError,
   XUnauthorizedError,
 } from "@/lib/grind/xSearch";
-import { aggregate, resolveTags } from "@/lib/grind/scoring";
+import { fairBoard } from "@/lib/grind/fairPlay";
+import { fairPlayRun } from "@/lib/grind/fairPlayRun";
+import { resolveTags } from "@/lib/grind/scoring";
 import { CLAIM_WINDOW_MAX_SECS } from "@/lib/marketing/constants";
 import {
   defaultPollIo,
@@ -186,6 +208,9 @@ type TagResult = {
    *  read before and keep their last metrics; nothing is unread. */
   refreshCut?: boolean;
   unreachableBackfill?: string;
+  /** X refused this tag's search (XRequestRejectedError): skipped with its
+   *  state as it was, walked again next run (header). */
+  rejected?: { status: number; detail: string };
 };
 
 /** What the poll's snapshot step did for a MARKETING tag after its board
@@ -358,6 +383,24 @@ async function runPull() {
    *  after the walk phase while the run has time (header). */
   const publishLater: Array<{ tag: string; mint: string | null }> = [];
   let boards = 0;
+  /** What X is asked beyond its search (header: WHAT COUNTS). */
+  const fair = fairPlayRun({
+    now,
+    deadline,
+    youngSince: new Date(now.getTime() - FREEZE_DAYS * DAY_MS),
+    note: (line) => {
+      errors.push(line);
+      console.warn(`[grind/pull] ${line}`);
+    },
+  });
+  /** A tag's board. A post that stopped counting stops on its other open tags
+   *  too: those boards are recomputed at the end, like any that another walk
+   *  touched. A closed one stays as its last snapshot paid it. */
+  const recomputeBoard = async (tag: string): Promise<Date> => {
+    const { at, alsoOn } = await countBoard(tag, fair);
+    for (const t of alsoOn) if (registry.has(t)) dirty.add(t);
+    return at;
+  };
   /** Tags left unwalked are named, and a last-chance one loudly: it cannot
    *  publish before it closes. */
   const leaveUnwalked = (rest: typeof due, why: string) => {
@@ -502,6 +545,32 @@ async function runPull() {
         leaveUnwalked(due.slice(i + 1), `rate-limited at #${h.tag}`);
         break;
       }
+      if (e instanceof XRequestRejectedError) {
+        // X refused THIS tag's search; the next tag's says nothing about it
+        // (header). The tag keeps the state it started from — no board, no
+        // stamp, its unread intervals as they were — so the next run plans
+        // the same walk and nothing publishes from it meanwhile. Posts its
+        // walk read before the refusal are already observations: any OTHER
+        // board they touch is recomputed at the end, like any walk's.
+        results.push({
+          tag: h.tag,
+          posts,
+          reads,
+          pages,
+          truncated: true,
+          firstPull: plan.firstPull,
+          lastChance,
+          segments: plan.segments.length,
+          gapsLeft: plan.segments.length,
+          rejected: { status: e.status, detail: e.detail },
+        });
+        for (const t of touched) if (t !== h.tag) dirty.add(t);
+        console.warn(`[grind/pull] #${h.tag}: X refused the search (${e.status}) — skipped, state unchanged, walked again next run: ${e.detail}`);
+        if (lastChance) {
+          console.warn(`[grind/pull] ⚠️ #${h.tag} closes before the next pull — this run was its last chance to publish`);
+        }
+        continue;
+      }
       throw e;
     }
 
@@ -592,6 +661,12 @@ async function runPull() {
     snapshots.push(await publishFor(t.tag, t.mint));
   }
 
+  // Vercel's log is where a run is looked up afterwards (nothing in the app
+  // keeps one): a run that read nothing looks healthy by its status alone.
+  if (results.length > 0 && results.every((r) => r.reads === 0)) {
+    console.warn(`[grind/pull] 0 posts read across ${results.length} tag(s): ${nameTags(results.map((r) => r.tag))}`);
+  }
+
   return NextResponse.json({
     ok: true,
     pulledAt: now.toISOString(),
@@ -606,11 +681,13 @@ async function runPull() {
       posts: results.reduce((n, r) => n + r.posts, 0),
       reads: results.reduce((n, r) => n + r.reads, 0),
       incomplete: results.filter((r) => r.truncated).length,
+      rejected: results.filter((r) => r.rejected).length,
       frozen: frozen.count,
       boardsRecomputed: boards,
       snapshotsPublished: snapshots.reduce((n, r) => n + r.published, 0),
       notReached: notReached.length,
       publishNotReached: publishNotReached.length,
+      ...fair.totals,
     },
     budget,
   });
@@ -621,31 +698,25 @@ async function runPull() {
  * deleted post must stop scoring, tuning the weights must re-price history,
  * and the 1h overlap would double-count. ONE transaction, so a snapshot never
  * reads a board half new, half old. Returns the instant after it landed —
- * the stamp the caller writes (a stamp is never earlier than its board).
+ * the stamp the caller writes (a stamp is never earlier than its board) — and
+ * the other tags whose boards a post that stopped counting also stood on.
  */
-async function recomputeBoard(tag: string): Promise<Date> {
-  const rows = await prisma.xPostObservation.findMany({
+async function countBoard(tag: string, fair: ReturnType<typeof fairPlayRun>): Promise<{ at: Date; alsoOn: Set<string> }> {
+  const observed = await prisma.xPostObservation.findMany({
     where: { tags: { has: tag } },
     select: {
+      xPostId: true,
       xAuthorId: true,
+      postedAt: true,
+      tags: true,
       sigmaTagCount: true,
       replyCount: true,
       impressionCount: true,
       likeCount: true,
+      metricsAt: true,
     },
   });
-
-  const ranked = aggregate(
-    rows.map((r) => ({
-      xAuthorId: r.xAuthorId,
-      sigmaTagCount: r.sigmaTagCount,
-      metrics: {
-        replyCount: r.replyCount,
-        impressionCount: r.impressionCount,
-        likeCount: r.likeCount,
-      },
-    }))
-  );
+  const rows = observed.map(({ replyCount, impressionCount, likeCount, ...r }) => ({ ...r, metrics: { replyCount, impressionCount, likeCount } }));
 
   // Attribution is a join on the binding — the nullable userId IS the
   // retroactive mechanism (§6.6). Live AND unlinked links: an unlink is a
@@ -653,10 +724,13 @@ async function recomputeBoard(tag: string): Promise<Date> {
   // attached (spec §3.5) — filtering `unlinkedAt: null` here detached a
   // user's earned score at the next pull, dropping them from the snapshot.
   const links = await prisma.xAccountLink.findMany({
-    where: { xUserId: { in: ranked.map((r) => r.xAuthorId) } },
-    select: { xUserId: true, userId: true },
+    where: { xUserId: { in: [...new Set(rows.map((r) => r.xAuthorId))] } },
+    select: { xUserId: true, userId: true, linkedAt: true },
   });
   const owner = new Map(links.map((l) => [l.xUserId, l.userId]));
+
+  const today = await fair.look(tag, rows, links);
+  const ranked = fairBoard(today.rows, today.notCounting);
 
   const computedAt = new Date();
   await prisma.$transaction(
@@ -680,7 +754,7 @@ async function recomputeBoard(tag: string): Promise<Date> {
       })
     )
   );
-  return new Date();
+  return { at: new Date(), alsoOn: today.alsoOn };
 }
 
 /** The registry every post's tags are intersected against (§6.3). */

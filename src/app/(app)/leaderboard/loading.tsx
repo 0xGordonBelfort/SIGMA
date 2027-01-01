@@ -28,11 +28,15 @@ import { BoardWaiting } from "@/components/leaderboard/phone/BoardWaiting";
 // panel all draw the shared ParachuteGlyph.
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { ParachuteGlyph } from "@/components/ui/ParachuteGlyph";
+import { BoardTabs } from "./BoardTabs";
+import { PreLaunchWaiting } from "./PreLaunchFrame";
 
 export default function LeaderboardLoading() {
   return (
     <BoardWaiting>
-      <DesktopWaiting />
+      <div inert>
+        <BoardTabs diamonds={<DesktopWaiting />} preLaunch={<PreLaunchWaiting />} />
+      </div>
     </BoardWaiting>
   );
 }

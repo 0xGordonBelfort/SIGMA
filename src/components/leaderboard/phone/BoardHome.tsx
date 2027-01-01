@@ -4,18 +4,21 @@
 // Sigma's own header and carousel: Leaderboard with a row of our boards, Traders first, then
 // Positions, then Frats. `?tab=` opens on a tab.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { useNow } from "@/components/diamonds/phone/parts";
 import { HomeRow, rowLabelId, useHomeRow, type HomePills } from "@/components/feed/home/HomeRow";
 import { WaitingRows } from "@/components/token/phone/TabParts";
+import { PRE_LAUNCH_BOARD } from "@/lib/marketing/boardRows";
 import { tabOf, type BoardKind, type BoardTab } from "./board";
 import { BoardFrame } from "./BoardFrame";
-import { Communities, Diamonds, Engagement, Theses } from "./Boards";
+import { Communities, Diamonds, Theses } from "./Boards";
 import { CreateFrat } from "./CreateFrat";
 import { Frats } from "./Frats";
 import { Positions } from "./Positions";
+import { PreLaunch } from "./PreLaunch";
+import s from "./preLaunch.module.css";
 import type { BoardSamples, Reader } from "./samples";
 import { Traders } from "./Traders";
 import { NOTHING, SampleBoards, have } from "./useBoard";
@@ -25,20 +28,33 @@ const KINDS: HomePills<BoardKind> = [
   ["diamonds", "Diamonds"],
   ["theses", "Theses"],
   ["communities", "Communities"],
-  ["engagement", "Engagement"],
+  ["prelaunch", "Pre-Launch"],
 ];
 
 function Boards({ made, me }: { made: BoardSamples | null; me: Reader | null }) {
   const row = useHomeRow("sigma:leaderboard-board", KINDS);
+  const { pick } = row;
+  // `?board=` opens on Pre-Launch (back from connecting X). It has done its part then: a
+  // reload opens on the board that was picked last, as ever.
+  const sent = useSearchParams().get("board") === PRE_LAUNCH_BOARD;
+  useEffect(() => {
+    if (!sent) return;
+    pick("prelaunch");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("board");
+    window.history.replaceState(null, "", url);
+  }, [sent, pick]);
   return (
     <>
-      <HomeRow label="Leaderboards" listId="board" pills={KINDS} row={row} star={false} />
+      <div className={s.pills}>
+        <HomeRow label="Leaderboards" listId="board" pills={KINDS} row={row} star={false} />
+      </div>
       <div id="board" role="tabpanel" aria-labelledby={rowLabelId("board", row)}>
         {row.pill === "traders" ? <Traders read={have(made?.traders ?? null)} me={me?.id ?? null} /> : null}
         {row.pill === "diamonds" ? <Diamonds /> : null}
         {row.pill === "theses" ? <Theses /> : null}
         {row.pill === "communities" ? <Communities /> : null}
-        {row.pill === "engagement" ? <Engagement /> : null}
+        {row.pill === "prelaunch" ? <PreLaunch me={me} /> : null}
       </div>
     </>
   );

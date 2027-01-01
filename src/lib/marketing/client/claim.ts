@@ -31,7 +31,8 @@
 import { ComputeBudgetProgram, Connection, PublicKey, TransactionInstruction } from "@solana/web3.js";
 import { ixClaim, ixSettle, decodeAllocation, decodeClaim, decodeGate, decodeMember } from "@/lib/marketing/onchain/encode";
 import { allocationPda, claimPda, gatePda, isMarketingProgramConfigured, memberPda } from "@/lib/marketing/pda";
-import { BPS_DENOMINATOR, CLAIM_COMPUTE_UNITS, CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
+import { CLAIM_COMPUTE_UNITS, CLAIM_GRACE_SECS } from "@/lib/marketing/constants";
+import { entitlementOf } from "@/lib/marketing/share";
 import type {
   AllocationAccount,
   MarketingGateMode,
@@ -227,10 +228,6 @@ export interface ClaimEstimate {
   entitlement: bigint;
 }
 
-function mulDiv(a: bigint, b: bigint, denom: bigint): bigint {
-  return (a * b) / denom;
-}
-
 /** Hex roots compared byte-for-byte regardless of case or an 0x prefix —
  *  the decoder emits bare lowercase, the route emits whatever toHex does. */
 function sameRoot(a: string, b: string): boolean {
@@ -269,15 +266,13 @@ export function estimateClaimPayout(
   if (state.memberStatus === "REMOVED") return none("REMOVED");
   if (state.gateMode === "WHITELIST" && state.memberStatus !== "APPROVED") return none("NOT_WHITELISTED");
   if (proofRoot !== undefined && !sameRoot(proofRoot, a.snapshotRoot)) return none("SNAPSHOT_MISMATCH");
+  // min(reserved × points / total_points, reserved × cap / 10_000), in the one
+  // function the boards use too (share.ts).
+  const entitlement = entitlementOf(a.reserved, points, a.totalPoints, a.walletCapBps);
   // A leaf larger than the whole tree can only come from a tree the chain does
   // not hold (the program says InvalidPoints), so it is a mismatch, not
   // "nothing to claim".
-  if (a.totalPoints === 0n || points > a.totalPoints) return none("SNAPSHOT_MISMATCH");
-
-  // entitlement = min(reserved × points / total_points, reserved × cap / 10_000)
-  const share = mulDiv(a.reserved, points, a.totalPoints);
-  const cap = mulDiv(a.reserved, BigInt(a.walletCapBps), BigInt(BPS_DENOMINATOR));
-  const entitlement = share < cap ? share : cap;
+  if (entitlement === null) return none("SNAPSHOT_MISMATCH");
   const payout = entitlement > state.claimed ? entitlement - state.claimed : 0n;
   if (payout === 0n) return { gate: "NOTHING_TO_CLAIM", payout: 0n, entitlement };
   return { gate: "OK", payout, entitlement };

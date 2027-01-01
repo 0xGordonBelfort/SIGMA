@@ -24,6 +24,9 @@ import {
   BPS_DENOMINATOR,
   DEFAULT_WALLET_CAP_BPS,
   GRIND_PULL_UTC_HOUR,
+  MAX_POSTS_A_DAY,
+  MIN_ACCOUNT_AGE_DAYS,
+  MIN_ACCOUNT_FOLLOWERS,
   PAPERHANDS_FREE_BPS,
   PAPERHANDS_TAX_BPS,
   TAX_PERIOD_SECS,
@@ -217,6 +220,10 @@ export function ScoringInfoBubble({
         <li>
           Posts are counted once a day, at {GRIND_PULL_UTC_HOUR}:00 UTC, and the campaign&apos;s
           snapshot is taken from that count.
+        </li>
+        <li>
+          Your {MAX_POSTS_A_DAY} best posts of a day count for each campaign. An X account counts once it is{" "}
+          {MIN_ACCOUNT_AGE_DAYS} days old and has {MIN_ACCOUNT_FOLLOWERS} followers. A deleted post stops counting.
         </li>
       </ul>
       <span className="mt-2 block font-mono text-[9px] font-extrabold uppercase tracking-[0.14em] text-ink-400">

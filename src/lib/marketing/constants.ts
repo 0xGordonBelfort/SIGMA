@@ -179,3 +179,14 @@ export const X_OAUTH_SCOPES = ["tweet.read", "users.read", "offline.access"] as 
  *  done hours before the first poll slot, and the day's posts up to then are
  *  in the snapshot. */
 export const GRIND_PULL_UTC_HOUR = 20;
+
+// ── What counts for a hashtag campaign (lib/grind/fairPlay.ts applies them,
+//    the boards say them). Mild on purpose: an ordinary person on X meets all
+//    three. ──
+
+/** An X account counts once it is this many days old… */
+export const MIN_ACCOUNT_AGE_DAYS = 30;
+/** …and has this many followers. */
+export const MIN_ACCOUNT_FOLLOWERS = 10;
+/** A person's posts that count for one coin on one (UTC) day: the best ones. */
+export const MAX_POSTS_A_DAY = 10;
