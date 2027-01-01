@@ -5,6 +5,7 @@
 
 import type { UserBadge } from "@/components/org/BadgeIcon";
 import type { DexChain } from "@/components/launchpad/dexScreenerData";
+import type { CollectionVM } from "@/lib/collections/types";
 import type { DiamondTier } from "@/lib/diamonds/tiers";
 import type { DiamondBundleVM } from "@/lib/diamonds/types";
 
@@ -83,6 +84,12 @@ export interface Collection {
     contract: string | null;
     /** This reader can mint it. */
     mintable: boolean;
+    /** The network it is on or will be on; null for one that was never given any. */
+    network: Collection["chain"] | null;
+    /** It has been put there: before that there is nothing to mint. */
+    there: boolean;
+    /** The row itself, where the reader made it: what its tools need (collections/phone/Manage). */
+    owned: CollectionVM | null;
   };
 }
 

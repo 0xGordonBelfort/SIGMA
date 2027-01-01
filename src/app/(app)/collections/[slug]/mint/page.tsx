@@ -18,6 +18,9 @@
 // A demo SAMPLE (viewer's demo switch on) has no row behind it, so it shows
 // the sample note instead of panels that would fail on their first fetch —
 // the brand page's own rule.
+//
+// A phone has one page for a collection (collections/phone/OneCollection): here it opens
+// with the drawer to mint it, where it can be.
 
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -30,6 +33,11 @@ import { profileHref } from "@/lib/marketplace/identity";
 import { CollectionChainPanel } from "@/components/collections/CollectionChainPanel";
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
 import { MintedItemGrid } from "@/components/collections/MintedItemGrid";
+import { CollectionPhone } from "@/components/collections/phone/CollectionPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import type { CollectionVM } from "@/lib/collections/types";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { forPhone, isNone } from "../../forPhone";
 
 export const dynamic = "force-dynamic";
 
@@ -43,8 +51,16 @@ export default async function CollectionMintPage({
   const c =
     (await getCollectionBySlug(slug, viewer?.id ?? null)) ??
     demoCollectionBySlug(slug, await getDemoMode());
-  if (!c) notFound();
+  const onPhone = await likelyPhone();
+  if (!c) {
+    if (!onPhone || (await isNone(slug))) notFound();
+    return <CollectionPhone row={null} />;
+  }
+  const phone = <CollectionPhone row={await forPhone(c)} mint />;
+  return <TwoLayouts desktop={onPhone ? phone : <Desktop c={c} viewer={viewer} />} phone={phone} likelyPhone={onPhone} />;
+}
 
+function Desktop({ c, viewer }: { c: CollectionVM; viewer: Awaited<ReturnType<typeof getCurrentUser>> }) {
   const pct = c.supply > 0 ? Math.round((c.minted / c.supply) * 100) : 0;
   const brandHref = collectionBrandHref(c.slug);
 

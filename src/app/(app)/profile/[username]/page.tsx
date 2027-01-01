@@ -79,7 +79,6 @@ import {
 } from "@/lib/profile-demo";
 import { DemoPersonaProfile, personaPerson } from "@/components/profile/DemoPersonaProfile";
 import { PhoneProfile } from "@/components/profile/phone/PhoneProfile";
-import { phoneStart } from "@/components/profile/phone/start";
 import type { ProfilePerson } from "@/components/profile/phone/types";
 import { inTopHundred } from "@/components/profile/phone/worthMath";
 import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
@@ -236,7 +235,6 @@ export default async function ProfilePage({
               viewerUserId={me?.id ?? null}
               viewerCashUsd={me ? (demoProfilePortfolio(me.username, demo)?.cashUsd ?? null) : null}
               closed={null}
-              startOn={phoneStart(rawTab)}
               demo={demo}
               topHundred
             />
@@ -1098,7 +1096,6 @@ export default async function ProfilePage({
           viewerUserId={me?.id ?? null}
           viewerCashUsd={me && !isOwner ? (demoProfilePortfolio(me.username, demo)?.cashUsd ?? null) : null}
           closed={canSeePosts ? null : postsClosedWords}
-          startOn={phoneStart(rawTab)}
           demo={demo}
           topHundred={topHundred}
           onboardedByFlag={ownerOnboardedByFlag}

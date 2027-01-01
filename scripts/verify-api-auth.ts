@@ -1,5 +1,5 @@
 /**
- * verify-api-auth — every handler under src/app/api that writes asks who is
+ * verify-api-auth — every handler under src/app that writes asks who is
  * calling, before it writes anything.
  *
  * ── WHY ──
@@ -44,6 +44,8 @@ import { stripComments } from "./lib/strip-comments.mjs";
 
 const ROOT = join(__dirname, "..");
 const API = "src/app/api";
+/** A route that isn't under it stands beside the page it belongs to. */
+const APP = "src/app";
 
 let passed = 0;
 let failed = 0;
@@ -611,7 +613,7 @@ function routeFiles(): string[] {
       else if (/^route\.(?:ts|tsx|js|jsx|mjs)$/.test(e.name)) out.push(relative(ROOT, at));
     }
   };
-  walk(join(ROOT, API));
+  walk(join(ROOT, APP));
   return out.sort();
 }
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
@@ -620,7 +622,7 @@ function theRoutes(): void {
   const files = routeFiles();
   const routes = files.map((path) => {
     const text = read(path);
-    return { path, name: dirname(path).slice(API.length + 1), code: stripComments(text, path), handlers: handlersOf(path, text) };
+    return { path, name: dirname(path).slice((path.startsWith(`${API}/`) ? API : APP).length + 1), code: stripComments(text, path), handlers: handlersOf(path, text) };
   });
 
   section("3. Every handler that writes");

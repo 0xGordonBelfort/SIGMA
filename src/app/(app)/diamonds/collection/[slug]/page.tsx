@@ -14,13 +14,17 @@
 // Sample (demo) collections have no row behind them and keep opening their
 // brand page, /collections/[slug] — see collectionHref.
 //
-// A phone has the ones it lists open over its own marketplace.
+// A phone has the ones it lists open over its own marketplace, and any other at its own
+// address, /collections/[slug], as that same page standing by itself.
 
 import { Suspense } from "react";
 import { redirect } from "next/navigation";
 import { CollectionBody } from "@/app/preview/CollectionPreviewClient";
+import { ToCollectionPhone } from "@/components/collections/phone/CollectionPhone";
 import { isListed } from "@/components/diamonds/phone/desk";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
 import { getCollectionBySlug } from "@/lib/collections/getCollections";
+import { collectionBrandHref } from "@/lib/collections/href";
 import { likelyPhone } from "@/lib/likelyPhone";
 
 export const dynamic = "force-dynamic";
@@ -33,12 +37,18 @@ export default async function CollectionMarketPage({
   const { slug } = await params;
   if (await likelyPhone()) {
     const one = await getCollectionBySlug(slug, null);
-    if (one && isListed(one)) redirect(`/diamonds?tab=collections&one=${encodeURIComponent(slug)}`);
+    redirect(one && isListed(one) ? `/diamonds?tab=collections&one=${encodeURIComponent(slug)}` : collectionBrandHref(slug));
   }
   return (
-    // CollectionBody calls useSearchParams, which needs a Suspense boundary.
-    <Suspense fallback={null}>
-      <CollectionBody collectionKey={slug} />
-    </Suspense>
+    <TwoLayouts
+      desktop={
+        // CollectionBody calls useSearchParams, which needs a Suspense boundary.
+        <Suspense fallback={null}>
+          <CollectionBody collectionKey={slug} />
+        </Suspense>
+      }
+      phone={<ToCollectionPhone slug={slug} />}
+      likelyPhone={false}
+    />
   );
 }

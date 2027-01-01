@@ -160,7 +160,7 @@ function Market({ desk, page: { tab, now, params, shown, show, close, toSell, on
       {tab === "vault" ? <Vault desk={desk} now={now} onSell={onSell} /> : null}
       {diamond ? <DiamondPage key={`${diamond.id} ${shown?.first}`} one={diamond} desk={desk} first={diamondDrawer(shown?.first)} onOpen={(one) => show(one.id)} onBought={setBought} onClose={close} /> : null}
       {collection && floor ? <FloorPage key={collection.slug} one={collection} floor={floor} now={now} desk={desk} first={shown?.first} onBought={setBought} onClose={close} /> : null}
-      {collection && !floor ? <CollectionPage key={collection.slug} one={collection} now={now} desk={desk} first={buyWay(shown?.first)} onBought={setBought} onClose={close} /> : null}
+      {collection && !floor ? <CollectionPage key={collection.slug} one={collection} now={now} desk={desk} first={buyWay(shown?.first)} onBought={setBought} onChanged={collections.again} onClose={close} /> : null}
       {auction ? <AuctionPage key={auction.id} one={auction} now={now} desk={desk} first={shown?.first === "bid"} onClose={close} /> : null}
       {bought ? (
         <BoughtScreen

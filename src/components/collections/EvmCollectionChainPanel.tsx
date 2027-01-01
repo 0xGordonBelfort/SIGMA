@@ -13,7 +13,7 @@
 // EvmNftError's own sentence, or the fallback — never a wallet's or a node's
 // raw text, which thrownErrorCopy sends to the console instead.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ComponentType } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { formatEther } from "viem";
@@ -24,6 +24,25 @@ import { evmChainForMintChain } from "@/lib/wallets/evmChains";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { EvmNftError, hasPendingEvmDeploy, useEvmNftCollection } from "@/lib/evm/nft/useEvmNftCollection";
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
+import type { ToolDone } from "./CollectionChainPanel";
+
+/** What the phone's own drawing of this panel is made from (collections/phone/ChainTools). */
+export interface EvmTools {
+  network: "robinhood" | "ethereum";
+  live: boolean;
+  /** It is there already, and is only to be written down. */
+  pending: boolean;
+  royaltyBps: number;
+  /** What a claim would bring, resale royalties that are still to be split included. Null
+   *  until it is read, and until the rate is known. */
+  usd: number | null;
+  /** There is something to claim. */
+  some: boolean;
+  busy: "deploy" | "claim" | null;
+  error: string | null;
+  onCreate: () => void;
+  onClaim: () => void;
+}
 
 const usdOf = (wei: bigint, ethUsd: number | null) =>
   ethUsd ? `$${((Number(wei) / 1e18) * ethUsd).toLocaleString("en-US", { maximumFractionDigits: 2 })}` : null;
@@ -34,12 +53,17 @@ export function EvmCollectionChainPanel({
   royaltyBps,
   onChain,
   contractAddress,
+  view: View,
+  onDone,
 }: {
   collectionId: string;
   chain: string | null;
   royaltyBps: number;
   onChain: boolean;
   contractAddress: string | null;
+  /** Drawn by this in place of the card. */
+  view?: ComponentType<EvmTools>;
+  onDone?: (what: ToolDone) => void;
 }) {
   const router = useRouter();
   const evm = useEvmNftCollection();
@@ -102,6 +126,7 @@ export function EvmCollectionChainPanel({
       }
       setLast(`Deployed at ${r.contractAddress} · tx ${r.deployTx.slice(0, 10)}…`);
       setPending(false);
+      onDone?.("create");
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The deploy didn't go through — try again."));
@@ -119,11 +144,28 @@ export function EvmCollectionChainPanel({
       const r = await evm.claimProceeds({ chainId: evmChain.id, contract: contractAddress as `0x${string}` });
       setLast(`Claimed · tx ${r.txHash.slice(0, 10)}…${r.splitTx ? ` (royalty split ${r.splitTx.slice(0, 10)}…)` : ""}`);
       await loadProceeds();
+      onDone?.("claim");
     } catch (e) {
       setError(thrownErrorCopy(e, "The claim didn't go through — try again."));
     } finally {
       setBusy(null);
     }
+  }
+
+  if (View) {
+    // The contract splits what a resale sent it by the two rates: Sigma's 1%, and the rest to
+    // whoever made it.
+    const owed = proceeds && proceeds.claimable + (proceeds.unsplitRoyalty * BigInt(royaltyBps)) / BigInt(100 + royaltyBps);
+    return (
+      <View
+        network={chain === "ROBINHOOD" ? "robinhood" : "ethereum"}
+        {...{ live, pending, royaltyBps, busy, error }}
+        usd={owed === null || !ethUsd ? null : (Number(owed) / 1e18) * ethUsd}
+        some={owed !== null && owed > 0n}
+        onCreate={() => void deploy()}
+        onClaim={() => void claim()}
+      />
+    );
   }
 
   return (

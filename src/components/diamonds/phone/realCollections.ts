@@ -15,9 +15,10 @@ import type { CollectibleVM } from "@/lib/portfolio/types";
 import { quoteBuyMint } from "@/lib/solana/nftCoreClient";
 import { toast } from "@/lib/ui/toast";
 import { evmChainForMintChain } from "@/lib/wallets/evmChains";
-import { isListed, type Listed, type MarketDesk } from "./desk";
+import { isListed, type CollectionDesk, type Listed, type MarketDesk } from "./desk";
 import { mintOnEvm, mintOnSolana, whyNotMinted, whyShut } from "./realMint";
 import type { Category, Collection, Face, Piece } from "./types";
+import { useCash } from "./useCash";
 
 const LIST_MS = 60_000;
 const QUOTE_MS = 45_000;
@@ -34,19 +35,22 @@ export function faceOf(key: string): Face {
   return { ...deriveCollectionArt(key), ...deriveItemArt(key, 0).fig, kind: "cap", eyes: "dots" };
 }
 
-type Row = CollectionVM & { category?: Category };
+export type CollectionRow = CollectionVM & { category?: Category };
 
-function collectionOf(vm: Row, solUsd: number | null, mine: readonly Piece[]): Collection {
-  const onSolana = vm.chain === "SOLANA";
+/** One the server has, as its page and the lists show it. One that is on no network yet is
+ *  priced in Solana's coin, as its row is. */
+export function collectionOf(vm: CollectionRow, solUsd: number | null, mine: readonly Piece[]): Collection {
+  const network = vm.chain ? CHAIN[vm.chain] : null;
+  const onSolana = network === "solana";
   const clock = vm.clockIso ? Date.parse(vm.clockIso) : null;
-  const inSol = onSolana && vm.currency === "SOL" && solUsd !== null ? vm.mintPrice * solUsd : null;
+  const inSol = (network ?? "solana") === "solana" && vm.currency === "SOL" && solUsd !== null ? vm.mintPrice * solUsd : null;
   return {
     slug: vm.slug,
     name: vm.name,
     symbol: vm.symbol,
     verified: vm.verified,
     by: { username: vm.creator.username, avatarUrl: vm.creator.avatarUrl, badges: vm.creator.badges },
-    chain: CHAIN[vm.chain ?? "SOLANA"],
+    chain: network ?? "solana",
     category: vm.category ?? "Art",
     face: faceOf(vm.slug),
     imageUrl: vm.avatarUrl,
@@ -59,16 +63,25 @@ function collectionOf(vm: Row, solUsd: number | null, mine: readonly Piece[]): C
     closes: vm.status === "LIVE" ? clock : vm.status === "SOLD_OUT" && vm.minted < vm.supply ? 0 : null,
     opens: vm.status === "UPCOMING" ? clock : null,
     mine,
-    real: { id: vm.id, contract: vm.contractAddress ?? null, mintable: onSolana ? vm.publicMint === true && !vm.viewerIsCreator : !!vm.contractAddress },
+    real: vm.demo
+      ? undefined
+      : {
+          id: vm.id,
+          contract: vm.contractAddress ?? null,
+          mintable: onSolana ? vm.publicMint === true && !vm.viewerIsCreator : !!vm.contractAddress,
+          network,
+          there: vm.onChain === true,
+          owned: vm.viewerIsCreator ? vm : null,
+        },
   };
 }
 
-export function useRealCollections(on: boolean): { collections: Listed<Collection>; mint: MarketDesk["mint"] } {
-  const solUsd = useNativeUsd("solana").price;
-  const { mint: evmMint } = useEvmNftCollection();
-  const list = useRead<{ collections: Row[] }>(on ? "/api/collections?kinds=1&take=200" : null, LIST_MS);
+const NONE: readonly Piece[] = [];
+
+/** The reader's own pieces, by the collection each is of. */
+function useOwnPieces(on: boolean): { own: ReadonlyMap<string, readonly Piece[]>; again: () => void } {
   const held = useRead<{ collectibles: CollectibleVM[] }>(on ? "/api/portfolio/collectibles?only=nfts" : null);
-  const rows = useMemo(() => {
+  const own = useMemo(() => {
     const own = new Map<string, Piece[]>();
     for (const one of held.data?.collectibles ?? []) {
       if (one.kind !== "nft" || !one.slug) continue;
@@ -76,31 +89,58 @@ export function useRealCollections(on: boolean): { collections: Listed<Collectio
       pieces.push({ id: one.id, n: one.itemIndex == null ? null : one.itemIndex + 1, imageUrl: one.imageUrl });
       own.set(one.slug, pieces);
     }
-    return (list.data?.collections ?? []).filter(isListed).map((vm) => collectionOf(vm, solUsd, own.get(vm.slug) ?? []));
-  }, [list.data, held.data, solUsd]);
-  return {
-    collections: { rows, waiting: list.loading, failed: list.failed, again: list.reload },
-    mint: (one, many, next) =>
-      once(`mint ${one.slug}`, async () => {
-        const { real, name } = one;
-        if (!real) return null;
-        let count = 0;
-        let n: number | null = null;
-        try {
-          if (one.chain === "solana") {
-            for (; count < many && next(count + 1); count += 1) n = await mintOnSolana(real.id, name);
-          } else {
-            ({ count, n } = await mintOnEvm(evmMint, { collectionId: real.id, chainId: evmIdOf(one.chain), contract: real.contract as `0x${string}`, quantity: many }));
-          }
-        } catch (e) {
-          toast(`${count === 0 ? "Nothing was bought" : `${count} of ${many} were bought`}. ${whyNotMinted(e)}`);
+    return own;
+  }, [held.data]);
+  return { own, again: held.reload };
+}
+
+/** `after` hears how many were bought, none included: what is left has changed either way. */
+function useMint(after: (count: number) => void): MarketDesk["mint"] {
+  const { mint: evmMint } = useEvmNftCollection();
+  return (one, many, next) =>
+    once(`mint ${one.slug}`, async () => {
+      const { real, name } = one;
+      if (!real) return null;
+      let count = 0;
+      let n: number | null = null;
+      try {
+        if (one.chain === "solana") {
+          for (; count < many && next(count + 1); count += 1) n = await mintOnSolana(real.id, name);
+        } else {
+          ({ count, n } = await mintOnEvm(evmMint, { collectionId: real.id, chainId: evmIdOf(one.chain), contract: real.contract as `0x${string}`, quantity: many }));
         }
-        list.reload();
-        if (count === 0) return null;
-        held.reload();
-        return { count, n };
-      }),
-  };
+      } catch (e) {
+        toast(`${count === 0 ? "Nothing was bought" : `${count} of ${many} were bought`}. ${whyNotMinted(e)}`);
+      }
+      after(count);
+      return count === 0 ? null : { count, n };
+    });
+}
+
+export function useRealCollections(on: boolean): { collections: Listed<Collection>; mint: MarketDesk["mint"] } {
+  const solUsd = useNativeUsd("solana").price;
+  const list = useRead<{ collections: CollectionRow[] }>(on ? "/api/collections?kinds=1&take=200" : null, LIST_MS);
+  const { own, again } = useOwnPieces(on);
+  const rows = useMemo(() => (list.data?.collections ?? []).filter(isListed).map((vm) => collectionOf(vm, solUsd, own.get(vm.slug) ?? NONE)), [list.data, own, solUsd]);
+  const mint = useMint((count) => {
+    list.reload();
+    if (count > 0) again();
+  });
+  return { collections: { rows, waiting: list.loading, failed: list.failed, again: list.reload }, mint };
+}
+
+/** One of them by itself, from the row the server sent with its page. `changed`: it is to be
+ *  read again. */
+export function useRealCollection(vm: CollectionRow, changed: () => void): { one: Collection; desk: CollectionDesk } {
+  const solUsd = useNativeUsd("solana").price;
+  const { own, again } = useOwnPieces(true);
+  const one = useMemo(() => collectionOf(vm, solUsd, own.get(vm.slug) ?? NONE), [vm, solUsd, own]);
+  const cash = useCash(one.chain);
+  const mint = useMint((count) => {
+    changed();
+    if (count > 0) again();
+  });
+  return { one, desk: { money: () => cash, mint } };
 }
 
 /** A collection as its own page shows it. */
@@ -113,6 +153,7 @@ export interface Drop {
   extraUsd: number;
   /** Why it can't be minted, for the slide to say. */
   shut: string | null;
+  /** A sample's. A real one's are read as they are scrolled to (collections/phone/PieceGrid). */
   newest: readonly Piece[];
   again: () => void;
 }
@@ -146,7 +187,6 @@ export function useDrop(one: Collection, asked: boolean): Drop {
   const quote = useAnswer(`quote ${id}`, readQuote, QUOTE_MS);
   const readContract = useMemo(() => (contract && chain !== "solana" ? () => readMintState(evmIdOf(chain), contract as `0x${string}`) : null), [contract, chain, readMintState]);
   const state = useAnswer(`contract ${contract}`, readContract, CONTRACT_MS);
-  const pieces = useRead<{ items: { id: string; itemIndex: number | null; imageUrl: string | null }[] }>(id ? `/api/collections/${id}/minted?take=${NEWEST}` : null);
 
   if (!real) {
     const usd = one.mintUsd ?? 0;
@@ -159,16 +199,14 @@ export function useDrop(one: Collection, asked: boolean): Drop {
       again: () => {},
     };
   }
-  const newest = (pieces.data?.items ?? []).map((piece) => ({ id: piece.id, n: piece.itemIndex === null ? null : piece.itemIndex + 1, imageUrl: piece.imageUrl }));
   const again = () => {
     quote.again();
     state.again();
-    pieces.reload();
   };
   const extraUsd = ONE_MORE[chain] * ((chain === "solana" ? sol : eth) ?? 0);
   if (chain === "solana") {
     const now = quote.data;
-    return { minted: one.minted, price: now && now.shut === null ? { usd: now.usd, feeUsd: now.feeUsd } : null, extraUsd, shut: now?.shut ?? null, newest, again };
+    return { minted: one.minted, price: now && now.shut === null ? { usd: now.usd, feeUsd: now.feeUsd } : null, extraUsd, shut: now?.shut ?? null, newest: NONE, again };
   }
   // The contract's own price, which was set in its coin when it was made.
   const now = state.data;
@@ -179,7 +217,7 @@ export function useDrop(one: Collection, asked: boolean): Drop {
     price: usd === null ? null : { usd, feeUsd: usd * MINT_FEE },
     extraUsd,
     shut: !now ? null : now.totalMinted >= now.maxSupply ? "Sold out" : now.mintingOpen ? null : "The mint isn't open",
-    newest,
+    newest: NONE,
     again,
   };
 }

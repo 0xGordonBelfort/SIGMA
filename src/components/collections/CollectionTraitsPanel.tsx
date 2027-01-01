@@ -16,7 +16,7 @@
 // so the editor turns read-only and says why rather than offering a Save that
 // can only fail.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -35,7 +35,28 @@ import {
 } from "@/lib/mint/viewerError";
 
 type Value = { name: string; imageUrl: string; weight: number };
-type Layer = { name: string; required: boolean; values: Value[] };
+export type Layer = { name: string; required: boolean; values: Value[] };
+
+/** What the phone's own drawing of this panel is made from (collections/phone/LayerTools). */
+export interface LayerToolsProps {
+  /** Null until they are read, and where they could not be (`error` says so). */
+  layers: Layer[] | null;
+  supply: number;
+  /** How many pieces they have been made into. After that they stand as they are. */
+  generated: number;
+  /** How many different ones they can make. */
+  combos: number;
+  dirty: boolean;
+  /** Every layer has a name and a picture, and every picture a name. */
+  namesOk: boolean;
+  busy: null | "save" | "generate" | "upload";
+  error: string | null;
+  edit: (fn: (draft: Layer[]) => Layer[]) => void;
+  addImages: (layer: number, files: FileList | null) => void;
+  onSave: () => void;
+  onGenerate: () => void;
+  onAgain: () => void;
+}
 
 const UPLOAD_ENDPOINT = "/api/upload/trait-layer";
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -49,6 +70,14 @@ function combinations(layers: Layer[]): number {
   );
 }
 
+const named = (layers: Layer[]) =>
+  layers.every(
+    (l) =>
+      l.name.trim() &&
+      l.values.length > 0 &&
+      l.values.every((v) => v.name.trim()),
+  );
+
 function valueNameFromFile(file: File): string {
   const base = file.name
     .replace(/\.[^.]+$/, "")
@@ -60,9 +89,15 @@ function valueNameFromFile(file: File): string {
 export function CollectionTraitsPanel({
   collectionId,
   supply,
+  view: View,
+  onGenerated,
 }: {
   collectionId: string;
   supply: number;
+  /** Drawn by this in place of the card. */
+  view?: ComponentType<LayerToolsProps>;
+  /** The pieces are made: with this, the page is not loaded again for them. */
+  onGenerated?: () => void;
 }) {
   const [layers, setLayers] = useState<Layer[] | null>(null);
   const [generated, setGenerated] = useState<number>(0);
@@ -235,6 +270,12 @@ export function CollectionTraitsPanel({
         throw new ViewerError(
           responseErrorCopy(data, "Couldn't generate the collection."),
         );
+      if (onGenerated) {
+        await load();
+        setBusy(null);
+        onGenerated();
+        return;
+      }
       // A full reload, not router.refresh(): the render panel and the item
       // grid read the generated pool on mount, and a refresh keeps them as
       // they were.
@@ -245,6 +286,22 @@ export function CollectionTraitsPanel({
     }
   }
 
+  if (View) {
+    return (
+      <View
+        {...{ layers, supply, generated, combos, dirty, busy, error, edit }}
+        namesOk={!!layers && named(layers)}
+        addImages={(layer, files) => void addImages(layer, files)}
+        onSave={() => void save()}
+        onGenerate={() => void generate()}
+        onAgain={() => {
+          setError(null);
+          void load();
+        }}
+      />
+    );
+  }
+
   if (!layers) {
     return error ? (
       <div className="rounded-2xl border border-ink-700 bg-ink-800 px-4 py-3.5 text-[12px] text-red-300">
@@ -253,12 +310,7 @@ export function CollectionTraitsPanel({
     ) : null;
   }
 
-  const namesOk = layers.every(
-    (l) =>
-      l.name.trim() &&
-      l.values.length > 0 &&
-      l.values.every((v) => v.name.trim()),
-  );
+  const namesOk = named(layers);
   const enough = combos >= supply;
   const canGenerate =
     !locked && layers.length > 0 && namesOk && enough && busy === null;

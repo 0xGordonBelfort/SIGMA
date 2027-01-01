@@ -259,6 +259,19 @@
 }
 
 /* ── words and people on an item's page ── */
+/* Who made it, under its name: as easy to hit as a button, and no taller for it. */
+.by {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.by::after {
+  position: absolute;
+  inset: -10px -16px -14px -6px;
+  content: "";
+}
+
 .label {
   margin: 8px 0 0;
   font-size: 14px;
