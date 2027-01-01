@@ -32,6 +32,18 @@ export async function fetchPicture(url: string, accept = "image/*"): Promise<Buf
   }
 }
 
+/** Where an address sends whoever asks for it. "none": nowhere. Null: no
+ *  answer, so ask again. What it names is the host's word: the caller checks it. */
+export async function leadsTo(url: string): Promise<string | "none" | null> {
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), redirect: "manual", cache: "no-store" });
+    if (res.status >= 300 && res.status < 400) return res.headers.get("location") ?? "none";
+    return res.ok || res.status === 404 || res.status === 422 ? "none" : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The middle square of a picture (what a tile shows, object-fit: cover), at
  *  this side, with its clear parts clear. Throws on what is not a picture. */
 export async function squareOf(bytes: Buffer, side: number): Promise<import("sharp").Sharp> {

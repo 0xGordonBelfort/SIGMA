@@ -15,6 +15,7 @@ const SHORT = "Not enough in your balance to launch";
 const PAUSED = "Launches are paused right now. Nothing was launched";
 const OTHER_CONTRACT = "This contract can't launch right now. Pick another one";
 const NO_BUY = "Your first buy can't go in with this launch right now. Take it off to launch";
+const OTHER_PAIR = "Your token can't be paired with that one right now. Pick another one";
 
 /** By the code it was refused with (useSigma, launchPipeline, useEvmLaunch, the
  *  collection route). */
@@ -45,6 +46,9 @@ export const BY_CODE: Record<string, string> = {
   CONTRACT_UNAVAILABLE: OTHER_CONTRACT,
   ATOMIC_NEEDS_SHARED_ALT: NO_BUY,
   TX_TOO_LARGE: NO_BUY,
+  FIRST_BUY_ON_PAIR_MARKET: NO_BUY,
+  PAIR_NOT_SUPPORTED: OTHER_PAIR,
+  QUOTE_UNSUPPORTED_ON_CURVE: OTHER_PAIR,
   FIRST_BUY_TOO_SMALL: "Your first buy is too small. Make it a little bigger",
   SPLIT_TEAM_WALLET_REQUIRED: "The team wallet can't be your own. Pick another one",
   HASHTAG_CHECK_FAILED: "Couldn't check your hashtag. Nothing was launched, slide again",

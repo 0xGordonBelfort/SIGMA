@@ -43,6 +43,7 @@ import { isZerocapProgramConfiguredRaw } from "@/lib/zerocap/constants";
 import { CHAIN_LABEL, MARKETING_WINDOWS, splitUnder, useCreateConsole, type Chain, type ContractId, type CreateKind } from "../CreateConsole";
 import { CreateDrawer, bigRedWants, opensIn, pct, settingsOf, taxWords, type Drawer, type Extra } from "./CreateDrawers";
 import { GoldBars, MoneyBag } from "./marks";
+import { PairArt, PairSheet, pairOf, pairWords, type PairHome } from "./PairSheet";
 import { PICTURES, usePicture, type Picture } from "./picture";
 import { useRobinhoodLaunch } from "./useRobinhoodLaunch";
 import s from "./create.module.css";
@@ -100,8 +101,14 @@ export function PhoneCreate() {
   const [listMode, setListMode] = useState<Extra["listMode"]>("OPEN");
   const extra: Extra = { taxBps, setTaxBps, team, setTeam, listMode, setListMode };
   const [open, setOpen] = useState<Drawer | null>(null);
+  const [pairing, setPairing] = useState(false);
   const [launching, setLaunching] = useState(false);
-  const shut = useCallback(() => setOpen(null), []);
+  const shut = useCallback(() => {
+    setOpen(null);
+    setPairing(false);
+  }, []);
+  const home: PairHome = chain === "ROBINHOOD" ? "robinhood" : "solana";
+  const pair = pairOf(home, form.quoteAssetKey);
 
   // ── What can be picked ──
   const robinhood = form.launchChains.find((k) => k.chain === "robinhood")?.capabilities ?? null;
@@ -152,6 +159,8 @@ export function PhoneCreate() {
       form.setTeamWallet("");
       setTeam(null);
     }
+    // Its tax is paid in the chain's own coin.
+    if (id === "bagwork") form.setQuoteAssetKey(pairOf(home, "").key);
   };
   // A pre-launch opens a day later: the hours before it come back without it.
   const { marketingOn, launchHours, setMarketingOn, setLaunchHours } = form;
@@ -351,7 +360,12 @@ export function PhoneCreate() {
                 })
               )}
             </div>
-            {what === "coins" && lit ? <div className={s.settings}>{settingsOf(contract, split.holders).map((d) => SETTING[d])}</div> : null}
+            {what === "coins" && lit ? (
+              <div className={s.settings}>
+                {contract === "bagwork" ? null : <DoorRow mark={<PairArt row={pair} home={home} size={40} bare />} name="Paired with" under={pairWords(pair)} onClick={() => setPairing(true)} dialog />}
+                {settingsOf(contract, split.holders).map((d) => SETTING[d])}
+              </div>
+            ) : null}
           </fieldset>
         )}
 
@@ -429,6 +443,7 @@ export function PhoneCreate() {
       </div>
 
       {open ? <CreateDrawer open={open} form={listForm} extra={extra} onClose={shut} /> : null}
+      {pairing ? <PairSheet home={home} holders={split.holders > 0} value={pair.key} onPick={form.setQuoteAssetKey} onClose={shut} /> : null}
       {launching && !form.created && what && chain ? (
         <LaunchDrawer
           title={`Launch $${ticker}`}
@@ -436,7 +451,11 @@ export function PhoneCreate() {
           ticker={ticker}
           art={picture.shown}
           chain={PLATE[chain]}
-          under={nft ? CHAIN_LABEL[chain] : opensWords(what === "hybrids" ? "404 Hybrid" : contractName(contract), launchHours)}
+          under={
+            nft
+              ? CHAIN_LABEL[chain]
+              : opensWords(what === "hybrids" ? "404 Hybrid" : pair.address === null ? contractName(contract) : `${contractName(contract)} · paired with ${pair.symbol}`, launchHours)
+          }
           panes={
             nft
               ? [

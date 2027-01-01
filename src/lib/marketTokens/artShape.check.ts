@@ -13,7 +13,9 @@ import {
   coinImageKey,
   isCmsImageId,
   isCoinImageKey,
+  isTokenImageKey,
   isVenueIconName,
+  tokenImageKey,
   venueIconName,
 } from "./artShape";
 
@@ -197,6 +199,20 @@ check(
 // ── CoinGecko's pictures, its own address and the vendor's copy of it ──
 const direct = "https://coin-images.coingecko.com/coins/images/40143/large/cbbtc.webp?1726136727";
 const wrapped = "https://cdn.dexscreener.com/cms/images/https%3A%2F%2Fcoin-images.coingecko.com%2Fcoins%2Fimages%2F40143%2Flarge%2Fcbbtc.webp%3F1726136727?width=800&height=800";
+const WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm";
+const byAddress = `https://cdn.dexscreener.com/tokens/solana/${WIF}.png?size=lg`;
+check("a token's picture is known by its chain and address", tokenImageKey(byAddress) === `solana/${WIF}` && cmsImageId(byAddress) === null, tokenImageKey(byAddress));
+check(
+  "only the vendor's own, and only a chain and an address",
+  [
+    `http://cdn.dexscreener.com/tokens/solana/${WIF}.png`,
+    `https://cdn.dexscreener.com.evil.example/tokens/solana/${WIF}.png`,
+    `https://cdn.dexscreener.com/tokens/solana/${WIF}/x.png`,
+    `https://cdn.dexscreener.com/tokens/../cms/${WIF}.png`,
+    "https://cdn.dexscreener.com/tokens/solana/..%2F..%2Fetc.png",
+  ].every((url) => tokenImageKey(url) === null) && !isTokenImageKey(`solana/${WIF}.png`),
+  null
+);
 check("a coin's picture is known by its number and file", coinImageKey(direct) === "40143/cbbtc.webp", coinImageKey(direct));
 check("and so is the vendor's copy of it", coinImageKey(wrapped) === "40143/cbbtc.webp" && cmsImageId(wrapped) === null, coinImageKey(wrapped));
 check(
@@ -241,6 +257,7 @@ check(
   artShapeQuery("https://cdn.dexscreener.com/cms/images/O4kbXNT1mfLYZTF8?width=800") === "id=O4kbXNT1mfLYZTF8" &&
     artShapeQuery(direct) === "coin=40143%2Fcbbtc.webp" &&
     artShapeQuery("https://app.hyperliquid.xyz/coins/xyz:NVDA.svg") === "perp=xyz%3ANVDA" &&
+    artShapeQuery(byAddress) === `token=solana%2F${WIF}` &&
     artShapeQuery("https://example.com/a.png") === null,
   artShapeQuery("https://app.hyperliquid.xyz/coins/xyz:NVDA.svg")
 );

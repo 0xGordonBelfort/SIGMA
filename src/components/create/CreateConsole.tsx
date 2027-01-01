@@ -1183,13 +1183,14 @@ export function useCreateConsole({ start = DEFAULT_CHAIN, practice = false, word
     // derivation again here, with the same context (a holders share).
     const pickedPair = pairRowsFor("solana").find((p) => p.key === quoteAssetKey);
     if (!pickedPair) {
-      setError(`Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
+      setError(words?.failed({ code: "PAIR_NOT_SUPPORTED" }) ?? `Unknown quote asset "${quoteAssetKey}". Pick a pair to continue.`);
       return;
     }
     const pairAvail = availabilityForPair(pickedPair, { holdersShare: split.holders > 0 });
     if (!pairAvail.selectable) {
       setError(
-        `${pickedPair.symbol} can't be the pair: ${pairAvail.reasons.map((r) => r.replace(/\.\s*$/, "")).join("; ")}.`
+        words?.failed({ code: "PAIR_NOT_SUPPORTED" }) ??
+          `${pickedPair.symbol} can't be the pair: ${pairAvail.reasons.map((r) => r.replace(/\.\s*$/, "")).join("; ")}.`
       );
       return;
     }

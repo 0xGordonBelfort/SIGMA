@@ -237,6 +237,23 @@
   margin-top: 6px;
 }
 
+/* The chain's own coin stands over the tabs of what else there is. */
+.ownPair {
+  flex: none;
+  margin: -4px -8px 10px;
+}
+
+.pairOn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #4de6fb;
+  color: #04222b;
+}
+
 /* The thing itself, and all that can be set on it. */
 .itself {
   transition:

@@ -137,7 +137,7 @@
     "verify:lock": "node scripts/verify-lock.mjs",
     "verify:cron-honesty": "tsx scripts/verify-cron-db-honesty.ts",
     "verify:quote-registry": "tsx scripts/verify-quote-registry.ts",
-    "verify:pump-pairs": "tsx scripts/verify-pump-pairs.ts",
+    "verify:pump-pairs": "tsx scripts/verify-pump-pairs.ts && tsx --tsconfig tsconfig.json src/lib/launchpad/pairArt.check.ts",
     "verify:marketing": "tsx scripts/verify-marketing.ts",
     "verify:badges": "tsx scripts/verify-badges.ts",
     "verify:gold": "tsx scripts/verify-gold.ts",
