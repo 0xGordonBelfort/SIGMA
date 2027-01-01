@@ -203,7 +203,8 @@ export type PrivySnapshot = {
   authenticated: boolean;
   user: { wallet?: { address: string } } | null;
   wallets: PrivyWalletEntry[];
-  /** Every wallet Privy has linked to this user, both chains. See the type. */
+  /** Every wallet that is this user's, both chains. See the type. Never one that
+   *  was made for a model of theirs (selectWallet.ts, ownWallets). */
   linkedWallets: PrivyLinkedWallet[];
   fundWallet: (address?: string, what?: { dollars?: boolean }) => Promise<void>;
   importWallet: () => Promise<void>;
@@ -272,6 +273,12 @@ export type PrivySnapshot = {
    *  bridge (src/lib/orders/permit/request.ts). Do not add a generic
    *  addSigners or generateAuthorizationSignature here. */
   orderPermission: PermitHands;
+  /** A wallet for a model they connect to Max (src/lib/max/agent/hands.ts, the one
+   *  caller). `make` has Privy make one more Solana wallet of this account's, and
+   *  that is all it can do; `token` is who they are, in Privy's own words, which is
+   *  how the server learns what wallets there are. Signing for one goes through
+   *  signSolanaTransaction, by its address. */
+  modelWallets: { token: () => Promise<string>; make: () => Promise<void> };
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -303,6 +310,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   depositPerpsTestnet: SDK_NOT_MOUNTED,
   fundPerpsWallet: SDK_NOT_MOUNTED,
   orderPermission: { putKeyOn: SDK_NOT_MOUNTED, takeKeysOff: SDK_NOT_MOUNTED, signList: SDK_NOT_MOUNTED },
+  modelWallets: { token: SDK_NOT_MOUNTED, make: SDK_NOT_MOUNTED },
   smartWalletReady: false,
 };
 

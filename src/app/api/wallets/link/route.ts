@@ -31,6 +31,11 @@ import {
 // hands it to Privy, Privy says which wallets belong to that user, and those
 // are what get persisted. There is no address input to forge.
 //
+// ── AND NOT EVERY WALLET OF THEIRS IS THEIR WALLET ──
+// Each model somebody connects to Max has one of its own, which Privy lists like
+// any other (selectWallet.ts, ownWallets). None gets a row here: a row is what
+// makes an address the person's, for deposits, payouts and trades alike.
+//
 // Two failure modes are kept distinct on purpose:
 //   401 — the token is bad or expired. The caller's problem.
 //   503 — Privy could not be reached. OURS. Must NOT be read as "this user has
@@ -92,9 +97,16 @@ export async function POST(req: Request) {
   }
 
   // ── Ask Privy who this is. The body's token is the ONLY input. ──
+  const known = await prisma.wallet.findMany({
+    where: { userId: user.id, provider: "PRIVY_EMBEDDED" },
+    select: { address: true, chainType: true },
+  });
   let privyWallets;
   try {
-    privyWallets = await embeddedWalletsForIdentityToken(parsed.identityToken);
+    privyWallets = await embeddedWalletsForIdentityToken(
+      parsed.identityToken,
+      known.map((w) => ({ address: w.address, chainType: w.chainType === "SOLANA" ? "solana" : "ethereum" }))
+    );
   } catch (e) {
     if (e instanceof PrivyTransportError) {
       // Ours, not theirs. 503 so the client retries rather than treating the
