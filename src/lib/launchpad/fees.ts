@@ -329,33 +329,22 @@ export interface FeeTier {
 }
 
 /**
- * The cross-chain schedule, banded by order size.
+ * What a token that did not launch with us costs on any network but Solana:
+ * 0.50% of the order, whatever its size.
  *
- * WHY BANDS AND NOT ONE RATE. The rail cost is nearly flat — measured on Relay,
- * ~$0.021 at $5 and ~$0.043 at $100 — so a single percentage either loses money
- * on small orders or overcharges large ones. Bands let the fee track the cost.
+ * Founder, 2026-12-30: a flat 0.50% on Hyperliquid, Ethereum, BNB, Base and
+ * Robinhood. It replaces four steps ($0.10 under $5, 2% to $47.50, $0.95 to $190,
+ * 0.50% above) copied from a competitor that has dropped them on these networks
+ * since. A $50 order cost $0.95 then and costs $0.25 now.
  *
- * CONTINUITY IS THE WHOLE DESIGN. Every breakpoint joins exactly:
+ * What the rail takes is not in here and does not have to be covered by it: the
+ * buyer receives that much less (relay.ts, debridge.ts), so a small order is not
+ * sold at a loss.
  *
- *     2% of $5.00   = $0.10   (meets the flat band below)
- *     2% of $47.50  = $0.95   (meets the flat band above)
- *     0.5% of $190  = $0.95   (meets the flat band below)
- *
- * That matters for more than tidiness. A schedule whose rate DROPS at a
- * boundary without a flat bridge creates a cliff — at one point in design this
- * had 1% up to $100 then 0.5% above, which meant a $100 trade cost $1.00 and a
- * $101 trade cost $0.505. Users find that and trade $101. A flat bridge between
- * two rates is the fix, and it is why this shape has one.
- *
- * These breakpoints deliberately mirror a competitor's published schedule, so
- * the two are directly comparable at every size.
+ * Still a list of bands, with one band in it: the price is read from the table,
+ * and a schedule with steps would only have to join at every step again.
  */
-export const CROSS_CHAIN_BANDS: readonly FeeBand[] = [
-  { upToMicroUsd: 5_000_000n, flatMicroUsd: 100_000n }, // < $5      -> $0.10
-  { upToMicroUsd: 47_500_000n, bps: 200 }, //              $5-47.50  -> 2%
-  { upToMicroUsd: 190_000_000n, flatMicroUsd: 950_000n }, // $47.50-190 -> $0.95
-  { upToMicroUsd: null, bps: 50 }, //                       > $190    -> 0.50%
-] as const;
+export const CROSS_CHAIN_BANDS: readonly FeeBand[] = [{ upToMicroUsd: null, bps: 50 }] as const;
 
 /** THE source-of-truth tier table. Everything else is derived from this. */
 export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
@@ -540,8 +529,7 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
   // touching them. `stage: "cross_chain"` keeps it outside resolveFeeTier's
   // reach, so it can never price a Solana trade (asserted by verify:fees).
   //
-  // The schedule is BANDED, not a single rate — see CROSS_CHAIN_BANDS.
-  // `totalBps` is the headline rate (the top band), which is what we advertise.
+  // One flat rate for every size — see CROSS_CHAIN_BANDS.
   // ⚠️ THIS BLOCK SAT NINE LINES ABOVE THE WRONG TIER. The non-platform
   // tiers were inserted between it and `cross_chain`, so every claim it
   // makes — house-only split, priced independently, outside
@@ -551,7 +539,7 @@ export const FEE_TIERS: Record<FeeTierId, FeeTier> = {
     id: "cross_chain",
     stage: "cross_chain",
     label: "Cross-chain",
-    totalBps: 50, // 0.50% — the rate above $190, and the headline number
+    totalBps: 50, // 0.50%
     split: { creator: 0, referral: 0, house: 50, lp: 0 },
     bands: CROSS_CHAIN_BANDS,
     referralDiscountPct: 10,
@@ -1420,14 +1408,9 @@ export function computeTradeFeeAmounts(
 
 /** What a cross-chain order costs the trader, in micro-USD.
  *
- *  Walks CROSS_CHAIN_BANDS. The referral is a DISCOUNT TO THE TRADER, not a
- *  payout to a referrer — the opposite of how the Solana tiers treat
- *  `split.referral`. Deliberate: it is how a referral code is presented
- *  competitively, and it keeps cross-chain revenue a single line rather than a
- *  split to reconcile.
- *
- *  The discount applies to EVERY band, including the flat ones, so a referred
- *  user is better off at every size rather than only above $190. */
+ *  `referred`: somebody who joined through another person's code pays 10% less,
+ *  0.45%. That is the newcomer's side of a referral. What the referrer earns comes
+ *  out of the fee itself (referralShare below) and never adds to it. */
 export function computeCrossChainFeeMicroUsd(
   notionalMicroUsd: bigint,
   opts?: { referred?: boolean }
@@ -1451,13 +1434,22 @@ export function computeCrossChainFeeMicroUsd(
   return fee;
 }
 
-/** How the fee reads for THIS order, ALWAYS as a percentage: the EFFECTIVE
- *  rate (fee / notional), which in a flat band is what that flat dollar amount
- *  works out to at this size — $0.10 on a $2 order reads "5.00%". It
- *  deliberately does not print the headline 0.50%, which would be wrong for
- *  most sizes on a banded schedule. If a flat band should ever render as a
- *  dollar amount instead, that is a change to this function AND to every
- *  surface reading `sigmaFeeLabel` — it does not happen today. */
+/** What the person who brought a trader in earns, in percent OF SIGMA'S FEE on a
+ *  token that did not launch with us, on every network. Founder, 2026-12-25:
+ *  "maybe we just make it a flat 25%"; 2026-12-30: "a heavy referral cut on
+ *  non-native DEX volume that flows back to the user based on volume".
+ *
+ *  A share of the fee, never a rate of the order: a quarter of 0.50% or 0.70% is
+ *  no whole number of basis points. It comes out of Sigma's fee, so the trader
+ *  pays the same with a referrer as without one. */
+export const REFERRER_SHARE_PCT = 25;
+
+/** The referrer's part of one fee. Rounded down: the odd unit stays with Sigma. */
+export const referralShare = (feeMicroUsd: bigint): bigint =>
+  feeMicroUsd > 0n ? (feeMicroUsd * BigInt(REFERRER_SHARE_PCT)) / 100n : 0n;
+
+/** How the fee reads for THIS order: the rate it really pays, fee over order.
+ *  "0.50%", or "0.45%" for somebody who joined with a code. */
 export function crossChainFeeLabel(
   notionalMicroUsd: bigint,
   referred?: boolean

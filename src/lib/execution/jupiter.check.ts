@@ -292,6 +292,73 @@ async function main() {
     say(e === null && asked.jupiter.length === 1, "a run is never believed from a node that is behind", e);
   }
 
+  /* ───────────── Sigma's fee ───────────── */
+  console.log("\nSigma's fee, at the end of the same transaction");
+  {
+    const feeOf = (o: TradeIntent) => (o.buy.token === USDC_MINT ? 90_000n : (o.sell.amountRaw * 70n) / 10_000n);
+    const fee = (o: TradeIntent, treasury = STRANGER) => ({ fee: { raw: feeOf(o), treasury } });
+    const charged = async (o: TradeIntent, treasury?: PublicKey) => rail.build(o, (await rail.quote(o))!, fee(o, treasury));
+    const read = (payload: string) => VersionedTransaction.deserialize(Buffer.from(payload.slice(2), "hex"));
+    const till = (w: World) => amountOf(w.get(accountOf(USDC, STRANGER).toBase58()));
+    for (const [what, o, w] of stories.filter(([, o]) => o.sell.amountRaw !== 100_000_000n)) {
+      fresh(w);
+      const plain = run(chain.world, read((await make(o)).route.payload), tables());
+      fresh(w);
+      const route = await charged(o);
+      const tx = read(route.payload);
+      const done = run(chain.world, tx, tables());
+      const paid = till(done.after) - till(chain.world);
+      const last = tx.message.compiledInstructions[tx.message.compiledInstructions.length - 1];
+      say(
+        done.err === null && "carried" in route.fee! && route.fee.carried.raw === feeOf(o) && paid === feeOf(o) && last.data[0] === 12 && route.payload.length / 2 - 1 <= 1_232,
+        `${what}: the treasury gets its ${feeOf(o)}, last of all`,
+        JSON.stringify({ err: done.err, paid: String(paid) })
+      );
+      const other = (x: World) => [USDC, WSOL, STOCK, COIN].map((m) => holds(x, m) + (m.equals(USDC) ? till(x) : 0n)).join();
+      say(other(done.after) === other(plain.after), "and the trade is the very same one", `${other(done.after)} ${other(plain.after)}`);
+    }
+    const booked = async (o: TradeIntent, treasury?: PublicKey) => {
+      const route = await charged(o, treasury);
+      const done = run(chain.world, read(route.payload), tables());
+      return { why: "booked" in route.fee! ? route.fee.booked : "nothing", err: done.err, paid: till(done.after) - till(chain.world) };
+    };
+    const only = (r: { why: string; err: unknown; paid: bigint }, why: string) => r.why === why && r.err === null && r.paid === 0n;
+    fresh();
+    let r = await booked(order(USDC, COIN, 100_000_000n));
+    say(only(r, "payer_short_of_fee"), "all the dollars there are go into the order: it goes ahead without the fee", r.why);
+    fresh(having([accountOf(USDC, STRANGER), null]));
+    r = await booked(buyStock);
+    say(only(r, "failed_with_it"), "a treasury that cannot take it stops nothing", r.why);
+    fresh();
+    r = await booked(buyStock, OWNER);
+    say(only(r, "payer_is_treasury"), "nobody pays themselves", r.why);
+    fresh();
+    let n = 0;
+    for (; n < 30 && r.why !== "too_long"; n++) {
+      jupiter.tamper = (a) => { for (let i = 0; i < n; i++) a.swapInstruction.accounts.push(meta(key())); };
+      r = await booked(buyStock);
+    }
+    say(only(r, "too_long") && n > 3, "one that the fee would make too long to send goes without it", `${r.why} after ${n}`);
+    for (const [what, more] of [["a cent more", 10_000n], ["as much again as the fee", 175_000n]] as const) {
+      fresh();
+      jupiter.tamper = (a) => {
+        const d = Buffer.from(a.swapInstruction.data, "base64");
+        d.writeBigUInt64LE(25_000_000n + more, 8);
+        a.swapInstruction.data = d.toString("base64");
+      };
+      const e = await charged(buyStock).then(() => null, (x: Error) => x);
+      say(e instanceof UnsafeRouteError, `bytes that spend ${what} are refused, fee or no fee`, e);
+    }
+    fresh(having([accountOf(STOCK), held(STOCK, 17_000_000n)]));
+    chain.delivers = (x) => [x, x - 1_000_000n];
+    const short = await charged(order(STOCK, USDC, 17_000_000n)).then(() => null, (x: Error) => x);
+    say(short instanceof UnsafeRouteError, "and so is a sale that brings a dollar less than it says", short);
+    fresh();
+    chain.delivers = (x) => x / 2n;
+    const moved = await charged(buyStock).then(() => null, (x: Error) => x);
+    say(moved instanceof RouteWouldFailError && moved.why === "price" && asked.jupiter.length === 2, "a price that moved is not blamed on the fee", moved);
+  }
+
   /* ───────────── never signed ───────────── */
   console.log("\nnever signed");
   const theirs = (mint: PublicKey) => accountOf(mint, STRANGER);
@@ -624,8 +691,8 @@ async function main() {
     const { computeCrossChainFeeMicroUsd } = await import("@/lib/launchpad/fees");
     const schedules: Array<[string, (n: bigint) => bigint]> = [
       ["0.70% on Solana", (n) => (n * 70n) / 10_000n],
-      ["the bands between chains", (n) => computeCrossChainFeeMicroUsd(n)],
-      ["the bands, referred", (n) => computeCrossChainFeeMicroUsd(n, { referred: true })],
+      ["0.50% on the other networks", (n) => computeCrossChainFeeMicroUsd(n)],
+      ["the same, for somebody who came with a code", (n) => computeCrossChainFeeMicroUsd(n, { referred: true })],
     ];
     for (const [what, fee] of schedules) {
       let wrong = "";
@@ -633,13 +700,14 @@ async function main() {
         const n = orderWithin(total, fee);
         if (n < 0n || n + (n > 0n ? fee(n) : 0n) > total || n + 1n + fee(n + 1n) <= total) wrong ||= `${total} -> ${n}`;
       };
-      for (const at of [2_000_000n, 5_000_000n, 5_100_000n, 47_500_000n, 48_450_000n, 190_000_000n, 190_950_000n, 25_000_000n, 15_000_000_000n]) {
+      for (const at of [2_000_000n, 5_000_000n, 47_500_000n, 190_000_000n, 25_000_000n, 15_000_000_000n]) {
         for (let k = -120n; k <= 120n; k++) check(at + k);
       }
       for (let n = 1n; n < 10n ** 13n; n = n * 3n + 7n) check(n);
       say(wrong === "", what, wrong);
     }
     say(orderWithin(25_000_000n, schedules[0][1]) === 24_826_217n, "$25 typed is an order of $24.83 and a fee of $0.17", orderWithin(25_000_000n, schedules[0][1]));
+    say(orderWithin(50_000_000n, schedules[1][1]) === 49_751_244n, "$50 typed is an order of $49.75 and a fee of $0.25", orderWithin(50_000_000n, schedules[1][1]));
     say(orderWithin(0n, schedules[1][1]) === 0n, "nothing typed is nothing");
   }
 

@@ -1153,7 +1153,7 @@ is("stock: no record of a buy is not found (yet)", stock(null), "not-found");
     "on Solana": (order) => (order * BigInt(FEE_TIERS.nonplatform_solana.totalBps)) / BigInt(BPS_DENOMINATOR),
     "on another chain": (order) => computeCrossChainFeeMicroUsd(order),
   };
-  const sizes = [MIN_ORDER_USD, 2.5, 4.99, 5, 5.1, 20, 47.5, 48.45, 50, 190, 191, 1_000, MAX_ORDER_USD];
+  const sizes = [MIN_ORDER_USD, 2.5, 5, 20, 50, 190, 1_000, MAX_ORDER_USD];
   const least: number[] = [];
   for (const [on, feeOn] of Object.entries(schedules)) {
     const goesIn = sizes.map((usd) => Number(orderWithin(BigInt(Math.round(usd * 1e6)), feeOn)) / 1e6);
@@ -1161,7 +1161,7 @@ is("stock: no record of a buy is not found (yet)", stock(null), "not-found");
     const apart = sizes.filter((usd, i) => !(goesIn[i] < usd) || !fitsUsd(usd)({ usd: goesIn[i], tokens: null, shareSold: null }));
     check(`stock size: with Sigma's fee taken out of its dollars, every order's own buy fits it (${on})`, apart.length === 0, show(apart));
   }
-  check("... and a twentieth is the most that is taken out", Math.min(...least) >= 0.95 && Math.min(...least) < 0.96, show(Math.min(...least)));
+  check("... and a hundredth is the most that is taken out", Math.min(...least) >= 0.99, show(Math.min(...least)));
   check("... a page that puts the fee on top has bought for the order's dollars", fitsUsd(2)({ usd: 2, tokens: null, shareSold: null }));
   is("stock: a buy made exactly as early as the skew allows is still the slide's", stock(intent({ createdAt: new Date(EARLIEST) })), "confirmed");
   is(

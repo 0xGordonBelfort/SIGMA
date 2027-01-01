@@ -98,6 +98,10 @@ const thesis = () => ({
   subjectName: "It", assetTicker: "IT", assetChain: "solana", assetImageUrl: null, user: { ...me(), xAccount: null }, post: null, rewards: [],
 });
 
+/** Who brought them to Sigma, and the money watchers at work. */
+let invitedBy: string | null = null;
+let watchers: string[] = [];
+
 const db = new ImitationDb();
 /** A table with nothing in it. */
 const empty = { findMany: async () => [], findFirst: async () => null, count: async () => 0 };
@@ -105,7 +109,9 @@ const others = ["tokenTrade", "dexSwap", "evmTrade", "perpsFillLedger", "marketT
 const client = Object.assign(db.client(), {
   ...Object.fromEntries(others.map((table) => [table, empty])),
   tokenLaunch: { ...empty, ...tokenLaunch },
-  user: { findUnique: async () => me(), findMany: async () => [me()] },
+  user: { findUnique: async () => me(), findMany: async () => [me()], findFirst: async () => null },
+  affiliate: { findUnique: async () => (invitedBy ? { referrerId: invitedBy } : null) },
+  watcherLease: { findMany: async () => watchers.map((holder) => ({ holder })) },
   follow: { findMany: async () => [{ followingId: ME }] },
   callout: { findMany: async () => [thesis()] },
 }) as unknown as { wallet: { create: (q: { data: object }) => Promise<unknown> } };
@@ -159,6 +165,9 @@ async function start(balance = 100, w: World = START) {
   chain.height = 5_000;
   signedIn = { id: ME };
   legacy = null;
+  invitedBy = null;
+  watchers = [];
+  delete process.env.RAIL_FEE_TREASURY_SOLANA;
   restart();
   const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
   const { postTransfer } = load("@/lib/ledger/postTransfer") as typeof import("@/lib/ledger/postTransfer");
@@ -744,16 +753,18 @@ async function main() {
         : got === want;
   const same = (what: string, got: unknown, want: unknown) => say(like(got, want), what, { got, want });
   const meme = { assetClass: "MEME", name: "It", ticker: "IT" } as const;
-  for (const [what, token, unit, now, on, w] of [
+  for (const [what, token, unit, now, on, w, collects] of [
     ["a coin", COIN, 1e6, 0.0025, meme, START],
+    ["a coin that took Sigma's fee along,", COIN, 1e6, 0.0025, meme, START, true],
     ["a coin, without any SOL,", COIN, 1e6, 0.0025, meme, broke()],
     ["a stock", STOCK, 1e8 / SHARES, 147 / SHARES, { assetClass: "STOCK", ticker: "NVDAX" }, START],
-  ] as const) {
+  ] as Array<[string, PublicKey, number, number, { assetClass: string; name?: string; ticker: string }, World, boolean?]>) {
     out(`\n${what} for $25, and what every list says of it`);
     const address = token.toBase58();
     const row = { on: { ...on, chain: "solana", marketMint: `solana:${address}` } };
     const who = { key: ME, handle: "me", owner: null };
     await start(100, w);
+    if (collects) process.env.RAIL_FEE_TREASURY_SOLANA = STRANGER.toBase58();
     const bought = await through(await buy({ targetToken: address }));
     const tokens = Number(holds(token)) / unit;
     const paid = 25 / tokens;
@@ -945,6 +956,185 @@ async function main() {
     gone();
     const foreign = await submit(asks.body.intentId, signed(asks.body.payload));
     say(foreign.status === 403 && foreign.body.error === "SIGNER_NOT_A_LINKED_WALLET" && asked.execute.length === 0, "nor one from a wallet that is not theirs", foreign);
+  }
+
+  /* ───────────── Sigma's fee, and whose a quarter of it is ───────────── */
+  const TREASURY = STRANGER;
+  const reached = (w: World = chain.world) => amountOf(w.get(accountOf(USDC, TREASURY).toBase58()));
+  const collecting = async (balance = 100, w: World = START) => {
+    await start(balance, w);
+    process.env.RAIL_FEE_TREASURY_SOLANA = TREASURY.toBase58();
+  };
+  /** What the treasury has by the books, and what it has by the chain. */
+  const collected = async () => (load("@/lib/ledger/accounts") as typeof import("@/lib/ledger/accounts")).platformFeeCollectedTotal();
+  /** Every dollar of the books is in the wallet, and every one in the wallet is in the books. */
+  const backed = () => -db.balance({ kind: "EXTERNAL_WORLD" }) === holds(USDC);
+  const note = (o = orders()[0]) => o.quote.feeLeg;
+
+  out("\nSigma's fee, paid by the trade itself");
+  for (const [what, token, extra, total, order, fee] of [
+    ["a coin for $25, all in", COIN, {}, 25_000_000n, 24_826_217n, 173_783n],
+    ["$25 of a stock, the fee on top", STOCK, { amountIsTotal: undefined }, 25_175_000n, 25_000_000n, 175_000n],
+    ["SOL for $25", WSOL, {}, 25_000_000n, 24_826_217n, 173_783n],
+  ] as const) {
+    await collecting();
+    const asks = await buy({ targetToken: token.toBase58(), ...extra });
+    const q = asks.body.quote ?? {};
+    say(q.notionalMicroUsd === String(order) && q.sigmaFeeMicroUsd === String(fee) && books().locked === total, `${what}: ${order} and a fee of ${fee}, as ever`, asks);
+    await through(asks);
+    say(holds(USDC) === usd(100) - total && reached() === fee, "the wallet paid both, and the fee is in the treasury", { wallet: holds(USDC), treasury: reached() });
+    const [row] = orders();
+    const b = books();
+    say(row.state === "FILLED" && b.available === usd(100) - total && b.locked === 0n && b.fees === 0n && b.faults.length === 0 && backed(), "the books say so too, and nothing of it is still to come", { b, row });
+    say((await collected()) === fee && note().status === "embedded", "and that is what we count as collected", { got: await collected(), note: note() });
+  }
+  for (const [what, token, w, gross, fee] of [
+    ["all of a coin", COIN, coins, 24_970_000n, 174_790n],
+    ["a tenth of a stock", STOCK, shares, 14_682_360n, 102_776n],
+  ] as const) {
+    await collecting(100, w);
+    const asks = await sell({ token: token.toBase58() });
+    const q = asks.body.quote ?? {};
+    say(q.notionalMicroUsd === String(gross) && q.sigmaFeeMicroUsd === String(fee) && q.proceedsMicroUsd === String(gross - fee), `${what}: ${gross} less a fee of ${fee}, as ever`, asks);
+    const sent = await submit(asks.body.intentId, signed(asks.body.payload));
+    say(sent.status === 200 && holds(USDC) === usd(100) + gross - fee && reached() === fee, "the rest is in the wallet, and the fee in the treasury", { wallet: holds(USDC), treasury: reached() });
+    const landed = await call("status", { id: asks.body.intentId });
+    say(landed.body.proceeds.microUsd === String(gross - fee) && books().pending === gross - fee, "what is on its way is what will be there", landed);
+    chain.landed!.forEach((l) => (l.final = true));
+    await call("status", { id: asks.body.intentId });
+    const b = books();
+    say(b.available === usd(100) + gross - fee && b.pending === 0n && b.fees === 0n && b.faults.length === 0 && backed() && (await collected()) === fee, "and it is charged once", { b, got: await collected() });
+    await call("status", { id: asks.body.intentId });
+    say(text(books()) === text(b) && (await collected()) === fee, "asked again, nothing is counted twice", books());
+  }
+  {
+    // Their first sale: the account for the dollars is opened by the sale itself.
+    await collecting(0, having([accountOf(COIN), held(COIN, 10_000_000_000n)], [accountOf(USDC), null]));
+    await through(await sell());
+    say(holds(USDC) === 24_970_000n - 174_790n && reached() === 174_790n, "somebody who never had a dollar pays it out of what the sale brings", { wallet: holds(USDC), treasury: reached() });
+  }
+  for (const [what, ask] of [["into SOL", toSol], ["and back", toDollars]] as const) {
+    await collecting();
+    invitedBy = "a friend";
+    await through(await ask());
+    const { feeLeg, referral } = orders()[0].quote;
+    say(reached() === 0n && feeLeg === undefined && referral === undefined && orders()[0].state === "FILLED", `a step on the way ${what} pays nobody`, orders()[0].quote);
+  }
+
+  out("\na fee that cannot go with the trade is written down, and the trade goes ahead");
+  const short = having([accountOf(USDC), held(USDC, 24_900_000n)]);
+  for (const [why, what, first, w] of [
+    ["treasury_invalid", "the setting is no address", () => { process.env.RAIL_FEE_TREASURY_SOLANA = "not an address"; }],
+    ["treasury_forbidden", "it is the one that subscriptions are paid to", () => { process.env.SOLANA_TREASURY_ADDRESS = TREASURY.toBase58(); }],
+    ["treasury_forbidden", "it is somebody's own wallet here", async () => {
+      const { caip2For } = load("@/lib/wallets/chains") as typeof import("@/lib/wallets/chains");
+      await client.wallet.create({ data: { userId: "somebody else", caip2: caip2For("solana"), address: TREASURY.toBase58(), provider: "EXTERNAL", isPrimary: false } });
+    }],
+    ["treasury_account_missing", "it has no account for dollars", undefined, having([accountOf(USDC, TREASURY), null])],
+    ["treasury_account_missing", "its account is frozen", undefined, having([accountOf(USDC, TREASURY), frozen(held(USDC, 0n, { owner: TREASURY }))])],
+    ["watcher_not_ready", "an older watcher is at work", () => { watchers = ["feeleg1:77-abc", "4711-older"]; }],
+    ["payer_short_of_fee", "the wallet has the order's dollars, and the rest of the balance is elsewhere", undefined, short],
+    ["bytes_not_ours", "Jupiter pays the network, and nothing can be added", undefined, broke()],
+  ] as Array<[string, string, (() => unknown)?, World?]>) {
+    await collecting(100, w);
+    invitedBy = "a friend";
+    await first?.();
+    const had = holds(USDC);
+    await through(await buy());
+    delete process.env.SOLANA_TREASURY_ADDRESS;
+    const [row] = orders();
+    const b = books();
+    say(
+      row.state === "FILLED" && note().status === "booked" && note().reason === why && reached() === 0n && had - holds(USDC) === row.sellRaw && b.fees === row.feeMicroUsd && b.available === usd(75) && b.faults.length === 0 && (await collected()) === 0n,
+      what,
+      { note: note(), b, row }
+    );
+    say(row.quote.referral === undefined, "and nobody is owed a share of what did not come in", row.quote);
+  }
+  {
+    // Dollars leave that wallet some other way once the order is written.
+    await collecting();
+    chain.asks.push = () => {
+      if (orders().length) chain.world = having([accountOf(USDC), held(USDC, 24_900_000n)]);
+      return 0;
+    };
+    const r = await buy();
+    say(r.status === 409 && /Nothing was charged/.test(r.body.detail) && orders()[0].state === "FAILED" && untouched(), "a wallet that has the order by then, and not the fee, is not asked to sign both", { r, books: books() });
+  }
+  {
+    await collecting();
+    watchers = ["feeleg1:77-abc"];
+    await through(await buy());
+    say(reached() === 173_783n, "a watcher of today's version is in nobody's way", note());
+  }
+  {
+    await start();
+    await through(await buy());
+    say(orders()[0].quote.feeLeg === undefined && books().fees === 173_783n, "no treasury is named: as it always was", orders()[0].quote);
+  }
+
+  out("\na quarter of it for whoever brought them in");
+  for (const [what, ask, w, fee] of [["a purchase", buy, START, 173_783n], ["a sale", sell, coins, 174_790n]] as const) {
+    await collecting(100, w);
+    invitedBy = "a friend";
+    const r = await ask();
+    say(r.body.quote.sigmaFeeMicroUsd === String(fee), `${what} costs them no more`, r);
+    await through(r);
+    same("and a quarter is the friend's, with the order", orders()[0].quote.referral, { v: 1, userId: "a friend", microUsd: String(fee / 4n), state: "owed" });
+    say(!text(r.body).includes("a friend"), "the trader's phone is told nothing of it", r.body);
+  }
+  {
+    await collecting();
+    await through(await buy());
+    say(orders()[0].quote.referral === undefined, "nobody brought them: nobody gets any");
+    await collecting();
+    invitedBy = ME;
+    await through(await buy());
+    say(orders()[0].quote.referral === undefined, "and nobody brings themselves");
+  }
+
+  out("\na fee whose order was given back comes off the next one");
+  {
+    /** They bought for $25, and the dollars came back from the other end. */
+    const returned = async () => {
+      await collecting();
+      await through(await buy());
+      Object.assign(orders()[0], { state: "REFUNDED", createdAt: new Date(Date.now() - 60_000) });
+    };
+    await returned();
+    invitedBy = "a friend";
+    const small = await buy({ amountMicroUsd: "10000000" });
+    const big = orders()[1];
+    say(small.body.quote.sigmaFeeMicroUsd === "0" && small.body.quote.notionalMicroUsd === "10000000", "$10 more: nothing is taken, all of it is the order", small);
+    await through(small);
+    same("it says what it was let off", [big.quote.feeCredit, orders()[1].feeMicroUsd], ["70000", 0n]);
+    const next = await buy();
+    const q = next.body.quote;
+    const [order, fee] = [BigInt(q.notionalMicroUsd), BigInt(q.sigmaFeeMicroUsd)];
+    say(order + fee === usd(25) && fee === (order * 70n) / 10_000n - (173_783n - 70_000n), "the rest comes off the one after", next);
+    await through(next);
+    say(orders()[2].quote.referral.microUsd === String(((order * 70n) / 10_000n) / 4n), "the friend's quarter is of the whole fee: it did come in", orders()[2].quote);
+    const last = await buy();
+    say(last.body.quote.sigmaFeeMicroUsd === "173783", "and then it is used up", last);
+
+    await returned();
+    const given = await buy();
+    Object.assign(orders()[1], { state: "FAILED" });
+    const again = await buy();
+    say(given.body.quote.sigmaFeeMicroUsd === again.body.quote.sigmaFeeMicroUsd, "an order that came to nothing has used none of it", { given, again });
+
+    await returned();
+    db.turn = () => new Promise((r) => setTimeout(r, Math.random() * 3));
+    const both = await Promise.all([buy(), buy()]);
+    db.turn = async () => {};
+    const went = orders().slice(1).filter((o) => o.state !== "FAILED");
+    say(went.length <= 1 && both.filter((r) => r.status === 200).length === went.length && books().locked === went.reduce((s, o) => s + o.notionalMicroUsd + o.feeMicroUsd, 0n), "two at once are not both let off the same", { both, went });
+    say(both.filter((r) => r.status !== 200).every((r) => r.status === 409 && r.body.error === "QUOTE_STALE_RETRY" && /Nothing was charged/.test(r.body.detail)), "and the other is told to try again", both);
+
+    await start();
+    await through(await buy());
+    Object.assign(orders()[0], { state: "REFUNDED", createdAt: new Date(Date.now() - 60_000) });
+    say((await buy()).body.quote.sigmaFeeMicroUsd === "173783", "a fee that was only written down is not owed back: the refund had it in it");
   }
 
   /* ───────────── what is there ───────────── */

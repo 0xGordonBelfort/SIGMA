@@ -47,12 +47,14 @@ import {
 } from "@solana/spl-token";
 import { CHAINS, type SigmaChain } from "@/lib/wallets/chains";
 import { readJupiterRouteArgs } from "@/lib/execution/solana/jupiterRoute";
+import { withFee, type FeeLeg } from "@/lib/execution/feeLeg";
 import { assertSpendBounded } from "@/lib/execution/solana/spendBound";
 import { solanaRpcUrl } from "@/lib/execution/debridge";
 import {
   NoRouteError,
   RoutePreflightUnavailableError,
   UnsafeRouteError,
+  type BuildOptions,
   type BuiltRoute,
   type IntentStatus,
   type RouteProvider,
@@ -340,6 +342,8 @@ const QUOTE_TIMEOUT_MS = 8_000;
  * build() is covered — it is not.
  */
 const BUILD_TIMEOUT_MS = 12_000;
+/** What one packet on Solana holds. */
+const MAX_TX_BYTES = 1_232;
 const STATUS_TIMEOUT_MS = 15_000;
 
 export class RelayProvider implements RouteProvider {
@@ -491,7 +495,7 @@ export class RelayProvider implements RouteProvider {
     };
   }
 
-  async build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute> {
+  async build(intent: TradeIntent, quote: RouteQuote, { fee: asked }: BuildOptions = {}): Promise<BuiltRoute> {
     // Re-quote rather than reuse the scoring quote's steps. A solver's offer is
     // live, and the bytes the user signs must come from the same response that
     // produced the amounts we lock against — the deBridge path learned this as
@@ -597,12 +601,22 @@ export class RelayProvider implements RouteProvider {
 
     const { blockhash, lastValidBlockHeight } =
       await connection.getLatestBlockhash("confirmed");
-    const message = new TransactionMessage({
-      payerKey: new PublicKey(intent.sender),
-      recentBlockhash: blockhash,
-      instructions,
-    }).compileToV0Message(lookupTables);
-    const tx = new VersionedTransaction(message);
+    const sender = new PublicKey(intent.sender);
+    /** Relay's instructions, and Sigma's fee behind them (feeLeg.ts). */
+    const compile = (leg: FeeLeg | null): VersionedTransaction => {
+      const message = new TransactionMessage({
+        payerKey: sender,
+        recentBlockhash: blockhash,
+        instructions: [...instructions, ...(leg?.instructions ?? [])],
+      }).compileToV0Message(lookupTables);
+      const tx = new VersionedTransaction(message);
+      let length = Infinity; // web3.js cannot even write down more than one packet holds
+      try {
+        length = tx.serialize().length;
+      } catch {}
+      if (length > MAX_TX_BYTES) throw new UnsafeRouteError("Relay's transaction is too long to send");
+      return tx;
+    };
 
     // The user signs these bytes as their Quick Buy, and the ledger debits
     // `inRaw`. Relay's instructions were never inspected, so a bad or
@@ -618,18 +632,23 @@ export class RelayProvider implements RouteProvider {
     const floorOutRaw =
       (quote.estimatedOutRaw * (10_000n - BigInt(intent.slippageBps))) / 10_000n;
     if (sameChain) assertSameChainSwapShape(instructions, intent, floorOutRaw);
-    await assertSpendBounded(
-      connection,
-      tx,
-      {
-        owner: intent.sender,
-        sell: { token: intent.sell.token, raw: inRaw },
-        buy: sameChain
-          ? { token: intent.buy.token, raw: floorOutRaw, recipient: intent.recipient }
-          : null,
-      },
-      lookupTables
-    );
+    const { built: tx, fee } = await withFee(sender, asked, async (leg) => {
+      const bytes = compile(leg);
+      await assertSpendBounded(
+        connection,
+        bytes,
+        {
+          owner: intent.sender,
+          sell: { token: intent.sell.token, raw: inRaw },
+          buy: sameChain
+            ? { token: intent.buy.token, raw: floorOutRaw, recipient: intent.recipient }
+            : null,
+          fee: leg?.raw,
+        },
+        lookupTables
+      );
+      return bytes;
+    });
 
     return {
       provider: this.id,
@@ -656,6 +675,7 @@ export class RelayProvider implements RouteProvider {
       minReceiveRaw,
       actualInRaw: inRaw,
       lastValidBlockHeight: BigInt(lastValidBlockHeight),
+      fee,
     };
   }
 

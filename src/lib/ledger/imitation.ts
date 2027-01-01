@@ -125,9 +125,10 @@ export class ImitationDb {
       }
       const has = row[key] as never;
       if (want === null || typeof want !== "object" || want instanceof Date) return has === want;
-      const f = want as { in?: unknown[]; lt?: never; startsWith?: string; not?: unknown; equals?: unknown; mode?: string };
+      const f = want as { in?: unknown[]; lt?: never; gt?: never; startsWith?: string; not?: unknown; equals?: unknown; mode?: string };
       if (f.in) return f.in.includes(has);
       if (f.lt !== undefined) return has < f.lt;
+      if (f.gt !== undefined) return has > f.gt;
       if (f.startsWith !== undefined) return String(has).startsWith(f.startsWith);
       if (f.not !== undefined) return has !== f.not;
       if (f.equals !== undefined) {
@@ -255,6 +256,11 @@ export class ImitationDb {
     return {
       findMany: find,
       count: async (a?: FindArgs) => (await find(a)).length,
+      aggregate: async ({ where, _sum }: { where: Where; _sum: Record<string, true> }) => {
+        const rows = await find({ where });
+        const sum = (of: string) => rows.reduce((s, r) => s + (r[of] as bigint), 0n);
+        return { _sum: Object.fromEntries(Object.keys(_sum).map((of) => [of, rows.length ? sum(of) : null])) };
+      },
       findFirst: async (a?: FindArgs) => (await find(a))[0] ?? null,
       findUnique: async (a: FindArgs) => (await find(a))[0] ?? null,
       create: ({ data }: { data: Row }) =>

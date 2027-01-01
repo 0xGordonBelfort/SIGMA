@@ -491,10 +491,10 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
   check(maxStockNotionalUsd(0n, 70) === 0 && maxStockNotionalUsd(10n ** 15n, 70) === STOCK_MAX_ORDER_USD,
     "MAX is 0 on an empty balance and capped at the ticket's ceiling");
   check(maxStockNotionalUsdFor("solana", 100_000_000n) === 99.3 &&
-      maxStockNotionalUsdFor("base", 100_000_000n) === 99.05 &&
-      maxStockNotionalUsdFor("base", 20_000_000n) === 19.6 &&
-      maxStockNotionalUsdFor("robinhood", 4_000_000n) === 3.9,
-    "MAX per chain: $100 → $99.30 Solana / $99.05 Base; $20 → $19.60; $4 → $3.90 (cross-chain bands)");
+      maxStockNotionalUsdFor("base", 100_000_000n) === 99.5 &&
+      maxStockNotionalUsdFor("base", 20_000_000n) === 19.9 &&
+      maxStockNotionalUsdFor("robinhood", 4_000_000n) === 3.98,
+    "MAX per chain: $100 → $99.30 Solana / $99.50 Base; $20 → $19.90; $4 → $3.98 (one flat 0.50% off Solana)");
   const p = (costBps: number) => ({ notionalMicroUsd: 100_000_000n, sigmaFeeMicroUsd: 700_000n, costBps });
   check(armSentence("BULL", 100, p(431)).startsWith("BULL is thinly traded") &&
       armSentence("NVDAX", 100, p(12)).startsWith("Tap again to spend $100.70 on NVDAX (incl. $0.70 fee)."),
@@ -509,6 +509,22 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
     "a pre-lock refusal names the stock and says 'Nothing was charged' exactly once, or that nothing was bought");
   check([stockSellRefusal("NVDAX"), stockDemoRefusal("NVDAX")].every((s) => s.includes("NVDAX") && /Nothing was charged/.test(s)),
     "the sell and sample-data refusals name the stock");
+}
+
+console.log("\n§11 Sigma's fee leaves with the trade (the running half is in routes, jupiter and orderBooks .check.ts)");
+{
+  const setting = /process\.env\.RAIL_FEE_TREASURY_SOLANA\b/;
+  const readers = [...walk("src"), ...walk("scripts")].filter((f) => !f.endsWith(".check.ts") && setting.test(code(f)));
+  check(readers.join() === "src/lib/execution/tradeFee.ts",
+    "the treasury's address is read in one place, by its own name, and by no watcher", readers.join(", "));
+  const carried = code("src/lib/execution/feeLeg.ts");
+  check(!/process\.env/.test(carried) && !/["']server-only["']/.test(carried),
+    "feeLeg.ts reads no setting and loads under plain Node: both watchers take it");
+  for (const w of ["scripts/intent-watcher.ts", "scripts/usdc-deposit-watcher.ts"]) {
+    check(/const LEASE_HOLDER = watcherHolder\(/.test(code(w)), `${w} holds its lease under a name that says it books a carried fee`);
+  }
+  check(/await checkCarriedFees\(db\)/.test(bodyAt(code("src/lib/ledger/reconcile.ts"), "export async function runReconciliation(")),
+    "the reconciliation names a fee that was carried and booked as if it was not");
 }
 
 console.log(`\n${failures === 0 ? "PASS" : `FAIL — ${failures} check(s)`}`);

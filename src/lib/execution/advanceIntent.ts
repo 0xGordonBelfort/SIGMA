@@ -30,6 +30,7 @@ import { prisma } from "@/lib/prisma";
 import { caip2For, chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { providerFor } from "@/lib/execution/router";
 import { orderSide } from "@/lib/execution/orderSide";
+import { collectedFee } from "@/lib/execution/feeLeg";
 import {
   chainHead,
   findLandedByMessageHash,
@@ -54,6 +55,7 @@ import {
   readLanded,
 } from "@/lib/ledger/solanaArrivals";
 import { WSOL_MINT } from "@/lib/execution/solana/venues";
+import { microUsdToRaw } from "@/lib/ledger/assets";
 
 /** Sent, and not yet closed. */
 export const OPEN_STATES: IntentState[] = [
@@ -402,11 +404,14 @@ async function saleArrived(
     await review(intent, "SALE_BROUGHT_NOTHING", "the sale landed but no dollars arrived.");
     return;
   }
+  // What the sale fetched, and not what was left of it: every list takes the fee off
+  // this figure, whichever way the fee went.
+  const fetched = brought + microUsdToRaw(collectedFee(intent), intent.buyDecimals);
   const res = await settleIntent(intent, OPEN_STATES, {
     destTxId: signature,
-    buyFilledRaw: brought,
+    buyFilledRaw: fetched,
   });
-  if (res.ok) console.log(`[intents] ${intent.id} SOLD for ${brought} raw`);
+  if (res.ok) console.log(`[intents] ${intent.id} SOLD for ${fetched} raw`);
 }
 
 /**

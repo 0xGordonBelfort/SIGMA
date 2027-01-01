@@ -34,6 +34,9 @@ import { CHAINS } from "../src/lib/marketTokens/dexscreener";
 import {
   bondingTierFor,
   computeCrossChainFeeMicroUsd,
+  crossChainFeeLabel,
+  referralShare,
+  REFERRER_SHARE_PCT,
   computeTradeFeesForTier,
   creatorFeeLabelFor,
   creatorLegBpsFor,
@@ -3366,10 +3369,10 @@ function main() {
   // enforces this one, so without a pin it can drift silently — and it is the
   // schedule that was actually negotiated.
   console.log("");
-  const EXPECTED_BANDS = [
-    { upTo: 5_000_000n, flat: 100_000n, bps: undefined },
-    { upTo: 47_500_000n, flat: undefined, bps: 200 },
-    { upTo: 190_000_000n, flat: 950_000n, bps: undefined },
+  // Founder, 2026-12-30 (GitHub issue 169): a flat 0.50% on every network but
+  // Solana. The four steps of before ($0.10 / 2% / $0.95 / 0.50%) are gone, and
+  // may not come back by themselves.
+  const EXPECTED_BANDS: Array<{ upTo: bigint | null; flat: bigint | undefined; bps: number | undefined }> = [
     { upTo: null, flat: undefined, bps: 50 },
   ];
   // ⚠️ PIN THE BANDS THE PRICE IS COMPUTED FROM. This pinned the module
@@ -3406,13 +3409,30 @@ function main() {
     }
     return -1n;
   };
-  for (const n of [2_000_000n, 10_000_000n, 100_000_000n, 500_000_000n]) {
+  for (const n of [2_000_000n, 4_990_000n, 5_000_000n, 25_000_000n, 47_500_000n, 50_000_000n, 100_000_000n, 190_000_000n, 500_000_000n]) {
     const charged = computeCrossChainFeeMicroUsd(n);
     check(
       charged === negotiatedFee(n),
       `a $${(Number(n) / 1e6).toFixed(2)} order is charged the negotiated $${(Number(negotiatedFee(n)) / 1e6).toFixed(4)} (got $${(Number(charged) / 1e6).toFixed(4)})`
     );
+    check(
+      charged === (n * 50n) / 10_000n && crossChainFeeLabel(n) === "0.50%" && crossChainFeeLabel(n, true) === "0.45%",
+      `... which is 0.50% of it, and 0.45% for somebody who joined with a code (${crossChainFeeLabel(n)}, ${crossChainFeeLabel(n, true)})`
+    );
   }
+  // ── AND WHAT THE REFERRER EARNS IS A SHARE OF THAT FEE, NEVER BESIDE IT ──
+  // Founder, 2026-12-25: a flat 25% of the fee on a token that did not launch
+  // with us, on every network. Executed for both rates.
+  check(REFERRER_SHARE_PCT === 25, `the referrer earns 25% of the fee (got ${REFERRER_SHARE_PCT}%)`);
+  for (const [what, fee] of [
+    ["$50 on another network", computeCrossChainFeeMicroUsd(50_000_000n)],
+    ["$50 on Solana", (50_000_000n * BigInt(FEE_TIERS.nonplatform_solana.totalBps)) / 10_000n],
+    ["the smallest order", computeCrossChainFeeMicroUsd(2_000_000n, { referred: true })],
+  ] as const) {
+    const share = referralShare(fee);
+    check(share === fee / 4n && share < fee, `${what}: of a fee of ${fee} the referrer gets ${share}, Sigma keeps ${fee - share}`);
+  }
+  check(referralShare(0n) === 0n && referralShare(3n) === 0n, "and of no fee, or next to none, nothing");
   // ⚠️ AND THE FIELDS THE BANDS DO NOT CARRY. EXPECTED_BANDS pins three
   // properties; the referral discount lives on the TIER and was pinned nowhere,
   // so 10% -> 40% changed what every referred cross-chain trade is charged with
@@ -3552,16 +3572,16 @@ function main() {
     check(worstRef === null, "and the REFERRED schedule is monotone as well");
   }
 
-  // ── 7. NO BAND PRICES BELOW COST ──
-  // Measured Relay cost on this route is ~$0.021 at the small end. The cheapest
-  // the schedule can ever charge is the first flat band, discounted by the
-  // referral. If an edit ever takes that under the rail cost, every small trade
-  // loses money — silently, because nothing else would notice.
-  const MEASURED_RAIL_COST_MICRO_USD = 21_400n; // Relay, $2 order, measured
-  const cheapest = computeCrossChainFeeMicroUsd(1_000_000n, { referred: true });
+  // ── 7. NO SIZE IS FREE, AND NONE IS SOLD AT A LOSS ──
+  // The flat rate has no smallest fee, so the smallest order says whether rounding
+  // ever swallows it. What the rail costs (about $0.021 on Relay) is no part of
+  // this: the buyer receives that much less, so it never comes out of Sigma's fee.
+  // That sentence is held to the two rails' own code: each scores a route by what
+  // arrives, and neither takes anything of Sigma's.
+  const cheapest = computeCrossChainFeeMicroUsd(2_000_000n, { referred: true });
   check(
-    cheapest > MEASURED_RAIL_COST_MICRO_USD,
-    `cheapest possible fee $${(Number(cheapest) / 1e6).toFixed(4)} > rail cost $${(Number(MEASURED_RAIL_COST_MICRO_USD) / 1e6).toFixed(4)}`
+    cheapest === 9_000n,
+    `the smallest order, referred, still pays 0.45% of $2: $${(Number(cheapest) / 1e6).toFixed(4)}`
   );
 
   console.log("");

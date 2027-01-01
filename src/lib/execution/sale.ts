@@ -10,8 +10,10 @@
 // settled there, and one of them goes through.
 //
 // What it brings lands in that same wallet as USDC. The dollars are booked when
-// the sale lands (advanceIntent.ts), less Sigma's fee (deposits.ts, saleFeeOn),
-// and can be spent once the network can no longer take them back.
+// the sale lands (advanceIntent.ts) and can be spent once the network can no longer
+// take them back. Sigma's fee has left the wallet by then, in the sale's own
+// transaction (feeLeg.ts). One that could not go with it comes out of the dollars as
+// they become spendable (deposits.ts, saleFeeOn).
 //
 // The route (api/intents/sell) knows who is asking and from which wallet; what
 // is done about it is here, where a check can run it.
@@ -28,6 +30,7 @@ import { providerFor, routeIntent, type RouteDecision } from "@/lib/execution/ro
 import { closeIfShared } from "@/lib/execution/settlement";
 import { readHolding } from "@/lib/execution/solana/holding";
 import { marketOf } from "@/lib/execution/solana/outsideCoin";
+import { feeNotes, feeToCarry, referrerOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
 import {
   InsufficientSellBalanceError,
   RoutePreflightUnavailableError,
@@ -177,7 +180,9 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
     sender: wallet.address,
     ...(outsideCoin ? { outsideCoin } : {}),
   };
+  const referrerId = conversion ? null : await referrerOf(asked.userId);
   const checkPrice = priceCheck({ chain: "solana", token, side: "sell" });
+  const feeGoesTo = conversion ? null : whereTheFeeGoes(connection); // it never throws
   const report: { considered?: RouteDecision["considered"] } = {};
   const decision = await routeIntent(intent, report);
   if (!decision) {
@@ -200,9 +205,12 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
   if (!price.ok) return refused(price.no);
   if (price.roomBps !== null) intent.slippageBps = Math.min(intent.slippageBps, price.roomBps);
 
+  const feeTo = await feeGoesTo;
   let built: BuiltRoute;
   try {
-    built = await providerFor(decision.best.provider).build(intent, decision.best);
+    built = await providerFor(decision.best.provider).build(intent, decision.best, {
+      fee: feeTo ? feeToCarry(feeTo, fee) : undefined,
+    });
   } catch (e) {
     if (e instanceof InsufficientSellBalanceError) {
       return refuse(
@@ -249,6 +257,7 @@ export async function quoteSale(asked: SaleAsked): Promise<SaleAnswer> {
           kind: built.kind,
           netMicroUsd: decision.best.netMicroUsd.toString(),
           feesMicroUsd: decision.best.feesMicroUsd.toString(),
+          ...(feeTo ? feeNotes({ to: feeTo, feeMicroUsd: fee, outcome: built.fee, referrerId }) : {}),
           considered: decision.considered.map((c) => ({
             provider: c.provider,
             netMicroUsd: c.netMicroUsd?.toString() ?? null,

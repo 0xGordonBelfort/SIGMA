@@ -1,6 +1,6 @@
 import "server-only";
 
-import { platformFeeTotal } from "@/lib/ledger/accounts";
+import { platformFeeCollectedTotal, platformFeeTotal } from "@/lib/ledger/accounts";
 import { nativeSpotToMicroUsd } from "@/lib/gas/usdQuote";
 import { CHAINS } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
@@ -12,12 +12,15 @@ import { ROBINHOOD_ROWS_OF_THIS_NETWORK } from "@/lib/launchpad/evmNetwork";
 /**
  * The treasury, both chains, in ONE USD number.
  *
- * ── WHY THIS IS THREE NUMBERS AND NOT ONE BALANCE ──
- * Sigma's treasury income arrives in three different states and conflating them
- * would overstate what is actually spendable:
+ * ── WHY THIS IS FOUR NUMBERS AND NOT ONE BALANCE ──
+ * Sigma's treasury income arrives in different states and conflating them would
+ * overstate what is actually spendable:
  *
- *   BOOKED    — already in the USD ledger (LedgerAccount PLATFORM_FEE). This is
- *               the cross-chain intent fee, posted by settlement.ts.
+ *   COLLECTED — the fee on coins and stocks that did not launch here, sent to the
+ *               fee treasury in the transaction of the trade (execution/feeLeg.ts).
+ *   BOOKED    — the same fee where it could not go with its trade. It is in the USD
+ *               ledger (LedgerAccount PLATFORM_FEE) and its dollars are still in the
+ *               users' own wallets.
  *   UNCLAIMED — earned on chain and sitting in a contract's `claimable` mapping
  *               or a Solana treasury wallet, not yet swept. Real, but it has
  *               not moved.
@@ -103,9 +106,10 @@ export type TreasuryLeg = {
 const HELD_SCAN_LIMIT = 100;
 
 export type TreasuryReport = {
+  collectedMicroUsd: bigint;
   bookedMicroUsd: bigint;
   legs: TreasuryLeg[];
-  /** booked + every priceable leg. null when ANY leg failed — a partial total
+  /** collected + booked + every priceable leg. null when ANY leg failed — a partial total
    *  presented as a total is the same lie as a zero. */
   totalMicroUsd: bigint | null;
   degraded: boolean;
@@ -457,6 +461,7 @@ async function solanaHeldLamports(): Promise<{
 
 export async function treasuryReport(): Promise<TreasuryReport> {
   const booked = await platformFeeTotal();
+  const collected = await platformFeeCollectedTotal();
   const legs: TreasuryLeg[] = [];
 
   // ── Robinhood ──
@@ -664,8 +669,9 @@ export async function treasuryReport(): Promise<TreasuryReport> {
   );
   const totalMicroUsd = degraded
     ? null
-    : booked +
+    : collected +
+      booked +
       legs.reduce((a, l) => a + (l.unclaimedMicroUsd ?? 0n) + (l.heldMicroUsd ?? 0n), 0n);
 
-  return { bookedMicroUsd: booked, legs, totalMicroUsd, degraded };
+  return { collectedMicroUsd: collected, bookedMicroUsd: booked, legs, totalMicroUsd, degraded };
 }

@@ -75,6 +75,7 @@ import {
 } from "../src/lib/ledger/deposits";
 import { assetFor, isFastWithdraw } from "../src/lib/ledger/assets";
 import { creditSolanaArrivals, readLanded } from "../src/lib/ledger/solanaArrivals";
+import { watcherHolder } from "../src/lib/execution/feeLeg";
 import {
   CHAINS,
   DEPOSIT_WATCHED_CHAINS,
@@ -92,7 +93,7 @@ const prisma = new PrismaClient();
  *  tick lets a second instance steal the lease mid-write. */
 const LEASE_NAME = "usdc-deposit-watcher";
 const LEASE_TTL_MS = 90_000;
-const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+const LEASE_HOLDER = watcherHolder(`${process.pid}-${Date.now().toString(36)}`);
 
 /** Thrown ONLY when another instance genuinely holds the lease. Distinct from
  *  a transport error so the retry loop cannot mistake one for the other. */
@@ -412,7 +413,7 @@ async function acquireChainLocks(chains: SigmaChain[]): Promise<void> {
   }
 
   console.log(
-    `[watcher] lease acquired (${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s) ` +
+    `[watcher] lease acquired (${LEASE_HOLDER}, ttl ${LEASE_TTL_MS / 1000}s) ` +
       `for: ${chains.join(", ")}`
   );
 }

@@ -13,6 +13,7 @@
 // integer micro-USD BigInt. The two are never mixed, and neither is ever a
 // JS number.
 
+import type { FeeLegRequest, FeeOutcome } from "@/lib/execution/feeLeg";
 import type { SigmaChain } from "@/lib/wallets/chains";
 
 /** One side of a trade. */
@@ -146,6 +147,14 @@ export type BuiltRoute = {
    * Gates releasing the lock — see CrossChainIntent.lastValidBlockHeight.
    */
   lastValidBlockHeight: bigint | null;
+  /** What became of the fee it was asked to take along. Left out by a rail whose
+   *  bytes nothing can be added to. */
+  fee?: FeeOutcome | null;
+};
+
+export type BuildOptions = {
+  /** Sigma's fee, to be paid by the same transaction (feeLeg.ts). */
+  fee?: FeeLegRequest;
 };
 
 export type IntentStatus = {
@@ -174,7 +183,7 @@ export interface RouteProvider {
   readonly id: ProviderId;
   supports(from: SigmaChain, to: SigmaChain): boolean;
   quote(intent: TradeIntent): Promise<RouteQuote | null>;
-  build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute>;
+  build(intent: TradeIntent, quote: RouteQuote, options?: BuildOptions): Promise<BuiltRoute>;
   status(providerOrderId: string, sourceTxId: string): Promise<IntentStatus>;
 }
 

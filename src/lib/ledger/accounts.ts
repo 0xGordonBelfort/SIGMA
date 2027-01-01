@@ -253,17 +253,12 @@ export async function userBalances(userId: string): Promise<UserBalances> {
 
 /**
  * Summed across shards — never read a single PLATFORM_FEE row and call it the
- * total.
+ * total: FEE_SHARDS is 16, so one row under-reports by up to 16x and looks
+ * plausible while doing it. Import this; do not re-derive it.
  *
- * ⚠️ NO CALLERS TODAY (verified 2026-08-29). Fees ARE written —
- * src/lib/execution/settlement.ts posts them via platformFeeAccount() — but
- * nothing in the app reads the total back, so this function is currently the
- * rule for a read that does not exist yet.
- *
- * It is kept rather than deleted because the first revenue dashboard is exactly
- * where the single-row mistake gets made, and there is no live caller to copy:
- * FEE_SHARDS is 16, so reading one PLATFORM_FEE row under-reports by up to 16x
- * and looks plausible while doing it. Import this; do not re-derive it.
+ * These are the fees whose dollars are still in the users' own wallets. One that
+ * left with its trade is entered as a DEBIT and a CREDIT at once and nets to
+ * nothing here: platformFeeCollectedTotal has those.
  */
 export async function platformFeeTotal(): Promise<bigint> {
   const rows = await prisma.ledgerAccount.findMany({
@@ -271,4 +266,23 @@ export async function platformFeeTotal(): Promise<bigint> {
     select: { balanceMicroUsd: true },
   });
   return rows.reduce((a, r) => a + r.balanceMicroUsd, 0n);
+}
+
+/** Every fee that has left a user's wallet for the treasury, in the transaction of
+ *  the trade it is the fee for (src/lib/execution/feeLeg.ts). */
+export async function platformFeeCollectedTotal(): Promise<bigint> {
+  const sum = await prisma.ledgerEntry.aggregate({
+    where: {
+      direction: "CREDIT",
+      account: { ownerType: "PLATFORM", kind: "PLATFORM_FEE", currency: "USD" },
+      // What takes a fee out of this account again for another reason, a deposit that
+      // the network took back, is a transfer of its own kind and is not in the list.
+      transfer: {
+        kind: { in: ["INTENT_SETTLE", "INTENT_STRAND", "INTENT_REFUND", "DEPOSIT_FINALIZE"] },
+        status: "POSTED",
+      },
+    },
+    _sum: { amountMicroUsd: true },
+  });
+  return sum._sum.amountMicroUsd ?? 0n;
 }

@@ -199,6 +199,16 @@ export function run(
         w.delete(at(0));
       } else if (d[0] === 3) {
         if (!move("", at(0), at(1), d.readBigUInt64LE(1))) return gaveUp(n, 1, "Program log: Error: insufficient funds", program);
+      } else if (d[0] === 12) {
+        // TransferChecked: from, the coin, to, whose it is; so much of it, and its decimals.
+        const to = w.get(at(2));
+        const mintOf = (x: Account) => new PublicKey(x.data.subarray(0, 32)).toBase58();
+        if (!to?.data.length) return failed({ InstructionError: [n, "InvalidAccountData"] });
+        if (to.data[108] === 2 || a.data[108] === 2) return gaveUp(n, 17, "Program log: Error: Account is frozen", program);
+        if (mintOf(a) !== at(1) || mintOf(to) !== at(1)) return gaveUp(n, 3, "Program log: Error: Account not associated with this Mint", program);
+        if (w.get(at(1))!.data[44] !== d[9]) return gaveUp(n, 18, "Program log: Error: the provided decimals value different from the Mint decimals", program);
+        if (new PublicKey(a.data.subarray(32, 64)).toBase58() !== at(3)) return gaveUp(n, 4, "Program log: Error: owner does not match", program);
+        if (!move(at(1), at(0), at(2), d.readBigUInt64LE(1))) return gaveUp(n, 1, "Program log: Error: insufficient funds", program);
       } else if (d[0] === 4) {
         a.data.writeUInt32LE(1, 72);
         new PublicKey(at(1)).toBuffer().copy(a.data, 76);

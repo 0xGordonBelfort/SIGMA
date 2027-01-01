@@ -14,6 +14,8 @@
 //   • the bought coin's account, the recipient's own, rises by at least the
 //     order's floor ("nothing left that should not" says nothing about whether
 //     the coin arrived);
+//   • where Sigma's fee is part of it (feeLeg.ts), exactly that much more may
+//     leave their dollars, or that much less arrive there;
 //   • no other token account of theirs falls or is closed;
 //   • none of their accounts, the wallet itself included, ends in anybody
 //     else's hands: a CPI Approve, SetAuthority or Assign moves nothing now and
@@ -47,6 +49,7 @@ import {
 import { JUPITER_V6_PROGRAM } from "@/lib/execution/solana/jupiterRouteV2";
 import { accountFor, readMints } from "@/lib/execution/solana/mints";
 import { WSOL_MINT } from "@/lib/execution/solana/venues";
+import { assetFor } from "@/lib/ledger/assets";
 
 /** The most SOL a swap may cost beyond what it sells: network and priority fees
  *  plus rent for every token account the route opens. MEASURED 2026-11-24 on
@@ -72,6 +75,9 @@ export type SpendOrder = {
   /** A swap: what has to be there afterwards, at least. Null for a bridge
    *  deposit, whose other half happens on another chain. */
   buy: { token: string; raw: bigint; recipient: string } | null;
+  /** Sigma's fee in these same bytes, raw USDC: on top of what a purchase spends,
+   *  out of what a sale brings. */
+  fee?: bigint;
 };
 
 /** The order would not go through on chain. */
@@ -270,6 +276,10 @@ export async function assertSpendBounded(
   const owner = new PublicKey(order.owner);
   const sellsSol = order.sell.token === WSOL_MINT;
   const buysSol = order.buy?.token === WSOL_MINT;
+  const dollars = assetFor("solana").address;
+  const fee = order.fee ?? 0n;
+  const mostOut = order.sell.raw + (order.sell.token === dollars ? fee : 0n);
+  const leastIn = order.buy ? order.buy.raw - (order.buy.token === dollars ? fee : 0n) : 0n;
   if (buysSol && order.buy!.recipient !== order.owner) {
     throw new UnsafeRouteError("SOL can only be bought into the wallet that pays");
   }
@@ -310,7 +320,7 @@ export async function assertSpendBounded(
   const has = sellsSol
     ? (wallet?.lamports ?? 0n)
     : (tokenAccount(before.get(source.toBase58()) ?? null)?.amount ?? 0n);
-  if (has < order.sell.raw) throw new InsufficientSellBalanceError(has, order.sell.raw);
+  if (has < mostOut) throw new InsufficientSellBalanceError(has, mostOut);
 
   // Theirs already, or opened by these bytes. The rest is the venues' business.
   const watched = keys
@@ -400,19 +410,19 @@ export async function assertSpendBounded(
         throw new UnsafeRouteError("the bought coin's account is not the user's");
       }
       const received = post.amount - (pre?.amount ?? 0n);
-      if (received < order.buy!.raw) {
+      if (received < leastIn) {
         throw new UnsafeRouteError(
-          `it delivers ${received} of the bought coin, below the order's floor of ${order.buy!.raw}`
+          `it delivers ${received} of the bought coin, below the order's floor of ${leastIn}`
         );
       }
       continue;
     }
     if (post.mint === WSOL_MINT) continue; // counted in the pot
     const spent = (pre?.amount ?? 0n) - post.amount;
-    if (spent > (isSource ? order.sell.raw : 0n)) {
+    if (spent > (isSource ? mostOut : 0n)) {
       throw new UnsafeRouteError(
         isSource
-          ? `it spends ${spent} of the sold coin, more than the order's ${order.sell.raw}`
+          ? `it spends ${spent} of the sold coin, more than the order's ${mostOut}`
           : `it takes ${spent} from token account ${k}, which the order never spends`
       );
     }

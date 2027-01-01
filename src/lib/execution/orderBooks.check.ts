@@ -33,6 +33,7 @@ console.error = () => {};
 
 const USER = "user-1";
 const WALLET = Keypair.generate().publicKey;
+const TREASURY = Keypair.generate().publicKey.toBase58();
 const STOCK = "Xsc9qvGR1efVDFGLrVsmkzv3qi45LTBjeUKSPmx9qEh";
 const SOL = "So11111111111111111111111111111111111111112";
 const usd = (n: number) => BigInt(Math.round(n * 1_000_000));
@@ -304,7 +305,10 @@ async function main() {
     pending?: number;
     /** How much of the $100 the books say is no longer in the wallet. */
     left?: number;
+    /** Sigma's, and still in the wallet. */
     fees?: number;
+    /** Sigma's, and gone to the treasury with the order. */
+    collected?: number;
     filled?: bigint;
     tx?: string;
   };
@@ -323,6 +327,8 @@ async function main() {
     same("pending", db.balance({ kind: "USER_PENDING" }), usd(want.pending ?? 0));
     same("custody", db.balance({ kind: "EXTERNAL_WORLD" }), usd((want.left ?? 0) - 100));
     same("Sigma's fee", db.balance({ kind: "PLATFORM_FEE" }), usd(want.fees ?? 0));
+    const gone = db.rows("ledgerEntry", { direction: "CREDIT", account: { kind: "PLATFORM_FEE" } });
+    same("what the treasury has of it", gone.reduce((s, x) => s + (x.amountMicroUsd as bigint), 0n), usd(want.collected ?? 0));
     if (CLOSED.includes(want.state) && !o.terminalAt) out.push("it is closed without a time");
     return out;
   }
@@ -336,6 +342,10 @@ async function main() {
     { account: dollars, mint: USDC, from: usd(95), to: usd(85) },
     { account: shares, mint: STOCK, from: 0n, to: stock },
   ];
+  /** The note of an order whose own transaction pays the fee too (feeLeg.ts). */
+  const paysFee = (fee: number) => ({
+    quote: { feeLeg: { v: 1, status: "embedded", raw: String(usd(fee)), treasuryAccount: TREASURY } },
+  });
   const sale = () => {
     const built = build([shares, dollars]);
     return {
@@ -351,6 +361,13 @@ async function main() {
       },
     };
   };
+
+  /** The same two, with Sigma's fee in the same bytes. */
+  const withFee = (stock: bigint): Moved[] => [{ ...buyMoves(stock)[0], to: usd(84.93) }, buyMoves(stock)[1]];
+  const saleWithFee: Moved[] = [
+    { account: shares, mint: STOCK, from: 12_000_000n, to: 0n },
+    { account: dollars, mint: USDC, from: usd(95), to: usd(118.832) },
+  ];
 
   type Story = { name: string; set: () => Promise<{ run: () => Promise<unknown>; end: () => string[] }> };
   const stories: Story[] = [
@@ -826,6 +843,95 @@ async function main() {
             await finalizeDeposit(arrived);
           },
           end: () => ended(id, { state: "FILLED", available: FREE - 10.07 + 9.98, left: 10 - 9.98, fees: 0.07 }),
+        };
+      },
+    },
+    {
+      name: "a purchase that took its fee along leaves nothing of it in the wallet",
+      set: async () => {
+        const { built, over } = bought();
+        const tx = land(built, withFee(5_100_000n));
+        const id = await place({ ...over, ...paysFee(0.07), sourceTxId: tx });
+        return {
+          run: () => bring(id),
+          end: () => ended(id, { state: "FILLED", available: FREE - 10.07, left: 10.07, collected: 0.07, filled: 5_100_000n, tx }),
+        };
+      },
+    },
+    {
+      name: "one that failed on chain paid no fee either",
+      set: async () => {
+        const { built, over } = bought();
+        const id = await place({ ...over, ...paysFee(0.07), sourceTxId: land(built, withFee(1n), { failed: true }) });
+        return { run: () => bring(id), end: () => ended(id, { state: "FAILED", code: "SOURCE_TX_REVERTED", available: FREE }) };
+      },
+    },
+    {
+      name: "nor did one that nobody signed",
+      set: async () => {
+        const id = await place({ builtMessageHash: bought().built.hash, ...paysFee(0.07) });
+        chain.height = 1_151;
+        return { run: () => bring(id), end: () => ended(id, { state: "EXPIRED", available: FREE }) };
+      },
+    },
+    {
+      name: "a note that names another fee than the order's is not believed",
+      set: async () => {
+        const { built, over } = bought();
+        const tx = land(built, buyMoves(5_100_000n));
+        const id = await place({ ...over, ...paysFee(0.06), sourceTxId: tx });
+        return { run: () => bring(id), end: () => ended(id, { state: "FILLED", available: FREE - 10.07, left: 10, fees: 0.07, tx }) };
+      },
+    },
+    {
+      name: "a bridge order that took its fee along, and was returned: the order comes back, the fee is the treasury's",
+      set: async () => {
+        const { built, over } = bought();
+        const paid = land(built, withFee(0n));
+        const id = await place({
+          ...over, ...paysFee(0.07), sourceTxId: paid, buyCaip2: caip2For("base"), buyToken: "0xcoin", buyDecimals: 18,
+        });
+        land(build([dollars]), [{ account: dollars, mint: USDC, from: usd(84.93), to: usd(94.93) }], { final: true });
+        relaySays = "refund";
+        return {
+          run: async () => {
+            await bring(id);
+            await bring(id);
+          },
+          end: () => ended(id, { state: "REFUNDED", available: FREE - 0.07, left: 0.07, collected: 0.07 }),
+        };
+      },
+    },
+    {
+      name: "a sale that took its fee along: the rest is in the balance once it is final",
+      set: async () => {
+        const { built, over } = sale();
+        const tx = land(built, saleWithFee);
+        const id = await place({ ...over, ...paysFee(0.168), state: "SOURCE_SUBMITTED", sourceTxId: tx }, false);
+        return {
+          run: async () => {
+            await bring(id);
+            chain.landed.get(tx)!.final = true;
+            await bring(id);
+          },
+          end: () => ended(id, { state: "FILLED", available: FREE + 23.832, left: -23.832, collected: 0.168, filled: usd(24), tx }),
+        };
+      },
+    },
+    {
+      name: "one that the deposit watcher found first pays it no second time",
+      set: async () => {
+        const { built, over } = sale();
+        const tx = land(built, saleWithFee, { final: true });
+        const id = await place({ ...over, ...paysFee(0.168) }, false);
+        chain.height = 1_151;
+        return {
+          run: async () => {
+            await watcherCredits(tx);
+            await finalizePendingSolana(USER, connection);
+            await bring(id);
+          },
+          end: () => ended(id, { state: "FILLED", available: FREE + 23.832, left: -23.832, collected: 0.168, filled: usd(24), tx }),
         };
       },
     },

@@ -43,6 +43,7 @@ import {
   LandedScanUnavailable,
   type ChainHead,
 } from "../src/lib/execution/landedScan";
+import { watcherHolder } from "../src/lib/execution/feeLeg";
 import { askChain } from "../src/lib/solana/landSigned";
 import { watcherSolanaRpcUrl } from "../src/lib/solana/mainnetRpc";
 import { runReconciliation } from "../src/lib/ledger/reconcile";
@@ -100,7 +101,7 @@ function intFromEnv(name: string, fallback: number): number {
 
 const LEASE_NAME = "sigma-intent-watcher";
 const LEASE_TTL_MS = 90_000;
-const LEASE_HOLDER = `${process.pid}-${Date.now().toString(36)}`;
+const LEASE_HOLDER = watcherHolder(`${process.pid}-${Date.now().toString(36)}`);
 
 /**
  * Two instances would both drive the same intent and could double-settle. The
@@ -1432,7 +1433,7 @@ async function main() {
     process.exit(0);
   }
   console.log(
-    `[intents] watcher started (lease ${LEASE_HOLDER.slice(0, 8)}, ttl ${LEASE_TTL_MS / 1000}s)`
+    `[intents] watcher started (lease ${LEASE_HOLDER}, ttl ${LEASE_TTL_MS / 1000}s)`
   );
   for (const sig of ["SIGINT", "SIGTERM"] as const) {
     process.on(sig, () => {

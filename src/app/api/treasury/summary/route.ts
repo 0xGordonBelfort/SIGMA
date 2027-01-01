@@ -36,6 +36,7 @@ export async function GET() {
   const r = await treasuryReport();
   return NextResponse.json(
     {
+      collected: usd(r.collectedMicroUsd),
       booked: usd(r.bookedMicroUsd),
       total: usd(r.totalMicroUsd),
       degraded: r.degraded,
