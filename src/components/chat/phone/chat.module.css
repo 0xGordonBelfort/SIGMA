@@ -405,7 +405,12 @@
   border-top-right-radius: 15px;
 }
 
-.waits {
+/* Not sent yet: a deeper green, and nothing of what is behind it shows through. */
+.mine.waits {
+  background: #3fb96d;
+}
+
+.waits .picture {
   opacity: 0.82;
 }
 
@@ -532,17 +537,19 @@
   color: #b9bab9;
 }
 
+/* On the green it is a bubble of the other side's own charcoal: a green on the green looks
+   washed out (founder, 2027-01-01). */
 .mine .quote {
-  border-left-color: #04200f;
-  background: rgba(4, 32, 15, 0.12);
+  border-left-color: #fff;
+  background: #1c1f1c;
 }
 
 .mine .quote b {
-  color: #04200f;
+  color: #4ade80;
 }
 
 .mine .quote span {
-  color: rgba(4, 32, 15, 0.76);
+  color: #d4d6d4;
 }
 
 /* A picture goes to the bubble's edge, and the words keep their distance. */
@@ -619,8 +626,16 @@
   background: #1c1f1c;
 }
 
+.mine.withCard {
+  background: none;
+}
+
 .mine.withCard .words {
   background: #4ade80;
+}
+
+.mine.waits.withCard .words {
+  background: #3fb96d;
 }
 
 .withCard .time {
