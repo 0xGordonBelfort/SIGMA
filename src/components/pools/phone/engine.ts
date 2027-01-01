@@ -7,7 +7,7 @@ import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { coinsFor, depositOf, nativeWorth, type PayPlan } from "./payWith";
 import { Stopped, TOO_SMALL, TooSmall, addToPool, slipped, takeFromPool, type Hands, type InHand, type PoolStep } from "./poolMoney";
 import type { SwapAsk, SwapEnd } from "./swapMoney";
-import { HOMES, type Pool, type PoolCoin } from "./types";
+import { otherOf, type Pool, type PoolCoin } from "./types";
 
 export interface PoolOutcome {
   ok: boolean;
@@ -33,6 +33,10 @@ export interface PoolEngine {
 export interface SwapEngine {
   /** Dollars of SOL, or of ETH, there are to swap. Null while not known. */
   cashUsd: number | null;
+  /** What is held of a stock, as its own Sell counts it. Null while not known. */
+  heldUsd?: number | null;
+  /** It is bought here, and never sold. */
+  oneWay?: boolean;
   /** What stays behind of what one coin brings when it is swapped for another. */
   kept: bigint;
   gate: TradeGate | null;
@@ -40,7 +44,7 @@ export interface SwapEngine {
   swap: (ask: SwapAsk) => Promise<SwapEnd>;
 }
 
-export const pairOf = (pool: Pool) => `${pool.coin.ticker} / ${HOMES[pool.coin.home].native}`;
+export const pairOf = (pool: Pool) => `${pool.coin.ticker} / ${otherOf(pool.coin.home, pool.sides).ticker}`;
 
 export const STEP_WORDS: Record<PoolStep, string> = { swapping: "Swapping\u2026", adding: "Adding\u2026", taking: "Taking out\u2026" };
 

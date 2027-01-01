@@ -20,6 +20,7 @@ export interface PracticeMoney {
 
 export interface SampleMoney {
   cashUsd: number;
+  held: PracticeMoney["held"];
   move: (to: (was: PracticeMoney) => PracticeMoney) => void;
 }
 

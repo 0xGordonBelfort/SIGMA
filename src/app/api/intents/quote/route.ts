@@ -39,6 +39,7 @@ import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
+import { STOCKS_NOT_HERE, stocksRegionOf } from "@/lib/stocks/region";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { catchUp } from "@/lib/execution/advanceIntent";
 
@@ -340,6 +341,12 @@ export async function POST(req: Request) {
    *  changes no routing and no fee: those follow `spotEquity` (same-chain)
    *  or stay the cross-chain path. */
   const stock = stockTokenFor(body.targetChain, body.targetToken);
+  // Where a stock may be bought from (lib/stocks/region.ts). Off until its switch
+  // is on, and never in the way of a sale.
+  if (stock && !stocksRegionOf(req.headers, "buy").allowed) {
+    const r = blocked("STOCKS_NOT_HERE", STOCKS_NOT_HERE, 403);
+    if (r) return r;
+  }
 
   // ── SOL → micro-USD, SERVER-SIDE, AND ONLY WHEN THERE IS SOL TO CONVERT ──
   // The comment on this block already said "a dollar amount needs no oracle at

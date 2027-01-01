@@ -2,8 +2,8 @@
 // with us and how each stands, how the curve of one that has none stands, and what a
 // wallet holds of the coins and the pools.
 //
-// A pool whose other side is not SOL or ETH (a coin paired with a stock) is left
-// out: every sum here is in those.
+// A pool whose other side is a dollar or a stock says so (PoolSides.against). One
+// paired with anything else is not shown: nobody could say what is in it.
 
 import { TOKEN_2022_PROGRAM_ID, TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync } from "@solana/spl-token";
 import { PublicKey, type Connection } from "@solana/web3.js";
@@ -12,10 +12,12 @@ import { readMarket, readTokenBalance, type Address } from "@/lib/evm/evmTradeCo
 import { decodeDexPoolState, dexPoolStateKeys } from "@/lib/solana/dexPoolState";
 import type { PoolSides } from "./poolMath";
 import { NO_ADDRESS, robinhoodCurve, robinhoodShares, robinhoodSides } from "./robinhoodPool";
-import { solanaCurve, solanaCurveKey, solanaSides } from "./solanaPool";
+import { solanaCurve, solanaCurveKey, solanaPairSides, solanaSides } from "./solanaPool";
 
 export interface Found {
-  sides: PoolSides;
+  /** Null for one on Solana that is paired with something on none of the app's lists: its
+   *  coin can't be had for SOL either. (On Robinhood the trade itself says so.) */
+  sides: PoolSides | null;
   /** Where its shares are kept: the pool itself on Robinhood, its LP coin on Solana. */
   address: string;
 }
@@ -49,9 +51,10 @@ export async function solanaPools(connection: Connection, mints: readonly string
   );
   const found = new Map<string, Found>();
   mints.forEach((mint, i) => {
-    const state = decodeDexPoolState(accounts[3 * i], accounts[3 * i + 1], accounts[3 * i + 2]);
-    const sides = solanaSides(state);
-    if (state && sides) found.set(mint, { address: state.pool.lpMint, sides });
+    const record = accounts[3 * i + 2];
+    const state = decodeDexPoolState(accounts[3 * i], accounts[3 * i + 1], record);
+    const sides = solanaSides(state) ?? solanaPairSides(state, mint, record);
+    if (state && (sides || state.isQuotePool)) found.set(mint, { address: state.pool.lpMint, sides });
   });
   return found;
 }
@@ -99,7 +102,7 @@ export async function robinhoodPools(client: PublicClient, launchpad: Address, t
     tokens.map(async (token) => {
       const market = await readMarket(client, launchpad, token as Address);
       if (!market?.migrated || NO_ADDRESS.test(market.pool)) return;
-      const sides = await robinhoodSides(client, market.pool);
+      const sides = await robinhoodSides(client, market.pool, true);
       if (sides) found.set(token, { address: market.pool, sides });
     })
   );

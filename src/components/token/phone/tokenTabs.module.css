@@ -718,6 +718,25 @@ p.aboutAsk {
   color: #fff;
 }
 
+/* A sentence in the figure's place: two lines of it, and no dots. */
+.lineSentence {
+  align-items: flex-start;
+  height: auto;
+  padding: 7px 0;
+}
+
+.lineSentence .lineDots {
+  min-width: 0;
+  visibility: hidden;
+}
+
+.lineSentence .lineValue {
+  flex: 0 1 auto;
+  max-width: 15em;
+  font-size: clamp(13px, 3.6vw, 14.5px);
+  text-align: right;
+}
+
 .team {
   display: flex;
   align-items: center;

@@ -16,7 +16,7 @@ import { usePositionEntry } from "@/components/token/phone/usePositionEntry";
 import { useAtRead } from "@/components/token/phone/useRead";
 import { useTokenTargets } from "@/components/token/phone/useTokenTarget";
 import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
-import { launchBuyTrade } from "@/lib/thesis/postTradeAssets";
+import { launchBuyTrade, stockBuyTrade } from "@/lib/thesis/postTradeAssets";
 import type { PoolCoin } from "./types";
 
 export interface AfterSwapProps {
@@ -29,11 +29,12 @@ export interface AfterSwapProps {
 }
 
 export function AfterSwap({ coin, done, practice, onClose }: AfterSwapProps) {
-  const { key: mint, home: chain, sample, ticker, name, imageUrl, priceUsd: priceNow, capUsd: capNow } = coin;
+  const { key: mint, home: chain, sample, stock, ticker, name, imageUrl, priceUsd: priceNow, capUsd: capNow } = coin;
   const asset = useMemo(() => {
+    if (stock) return stockBuyTrade(stock, done.id).asset;
     const trade = launchBuyTrade({ mint, ticker, chain, id: done.id });
     return { ...trade.asset, name, imageUrl };
-  }, [mint, ticker, chain, name, imageUrl, done]);
+  }, [stock, mint, ticker, chain, name, imageUrl, done]);
   const recorded = usePositionEntry({ chain, address: mint, enabled: !practice, sig: done.id });
   const capThen = useAtRead(recorded, capNow);
   const entry = entryAfterTrade({
@@ -56,7 +57,7 @@ export function AfterSwap({ coin, done, practice, onClose }: AfterSwapProps) {
         asset={asset}
         imageUrl={imageUrl}
         marketMint={asset.key}
-        thesesFrom={thesesUrl({ kind: sample ? "demo" : "launch", chain, address: mint })}
+        thesesFrom={thesesUrl({ kind: stock ? "stock" : sample ? "demo" : "launch", chain, address: mint })}
         priceNow={priceNow}
         capNow={capNow}
         savedTargets={targets.targets}

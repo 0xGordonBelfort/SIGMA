@@ -28,6 +28,7 @@ import { units } from "./poolMath";
 import type { Wallet } from "./poolMoney";
 import { robinhoodClient, robinhoodSend, robinhoodWallet } from "./robinhoodPool";
 import { solanaWallet } from "./solanaPool";
+import { stockSwap } from "./stockSwap";
 import { swapBy } from "./swapMoney";
 import { HOMES, type Pool, type PoolCoin, type PoolHome } from "./types";
 
@@ -119,8 +120,9 @@ export interface RealSwapProps {
 }
 
 function ForSwap({ coin, buys, nativeUsd, children }: RealSwapProps) {
-  const trade = usePhoneTrade(null, coin.priceUsd);
+  const trade = usePhoneTrade(coin.stock ?? null, coin.priceUsd);
   const wallet = useWallets()[coin.home];
+  if (coin.stock) return children(stockSwap(coin, trade, buys));
   return children({
     cashUsd: spendable(trade, coin.home, nativeUsd),
     kept: keptOf(trade, wallet, coin.home, nativeUsd),

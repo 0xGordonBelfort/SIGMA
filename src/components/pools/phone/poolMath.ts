@@ -5,12 +5,15 @@
 // a pool. Pure.
 
 import { DEX_LP_FEE_BPS, lpAprPct, resolveFeeTier } from "@/lib/launchpad/fees";
-import { HOMES, type Pool, type PoolCoin } from "./types";
+import { HOMES, otherOf, type Against, type Pool, type PoolCoin } from "./types";
 
 /** A pool as it stands, or the curve of a coin that has none yet. */
 export interface PoolSides {
   /** The network's own coin in it: lamports, or wei. */
   native: bigint;
+  /** What that is instead, in its own smallest units, where a pool is paired with a
+   *  dollar or a stock. */
+  against?: Against;
   /** The launched coin in it, in its smallest units. */
   coin: bigint;
   /** Shares of it there are. A curve has none. */
@@ -152,12 +155,18 @@ export const tradeFeeBps = (coin: Pick<PoolCoin, "pooled" | "home" | "capUsd">) 
 export const worth = (held: bigint | null, home: PoolCoin["home"], priceUsd: number | null) =>
   held === null || priceUsd === null ? null : plain(held, HOMES[home].coinDecimals) * priceUsd;
 
+/** A coin with this many dollars of it held. */
+export const withHeld = (coin: PoolCoin, heldUsd: number | null): PoolCoin => ({
+  ...coin,
+  heldUsd,
+  held: heldUsd === null || !coin.priceUsd ? null : units(heldUsd / coin.priceUsd, HOMES[coin.home].coinDecimals),
+});
+
 /** A coin at the price of what it trades on. */
 export function priced<T extends PoolCoin | null>(coin: T, sides: PoolSides | null, nativeUsd: number | null): T;
 export function priced(coin: PoolCoin | null, sides: PoolSides | null, nativeUsd: number | null): PoolCoin | null {
   if (coin === null || sides === null || nativeUsd === null || sides.coin <= 0n) return coin;
-  const { decimals, coinDecimals } = HOMES[coin.home];
-  const priceUsd = (plain(sides.native, decimals) * nativeUsd) / plain(sides.coin, coinDecimals);
+  const priceUsd = (plain(sides.native, otherOf(coin.home, sides).decimals) * nativeUsd) / plain(sides.coin, HOMES[coin.home].coinDecimals);
   return {
     ...coin,
     feeBps: sides.feeBps,
@@ -169,7 +178,7 @@ export function priced(coin: PoolCoin | null, sides: PoolSides | null, nativeUsd
 
 /** A pool in dollars, by what is in it: its coin's price is the pool's own. */
 export function inDollars({ coin, ...one }: Pick<Pool, "coin" | "id" | "address" | "sides" | "mine" | "volumeUsd" | "bornAt">, nativeUsd: number | null): Pool {
-  const usd = nativeUsd === null ? null : plain(one.sides.native, HOMES[coin.home].decimals) * nativeUsd * 2;
+  const usd = nativeUsd === null ? null : plain(one.sides.native, otherOf(coin.home, one.sides).decimals) * nativeUsd * 2;
   return {
     ...one,
     coin: { ...priced(coin, one.sides, nativeUsd), pooled: true, feeBps: one.sides.feeBps },

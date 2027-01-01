@@ -20,14 +20,17 @@ import { launchTradeChain } from "@/lib/launchpad/tradeChainGuard";
 import { useNativeUsd } from "@/lib/launchpad/useSolUsd";
 import { isDexConfigured } from "@/lib/solana/dexPrograms";
 import { getConnection } from "@/lib/solanaConfig";
+import { atRate } from "./against";
 import { robinhoodCurves, robinhoodHoldings, robinhoodPools, solanaCurves, solanaHoldings, solanaPools, type FoundCurves, type FoundPools, type Holdings } from "./chainPools";
 import { inDollars, priced, tradeFeeBps, worth, type PoolSides } from "./poolMath";
 import { robinhoodClient } from "./robinhoodPool";
 import type { PracticeMoney, SampleMoney } from "./sampleEngine";
 import { SAMPLE_CASH_USD, samplePools } from "./samples";
+import { stockSides } from "./stockSwap";
 import type { Pool, PoolCoin, PoolHome } from "./types";
 import { useAnswer } from "./useAnswer";
 import { useOwners } from "./useOwners";
+import { useStockPools } from "./useStockPools";
 
 export interface PoolMarket {
   pools: readonly Pool[];
@@ -78,11 +81,12 @@ const NETWORK: Record<PoolHome, Network> = {
   },
 };
 
-/** One network's pools, and what the reader's wallet has there. */
-function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | null) {
+/** One network's pools, and what the reader's wallet has there. `listed`: the coins are
+ *  known. An answer about none of them would stand for the one that counts. */
+function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | null, listed: boolean) {
   const here = useMemo(() => coins.filter((one) => one.home === home), [coins, home]);
   const readPools = useCallback(() => NETWORK[home].pools(here.filter((one) => one.launch.phase === "graduated").map((one) => one.key)), [home, here]);
-  const pools = useAnswer(home, readPools);
+  const pools = useAnswer(home, listed ? readPools : null);
   // Without the pools, what is held of the coins is still worth knowing.
   const at = pools.data ?? (pools.failed ? NO_POOLS : null);
   const readHoldings = useMemo(() => (owner && at ? () => NETWORK[home].holdings(owner, here.map((one) => one.key), at) : null), [home, here, owner, at]);
@@ -96,12 +100,14 @@ function useNetwork(home: PoolHome, coins: readonly PoolCoin[], owner: string | 
   return { pools, holdings, curves };
 }
 
-/** What a coin trades on as it stands: its pool with us, or its curve. Null for cash,
- *  and until it is read. A sample, and a pool on a practice run, is as it was left. */
+/** What a coin trades on as it stands: its pool with us, or its curve, and a stock its
+ *  market's price. Null for cash, and until it is read. A sample, and a pool on a practice
+ *  run, is as it was left. */
 export function useSides(coin: PoolCoin | null, market: PoolMarket, on: boolean): PoolSides | null {
   const { key = "", home, sample } = coin ?? {};
   const pool = market.pools.find((one) => one.coin.key === key);
-  const inHand = sample || (pool !== undefined && market.practice);
+  const atPrice = useMemo(() => (coin?.stock ? stockSides(coin) : null), [coin]);
+  const inHand = sample || coin?.stock !== undefined || (pool !== undefined && market.practice);
   const left = coin?.launch.phase === "graduated";
   const read = useMemo(() => {
     if (!on || !home || inHand) return null;
@@ -110,7 +116,7 @@ export function useSides(coin: PoolCoin | null, market: PoolMarket, on: boolean)
   }, [on, home, key, inHand, left]);
   const { data, again } = useAnswer(key, read, SIDES_MS);
   useWalletMoved(again);
-  return (inHand ? null : data) ?? pool?.sides ?? null;
+  return (inHand ? atPrice : data) ?? pool?.sides ?? null;
 }
 
 /** A launch as something to swap. Null for one that is not trading, or that neither
@@ -140,15 +146,19 @@ function useLaunched(on: boolean, prices: PoolMarket["prices"]): Omit<PoolMarket
   const list = useRead<{ launches?: FakeSigmaLaunch[] }>(on ? "/api/launchpad/live" : null, LAUNCHES_MS);
   const launched = useMemo(() => (list.data?.launches ?? []).flatMap((launch) => coinOf(launch) ?? []), [list.data]);
   const owners = useOwners();
-  const robinhood = useNetwork("robinhood", launched, on ? owners.robinhood.address : null);
-  const solana = useNetwork("solana", launched, on ? owners.solana.address : null);
+  const listed = list.data !== null;
+  const robinhood = useNetwork("robinhood", launched, on ? owners.robinhood.address : null, listed);
+  const solana = useNetwork("solana", launched, on ? owners.solana.address : null, listed);
   const networks = [
     { ...robinhood, owner: owners.robinhood },
     { ...solana, owner: owners.solana },
   ];
+  // One that is paired with a stock is worth what its shares are.
+  const paired = networks.some(({ pools }) => [...(pools.data?.values() ?? [])].some(({ sides }) => sides?.against?.kind === "stock"));
+  const rates = useStockPools(paired).data?.rates;
   const { coins, pools } = useMemo(() => {
     const pools: Pool[] = [];
-    const coins = launched.map((one): PoolCoin => {
+    const coins = launched.flatMap((one): PoolCoin | readonly PoolCoin[] => {
       const { home, key } = one;
       const at = home === "robinhood" ? robinhood : solana;
       // Nobody signed in holds nothing; a wallet that was not read is not known.
@@ -157,16 +167,20 @@ function useLaunched(on: boolean, prices: PoolMarket["prices"]): Omit<PoolMarket
       const coin = priced({ ...one, held, heldUsd: worth(held, home, one.priceUsd) }, at.curves.data?.get(key) ?? null, prices[home]);
       const found = at.pools.data?.get(key);
       if (!found) return coin;
+      if (!found.sides) return [];
+      const { sides, usd } = atRate(home, found.sides, prices[home], rates);
       const pool = inDollars(
-        { ...found, coin, id: key, mine: at.holdings.data?.shares.get(key) ?? none, volumeUsd: one.launch.volumeUsd24h, bornAt: Date.parse(one.launch.launchedAt) },
-        prices[home]
+        { ...found, sides, coin, id: key, mine: at.holdings.data?.shares.get(key) ?? none, volumeUsd: one.launch.volumeUsd24h, bornAt: Date.parse(one.launch.launchedAt) },
+        usd
       );
       pools.push(pool);
-      return pool.coin;
+      // Swaps are paid in SOL and ETH: one that is paired with something else is shown, and
+      // is not among them.
+      return sides.against ? [] : pool.coin;
     });
     return { coins, pools };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- each read's answer, and not the object around it
-  }, [launched, robinhood.pools.data, robinhood.holdings.data, robinhood.curves.data, solana.pools.data, solana.holdings.data, solana.curves.data, owners.robinhood.address, owners.robinhood.known, owners.solana.address, owners.solana.known, prices]);
+  }, [launched, robinhood.pools.data, robinhood.holdings.data, robinhood.curves.data, solana.pools.data, solana.holdings.data, solana.curves.data, owners.robinhood.address, owners.robinhood.known, owners.solana.address, owners.solana.known, prices, rates]);
 
   const again = [robinhood.pools.again, robinhood.holdings.again, solana.pools.again, solana.holdings.again];
   useWalletMoved(() => again.forEach((one) => one()));
@@ -174,10 +188,10 @@ function useLaunched(on: boolean, prices: PoolMarket["prices"]): Omit<PoolMarket
   return {
     coins,
     pools,
-    waiting: list.loading || (on && networks.some((one) => one.pools.data === null && !one.pools.failed)),
-    failed: list.failed || (on && networks.some((one) => one.pools.data === null && one.pools.failed)),
+    waiting: list.loading || (listed && networks.some((one) => one.pools.data === null && !one.pools.failed)),
+    failed: list.failed || (listed && networks.some((one) => one.pools.data === null && one.pools.failed)),
     mine: {
-      waiting: on && networks.some((one) => !one.owner.known || (one.owner.address !== null && one.holdings.data === null && !one.holdings.failed)),
+      waiting: listed && networks.some((one) => !one.owner.known || (one.owner.address !== null && one.holdings.data === null && !one.holdings.failed)),
       failed: on && networks.some((one) => one.owner.address !== null && one.holdings.data === null && one.holdings.failed),
     },
     reload: () => {
@@ -212,5 +226,5 @@ export function usePools(drawn = false): PoolMarket {
     const pooled = new Map(pools.map((one) => [one.coin.key, one.coin]));
     return { pools, coins: [...samples.map((one) => one.coin), ...real.coins].map((one) => pooled.get(one.key) ?? holding(one)) };
   }, [samples, real.pools, real.coins, moved]);
-  return { ...real, pools, coins, prices, practice, sample: { cashUsd: moved.cashUsd, move: setMoved } };
+  return { ...real, pools, coins, prices, practice, sample: { cashUsd: moved.cashUsd, held: moved.held, move: setMoved } };
 }

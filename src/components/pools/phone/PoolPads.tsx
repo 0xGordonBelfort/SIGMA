@@ -27,12 +27,12 @@ import { DEX_LP_FEE_BPS } from "@/lib/launchpad/fees";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import { STEP_WORDS, pairOf, type PoolEngine } from "./engine";
-import { CoinArt, DASH, Facts, Foot, KEYS, MOST_USD, NativeArt, PickSide, SideCard, aprText, coinsText, shareText, sideKey, type PickRow } from "./parts";
+import { CoinArt, DASH, Facts, Foot, KEYS, MOST_USD, NativeArt, OtherArt, PickSide, SideCard, aprText, coinsText, shareText, sideKey, type PickRow } from "./parts";
 import { CASH, firstPay, foreseen, nativeWorth, payMost, payPlan, type PayPart, type PayPlan, type PayWith, type Purse } from "./payWith";
 import { foresee, outOf, plain } from "./poolMath";
 import type { InHand, PoolStep } from "./poolMoney";
 import p from "./pools.module.css";
-import { HOMES, type Pool, type PoolCoin } from "./types";
+import { HOMES, otherOf, type Pool, type PoolCoin } from "./types";
 
 const TAKE = [25, 50, 75, 100] as const;
 
@@ -292,7 +292,7 @@ export function TakeOutSheet({ pool, engine, onClose }: { pool: Pool; engine: Po
 
 /** What shares of the pool are of each coin. */
 export function Halves({ pool, shares }: { pool: Pool; shares: bigint }) {
-  const { native, decimals, coinDecimals } = HOMES[pool.coin.home];
+  const { ticker, decimals, perToken } = otherOf(pool.coin.home, pool.sides);
   const out = outOf(pool.sides, shares);
   const each = nativeWorth(pool, out.native);
   const usd = pool.nativeUsd === null ? DASH : each < 100_000 ? usdFull(each) : usdCompact(each, 2);
@@ -303,16 +303,16 @@ export function Halves({ pool, shares }: { pool: Pool; shares: bigint }) {
         <span>
           <b>{usd}</b>
           <small>
-            {coinsText(plain(out.coin, coinDecimals))} {pool.coin.ticker}
+            {coinsText(plain(out.coin, HOMES[pool.coin.home].coinDecimals))} {pool.coin.ticker}
           </small>
         </span>
       </div>
       <div className={p.half}>
-        <NativeArt home={pool.coin.home} size={32} />
+        <OtherArt pool={pool} size={32} />
         <span>
           <b>{usd}</b>
           <small>
-            {coinsText(plain(out.native, decimals))} {native}
+            {coinsText(plain(out.native, decimals) * perToken)} {ticker}
           </small>
         </span>
       </div>

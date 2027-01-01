@@ -56,6 +56,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as
 import { ChevronDown, CirclePlus, Delete } from "lucide-react";
 import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import { toast } from "@/lib/ui/toast";
+import { STOCKS_NOT_HERE } from "@/lib/stocks/region";
 import { cn } from "@/lib/utils";
 import { PadAmount, useTyping } from "./PadAmount";
 import { SHARES, amountLabel, amountOf, dollars, shareOf, textOf, type Key, type TradeSide } from "./phoneTradeMath";
@@ -362,7 +363,7 @@ export function BuyKeypad({ side, trade, title, logo, plate, capUsd, priceUsd, m
         </span>
       </div>
 
-      <div className={s.padFoot}>
+      <div className={cn(s.padFoot, gate?.label === STOCKS_NOT_HERE && s.sentenceSlide)}>
         {gate?.act ? (
           <button type="button" className={cn(s.slide, s.slideAct)} onClick={gate.act}>
             {gate.label}

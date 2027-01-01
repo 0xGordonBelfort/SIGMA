@@ -111,9 +111,9 @@ async function main() {
     const curved = holdings.coins.get(onCurve) ?? null;
     const coins: PoolCoin[] = [{ ...coinOf(onCurve), priceUsd: spot, held: curved, heldUsd: worth(curved, "robinhood", spot) }];
     const found = pools.get(pooled);
-    assert.ok(found);
+    assert.ok(found?.sides);
     const coin: PoolCoin = { ...coinOf(pooled), priceUsd: null, held: holdings.coins.get(pooled) ?? null, heldUsd: null };
-    const pool = inDollars({ ...found, coin, id: pooled, mine: holdings.shares.get(pooled) ?? null, volumeUsd: 0, bornAt: 0 }, ETH_USD);
+    const pool = inDollars({ ...found, sides: found.sides, coin, id: pooled, mine: holdings.shares.get(pooled) ?? null, volumeUsd: 0, bornAt: 0 }, ETH_USD);
     return { pool, coins: [pool.coin, ...coins], found: pools };
   };
   /** The wallet as the app has it: its own send, over a node that signs. */
