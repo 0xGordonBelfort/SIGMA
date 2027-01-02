@@ -16,6 +16,9 @@
  *   check   the signed bytes are what was asked for, by who was asked
  *   send    the bytes, and the same bytes again where the answer got lost
  *
+ * A cash-out stops after the third (signQuietly): our server writes the bytes down
+ * before it sends them, and then uses the fourth (handOver) for that.
+ *
  * ⚠️ IT THROWS ONLY WHERE NOTHING WAS SENT, and then always a NotSent. Once the
  * network may have the transaction it answers with the hash, which is known
  * before anything goes out. A hash is not a success: whoever asked follows it.
@@ -83,7 +86,20 @@ export interface Network {
 /** Nothing was sent, and nothing of it will be. */
 export class NotSent extends Error {
   override name = "NotSent";
+  /** Not that the network wants nothing of it: it was too busy to read it, each time. */
+  unread = false;
+  /** It was read each time, and turned away in words that nobody here knows. Nothing of it
+   *  is anywhere. Whoever can look again later should, before calling it over. */
+  unknown = false;
+  /** A transaction of this wallet has had its turn. */
+  late = false;
 }
+
+/** The same, signed afresh, would go through: its turn was taken or the fee moved between
+ *  the look and the send. */
+export const wentStale = (e: unknown): boolean => e instanceof NotSent && STALE.test(e.message);
+/** It is only the fee that the network says no to. */
+export const offersTooLittle = (e: unknown): boolean => e instanceof NotSent && FEE.test(e.message);
 
 const FILL_MS = 30_000;
 /** A wallet opened for the first time in a browser is fetched first. */
@@ -127,9 +143,9 @@ export interface By {
  *  one. */
 const turns = new Map<string, Promise<unknown>>();
 
-export function sendQuietly(want: Wanted, by: By): Promise<Hex> {
+function inTurn<T>(want: Wanted, work: () => Promise<T>): Promise<T> {
   const key = `${want.chainId}:${want.from.toLowerCase()}`;
-  const mine = (turns.get(key) ?? Promise.resolve()).then(() => one(want, by));
+  const mine = (turns.get(key) ?? Promise.resolve()).then(work);
   turns.set(
     key,
     mine.catch(() => {})
@@ -137,20 +153,51 @@ export function sendQuietly(want: Wanted, by: By): Promise<Hex> {
   return mine;
 }
 
+export function sendQuietly(want: Wanted, by: By): Promise<Hex> {
+  return inTurn(want, () => one(want, by));
+}
+
+/** What the wallet signed, and the id it has from its own bytes. */
+export interface Signed {
+  raw: Hex;
+  hash: Hex;
+}
+
+/**
+ * Signed and looked at the same way, and then given to `hand`, which sends it or sees to
+ * it. The wallet's turn is held until that has ended, so the next one finds this one's
+ * number taken.
+ *
+ * ⚠️ IT SIGNS ONCE, whatever `hand` says: what became of these bytes is for whoever took
+ * them to find out. A NotSent from before that means the wallet signed nothing that
+ * anybody has.
+ */
+export function signQuietly<T>(want: Wanted, by: By, hand: (signed: Signed) => Promise<T>): Promise<T> {
+  return inTurn(want, async () => {
+    const { raw } = await signOne(want, by);
+    return hand({ raw, hash: keccak256(raw) });
+  });
+}
+
 async function one(want: Wanted, by: By): Promise<Hex> {
   for (const wait of FRESH) {
     try {
       return await go(want, by);
     } catch (e) {
-      // Its turn was taken, or the fee moved, between the look and the send.
-      if (!(e instanceof NotSent) || !STALE.test(e.message)) throw e;
+      if (!wentStale(e)) throw e;
       await (by.pause ?? rest)(wait);
     }
   }
   return go(want, by);
 }
 
-async function go(want: Wanted, { network, sign, pause = rest, limits = { fill: FILL_MS, sign: SIGN_MS } }: By): Promise<Hex> {
+async function go(want: Wanted, by: By): Promise<Hex> {
+  const { raw, nonce } = await signOne(want, by);
+  return handOver(raw, { from: want.from, nonce }, by.network, by.pause);
+}
+
+/** Filled in, signed, and the very thing that was asked for. */
+async function signOne(want: Wanted, { network, sign, limits = { fill: FILL_MS, sign: SIGN_MS } }: By): Promise<{ raw: Hex; nonce: number }> {
   let filled: Filled;
   try {
     filled = await within(network.fill(want), limits.fill, () => new NotSent("The network timed out."));
@@ -174,7 +221,7 @@ async function go(want: Wanted, { network, sign, pause = rest, limits = { fill: 
   if (!(await isWhatWasAsked(raw, want, filled))) {
     throw new NotSent("The wallet signed something else, so it was not sent.");
   }
-  return handOver(raw, { from: want.from, nonce: filled.nonce }, network, pause);
+  return { raw, nonce: filled.nonce };
 }
 
 function toSign(want: Wanted, filled: Filled): ToSign {
@@ -216,68 +263,89 @@ async function isWhatWasAsked(raw: Hex, want: Wanted, filled: Filled): Promise<b
   }
 }
 
-async function handOver(raw: Hex, by: { from: Hex; nonce: number }, network: Network, pause: (ms: number) => Promise<void>): Promise<Hex> {
+/** The bytes to the network. Like the rest: a NotSent only where nothing of them went
+ *  out, and otherwise the hash, which is not a success. `taken` is called, and waited for,
+ *  only where a node has said or shown that it has them: the hash alone also stands for
+ *  "nobody could say". */
+export async function handOver(
+  raw: Hex,
+  by: { from: Hex; nonce: number },
+  network: Network,
+  pause: (ms: number) => Promise<void> = rest,
+  pauses: readonly number[] = PAUSES,
+  taken: () => Promise<void> = async () => {}
+): Promise<Hex> {
   const hash = keccak256(raw);
   /** The network has it. `null`: nobody could say. */
   const there = () => within(network.has(hash), 4_000, () => new Error("late")).catch(() => null);
+  const has = async () => {
+    await taken();
+    return hash;
+  };
   let refusal = "";
   /** A try went out and nothing came back that says what became of it. From then on a
    *  "no" may be about that one: its nonce used, its money spent. */
   let lost = false;
   /** A node read it every time, and none of them has it. */
   let unwanted = true;
-  for (const wait of PAUSES) {
+  for (const wait of pauses) {
     if (wait > 0) await pause(wait);
     try {
       await network.send(raw);
-      return hash;
     } catch (e) {
       const [said, text, read] = answerOf(e);
-      if (said === "in") return hash;
+      if (said === "in") return has();
       if (said === "no") {
         if (lost) return hash;
         // A browser sends a request again by itself when the line drops under it. Then
         // it is this very one that took the turn.
-        if (USED.test(text) && (await hadItsTurn(hash, by, network, pause))) return hash;
-        throw new NotSent(text, { cause: e });
+        const its = USED.test(text) ? await hadItsTurn(hash, by, network, pause) : false;
+        if (its) return has();
+        if (its === null) return hash;
+        throw Object.assign(new NotSent(text, { cause: e }), { late: LATE.test(text) });
       }
       refusal = text;
       if (said === "lost") {
         lost = true;
         unwanted &&= read;
       }
+      if (lost) {
+        const is = await there();
+        if (is) return has();
+        unwanted &&= is === false;
+      }
+      continue;
     }
-    if (lost) {
-      const has = await there();
-      if (has) return hash;
-      unwanted &&= has === false;
-    }
+    return has();
   }
-  if (!lost || unwanted) throw new NotSent(refusal);
+  if (!lost || unwanted) throw Object.assign(new NotSent(refusal), { unread: !lost, unknown: lost });
   return hash;
 }
 
 /** Whether these bytes took the turn they were signed for. One node is asked both things
  *  at once: one that counts the turn as used knows what used it. One that does not is
- *  behind, and is asked again. Where nobody can say, they may well have taken it. */
-async function hadItsTurn(hash: Hex, by: { from: Hex; nonce: number }, network: Network, pause: (ms: number) => Promise<void>): Promise<boolean> {
+ *  behind, and is asked again. Null: nobody can say, and they may well have taken it. */
+async function hadItsTurn(hash: Hex, by: { from: Hex; nonce: number }, network: Network, pause: (ms: number) => Promise<void>): Promise<boolean | null> {
   for (const wait of LOOKS) {
     if (wait > 0) await pause(wait);
     const is = await within(network.turn(hash, by.from), 4_000, () => new Error("late")).catch(() => null);
     if (is?.has) return true;
     if (is && is.next > by.nonce) return false;
   }
-  return true;
+  return null;
 }
 
 /** The network has these very bytes. */
 const IN = /already known|already imported|already exists|\bknown transaction/i;
 /** Turned away unread, for now. */
 const BUSY = /rate limit|too many requests|exceeds defined limit/i;
-/** A transaction of this wallet has its turn. */
+/** A transaction of this wallet has its turn: has had it, or one that still waits for it. */
 const USED = /nonce too low|nonce has already been used|replacement transaction/i;
+const LATE = /nonce too low|nonce has already been used/i;
+/** About its fee, which the network may find good enough a minute later. */
+const FEE = /replacement transaction|underpriced|less than block base fee|higher than max fee/i;
 /** A "no" that a fresh look at the network puts right. */
-const STALE = /nonce too low|nonce has already been used|replacement transaction|underpriced|less than block base fee|higher than max fee/i;
+const STALE = new RegExp(`${LATE.source}|${FEE.source}`, "i");
 /** Read, and turned away. */
 const NO =
   /insufficient funds|nonce too (?:low|high)|nonce has already been used|replacement transaction|underpriced|less than block base fee|higher than max fee|intrinsic gas|exceeds block gas limit|exceeds the configured cap|max initcode size|transaction type not|invalid sender|invalid chain|execution reverted|method (?:not found|does not exist|is not available)|does not exist\/is not available|method not supported/i;

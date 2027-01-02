@@ -6,7 +6,7 @@
 import { fuelFor, withFuel } from "./fuel";
 import { DAY_MS, rulesFrom, standing, whyNotBuy, type Fill, type Stands } from "./rules";
 import type { Rules } from "./types";
-import { answerIn, dollars, kindsIn, plainName, saidUnits, SAY, shownPrice, shownUnits } from "./words";
+import { answerIn, dollars, kindsIn, notAdded, plainName, saidUnits, SAY, shownPrice, shownUnits } from "./words";
 
 let passed = 0;
 const failed: string[] = [];
@@ -208,6 +208,19 @@ each("out of what is left, or out of a large order", ([asked, cash, fuel]: [bigi
   [[$(99.5), $(100), $(1.2)], { total: $(98.8), fuel: $(1.2) }],
   [[$(5), $(5), $(1.2)], { total: $(5), fuel: 0n }],
   [[$(20), $(20), 0n], { total: $(20), fuel: 0n }],
+]);
+
+/* ───────────── dollars that did not go in ───────────── */
+
+/** A quarter to four in the afternoon, on this clock: today, and on the third of March. */
+const quarterTo = (day: Date) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), 15, 45).toISOString();
+each("why no dollars went into its wallet", ([said, usd]: [{ error: string; at?: string }, number]) => notAdded(said, usd), [
+  [[{ error: "SENT_ALREADY", at: quarterTo(new Date()) }, 25], "You added $25 at 3:45 PM. Slide again to add it once more."],
+  [[{ error: "SENT_ALREADY", at: quarterTo(new Date(2026, 2, 3)) }, 12.5], "You added $12.50 on Mar 3 at 3:45 PM. Slide again to add it once more."],
+  [[{ error: "STILL_ON_ITS_WAY" }, 25], "Your $25 is still on its way. Nothing more was added."],
+  // Nobody said when: then the cash-out's own sentence has to do.
+  [[{ error: "SENT_ALREADY" }, 25], null],
+  [[{ error: "INSUFFICIENT_BALANCE" }, 25], null],
 ]);
 
 console.log(failed.length ? `\nFAILED — ${passed} passed, ${failed.length} failed:\n  ${failed.join("\n  ")}` : `\nok — ${passed} passed, 0 failed`);

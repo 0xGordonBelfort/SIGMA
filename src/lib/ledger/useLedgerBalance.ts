@@ -54,6 +54,7 @@ async function fetchBalance(): Promise<LedgerBalance | null> {
         locked: BigInt(j.lockedMicroUsd),
       };
       if (begun === moves) cached = { at: Date.now(), value };
+      if (value.locked > 0n) lookAfterHeld();
       return value;
     } finally {
       if (begun === moves) inflight = null;
@@ -61,6 +62,29 @@ async function fetchBalance(): Promise<LedgerBalance | null> {
   })();
   inflight = reading;
   return reading;
+}
+
+/** How often a page asks at the most what has become of what is held. */
+const LOOK_MS = 60_000;
+let lookedAt = -Infinity;
+
+/**
+ * Something is held. That may be for a cash-out which nobody sees to any more, because the
+ * page that it was slid on has been closed. So the server looks at what they have open, and
+ * what ends by that changes every figure. A POST of its own, because that writes and reading
+ * the balance never does.
+ */
+function lookAfterHeld(): void {
+  // A developer's page can be signed in as somebody else, on the real database.
+  if (process.env.NODE_ENV === "development" || Date.now() - lookedAt < LOOK_MS) return;
+  lookedAt = Date.now();
+  void fetch("/api/withdrawals/open", { method: "POST", credentials: "same-origin", cache: "no-store" })
+    .then(async (res) => {
+      if (res.ok && ((await res.json()) as { ended: number }).ended > 0) ledgerMoved();
+    })
+    .catch(() => {
+      // Nobody has asked for it, and the next read of the balance does it again.
+    });
 }
 
 /** Drop the shared cache — call after anything that MOVES the balance. */

@@ -68,12 +68,10 @@ import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 import { usdPrecise } from "@/lib/launchpad/usdDisplay";
 import { readWindowSigner } from "@/lib/solana/useSigma";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
+import { refusalWords } from "@/components/profile/phone/cashOut";
+import { wrongAddress } from "@/lib/execution/cashOutAddress";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
-import {
-  useLedgerBalance,
-  microUsdToDisplay,
-  invalidateLedgerBalance,
-} from "@/lib/ledger/useLedgerBalance";
+import { useLedgerBalance, microUsdToDisplay } from "@/lib/ledger/useLedgerBalance";
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
 import {
   CHAINS,
@@ -272,7 +270,8 @@ export function WithdrawModal({
       if (!isValidAddressFor(targetChain, trimmed)) {
         return `Not a valid ${CHAINS[targetChain].label} address.`;
       }
-      return null;
+      const wrong = wrongAddress(trimmed);
+      return wrong && refusalWords({ error: wrong }, targetChain);
     }
 
     let pk: PublicKey;
@@ -284,6 +283,8 @@ export function WithdrawModal({
     if (wallet.address && pk.toBase58() === wallet.address) {
       return "That's this wallet's own address — pick a different recipient.";
     }
+    const wrong = wrongAddress(trimmed);
+    if (wrong) return refusalWords({ error: wrong }, targetChain);
     if (!PublicKey.isOnCurve(pk.toBytes())) {
       return "That's a program or token account, not a wallet — funds sent there can't be recovered. Paste the recipient's main wallet address instead.";
     }
@@ -427,19 +428,17 @@ export function WithdrawModal({
   // this modal is mounted in the top bar on EVERY page, so it was one click
   // away from breaking the books app-wide.
   //
-  // The USDC path now delegates to useWithdraw: build (locks the balance) →
-  // sign → submit → the watcher confirms on chain and settles
-  // USER_LOCKED → EXTERNAL_WORLD. Same ceremony, same error states; the
-  // difference is that the ledger now knows.
+  // The USDC path goes through useWithdraw, which sees the transfer to its end and
+  // settles USER_LOCKED → EXTERNAL_WORLD. Same ceremony, same error states; the
+  // difference is that the ledger knows.
   const { withdraw } = useWithdraw();
 
   const sendViaLedger = useCallback(async (asset: number) => {
     setError(null);
 
     // The recipient's account rent and the network fee are checked SERVER-side
-    // now (see /api/withdrawals). The client cannot do it: wallet.solBalance is
-    // a devnet read. The server refuses with INSUFFICIENT_SOL_FOR_FEE BEFORE
-    // taking a lock, and that message is mapped below.
+    // (see /api/withdrawals). The client cannot do it: wallet.solBalance is a
+    // devnet read.
     setStep("sending");
     // Dollars → integer micro-USD, from the amount FROZEN at review.
     // Never a float across this boundary: the ledger's unit is integer
@@ -455,64 +454,22 @@ export function WithdrawModal({
       setSignature(res.txId);
       setStep("success");
       void wallet.refresh();
-      // The lock already moved USER_AVAILABLE, so the ledger figure is stale
-      // the instant this returns.
-      invalidateLedgerBalance();
-      void ledger.refresh();
       return;
     }
-    // The server refuses BEFORE anything is locked or broadcast for every
-    // error below, so returning to a retryable review step is safe.
-    const friendly: Record<string, string> = {
-      DESTINATION_IS_YOUR_OWN_WALLET:
-        "That address is already your Sigma wallet, so the funds would not be leaving. Withdraw to an address outside Sigma.",
-      AMOUNT_TOO_SMALL: "The minimum withdrawal is $1.00.",
-      INSUFFICIENT_BALANCE: "That is more than your available balance.",
-      LEDGER_UNHEALTHY:
-        "Withdrawals are paused while an internal consistency check is investigated. Your funds are safe.",
-      NO_WALLET_ON_CHAIN: "No Sigma wallet on that chain yet.",
-      INSUFFICIENT_SOL_FOR_FEE:
-        // NAMES NO NATIVE TOKEN. The rule is that a user never learns they
-        // must acquire or hold one — so this no longer says "you need SOL".
-        //
-        // ⚠️ IT DOES NOT REMOVE THE REQUIREMENT. Without gas sponsorship the
-        // wallet genuinely cannot pay, and this branch still fires; wording it
-        // away would be a lie that leaves the user stuck with no explanation.
-        // What actually retires this branch is enabling sponsorship
-        // (NEXT_PUBLIC_SOLANA_SPONSOR / NEXT_PUBLIC_EVM_SPONSOR, both off —
-        // see src/lib/gas/policy.ts), after which the platform fronts the fee
-        // and recovers it inside the USD figure.
-        "This payment can't go through from this wallet right now. Nothing was charged — try again shortly, or contact support.",
-      NO_SOLANA_WALLET:
-        "Privy has not finished loading your Solana wallet. Wait a moment and try again, or sign out and back in.",
-      INVALID_DESTINATION: "That does not look like a valid Solana address.",
-    };
-    // ── SAY WHETHER THE MONEY CAME BACK, RATHER THAN ASSUMING IT DID ──
-    // This used to assert "BROADCAST_REJECTED released the lock server-side,
-    // so review is retryable". That stopped being true when the release paths
-    // were gated: a rejection is NOT proof the transaction is dead (a lagging
-    // node or a transient RPC error leaves signable bytes the user still
-    // holds), so the server now HOLDS the lock and reports
-    // balanceReleased:false. Retrying immediately then failed a second time
-    // with INSUFFICIENT_BALANCE — telling the user their balance was too small
-    // when it was their own previous attempt holding it.
+    // ── NO WORD OF COINS, NETWORK FEES OR CODES ──
+    // The rule is that a user never learns they must acquire or hold a native token.
     //
-    // Holding the lock is correct. What was wrong is the client claiming
-    // otherwise, so the message now follows the server's own answer.
-    const heldByPriorAttempt = res.balanceReleased === false;
-    setError(
-      heldByPriorAttempt
-        ? "That didn't go through, and the amount is still reserved while we " +
-            "confirm it didn't reach the network. It frees up automatically " +
-            "once we've checked — usually about a minute on Solana, and up to " +
-            "15 minutes on the other chains, which have no transaction expiry " +
-            "to check against."
-        : friendly[res.error] ?? res.detail ?? res.error
-    );
-    // Back to where it was asked either way: with the lock held the retry is
-    // refused cleanly, and the sweeper releases it once it has scanned the chain.
+    // ⚠️ THAT DOES NOT REMOVE THE REQUIREMENT. Without gas sponsorship a wallet
+    // genuinely cannot pay, and INSUFFICIENT_SOL_FOR_FEE and CANT_PAY_NETWORK
+    // still come. What retires them is enabling sponsorship
+    // (NEXT_PUBLIC_SOLANA_SPONSOR / NEXT_PUBLIC_EVM_SPONSOR, both off — see
+    // src/lib/gas/policy.ts), after which the platform fronts the fee and recovers
+    // it inside the USD figure.
+    setError(refusalWords(res, chain));
+    // Back to where it was asked. The same again goes on with the one that was
+    // begun, and never makes a second (cashOutAttempt.ts).
     setStep(askedOn());
-  }, [chain, recipient, withdraw, wallet, ledger]);
+  }, [chain, recipient, withdraw, wallet]);
 
   const send = useCallback(async (asset: number) => {
     if (step === "sending") return; // double-click guard
@@ -686,7 +643,8 @@ export function WithdrawModal({
                 </div>
               </div>
               <a
-                href={`https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}`}
+                // The dollars left on a main network, whatever the app's own coins are on.
+                href={token === "SOL" ? `https://explorer.solana.com/tx/${signature}${EXPLORER_CLUSTER_PARAM}` : `${CHAINS[chain].explorerTxUrl}${signature}`}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full flex items-center justify-center gap-2 h-11 rounded-xl border border-ink-700 bg-ink-900/60 hover:bg-ink-800 transition text-[13px] font-bold text-white"

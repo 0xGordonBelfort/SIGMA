@@ -42,6 +42,7 @@ import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/sli
 import { STOCKS_NOT_HERE, stocksRegionOf } from "@/lib/stocks/region";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { catchUp } from "@/lib/execution/advanceIntent";
+import { catchUpOwn, onlyLooking } from "@/lib/execution/ownCashOuts";
 
 // POST /api/intents/quote — price a cross-chain Quick Buy and build the tx.
 //
@@ -449,7 +450,11 @@ export async function POST(req: Request) {
   /** What this person's earlier orders left behind, looked at once for this one. Both
    *  that wait for it are done after 4 seconds. */
   let looked: Promise<void> | undefined;
-  const bringUpToDate = () => (looked ??= catchUp(user.id, mainnet, 4_000));
+  /** Not in a developer's preview, where they are somebody else's. */
+  const catchUpOrders = async (withinMs?: number) => {
+    if (!onlyLooking()) await catchUp(user.id, mainnet, withinMs);
+  };
+  const bringUpToDate = () => (looked ??= catchUpOrders(4_000));
   const [{ referred, referrerId }, credit] = await Promise.all([
     invitationOf(user.id),
     // A conversion has no fee that anything could come off.
@@ -507,13 +512,13 @@ export async function POST(req: Request) {
   // are dead, and what a sale brought is spendable about 13 seconds after it
   // landed. Both are this user's to spend by now, so a balance that falls short
   // is brought up to date and read once more. One that does not is brought up
-  // to date after the answer.
+  // to date after the answer. A cash-out that came to nothing holds them the same way.
   let available = await availableBalance(user.id);
   if (available < notionalMicroUsd + feeMicroUsd) {
-    await bringUpToDate();
+    await Promise.all([bringUpToDate(), catchUpOwn(user.id, 4_000)]);
     available = await availableBalance(user.id);
   } else {
-    after(() => catchUp(user.id, mainnet));
+    after(() => Promise.all([catchUpOrders(), catchUpOwn(user.id)]));
   }
   if (available < notionalMicroUsd + feeMicroUsd) {
     const r = blocked(

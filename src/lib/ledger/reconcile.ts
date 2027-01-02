@@ -459,12 +459,17 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
         quoteExpiresAt: { lt: cutoff },
       },
     }),
-    db.withdrawal.count({
-      where: {
-        state: "SIGNING",
-        quoteExpiresAt: { lt: cutoff },
-      },
-    }),
+    // Only those that hold dollars. One that was built and never handed in holds none,
+    // and stands there until its owner comes back.
+    db
+      .$queryRawUnsafe<Array<{ n: bigint }>>(
+        `select count(*) as n from "Withdrawal" w
+          where w.state = 'SIGNING' and w."quoteExpiresAt" < $1
+            and exists (select 1 from "LedgerTransfer" t
+                         where t."idempotencyKey" = 'wlock:' || w.id)`,
+        cutoff
+      )
+      .then(([row]) => Number(row.n)),
     // NEEDS_REVIEW holds the lock ON PURPOSE — it is reached when the source
     // transaction's identity could not be established, so the funds' location
     // is unknown and releasing would be a guess. That part is a documented
@@ -570,13 +575,12 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
   // ══════════════════════════════════════════════════════════════════════════
   //  A TERMINAL ROW WHOSE LOCK WAS NEVER RELEASED IS MONEY STUCK FOREVER.
   // ══════════════════════════════════════════════════════════════════════════
-  // resolveWithdrawal commits the guarded state flip as one transaction and
-  // posts the ledger legs as another. A throw in between (a write conflict
-  // exhausted on the deliberately unsharded EXTERNAL_WORLD row, a pool drop, the
-  // 10s interactive-transaction timeout) leaves the row terminal with the
-  // balance still in USER_LOCKED. resolveIntent did the same until 2026-12-29;
-  // it flips inside the ledger transaction now, so for orders this finds rows
-  // from before that, and would find a regression.
+  // Until 2026-12-29 (orders) and 2027-01-01 (cash-outs) the guarded state flip
+  // was one transaction and the ledger legs another. A throw in between (a write
+  // conflict exhausted on the deliberately unsharded EXTERNAL_WORLD row, a pool
+  // drop, the 10s interactive-transaction timeout) left the row terminal with the
+  // balance still in USER_LOCKED. Both flip inside the ledger transaction now, so
+  // this finds rows from before that, and would find a regression.
   //
   // Nothing recovers it and nothing else notices: the watcher swallows the
   // throw per row, every sweep query selects non-terminal states, trial balance

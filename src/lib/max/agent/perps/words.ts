@@ -4,7 +4,7 @@
 // "With $50" is always what is put in. At 10x that is $500 of the market, which the card has as
 // its size.
 
-import { dollars } from "../words";
+import { atTime, dollars } from "../words";
 import { LEVELS, type Level, type Levels, type Not, type PerpAct, type Side } from "./types";
 
 type Line = { name: string; value: string };
@@ -226,12 +226,5 @@ export const MOVE_SAY = {
   /** It goes on from where it was: none is sent twice. */
   noAnswer: "No answer yet. Slide again to finish it.",
 } as const;
-/** "at 3:41 PM", and the day with it where that isn't today. By the clock that they look at. */
-export function atTime(at: number): string {
-  const then = new Date(at);
-  // Some browsers put a narrow space before the PM, which not every typeface has.
-  const time = then.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ");
-  return `${then.toDateString() === new Date().toDateString() ? "" : `on ${then.toLocaleDateString("en-US", { month: "short", day: "numeric" })} `}at ${time}`;
-}
 /** One from before is there, and what was asked for now isn't done yet. */
 export const movedBefore = (way: "in" | "out", usd: number, at: number): string => `You ${way === "in" ? "added" : "withdrew"} ${dollars(usd)} ${atTime(at)}. Slide again.`;

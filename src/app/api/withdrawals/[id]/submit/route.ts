@@ -1,11 +1,20 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
+import nacl from "tweetnacl";
 import { Connection, VersionedTransaction } from "@solana/web3.js";
+import { keccak256, parseTransaction, recoverTransactionAddress, serializeTransaction, type Hex, type TransactionSerialized } from "viem";
+import type { Withdrawal } from "@prisma/client";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
-import { releaseWithdrawal } from "@/lib/execution/withdrawalSettlement";
+import { canonicalAddress, chainForCaip2 } from "@/lib/wallets/chains";
+import { evmRpcUrl } from "@/lib/wallets/evmRpc";
+import { handOver, networkAt, NotSent, wentStale, within } from "@/lib/privy/quietSend";
+import { refusedByNode, signatureOf } from "@/lib/solana/landSigned";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { nowTaken, unread, type OwnBytes } from "@/lib/execution/advanceWithdrawal";
+import { answerFor, broughtUpToDate, seeOwnThrough } from "@/lib/execution/ownCashOuts";
+import { closeUnreserved, lockForWithdrawal, rawAmountOf, releaseWithdrawal, type HandedIn } from "@/lib/execution/withdrawalSettlement";
 
 // POST /api/withdrawals/[id]/submit — BROADCAST ONLY. Never signs.
 //
@@ -16,55 +25,57 @@ import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 // signing removes the drain vector on our keys, but accepting a submission
 // still MOVES THE LEDGER, so the bytes must be proven to be the ones we built.
 //
-// Four checks before anything is broadcast:
-//   1. the withdrawal belongs to the caller
-//   2. it is in a state where a submission is meaningful
-//   3. it has not expired
-//   4. the signed bytes carry the SAME message we built, signed by a wallet we
-//      know belongs to this user
+// ── THE ORDER IS THE WHOLE POINT ──
+//   1. whose it is, and whether these bytes are the ones we built, signed by a wallet
+//      of theirs
+//   2. the bytes, their id and the dollars for them are written down, in ONE database
+//      transaction (lockForWithdrawal), which refuses a second one of the same
+//   3. only then they are sent
 //
-// Settlement does NOT happen here. A broadcast is not a confirmation — the
-// transaction can still fail to land. The watcher confirms it on chain and
-// only then moves USER_LOCKED → EXTERNAL_WORLD. Settling here would book the
-// dollars as gone on the strength of a transaction that might never confirm.
+// So whatever breaks off, and wherever: before 2 nothing is held and nothing is out, and
+// after it the row says exactly what may be out. The same bytes handed in again are the
+// same transaction, and get the answer that got lost.
+//
+// Settlement does NOT happen here. A broadcast is not a confirmation — the transaction can
+// still fail to land. What the chain says about it is read by whoever asks next
+// (advanceWithdrawal.ts), which is also what runs on behind this answer.
 
-const BodySchema = z.union([
-  /** Solana: the user signed locally and we broadcast. */
-  z.object({ signedTx: z.string().min(2).max(400_000) }),
-  /**
-   * EVM: Privy already broadcast and handed back only a hash.
-   *
-   * ⚠︎ THE PRE-BROADCAST BINDING DOES NOT EXIST ON THIS PATH. We never see the
-   * signed bytes, so a client could report a hash belonging to any transaction
-   * at all. Verification therefore moves AFTER the fact: the withdrawal watcher
-   * re-fetches this hash and refuses to settle unless the landed transaction's
-   * to/input/value are exactly what we built. Recording the hash here does NOT
-   * move money — only the watcher's confirmation does.
-   */
-  z.object({ evmTxHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/) }),
-]);
+/** The answer takes a second or two. What runs on behind it may take longer. */
+export const maxDuration = 60;
+
+/** From the slide to the row, at the most: a page has one built within two minutes, or not at
+ *  all. */
+const SLID_BEFORE_MS = 3 * 60_000;
+
+const BodySchema = z.intersection(
+  /** How long ago it was slid, by the page's own clock. */
+  z.object({ sinceMs: z.number().min(0).default(0) }),
+  z.union([
+    /** Solana: the user signed locally and we broadcast. */
+    z.object({ signedTx: z.string().min(2).max(400_000) }),
+    /** EVM, the same. */
+    z.object({ signedEvmTx: z.string().regex(/^0x[a-fA-F0-9]+$/).max(20_000) }),
+    /**
+     * EVM, where Privy or an older page has already broadcast it and has only the id.
+     *
+     * ⚠︎ THE PRE-BROADCAST BINDING DOES NOT EXIST ON THIS PATH. We never see the signed
+     * bytes, so the id could be any transaction's. It is written down and believed in
+     * nothing: what settles the row is the transfer itself, as the chain shows it.
+     */
+    z.object({ evmTxHash: z.string().regex(/^0x[a-fA-F0-9]{64}$/) }),
+  ])
+);
 
 function hexToBytes(hex: string): Uint8Array {
   const h = hex.startsWith("0x") ? hex.slice(2) : hex;
   if (h.length % 2 !== 0 || /[^0-9a-fA-F]/.test(h)) {
     throw new Error("MALFORMED_HEX");
   }
-  const out = new Uint8Array(h.length / 2);
-  for (let i = 0; i < out.length; i++) {
-    out[i] = parseInt(h.slice(i * 2, i * 2 + 2), 16);
-  }
-  return out;
+  return new Uint8Array(Buffer.from(h, "hex"));
 }
 
-// Mainnet RPC comes from @/lib/solana/mainnetRpc — see the import.
-//
-// This file used to carry its own resolver that ended
-// `?? SOLANA_RPC_URL ?? NEXT_PUBLIC_SOLANA_RPC_URL ?? <public mainnet>`.
-// That trailing devnet pair is precisely what mainnetRpc.ts exists to forbid:
-// .env pins SOLANA_RPC_URL to DEVNET for the app's own launchpad and DEX, so
-// on any host where it is set, this money path silently resolved to the wrong
-// cluster. Four copies of that resolver had drifted apart; this is one of them.
-
+// Mainnet RPC comes from @/lib/solana/mainnetRpc, never from SOLANA_RPC_URL: .env pins
+// that one to DEVNET for the app's own launchpad and DEX.
 
 export async function POST(
   req: Request,
@@ -75,6 +86,7 @@ export async function POST(
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
   }
   const { id } = await ctx.params;
+  const came = Date.now();
 
   let parsed: z.infer<typeof BodySchema>;
   try {
@@ -89,171 +101,280 @@ export async function POST(
   if (!w || w.userId !== user.id) {
     return NextResponse.json({ error: "NOT_FOUND" }, { status: 404 });
   }
-  if (w.state !== "SIGNING") {
-    return NextResponse.json(
-      { error: "WRONG_STATE", state: w.state },
-      { status: 409 }
-    );
-  }
-  if (w.quoteExpiresAt.getTime() < Date.now()) {
-    // Attempt the release — but it is GATED, and on this path it usually must
-    // refuse. "The quote expired" is never on its own evidence that the
-    // transfer is dead: the 90s TTL and a Solana blockhash (~60-90s) overlap by
-    // design, and on EVM Privy has ALREADY broadcast before this route is ever
-    // called. Releasing here unconditionally was a user-triggerable
-    // double-spend — see releaseWithdrawal's docblock.
-    //
-    // Writing EXPIRED directly is still wrong for the original reason: it moves
-    // the row out of SIGNING, the only state the sweeper selects, leaving the
-    // funds committed with no code path able to return them. A refused release
-    // leaves the row exactly where the sweeper will find it.
-    const released = await releaseWithdrawal(w, ["SIGNING"], "EXPIRED", "QUOTE_EXPIRED");
-    return NextResponse.json(
-      {
-        error: "QUOTE_EXPIRED",
-        balanceReleased: released.ok,
-        detail: released.ok
-          ? "This withdrawal expired before it was submitted, so the amount was returned to your balance. Start a new one to try again."
-          : "This withdrawal expired before it was submitted. The amount stays reserved until we can confirm the transfer did not go through — that usually takes about a minute.",
-      },
-      { status: 409 }
-    );
-  }
 
   // ── Branch on the WITHDRAWAL'S CHAIN, never on the request body's shape ──
-  // Choosing the EVM path with `if ("evmTxHash" in parsed)` would let a caller
-  // POST {evmTxHash:"0x00…"} against a Solana withdrawal and skip the message
-  // binding, the signature check and the signer-ownership check entirely.
-  const isSolana = w.caip2.startsWith("solana:");
-  if (("evmTxHash" in parsed) === isSolana) {
+  // The two are checked differently, and only the row knows which it is.
+  if (("signedTx" in parsed) !== w.caip2.startsWith("solana:")) {
     return NextResponse.json(
       { error: "SUBMIT_KIND_MISMATCH", caip2: w.caip2 },
       { status: 400 }
     );
   }
 
-  if ("evmTxHash" in parsed) {
-    // Nothing to broadcast — Privy already did. Record the hash and let the
-    // watcher decide whether it is real, matching, and successful.
-    const claimed = await prisma.withdrawal.updateMany({
-      where: { id, state: "SIGNING" },
-      data: { state: "SUBMITTED", txId: parsed.evmTxHash },
-    });
-    if (claimed.count === 0) {
-      return NextResponse.json(
-        { error: "RESOLVED_CONCURRENTLY", txId: parsed.evmTxHash },
-        { status: 409 }
-      );
+  // The bytes come before the row's state, so that the same ones again get their answer.
+  const handed =
+    "signedTx" in parsed
+      ? await solanaBytes(w, parsed.signedTx)
+      : "signedEvmTx" in parsed
+        ? await evmBytes(w, parsed.signedEvmTx as Hex)
+        : { txId: parsed.evmTxHash, outAlready: true, payload: toldNow(w, came) };
+  if (handed instanceof NextResponse) return handed;
+
+  if (w.state !== "SIGNING") return again(w, handed);
+
+  // Nothing that was sent already is too late to be told.
+  if (!handed.outAlready && w.quoteExpiresAt.getTime() < Date.now()) {
+    if (await closeUnreserved(id, "EXPIRED", "QUOTE_EXPIRED")) {
+      return closed("QUOTE_EXPIRED", { ...w, state: "EXPIRED" });
     }
-    return NextResponse.json({ txId: parsed.evmTxHash, state: "SUBMITTED" });
+    // Handed in by another request just now. Or its dollars were reserved when it was
+    // built, by a page from before 2027, and then they stay so until the chain shows that
+    // nothing of it went out. So that is looked at.
+    let now = await rowNow(w);
+    if (now.state === "SIGNING") now = await broughtUpToDate(now);
+    return now.state === "SIGNING" ? closed("QUOTE_EXPIRED", now) : again(now, handed);
   }
 
+  // What has arrived from another device since it was slid is this one. That was before it was
+  // built, and not long before: a phone whose clock was set right in between says years.
+  const made = w.createdAt.getTime();
+  const since = new Date(Math.min(made, Math.max(came - parsed.sinceMs, made - SLID_BEFORE_MS)));
+  const taken = await lockForWithdrawal(w, { ...handed, since });
+  if (!taken.ok) {
+    if (taken.reason === "INSUFFICIENT_BALANCE") {
+      await closeUnreserved(id, "FAILED", "INSUFFICIENT_BALANCE_AT_LOCK");
+      return closed("INSUFFICIENT_BALANCE", await rowNow(w), 402);
+    }
+    if (taken.reason === "ALREADY_ON_ITS_WAY") {
+      await closeUnreserved(id, "FAILED", "ALREADY_ON_ITS_WAY");
+      // One that had arrived before this was slid is another wish. It is in the way because
+      // a node gave its blockhash out twice, and then the two are one transaction. Built
+      // again, this is one of its own.
+      if (taken.as.terminalAt && taken.as.terminalAt <= since) return closed("QUOTE_EXPIRED", await rowNow(w));
+      return NextResponse.json(answerFor(taken.as));
+    }
+    // Handed in twice at once, or the clock was first.
+    return again(await rowNow(w), handed);
+  }
+
+  // ── FROM HERE ON IT MAY BE OUT, AND THE ROW SAYS SO ──
+  const onItsWay = { ...w, state: "SUBMITTED" as const, txId: handed.txId, payload: handed.payload ?? w.payload };
+  const refused =
+    "signedTx" in parsed
+      ? await sendSolana(onItsWay)
+      : "signedEvmTx" in parsed
+        ? await sendEvm(onItsWay)
+        : null;
+  if (refused) return refused;
+  after(() => seeOwnThrough(id));
+  return NextResponse.json(answerFor(onItsWay));
+}
+
+const rowNow = async (w: Withdrawal) => (await prisma.withdrawal.findUnique({ where: { id: w.id } })) ?? w;
+
+/** Not this one, and nothing of it went out. `sent` is null where that can't be said yet. */
+function closed(error: string, w: Withdrawal, status = 409) {
+  return NextResponse.json({ error, ...answerFor(w) }, { status });
+}
+
+/** What was handed in before, or is over. */
+async function again(w: Withdrawal, handed: HandedIn): Promise<NextResponse> {
+  if (w.state === "SUBMITTED" && w.txId === handed.txId) {
+    // The answer got lost. A look at the chain first: for one that landed a while ago a
+    // node finds only that its blockhash is too old. On EVM the look sends the bytes again
+    // itself, when it is time to.
+    const now = await broughtUpToDate(w);
+    if (now.state === "SUBMITTED" && w.caip2.startsWith("solana:")) await sendSolana(now);
+    return answered(now);
+  }
+  if (handed.outAlready && answerFor(w).sent !== null && w.txId?.toLowerCase() !== handed.txId.toLowerCase()) {
+    // A page that slept says only now what was sent for it. The books have closed it without
+    // that one, and whether its dollars have to be put right is for an operator to find out.
+    console.error(`[withdrawals] ${w.id} is ${w.state}, and ${handed.txId} was sent for it. Needs an operator.`);
+    await prisma.withdrawal.updateMany({ where: { id: w.id, txId: null }, data: { txId: handed.txId, failureCode: "BROADCAST_AFTER_RESOLVE" } });
+  }
+  return answered(w);
+}
+
+const answered = (w: Withdrawal) =>
+  answerFor(w).sent === false ? closed("WRONG_STATE", w) : NextResponse.json(answerFor(w));
+
+/* ───────────────────────── are these the bytes ─────────────────────────── */
+
+async function isOwnWallet(w: Withdrawal, addresses: string[]): Promise<boolean> {
+  // Without this, a caller could submit a validly-signed transaction from someone else's
+  // wallet and have it settle against their own ledger balance.
+  const owned = await prisma.wallet.findFirst({
+    where: { userId: w.userId, caip2: w.caip2, address: { in: addresses } },
+    select: { id: true },
+  });
+  return owned !== null;
+}
+
+async function solanaBytes(w: Withdrawal, signedTx: string): Promise<HandedIn | NextResponse> {
+  let raw: Uint8Array;
   let tx: VersionedTransaction;
   try {
-    tx = VersionedTransaction.deserialize(hexToBytes(parsed.signedTx));
+    raw = hexToBytes(signedTx);
+    tx = VersionedTransaction.deserialize(raw);
+    // The very bytes that were read are what is written down and sent.
+    raw = tx.serialize();
   } catch {
     return NextResponse.json({ error: "UNPARSEABLE_TX" }, { status: 400 });
   }
 
-  // (4a) Byte-identical message. `message.serialize()` excludes signatures, so
-  // signing does not perturb it — the client can add a signature and cannot
-  // change a single lamport, account or instruction without this diverging.
-  const submittedHash = createHash("sha256")
-    .update(Buffer.from(tx.message.serialize()))
-    .digest("hex");
+  // Byte-identical message. `message.serialize()` excludes signatures, so signing does not
+  // perturb it — the client can add a signature and cannot change a single lamport,
+  // account or instruction without this diverging.
+  const message = tx.message.serialize();
+  const submittedHash = createHash("sha256").update(Buffer.from(message)).digest("hex");
   if (!w.builtMessageHash || submittedHash !== w.builtMessageHash) {
     console.warn(
-      `[withdrawals] ${id}: submitted message hash ${submittedHash.slice(0, 16)} ` +
+      `[withdrawals] ${w.id}: submitted message hash ${submittedHash.slice(0, 16)} ` +
         `does not match built ${String(w.builtMessageHash).slice(0, 16)} — refusing`
     );
-    return NextResponse.json(
-      { error: "TX_DOES_NOT_MATCH_WITHDRAWAL" },
-      { status: 400 }
-    );
+    return NextResponse.json({ error: "TX_DOES_NOT_MATCH_WITHDRAWAL" }, { status: 400 });
   }
 
-  // (4b) A real signature from the account the transaction itself designates.
-  const required = tx.message.header.numRequiredSignatures;
-  const signerKeys = tx.message.staticAccountKeys.slice(0, required);
-  const signed = tx.signatures
-    .slice(0, required)
-    .every((sig) => sig.some((b) => b !== 0));
-  if (!signed) {
+  // Real signatures, by the accounts the transaction itself designates. Dollars are
+  // reserved for these bytes, and ones that no network takes would only hold them.
+  const signerKeys = tx.message.staticAccountKeys.slice(0, tx.message.header.numRequiredSignatures);
+  const txId = signatureOf(raw);
+  if (!txId || !signerKeys.every((key, i) => tx.signatures[i]?.length === 64 && nacl.sign.detached.verify(message, tx.signatures[i], key.toBytes()))) {
     return NextResponse.json({ error: "TX_NOT_SIGNED" }, { status: 400 });
   }
-
-  // (4c) The signer must be a wallet WE know belongs to this user. Without
-  // this, a caller could submit a validly-signed transaction from someone
-  // else's wallet and have it settle against their own ledger balance.
-  const owned = await prisma.wallet.findFirst({
-    where: {
-      userId: user.id,
-      caip2: w.caip2,
-      address: { in: signerKeys.map((k) => k.toBase58()) },
-    },
-    select: { id: true },
-  });
-  if (!owned) {
-    return NextResponse.json(
-      { error: "SIGNER_NOT_A_LINKED_WALLET" },
-      { status: 403 }
-    );
+  if (!(await isOwnWallet(w, signerKeys.map((key) => key.toBase58())))) {
+    return NextResponse.json({ error: "SIGNER_NOT_A_LINKED_WALLET" }, { status: 403 });
   }
+  return { txId, payload: `0x${Buffer.from(raw).toString("hex")}` };
+}
 
-  const connection = new Connection(mainnetRpcUrl(), "confirmed");
-  let signature: string;
+/** Its id has come, and its quarter of an hour begins. It may have been sent only now, by a page that
+ *  slept, so what was looked for before says nothing about it, but for what was seen waiting. */
+function toldNow(w: Withdrawal, toldAt: number): string {
+  const built = JSON.parse(w.payload ?? "{}") as Partial<OwnBytes>;
+  const { most, waited } = built.looked ?? {};
+  return JSON.stringify({ ...built, toldAt, looked: most && { most, waited } });
+}
+
+async function evmBytes(w: Withdrawal, raw: Hex): Promise<HandedIn | NextResponse> {
+  const built = JSON.parse(w.payload ?? "{}") as Partial<OwnBytes>;
+  let tx: ReturnType<typeof parseTransaction>;
+  let from: Hex;
   try {
-    // skipPreflight false so an obviously-doomed transaction fails here with a
-    // useful error rather than silently never landing.
-    signature = await connection.sendRawTransaction(tx.serialize(), {
-      skipPreflight: false,
-      maxRetries: 3,
-    });
-  } catch (e) {
-    // Log it: the detail goes back in the response body, but a 502 in the
-    // browser console shows only the status, so the one string saying WHY the
-    // chain refused would otherwise be visible nowhere on the server.
-    console.error(`[withdrawals] ${id} broadcast rejected:`, e);
-    // Release, but GATED — a rejection is not proof the transaction is dead.
-    // A lagging node, a transient RPC error or a "Blockhash not found" all
-    // leave bytes the user already holds and can re-broadcast to any public
-    // RPC; releasing on that alone hands back money that then leaves. If the
-    // gate refuses, the row stays SIGNING and the sweeper returns the lock once
-    // the blockhash is provably dead, so nothing is stranded either way.
-    const released = await releaseWithdrawal(w, ["SIGNING"], "FAILED", "BROADCAST_REJECTED");
-    return NextResponse.json(
-      {
-        error: "BROADCAST_REJECTED",
-        detail: String(e).slice(0, 300),
-        balanceReleased: released.ok,
-      },
-      { status: 502 }
-    );
+    tx = parseTransaction(raw as TransactionSerialized);
+    // One transaction can be read from bytes that are written in another way too. The network
+    // knows it by the id of the one proper way, so no other is followed here.
+    if (serializeTransaction(tx as Parameters<typeof serializeTransaction>[0]) !== raw.toLowerCase()) throw new Error("not as the network writes it");
+    from = (await recoverTransactionAddress({ serializedTransaction: raw as TransactionSerialized })).toLowerCase() as Hex;
+  } catch {
+    return NextResponse.json({ error: "UNPARSEABLE_TX" }, { status: 400 });
   }
-
-  // Guarded: the sweeper may have released this row during the seconds the
-  // broadcast took. Overwriting EXPIRED with SUBMITTED would resurrect a
-  // withdrawal whose lock had already been returned — a live on-chain transfer
-  // backed by nothing.
-  const claimed = await prisma.withdrawal.updateMany({
-    where: { id, state: "SIGNING" },
-    data: { state: "SUBMITTED", txId: signature },
-  });
-  if (claimed.count === 0) {
-    console.error(
-      `[withdrawals] ${id} was broadcast as ${signature} but the row is no ` +
-        `longer SIGNING — it was resolved concurrently. The transfer IS live ` +
-        `on chain with no lock held. Needs operator reconciliation.`
-    );
-    await prisma.withdrawal.updateMany({
-      where: { id },
-      data: { txId: signature, failureCode: "BROADCAST_AFTER_RESOLVE" },
-    });
-    return NextResponse.json(
-      { error: "RESOLVED_CONCURRENTLY", txId: signature },
-      { status: 409 }
-    );
+  if (
+    tx.type !== "eip1559" ||
+    !built.to ||
+    rawAmountOf(w) === null ||
+    tx.chainId !== built.chainId ||
+    tx.to?.toLowerCase() !== built.to.toLowerCase() ||
+    tx.data?.toLowerCase() !== built.data?.toLowerCase() ||
+    (tx.value ?? 0n) !== BigInt(built.value ?? "0")
+  ) {
+    console.warn(`[withdrawals] ${w.id}: the signed transaction is not the call that was built — refusing`);
+    return NextResponse.json({ error: "TX_DOES_NOT_MATCH_WITHDRAWAL" }, { status: 400 });
   }
+  const chain = chainForCaip2(w.caip2);
+  if (!chain || !(await isOwnWallet(w, [canonicalAddress(chain, from)]))) {
+    return NextResponse.json({ error: "SIGNER_NOT_A_LINKED_WALLET" }, { status: 403 });
+  }
+  const now = Date.now();
+  const own: OwnBytes = {
+    to: built.to,
+    data: built.data as string,
+    value: built.value as string,
+    chainId: built.chainId as number,
+    raw,
+    nonce: tx.nonce ?? 0,
+    from,
+    at: now,
+    sentAt: now,
+    outAt: now,
+  };
+  return { txId: keccak256(raw), payload: JSON.stringify(own) };
+}
 
-  return NextResponse.json({ txId: signature, state: "SUBMITTED" });
+/* ─────────────────────────── out with them ─────────────────────────────── */
+
+/** Null: it is on its way, or may be. Otherwise the refusal to send back. */
+async function sendSolana(w: Withdrawal): Promise<NextResponse | null> {
+  const connection = new Connection(mainnetRpcUrl(), "confirmed");
+  const raw = hexToBytes(w.payload as string);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // skipPreflight false so an obviously-doomed transaction fails here with a useful
+      // error rather than silently never landing.
+      await connection.sendRawTransaction(raw, { skipPreflight: false, maxRetries: 3 });
+      return null;
+    } catch (e) {
+      const said = (e as { transactionError?: { message?: unknown } } | null)?.transactionError?.message;
+      // It is there already, or its answer got lost: both are followed.
+      if (typeof said !== "string" || !refusedByNode(said)) return null;
+      // One node that is a little behind says no to what the next one takes.
+      if (attempt === 0) {
+        await new Promise((done) => setTimeout(done, 500));
+        continue;
+      }
+      console.error(`[withdrawals] ${w.id} broadcast rejected:`, e);
+      // The dollars stay reserved. A refusal is not proof that the bytes are dead: they can
+      // land for as long as their blockhash lives, which is about a minute, and whoever asks
+      // after that finds it closed.
+      return NextResponse.json({ ...answerFor(w), error: "BROADCAST_REJECTED", sent: false }, { status: 502 });
+    }
+  }
+}
+
+/** The same on EVM, where a clear no gives the dollars back at once: nobody but us has the
+ *  bytes, and a closed row is never sent again. */
+async function sendEvm(w: Withdrawal): Promise<NextResponse | null> {
+  const own = JSON.parse(w.payload as string) as OwnBytes;
+  const chain = chainForCaip2(w.caip2);
+  if (!chain) return null;
+  const network = networkAt(evmRpcUrl(chain));
+  const late = () => new Error("late");
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await within(handOver(own.raw, own, network, undefined, [0, 700, 1_500], () => nowTaken(w.id)), 12_000, late);
+      return null;
+    } catch (e) {
+      // Late, or every node too busy to read it, or a no in words that nobody here knows: it
+      // goes out again with the next look.
+      if (e instanceof NotSent && e.unread) await unread(w);
+      if (!(e instanceof NotSent) || e.unread || e.unknown) return null;
+      // One that says no may have passed it on. So it says no to this as well, or it is followed.
+      const shown = await within(network.has(w.txId as Hex), 4_000, late).catch(() => null);
+      if (shown) await nowTaken(w.id);
+      if (shown !== false) return null;
+      // One node that is a little behind says no to what the next one takes, and one that did
+      // pass it on knows it when it comes again.
+      if (attempt === 0 && !wentStale(e)) {
+        await new Promise((done) => setTimeout(done, 1_500));
+        continue;
+      }
+      console.error(`[withdrawals] ${w.id} broadcast rejected:`, e.message);
+      const back = await releaseWithdrawal(w, ["SUBMITTED"], "FAILED", "BROADCAST_REJECTED", undefined, {
+        provenDead: true,
+        asSeen: w.payload as string,
+      });
+      // Somebody has sent it again since. Then it is followed like any other.
+      if (!back.ok) return null;
+      return NextResponse.json(
+        {
+          ...answerFor({ ...w, state: "FAILED" }),
+          error: /insufficient funds/i.test(e.message) ? "CANT_PAY_NETWORK" : "BROADCAST_REJECTED",
+          // Its turn was taken or the fee moved since it was signed. A new one goes through.
+          again: wentStale(e),
+        },
+        { status: 502 }
+      );
+    }
+  }
 }

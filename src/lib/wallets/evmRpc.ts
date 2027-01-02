@@ -121,3 +121,15 @@ export function evmRpcUrl(chain: SigmaChain): string {
   if (!url) throw new Error(`no RPC configured for ${chain}`);
   return url;
 }
+
+/**
+ * A second node, for one question only: the receipt of a transaction whose id is known.
+ *
+ * BNB's usual one has thrown that away after 75 minutes. This is the network's own: on
+ * 2027-01-02 it had all twenty that it was asked for, from an hour up to 180 days old, and null
+ * for an id that doesn't exist. bsc.drpc.org says null for many that do. Like all of its
+ * family it refuses eth_getLogs, and it has no old counts either.
+ */
+const RECEIPTS_RPC: Partial<Record<SigmaChain, string>> = { bsc: "https://bsc-dataseed.bnbchain.org" };
+
+export const evmReceiptsUrl = (chain: SigmaChain): string | null => RECEIPTS_RPC[chain] ?? null;

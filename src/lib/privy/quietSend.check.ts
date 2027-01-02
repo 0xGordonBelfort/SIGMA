@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { hexToBigInt, hexToNumber, keccak256, parseTransaction, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { decodeSendError, EvmTradeError } from "@/lib/evm/evmTradeCore";
-import { networkAt, NotSent, sendQuietly, within, type By, type Network, type ToSign, type Wanted } from "./quietSend";
+import { handOver, networkAt, NotSent, offersTooLittle, sendQuietly, signQuietly, wentStale, within, type By, type Network, type Signed, type ToSign, type Wanted } from "./quietSend";
 
 let passed = 0;
 let failed = 0;
@@ -421,6 +421,137 @@ void (async () => {
     ]);
     open();
     say(!!elsewhere?.hash && !!hers?.hash && !!(await slow).hash, "another network, or another wallet, waits for nobody");
+  }
+
+  // ── signed here and sent by somebody else ──
+  {
+    const w = world();
+    const got: Signed[] = [];
+    const r = await signQuietly(WANT, by(w), async (signed) => {
+      got.push(signed);
+      return "written down";
+    });
+    const t = parseTransaction(got[0].raw as `0x02${string}`);
+    say(
+      r === "written down" && got.length === 1 && got[0].hash === keccak256(got[0].raw) && t.to === SHOP && t.value === WANT.value && t.nonce === 7 && w.asked.length === 1,
+      "a cash-out is signed once and given on, with its id, and what comes back is the other's answer",
+      r
+    );
+    say(w.sent.length === 0, "and nothing of it is sent from here", w.sent);
+
+    let hands = 0;
+    const thrown = await signQuietly(WANT, by(w), async () => {
+      hands += 1;
+      throw new Error("no answer");
+    }).catch((e: Error) => e);
+    say(
+      thrown instanceof Error && !(thrown instanceof NotSent) && thrown.message === "no answer" && hands === 1 && w.asked.length === 2 && w.sent.length === 0,
+      "where the other one fails, that is its own error, never a \"not sent\", and nothing is signed again",
+      thrown
+    );
+    const stale = await signQuietly(WANT, by(w), async () => {
+      hands += 1;
+      throw new NotSent("nonce too low");
+    }).catch((e: Error) => e);
+    say(stale instanceof NotSent && hands === 2 && w.asked.length === 3, "not even where that would put it right", { stale, hands });
+  }
+  {
+    let given = 0;
+    const hand = async () => void (given += 1);
+    const poor = world();
+    poor.network.fill = async () => {
+      throw rpc("insufficient funds for gas * price + value");
+    };
+    const p = await signQuietly(WANT, by(poor), hand).catch((e: Error) => e);
+    const wrong = world();
+    const x = await signQuietly(WANT, by(wrong, signedBy(me, { value: "0x1" })), hand).catch((e: Error) => e);
+    const shut = world();
+    const s = await signQuietly(WANT, by(shut, async () => Promise.reject(new Error("Unable to connect to wallet"))), hand).catch((e: Error) => e);
+    say([p, x, s].every((e) => e instanceof NotSent) && given === 0 && poor.asked.length === 0, "turned away beforehand, signed wrongly or not at all: nothing is given on, and it says so", [p, x, s].map(String));
+  }
+  {
+    const w = world();
+    let done: (v: string) => void = () => {};
+    const first = signQuietly(WANT, by(w), () => new Promise<string>((d) => (done = d)));
+    const next = end({ ...WANT, value: 1n }, w);
+    await new Promise((d) => setTimeout(d, 60));
+    const waiting = w.filled;
+    // Its bytes went out meanwhile, from somewhere else.
+    w.nonce += 1;
+    done("sent");
+    const [a, b] = await Promise.all([first, next]);
+    say(
+      waiting === 1 && a === "sent" && !!b.hash && parseTransaction(w.sent[0] as `0x02${string}`).nonce === 8,
+      "until the other one has ended, the wallet's next one waits, and then finds that number taken",
+      { waiting, sent: w.sent.length }
+    );
+    const failing = signQuietly(WANT, by(w), async () => Promise.reject(new Error("no answer")));
+    const after = end({ ...WANT, value: 2n }, w);
+    await failing.catch(() => {});
+    say(!!(await after).hash, "one that failed holds up nobody");
+  }
+  {
+    // What our server uses to send what it was given: as many tries as it has time for.
+    const raw = (await signedBy(me)({ to: SHOP, data: "0xabcdef01", value: "0x1", chainId: 4663, type: 2, nonce: "0x7", gasLimit: "0x5208", gas: "0x5208", maxFeePerGas: "0x1", maxPriorityFeePerGas: "0x0" })) as Hex;
+    const tries = async (answers: Answer[], pauses: number[], looks = true, next?: number) => {
+      const w = Object.assign(world(answers), { looks, next });
+      const pause = async (ms: number) => void (w.paused += ms);
+      const e = await handOver(raw, { from: me.address, nonce: 7 }, w.network, pause, pauses).catch((no: Error) => no);
+      const { unread = null, unknown = null, late = null } = e instanceof NotSent ? e : {};
+      return { w, e, unread, unknown, late };
+    };
+    const busy = rpc("Too Many Requests", 429);
+    const one = await tries([busy, "takes it"], [0]);
+    const three = await tries([busy, busy, "takes it"], [0, 700, 1_500]);
+    say(one.w.sent.length === 1 && one.unread === true && three.e === keccak256(raw) && three.w.sent.length === 3 && three.w.paused === 2_200, "it is tried as often as the caller says, and no more", {
+      one: one.w.sent.length,
+      three: three.w.sent.length,
+    });
+    const no = await tries([rpc("insufficient funds for gas * price + value")], [0, 700]);
+    const odd = Object.assign(new Error("RPC Request failed."), { name: "RpcRequestError", details: "tx pool is having a day" });
+    const unknown = await tries([odd], [0, 700]);
+    const lost = await tries(["loses it", busy], [0, 700], false);
+    say(
+      no.unread === false && unknown.unread === false && lost.e === keccak256(raw),
+      "too busy to read it is not the same as not wanting it; and after one that got lost, neither is said",
+      { no: no.unread, unknown: unknown.unread, lost: String(lost.e) }
+    );
+    const past = await tries([rpc("nonce too low: next nonce 8, tx nonce 7")], [0], true, 8);
+    say(
+      one.unknown === false && no.unknown === false && past.unknown === false && unknown.unknown === true,
+      "words that nobody here knows are told apart from a clear no, for whoever can look again later",
+      { busy: one.unknown, no: no.unknown, past: past.unknown, unknown: unknown.unknown }
+    );
+    const waits = await tries([rpc("replacement transaction underpriced")], [0], true, 8);
+    say(past.late === true && no.late === false && unknown.late === false && waits.late === false, "and so is a turn that another one has had, not one that still waits for it", {
+      past: past.late,
+      no: no.late,
+      waits: waits.late,
+    });
+    // Whether a node has them, apart from the id, which is also the answer where nobody can say.
+    const has = async (answers: Answer[], over: Partial<ReturnType<typeof world>["network"]> = {}) => {
+      const w = world(answers);
+      Object.assign(w.network, over);
+      const said: string[] = [];
+      const e = await handOver(raw, { from: me.address, nonce: 7 }, w.network, async () => {}, [0, 700], async () => void (await new Promise((d) => setTimeout(d, 5)), said.push("taken"))).catch((no: Error) => no);
+      return [said.join(), e === keccak256(raw)].join();
+    };
+    const silent = { has: async () => Promise.reject(new Error("nobody can say")), turn: async () => Promise.reject(new Error("nobody can say")) };
+    const nobody = { has: async () => false, turn: async () => ({ has: false, next: 7 }) };
+    const shown = { has: async () => true, turn: async () => ({ has: true, next: 8 }) };
+    const used = rpc("nonce too low: next nonce 8, tx nonce 7");
+    const taken = await Promise.all([has(["takes it"]), has([rpc("already known")]), has(["loses it", "takes it"], silent), has(["loses it", rpc("nope")], shown), has([used], shown)]);
+    const open = await Promise.all([has(["loses it", "loses it"], silent), has(["loses it", rpc("insufficient funds for gas * price + value")], nobody), has([used], silent), has([busy, "loses it"], silent)]);
+    const not = await Promise.all([has([busy, busy]), has([rpc("insufficient funds for gas * price + value")]), has([odd, odd], nobody)]);
+    say(taken.every((t) => t === "taken,true") && open.every((t) => t === ",true") && not.every((t) => t === ",false"), "that a node has it is said only where one has said it or shown it, and before the answer is given", { taken, open, not });
+    const little = ["max fee per gas less than block base fee", "transaction underpriced", "replacement transaction underpriced"].map((text) => offersTooLittle(new NotSent(text)));
+    say(little.every(Boolean) && !["nonce too low: next nonce 8, tx nonce 7", "insufficient funds for gas * price + value"].some((text) => offersTooLittle(new NotSent(text))), "a no about the fee is told from every other one", little);
+    const stale = ["nonce too low: next nonce 8, tx nonce 7", "nonce has already been used", "max fee per gas less than block base fee", "max priority fee per gas higher than max fee per gas", "replacement transaction underpriced", "transaction underpriced"].map((text) => wentStale(new NotSent(text)));
+    say(
+      stale.every(Boolean) && !wentStale(new NotSent("insufficient funds for gas * price + value")) && !wentStale(new Error("nonce too low")),
+      "a fresh one would go through where the turn or the fee has moved, and only there",
+      stale
+    );
   }
   {
     const late = await within(new Promise<never>(() => {}), 20, () => new Error("late")).catch((e: Error) => e.message);

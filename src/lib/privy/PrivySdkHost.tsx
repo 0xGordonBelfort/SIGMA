@@ -66,7 +66,7 @@ import {
 import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
 import { createEvmSendWatch, type EvmSendReport } from "@/lib/privy/evmSendWatch";
-import { networkAt, NotSent, sendQuietly, SIGN_MS, within, type ToSign, type Wanted } from "@/lib/privy/quietSend";
+import { networkAt, NotSent, sendQuietly, signQuietly, SIGN_MS, within, type Signed, type ToSign, type Wanted } from "@/lib/privy/quietSend";
 import { findEmbeddedWallet, madeAs, ownWallets } from "@/lib/privy/selectWallet";
 import { signMove, type MoveWay, type SignedMove } from "@/lib/max/agent/perps/send";
 // npm i viem — not previously a dependency of this repo.
@@ -115,6 +115,7 @@ import { dueNow } from "@/lib/orders/permit/due";
 import type { PermitWallet } from "@/lib/orders/permit/types";
 import type {
   EvmEoaSendArgs,
+  EvmEoaSignArgs,
   EvmSmartWalletSendArgs,
   PrivyLinkedWallet,
   PrivySnapshot,
@@ -837,6 +838,17 @@ function SnapshotPublisher({
     []
   );
 
+  /** The same wallet and the same look at what it signed, but the bytes go to `hand` and
+   *  nowhere else (quietSend.ts, signQuietly). */
+  const stableSignEvmEoaTransaction = useCallback(
+    <T,>({ evmChainId, address, to, data, value }: EvmEoaSignArgs, hand: (signed: Signed) => Promise<T>): Promise<T> => {
+      const want = { chainId: evmChainId, from: address as `0x${string}`, ...(to ? { to } : {}), data, value };
+      const sign = async (tx: ToSign) => (await signRef.current.signEvmTx(tx, { address: want.from })).signature;
+      return signQuietly(want, { network: networkAt(nodeOf(evmChainId)), sign }, hand);
+    },
+    []
+  );
+
   // PERPS TEST-NETWORK APPROVALS — the only EIP-712 signing in the app, and
   // deliberately not generic. The caller names a request kind; the typed data
   // is BUILT here (features/perps/hl/approvals.ts), asserted again field by
@@ -1165,6 +1177,7 @@ function SnapshotPublisher({
       signAndSendSolanaTransaction: stableSignAndSendSolanaTransaction,
       sendEvmSmartWalletTransaction: stableSendEvmSmartWalletTransaction,
       sendEvmEoaTransaction: stableSendEvmEoaTransaction,
+      signEvmEoaTransaction: stableSignEvmEoaTransaction,
       signHyperliquidTestnetApproval: stableSignHyperliquidTestnetApproval,
       signHyperliquidTestnetWithdraw: stableSignHyperliquidTestnetWithdraw,
       depositPerpsTestnet: stableDepositPerpsTestnet,

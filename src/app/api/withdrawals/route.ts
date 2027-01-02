@@ -1,21 +1,26 @@
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import {
   Connection,
   PublicKey,
+  SystemProgram,
   TransactionMessage,
   VersionedTransaction,
 } from "@solana/web3.js";
 import {
+  ACCOUNT_SIZE,
+  AccountType,
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferCheckedInstruction,
   getAssociatedTokenAddressSync,
+  MINT_SIZE,
 } from "@solana/spl-token";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
 import { availableBalance } from "@/lib/ledger/accounts";
+import { isValidEthereum } from "@/lib/wallets";
 import { resolveWallet } from "@/lib/wallets/resolve";
 import {
   CHAINS,
@@ -28,15 +33,26 @@ import {
   chainForCaip2,
 } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
-import { createPublicClient, http } from "viem";
+import { createPublicClient, getAddress, http } from "viem";
+import type { Withdrawal } from "@prisma/client";
+import { wrongAddress } from "@/lib/execution/cashOutAddress";
+import { answerFor, catchUpOwn, earlierOnes } from "@/lib/execution/ownCashOuts";
 import {
+  amountRawToStore,
+  closeUnreserved,
   lockForWithdrawal,
+  rawAmountOf,
   withdrawalLockExists,
 } from "@/lib/execution/withdrawalSettlement";
 import { solvencyBlock } from "@/lib/ledger/reconcile";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 
-// POST /api/withdrawals — build a withdrawal and reserve the balance.
+// POST /api/withdrawals — build a withdrawal.
+//
+// The balance is reserved when its signed bytes are handed in (/submit), in the step that
+// writes them down before they are sent. So one that is built and goes no further holds
+// nobody's dollars. Only where the bytes never come through here (Privy pays the network
+// and sends them itself, and pages from before 2027) is it reserved in this route.
 //
 // ══════════════════════════════════════════════════════════════════════════
 //  THE EXIT. THE BACKEND NEVER SIGNS — IT BUILDS AND LATER BROADCASTS.
@@ -51,6 +67,9 @@ import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
 // watcher observes only INBOUND transfers, so an outbound one leaves the
 // ledger claiming dollars custody no longer holds. Routing the exit through
 // here is what turns an invisible drift into a recorded settlement.
+
+/** The answer takes a second or two. What runs on behind it may take longer. */
+export const maxDuration = 60;
 
 const QUOTE_TTL_MS = 90_000; // matches the intent path — see quote/route.ts
 /** Refuse dust: below this the network fee and ATA rent dominate the transfer. */
@@ -79,6 +98,15 @@ const BodySchema = z.object({
   /** Destination OWNER address. Solana base58, or an EVM 0x address. */
   destination: z.string().min(20).max(64),
   idempotencyKey: z.string().min(8).max(128),
+  /**
+   * The signed bytes will be handed in, so nothing is reserved yet. False: somebody else
+   * sends them, and the balance is reserved here. Absent: a page from before 2027, which
+   * also knows no answer but a payload or a refusal.
+   */
+  signFirst: z.boolean().optional(),
+  /** The ones of theirs that this page has told them about. The same again is a new one
+   *  then, and otherwise they are told of the first. */
+  known: z.array(z.string().max(64)).max(50).default([]),
 });
 
 const ERC20_BALANCE_ABI = [
@@ -98,6 +126,17 @@ function encodeErc20Transfer(to: string, amountRaw: bigint): `0x${string}` {
   const addr = to.toLowerCase().replace(/^0x/, "").padStart(64, "0");
   const amt = amountRaw.toString(16).padStart(64, "0");
   return `${ERC20_TRANSFER_SELECTOR}${addr}${amt}` as `0x${string}`;
+}
+
+/** A coin from our board, or one that was launched here. The ones that everybody knows are
+ *  wrongAddress's. */
+async function isCoinOfOurs(address: string): Promise<boolean> {
+  const is = { in: isValidEthereum(address) ? [address.toLowerCase(), getAddress(address.toLowerCase())] : [address] };
+  const [listed, launched] = await Promise.all([
+    prisma.marketToken.findFirst({ where: { tokenAddress: is }, select: { id: true } }),
+    prisma.tokenLaunch.findFirst({ where: { mint: is }, select: { id: true } }),
+  ]);
+  return listed !== null || launched !== null;
 }
 
 // Mainnet RPC comes from @/lib/solana/mainnetRpc — see the import.
@@ -159,76 +198,33 @@ export async function POST(req: Request) {
   const existing = await prisma.withdrawal.findUnique({
     where: { idempotencyKey: scopedKey },
   });
-  if (existing) {
-    // A replay is only useful while the original is still signable.
-    if (
-      existing.state !== "SIGNING" ||
-      existing.quoteExpiresAt.getTime() < Date.now()
-    ) {
-      return NextResponse.json(
-        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
-        { status: 409 }
-      );
+  if (existing) return replay(existing, body.signFirst);
+
+  const chain = body.chain;
+  const asset = assetFor(chain);
+  const amountMicroUsd = BigInt(body.amountMicroUsd);
+  const amountRaw = microUsdToRaw(amountMicroUsd, asset.decimals);
+
+  // ── IS IT GOING ALREADY, OR JUST GONE? ──
+  // A slide whose answer got lost is made again, and not always by the page that knows
+  // about the first. While one is on its way, the same amount to the same address is that
+  // one, whoever asks. Once it has arrived, whoever hasn't heard of it is told, and the
+  // next slide goes.
+  if (body.signFirst !== undefined && isValidAddressFor(chain, body.destination)) {
+    const wish = {
+      userId: user.id,
+      caip2: caip2For(chain),
+      asset: asset.address,
+      destination: canonicalAddress(chain, body.destination),
+      amountMicroUsd,
+    };
+    const earlier = await earlierOnes(wish, body.known);
+    if (earlier?.is === "open") return NextResponse.json(answerFor(earlier.it));
+    if (earlier?.is === "unclear") return NextResponse.json({ error: "EARLIER_ONE_UNCLEAR" }, { status: 503 });
+    if (earlier) {
+      const { them } = earlier;
+      return NextResponse.json({ error: "SENT_ALREADY", earlier: { ids: them.map((w) => w.id), at: them[0].createdAt.toISOString() } }, { status: 409 });
     }
-    // ── AND ONLY IF THE MONEY WAS ACTUALLY RESERVED ──
-    // The row is created BEFORE lockForWithdrawal runs, and only a lock that
-    // RETURNS {ok:false} rolls it forward to FAILED — a lock that THROWS (a
-    // transaction timeout, a dropped pooled connection, write-conflict
-    // exhaustion) leaves a SIGNING row with a payload and no lock. Replaying
-    // those bytes hands out a signable transfer for a withdrawal nothing
-    // reserved: /submit has no lock gate either, so it would broadcast, and
-    // resolveWithdrawal returns {ok:true, transferId:null} on settle — real
-    // USDC leaves custody while USER_AVAILABLE is never debited, and the
-    // sidecar logs it as a successful settlement.
-    //
-    // This file's own comment further down already named that hazard and closed
-    // only the key-conflict arm of it. This is the same check the intent submit
-    // route makes (`lockExists` -> NOT_RESERVED), on the branch that was left
-    // open. Reading the LEDGER, not lockTransferId, for the reason
-    // withdrawalLockExists documents.
-    if (!(await withdrawalLockExists(existing.id))) {
-      return NextResponse.json(
-        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
-        { status: 409 }
-      );
-    }
-    // Hand back the ORIGINAL bytes, never a rebuild. A rebuild would pick a
-    // fresh blockhash, so its message would not match the stored
-    // builtMessageHash and /submit would reject the user's own signature.
-    if (!existing.payload) {
-      return NextResponse.json(
-        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
-        { status: 409 }
-      );
-    }
-    // ── DERIVE THE CHAIN FROM THE STORED ROW, NEVER ASSUME SOLANA ──
-    // These were hardcoded, while the fresh-build path a few hundred lines
-    // below correctly picks `chain === "solana" ? "solana-tx" : "evm-tx"`. The
-    // row is fetched by idempotencyKey alone, so it is just as likely to be an
-    // EVM withdrawal.
-    //
-    // What that cost: a $20 Base withdrawal builds and locks, the client fails
-    // fast before /submit (an unhydrated Privy snapshot gives NO_EVM_WALLET),
-    // and the user clicks Send again two seconds later — same 10s idempotency
-    // bucket, so this branch answers. It returned kind "solana-tx" alongside
-    // the EVM JSON payload, the client fed that to hexToBytes, and it threw
-    // MALFORMED_HEX in the user's face. Retry stayed dead for the rest of the
-    // bucket while their balance stayed locked.
-    const replayChain = chainForCaip2(existing.caip2);
-    if (!replayChain) {
-      return NextResponse.json(
-        { error: "WITHDRAWAL_STALE_RETRY", state: existing.state },
-        { status: 409 }
-      );
-    }
-    return NextResponse.json({
-      withdrawalId: existing.id,
-      chain: replayChain,
-      kind: replayChain === "solana" ? ("solana-tx" as const) : ("evm-tx" as const),
-      payload: existing.payload,
-      expiresAt: existing.quoteExpiresAt.toISOString(),
-      replayed: true,
-    });
   }
 
   // ══════════════════════════════════════════════════════════════════════
@@ -255,7 +251,6 @@ export async function POST(req: Request) {
     );
   }
 
-  const amountMicroUsd = BigInt(body.amountMicroUsd);
   if (amountMicroUsd < MIN_WITHDRAWAL_MICRO_USD) {
     return NextResponse.json(
       { error: "AMOUNT_TOO_SMALL", minMicroUsd: MIN_WITHDRAWAL_MICRO_USD.toString() },
@@ -264,9 +259,19 @@ export async function POST(req: Request) {
   }
 
   // ── Can they afford it, per the ledger? ──
-  // Advisory only — two concurrent withdrawals both pass this read. The lock
-  // below is the enforcement.
-  const available = await availableBalance(user.id);
+  // Advisory only — two concurrent withdrawals both pass this read. The lock is the
+  // enforcement.
+  //
+  // An earlier one that came to nothing may still hold dollars that are theirs to send by
+  // now, so a balance that falls short is brought up to date and read once more. One that
+  // doesn't is brought up to date after the answer.
+  let available = await availableBalance(user.id);
+  if (available < amountMicroUsd) {
+    await catchUpOwn(user.id, 4_000);
+    available = await availableBalance(user.id);
+  } else {
+    after(() => catchUpOwn(user.id));
+  }
   if (available < amountMicroUsd) {
     return NextResponse.json(
       {
@@ -277,10 +282,6 @@ export async function POST(req: Request) {
       { status: 402 }
     );
   }
-
-  const chain = body.chain;
-  const asset = assetFor(chain);
-  const amountRaw = microUsdToRaw(amountMicroUsd, asset.decimals);
 
   const sender = await resolveWallet(user.id, chain);
   if (!sender) {
@@ -298,6 +299,9 @@ export async function POST(req: Request) {
       { status: 400 }
     );
   }
+
+  const wrong = wrongAddress(body.destination) ?? ((await isCoinOfOurs(body.destination)) ? "DESTINATION_IS_A_COIN" : null);
+  if (wrong) return NextResponse.json({ error: wrong, chain }, { status: 400 });
 
   // Solana only: an off-curve address is a program account (a PDA). A transfer
   // there would build fine and then be unspendable by anyone. EVM has no
@@ -382,7 +386,17 @@ export async function POST(req: Request) {
   // The USD-first rule is to fail closed: block the action and say we could
   // not check, never invent a figure. custodyReader.ts draws exactly this
   // distinction; this route did not.
-  let custodyUnreadable = false;
+  const unreadable = () =>
+    NextResponse.json(
+      {
+        error: "CUSTODY_UNREADABLE",
+        detail:
+          `We couldn't reach ${CHAINS[chain].label} to check your balance ` +
+          `just now, so this withdrawal wasn't started. Nothing has been ` +
+          `taken from your balance — please try again in a moment.`,
+      },
+      { status: 503 }
+    );
   let payload: string;
   let builtMessageHash: string;
   let lastValidBlockHeight: bigint | null = null;
@@ -399,9 +413,15 @@ export async function POST(req: Request) {
     try {
       // getTokenAccountBalance throws BOTH when the ATA does not exist and when
       // the RPC cannot answer, which is why the two were indistinguishable.
-      // getAccountInfo returns null for the first and throws only for the
-      // second, so the real zero and the unknown separate cleanly.
-      const info = await connection.getAccountInfo(senderAta, "confirmed");
+      // getMultipleAccountsInfo returns null for the first and throws only for
+      // the second, so the real zero and the unknown separate cleanly.
+      const [info, there] = await connection.getMultipleAccountsInfo([senderAta, destOwner!], "confirmed");
+      // On the curve, and some program's own even so: a coin, a token account that was made
+      // with a key of its own, or a program. Only what the System Program owns is a wallet.
+      if (there && !there.owner.equals(SystemProgram.programId)) {
+        const isCoin = there.data.length === MINT_SIZE || there.data[ACCOUNT_SIZE] === AccountType.Mint;
+        return NextResponse.json({ error: isCoin ? "DESTINATION_IS_A_COIN" : "DESTINATION_NOT_A_WALLET", chain }, { status: 400 });
+      }
       if (info === null) {
         onChainRaw = 0n; // no token account means nothing has ever landed here
       } else {
@@ -409,19 +429,7 @@ export async function POST(req: Request) {
         onChainRaw = BigInt(bal.value.amount);
       }
     } catch {
-      custodyUnreadable = true;
-    }
-    if (custodyUnreadable) {
-      return NextResponse.json(
-        {
-          error: "CUSTODY_UNREADABLE",
-          detail:
-            `We couldn't reach ${CHAINS[chain].label} to check your balance ` +
-            `just now, so this withdrawal wasn't started. Nothing has been ` +
-            `taken from your balance — please try again in a moment.`,
-        },
-        { status: 503 }
-      );
+      return unreadable();
     }
     if (onChainRaw < amountRaw) {
       // ── SAY WHERE THE MONEY ACTUALLY IS ──
@@ -468,13 +476,21 @@ export async function POST(req: Request) {
     // pays its rent (~0.00204 SOL). Refuse with a readable message rather than
     // letting preflight reject with "Attempt to debit an account…" AFTER the
     // ledger has locked.
-    const destAtaExists =
-      (await connection.getAccountInfo(destAta, "confirmed")) !== null;
+    let destAtaExists: boolean;
+    let senderLamports: bigint;
+    let latest: Awaited<ReturnType<Connection["getLatestBlockhash"]>>;
+    try {
+      destAtaExists =
+        (await connection.getAccountInfo(destAta, "confirmed")) !== null;
+      senderLamports = BigInt(
+        await connection.getBalance(senderOwner, "confirmed")
+      );
+      latest = await connection.getLatestBlockhash("confirmed");
+    } catch {
+      return unreadable();
+    }
     const requiredLamports =
       10_000n + (destAtaExists ? 0n : 2_039_280n); // fee + rent-exempt minimum
-    const senderLamports = BigInt(
-      await connection.getBalance(senderOwner, "confirmed")
-    );
     if (senderLamports < requiredLamports) {
       return NextResponse.json(
         {
@@ -495,7 +511,6 @@ export async function POST(req: Request) {
     // idempotent variant is a no-op when it exists, so ONE build serves both
     // cases without a second round-trip to find out which. The SENDER pays that
     // account's rent (~0.00204 SOL) when it is created.
-    const latest = await connection.getLatestBlockhash("confirmed");
     const message = new TransactionMessage({
       payerKey: senderOwner,
       recentBlockhash: latest.blockhash,
@@ -542,19 +557,7 @@ export async function POST(req: Request) {
         args: [sender.address as `0x${string}`],
       })) as bigint;
     } catch {
-      custodyUnreadable = true;
-    }
-    if (custodyUnreadable) {
-      return NextResponse.json(
-        {
-          error: "CUSTODY_UNREADABLE",
-          detail:
-            `We couldn't reach ${CHAINS[chain].label} to check your balance ` +
-            `just now, so this withdrawal wasn't started. Nothing has been ` +
-            `taken from your balance — please try again in a moment.`,
-        },
-        { status: 503 }
-      );
+      return unreadable();
     }
     if (onChainRaw < amountRaw) {
       // ── SAY WHERE THE MONEY ACTUALLY IS ──
@@ -587,10 +590,8 @@ export async function POST(req: Request) {
     }
 
     const data = encodeErc20Transfer(body.destination, amountRaw);
-    // Privy BROADCASTS EVM sends and returns only a hash — we never see signed
-    // bytes, so the pre-broadcast binding used on Solana is impossible here.
-    // Store the exact call we authored; the watcher compares the LANDED
-    // transaction's to/input/value against it before settling anything.
+    // The exact call we authored. What is handed in signed has to be this one, and
+    // stands beside it from then on (OwnBytes, advanceWithdrawal.ts).
     payload = JSON.stringify({
       to: asset.address,
       data,
@@ -598,92 +599,64 @@ export async function POST(req: Request) {
       chainId: evmChainId,
     });
     builtMessageHash = createHash("sha256").update(payload).digest("hex");
-    // EVM has no blockhash deadline. quoteExpiresAt is the only clock. The
-    // watcher's TX_DROPPED rule is Solana-only (it is gated on exactly this
-    // column being non-null); an EVM row that never gets a receipt is released
-    // by the no-receipt branch instead, on a log scan + pending-nonce + age
-    // proof rather than a height.
+    // EVM has no blockhash deadline. quoteExpiresAt is the only clock.
     lastValidBlockHeight = null;
   }
 
-  // ── TWO SENDS, ONE KEY: THE LOSER MUST NOT 500 ──
-  // The same TOCTOU as /api/intents/quote: the replay findUnique above and this
-  // create are two statements, and the work between them (a Solana RPC round
-  // trip, an ATA derivation, an ERC20 balance read) is long enough for a second
-  // request on the same key to pass the replay check. The loser hit P2002 on
-  // idempotencyKey and became an opaque 500.
-  //
-  // ⚠️ THIS ANSWERS 409 AND NEVER HANDS BACK THE WINNER'S PAYLOAD, and that
-  // stays even though the replay branch above now DOES ask
-  // withdrawalLockExists() before replaying (an earlier round added it; this
-  // note used to claim neither path checked, which stopped being true three
-  // lines away). /api/withdrawals/[id]/submit still gates on
-  // state === "SIGNING" alone. The reason to keep refusing here is narrower
-  // than the old one: this handler selects only { state }, so it holds none of
-  // the payload, caip2 or quoteExpiresAt a replay would have to return, and the
-  // row is created BEFORE lockForWithdrawal runs — so a replay from inside that
-  // window would hand out a signable transfer for a withdrawal with no ledger
-  // lock. A 409 costs a retry; that costs custody.
+  // ── TWO ON ONE KEY: THE LOSER GETS THE WINNER'S ──
+  // The look for an earlier one above and this create are two statements, and the work
+  // between them (a few RPC round trips) is long enough for the same request, sent again,
+  // to pass that look as well. The second one is a replay that came a moment early.
   const withdrawalKeyConflict = async (
     e: unknown
   ): Promise<{ conflict: NextResponse }> => {
     if ((e as { code?: string } | null)?.code !== "P2002") throw e;
     const winner = await prisma.withdrawal.findUnique({
       where: { idempotencyKey: scopedKey },
-      select: { state: true },
     });
     // idempotencyKey is the only @unique on Withdrawal (schema.prisma), so a
     // P2002 with no row under this key is a different constraint — rethrow.
     if (!winner) throw e;
-    return {
-      conflict: NextResponse.json(
-        { error: "WITHDRAWAL_STALE_RETRY", state: winner.state },
-        { status: 409 }
-      ),
-    };
+    return { conflict: await replay(winner, body.signFirst) };
   };
 
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS);
-  const created = await prisma.withdrawal.create({
-    data: {
-      userId: user.id,
-      state: "SIGNING",
-      caip2: caip2For(chain),
-      asset: asset.address,
-      decimals: asset.decimals,
-      amountRaw,
-      amountMicroUsd,
-      destination: canonicalAddress(chain, body.destination),
-      destinationAta,
-      payload,
-      builtMessageHash,
-      lastValidBlockHeight,
-      quoteExpiresAt: expiresAt,
-      idempotencyKey: scopedKey,
-    },
-    select: { id: true },
-  }).catch(withdrawalKeyConflict);
+  const data = {
+    userId: user.id,
+    state: "SIGNING" as const,
+    caip2: caip2For(chain),
+    asset: asset.address,
+    decimals: asset.decimals,
+    amountRaw: amountRawToStore(amountMicroUsd, asset.decimals),
+    amountMicroUsd,
+    destination: canonicalAddress(chain, body.destination),
+    destinationAta,
+    payload,
+    builtMessageHash,
+    lastValidBlockHeight,
+    quoteExpiresAt: expiresAt,
+    idempotencyKey: scopedKey,
+  };
+  if (rawAmountOf(data) === null) throw new Error("what was built doesn't move the row's dollars");
+  const created = await prisma.withdrawal.create({ data }).catch(withdrawalKeyConflict);
   if ("conflict" in created) return created.conflict;
   const row = created;
 
-  // ── RESERVE BEFORE THEY CAN SIGN ──
-  const lock = await lockForWithdrawal({
-    id: row.id,
-    userId: user.id,
-    amountMicroUsd,
-  });
-  if (!lock.ok) {
-    // Roll forward to terminal rather than leaving a signable row behind. No
-    // lock was taken, so there is nothing to release.
-    await prisma.withdrawal.updateMany({
-      where: { id: row.id, state: "SIGNING" },
-      data: {
-        state: "FAILED",
-        failureCode: "INSUFFICIENT_BALANCE_AT_LOCK",
-        terminalAt: new Date(),
-      },
-    });
-    return NextResponse.json({ error: "INSUFFICIENT_BALANCE" }, { status: 402 });
+  // ── RESERVE BEFORE SOMEBODY ELSE CAN SEND IT ──
+  // Where the bytes come back to us, that is /submit's, just before it sends them.
+  if (!body.signFirst) {
+    const lock = await lockForWithdrawal(row);
+    if (!lock.ok) {
+      // No lock was taken, so there is nothing to release. Roll forward to terminal
+      // rather than leaving a signable row behind.
+      const going = lock.reason === "ALREADY_ON_ITS_WAY";
+      await closeUnreserved(row.id, "FAILED", going ? "ALREADY_ON_ITS_WAY" : "INSUFFICIENT_BALANCE_AT_LOCK");
+      if (!going) return NextResponse.json({ error: "INSUFFICIENT_BALANCE" }, { status: 402 });
+      // An older page shows these words, and nobody knows yet whether that one went.
+      return body.signFirst === undefined
+        ? NextResponse.json({ error: "ALREADY_ON_ITS_WAY", detail: "An earlier one isn't settled yet. Try again in 15 minutes." }, { status: 409 })
+        : NextResponse.json(answerFor(lock.as));
+    }
   }
 
   return NextResponse.json({
@@ -707,5 +680,43 @@ export async function POST(req: Request) {
        *  sign. EVM has no equivalent cost. */
       mayCreateDestinationAccount: chain === "solana",
     },
+  });
+}
+
+/**
+ * The same request again: its answer got lost, or it was sent twice.
+ *
+ * Signable, it hands back the ORIGINAL bytes, never a rebuild. A rebuild would pick a
+ * fresh blockhash, so its message would not match the stored builtMessageHash and /submit
+ * would reject the user's own signature. Handed in, it says where that one is. Over, it
+ * says so, and the page starts afresh under a new key.
+ */
+async function replay(w: Withdrawal, signFirst: boolean | undefined): Promise<NextResponse> {
+  const stale = (row: Withdrawal) =>
+    NextResponse.json({ error: "WITHDRAWAL_STALE_RETRY", ...answerFor(row) }, { status: 409 });
+
+  if (w.state === "SUBMITTED" || w.state === "CONFIRMED") {
+    return signFirst === undefined ? stale(w) : NextResponse.json(answerFor(w));
+  }
+  if (w.state !== "SIGNING") return stale(w);
+  if (w.quoteExpiresAt.getTime() < Date.now()) {
+    const over = await closeUnreserved(w.id, "EXPIRED", "ABANDONED_BEFORE_SIGNING");
+    return stale(over ? { ...w, state: "EXPIRED" } : ((await prisma.withdrawal.findUnique({ where: { id: w.id } })) ?? w));
+  }
+  // ── AND ONLY IF THE MONEY WAS ACTUALLY RESERVED, WHERE IT HAS TO BE BY NOW ──
+  // The row is created BEFORE lockForWithdrawal runs, so one whose reservation broke off
+  // stands there with a payload and no lock. Somebody else sends these bytes without
+  // another word to us, so they are not handed out then. Reading the LEDGER, not
+  // lockTransferId, for the reason withdrawalLockExists documents.
+  const chain = chainForCaip2(w.caip2);
+  if (!w.payload || !chain || rawAmountOf(w) === null || (!signFirst && !(await withdrawalLockExists(w.id)))) return stale(w);
+  return NextResponse.json({
+    withdrawalId: w.id,
+    chain,
+    // From the stored row, never assumed: it was found by its key alone.
+    kind: chain === "solana" ? ("solana-tx" as const) : ("evm-tx" as const),
+    payload: w.payload,
+    expiresAt: w.quoteExpiresAt.toISOString(),
+    replayed: true,
   });
 }

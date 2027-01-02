@@ -11,8 +11,8 @@
 // dollars sent on the wrong one are lost.
 //
 // It leaves through the server's own withdrawal (execution/useWithdraw: the
-// balance is held, the wallet signs, and the transfer is settled once it is on
-// the chain), as the desktop's window does.
+// wallet signs, the balance is held as it is sent, and it is settled once it is
+// on the chain), as the desktop's window does.
 //
 // ⚠️ ONE BALANCE IS WHAT IS DRAWN, and what a practice run shows. The server
 // pays a withdrawal with the dollars that are on that network already; nothing
@@ -36,7 +36,7 @@ import { Avatar } from "@/components/ui/Avatar";
 import { shortWallet } from "@/lib/dashboard/preLaunch";
 import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
-import { invalidateLedgerBalance, microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
+import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
 import { isValidAddressFor } from "@/lib/wallets/chains";
 import { cn } from "@/lib/utils";
@@ -206,10 +206,7 @@ export function MoreCash({
       return sent();
     }
     const res = await withdraw({ chain: at.on.chain, amountMicroUsd: String(Math.round(usd * 1e6)), destination: at.to });
-    if (!res.ok) return refusalWords(res, at.on.chain);
-    // The hold has moved the balance already.
-    invalidateLedgerBalance();
-    return sent();
+    return res.ok ? sent() : refusalWords(res, at.on.chain);
   };
 
   /** Whose wallet it goes to: the one their profile shows. */

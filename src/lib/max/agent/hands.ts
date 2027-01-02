@@ -12,6 +12,7 @@ import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import type { PerpDone, PerpJob } from "./perps/types";
 import { isModelId, type Job, type ModelCard, type ModelId, type SetUpAnswer } from "./types";
+import { notAdded } from "./words";
 
 export interface Hands {
   /** Give this model a wallet of its own. Nobody is asked anything. */
@@ -99,7 +100,7 @@ export function useHands(): Hands {
       async addMoney(card, usd) {
         if (!card.wallet) throw new Error("Set up its wallet first.");
         const out = await now.current.withdraw({ chain: "solana", amountMicroUsd: String(Math.round(usd * 100) * 10_000), destination: card.wallet.solana });
-        if (!out.ok) throw new Error(refusalWords(out, "solana"));
+        if (!out.ok) throw new Error(notAdded(out, usd) ?? refusalWords(out, "solana"));
       },
       async perp(job) {
         const { perp } = await import("./perps/hand");

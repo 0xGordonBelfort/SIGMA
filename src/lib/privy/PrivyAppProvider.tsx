@@ -71,6 +71,7 @@ import {
 import type { Transaction } from "@solana/web3.js";
 import type { PrivyChainType } from "@/lib/wallets/chains";
 import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
+import type { Signed } from "@/lib/privy/quietSend";
 import type { PermitHands } from "@/lib/orders/permit/browser";
 import type {
   SignedTestnetApproval,
@@ -199,6 +200,9 @@ export type EvmEoaSendArgs = {
   report?: EvmSendReport;
 };
 
+/** One that the wallet only signs. It always pays the network itself. */
+export type EvmEoaSignArgs = Pick<EvmEoaSendArgs, "evmChainId" | "address" | "to" | "data" | "value">;
+
 export type PrivySnapshot = {
   ready: boolean;
   authenticated: boolean;
@@ -236,6 +240,10 @@ export type PrivySnapshot = {
    *  where Privy's server sends and `report` says how much is known. What landed
    *  is verified after the fact, in the watcher. */
   sendEvmEoaTransaction: (args: EvmEoaSendArgs) => Promise<`0x${string}`>;
+  /** The same wallet, but what it signs goes to `hand` and is not sent from here. For a
+   *  cash-out, whose bytes our server writes down before it sends them. A NotSent: the
+   *  wallet signed nothing that anybody has. Anything else thrown is `hand`'s own. */
+  signEvmEoaTransaction: <T>(args: EvmEoaSignArgs, hand: (signed: Signed) => Promise<T>) => Promise<T>;
   /** The ONLY typed-data signing the app is given, and it is not generic:
    *  the embedded EOA (never a connected or smart wallet) signs a perps
    *  TEST-network approveAgent or approveBuilderFee that
@@ -313,6 +321,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signAndSendSolanaTransaction: SDK_NOT_MOUNTED,
   sendEvmSmartWalletTransaction: SDK_NOT_MOUNTED,
   sendEvmEoaTransaction: SDK_NOT_MOUNTED,
+  signEvmEoaTransaction: SDK_NOT_MOUNTED,
   signHyperliquidTestnetApproval: SDK_NOT_MOUNTED,
   signHyperliquidTestnetWithdraw: SDK_NOT_MOUNTED,
   depositPerpsTestnet: SDK_NOT_MOUNTED,

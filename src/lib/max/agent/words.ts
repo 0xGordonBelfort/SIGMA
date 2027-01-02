@@ -164,3 +164,17 @@ export const SAY = {
   nothingLeft: "There's nothing left in here to send back.",
   noOwnWallet: "Your own wallet is still being set up. Nothing was sent. Try again in a moment.",
 } as const;
+
+/** "at 3:41 PM", and the day with it where that isn't today. By the clock that they look at. */
+export function atTime(at: number): string {
+  const then = new Date(at);
+  // Some browsers put a narrow space before the PM, which not every typeface has.
+  const time = then.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(/\s/g, " ");
+  return `${then.toDateString() === new Date().toDateString() ? "" : `on ${then.toLocaleDateString("en-US", { month: "short", day: "numeric" })} `}at ${time}`;
+}
+/** Why no dollars went into this model's wallet, where a cash-out's own sentence would name the address that they went
+ *  to (profile/phone/cashOut.ts). Null: that one does. */
+export function notAdded({ error, at }: { error: string; at?: string }, usd: number): string | null {
+  if (error === "SENT_ALREADY" && at) return `You added ${dollars(usd)} ${atTime(Date.parse(at))}. Slide again to add it once more.`;
+  return error === "STILL_ON_ITS_WAY" ? `Your ${dollars(usd)} is still on its way. Nothing more was added.` : null;
+}
