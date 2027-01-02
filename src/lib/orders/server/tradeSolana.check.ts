@@ -165,7 +165,8 @@ function answer(method: string, params: unknown[]): unknown {
     case "getSignatureStatuses":
       return wrap([node.status && { slot: node.slot, confirmations: node.status.confirmationStatus === "processed" ? 0 : null, ...node.status }]);
     case "getEpochInfo":
-      return { epoch: 1, slotIndex: 1, slotsInEpoch: 8_192, absoluteSlot: node.slot, blockHeight: node.height, transactionCount: 1 };
+      // What is there for good lies 32 slots behind the newest.
+      return { epoch: 1, slotIndex: 1, slotsInEpoch: 8_192, absoluteSlot: node.slot - (show(params).includes("finalized") ? 32 : 0), blockHeight: node.height, transactionCount: 1 };
     case "getSignaturesForAddress":
       return node.history.slice(0, (params[1] as { limit?: number } | undefined)?.limit ?? 1_000).map((h) => ({ ...h, slot: 1, memo: null, blockTime: 1 }));
     case "getTransaction": {

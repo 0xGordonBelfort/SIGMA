@@ -5906,7 +5906,7 @@ async function main() {
       useUser: () => ({ refreshUser: call("refreshUser") }),
     });
     kitIs("@privy-io/react-auth/smart-wallets", { SmartWalletsProvider: inside, useSmartWallets: none });
-    kitIs("@privy-io/react-auth/solana", { useWallets: () => ({ wallets: its.solana }), useSignTransaction: none, useSignAndSendTransaction: none, useFundWallet: none });
+    kitIs("@privy-io/react-auth/solana", { useWallets: () => ({ wallets: its.solana }), useSignTransaction: none, useSignAndSendTransaction: none, useFundWallet: none, useCreateWallet: none });
     kitIs("@/lib/supabase/client", { createClient: () => ({ auth: { getSession: async () => ({ data: { session: null } }), onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }) } }) });
     const { info } = console;
     console.info = () => {};
