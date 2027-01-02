@@ -45,7 +45,7 @@ const KIND_LABEL: Record<PinnedItem["kind"], string> = {
   callout: "Call",
   post: "Post",
   superChat: "Super Chat",
-  maxAi: "Max AI",
+  maxAi: "Maxx AI",
   presale: PRESALES_SURFACED ? "Presale" : "Launch",
   predictionMarket: "Market",
   comment: "Comment",

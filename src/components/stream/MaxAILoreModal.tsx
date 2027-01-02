@@ -154,7 +154,7 @@ export function MaxAILoreModal({
         }}
         role="dialog"
         aria-modal="true"
-        aria-label="Edit Max AI lore"
+        aria-label="Edit Maxx AI lore"
       >
         {/* Drag-handle pill */}
         <div className="shrink-0 flex items-center justify-center pt-2 pb-1">
@@ -177,7 +177,7 @@ export function MaxAILoreModal({
           </span>
           <div className="flex-1 min-w-0">
             <div className="text-[14px] font-extrabold text-white leading-tight">
-              Set Max{" "}
+              Set Maxx{" "}
               <span
                 className="text-green-300"
                 style={{
@@ -212,7 +212,7 @@ export function MaxAILoreModal({
             className="text-[11px] uppercase tracking-wider text-green-300/85 font-bold mb-1.5 block"
             htmlFor="copilot-lore-mid-stream"
           >
-            Give Max context for this space
+            Give Maxx context for this space
           </label>
           <Textarea
             ref={textareaRef}

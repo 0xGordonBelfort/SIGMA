@@ -350,7 +350,7 @@ export function AutomationPanel({
 
       <div className="mt-3 flex items-center justify-between gap-2">
         <p className="text-[10px] font-semibold text-[#646c64]">
-          Your rules, your limits. Max AI runs them; it does not choose them.
+          Your rules, your limits. Maxx AI runs them; it does not choose them.
         </p>
         <button
           type="button"

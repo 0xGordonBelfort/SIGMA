@@ -100,7 +100,7 @@ const PAY_TOKENS: PayToken[] = [
   {
     id: "MAXX",
     ticker: "MAXX",
-    name: "Max AI",
+    name: "Maxx AI",
     glyph: "M",
     priceUsd: 0.00054,
     balance: 900_000,

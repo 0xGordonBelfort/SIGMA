@@ -2326,7 +2326,7 @@ function HoldPotentialMeter({
       }`}
     >
       <div className="text-center font-mono text-[9.5px] uppercase tracking-[0.22em] text-ink-400">
-        {complete ? "✓ Max AI Analysis Complete" : "Max AI · Scanning…"}
+        {complete ? "✓ Maxx AI Analysis Complete" : "Maxx AI · Scanning…"}
       </div>
       <div className="flex items-baseline justify-between">
         <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-ink-300">Hold Potential</span>

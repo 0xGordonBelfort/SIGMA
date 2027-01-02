@@ -2,7 +2,7 @@
 import { notFound } from "next/navigation";
 import { PreTradeVariantReview } from "@/features/max-ai/preview/PreTradeVariantReview";
 
-export const metadata = { title: "Max AI — Card Variants" };
+export const metadata = { title: "Maxx AI — Card Variants" };
 
 export default function MaxAiVariantsPage() {
   if (process.env.NODE_ENV !== "development") notFound();

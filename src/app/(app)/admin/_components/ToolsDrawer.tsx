@@ -274,7 +274,7 @@ export function ToolsDrawer({ open, onClose, showGrindAddresses = false }: Tools
             <div className="flex items-center gap-2.5">
               <Sparkles size={13} className="text-green-300" />
               <span className="flex-1 text-[13px] font-bold text-white">
-                Max · Core Lore
+                Maxx · Core Lore
               </span>
               <span className="text-[11px] font-bold text-green-300 group-hover:text-green-200 transition">
                 Open editor ↗

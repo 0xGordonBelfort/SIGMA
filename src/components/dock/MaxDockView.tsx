@@ -46,12 +46,12 @@ export function MaxDockView({ onClose }: { onClose: () => void }) {
           dock's exit belongs on the dock's rail. */}
       <div className="flex shrink-0 items-center justify-between border-b border-ink-700/60 px-3 py-2">
         <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-ink-400">
-          Max AI
+          Maxx AI
         </span>
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close Max AI"
+          aria-label="Close Maxx AI"
           title="Close"
           className="inline-flex h-6 w-6 items-center justify-center rounded-md border border-ink-700 bg-ink-800 text-ink-300 transition hover:border-white/20 hover:text-white active:scale-95"
         >

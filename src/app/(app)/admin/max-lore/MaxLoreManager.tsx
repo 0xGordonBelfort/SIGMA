@@ -454,7 +454,7 @@ export function MaxLoreManager() {
         <Card className="py-10 px-6 text-center">
           <div className="text-sm text-ink-300">
             {entries.length === 0
-              ? "No lore yet. Click “New entry” to teach Max his first fact."
+              ? "No lore yet. Click “New entry” to teach Maxx his first fact."
               : "No entries match the current filters."}
           </div>
         </Card>
@@ -585,7 +585,7 @@ function LoreRow({
             {entry.pinned && entry.isActive && (
               <span
                 className="text-[10px] uppercase tracking-widest font-bold text-amber-200 inline-flex items-center gap-1 leading-none"
-                title="Pinned — always included in Max's prompt"
+                title="Pinned — always included in Maxx's prompt"
               >
                 <Pin size={10} />
                 Pinned
@@ -599,7 +599,7 @@ function LoreRow({
             {expired && entry.isActive && (
               <span
                 className="text-[10px] uppercase tracking-widest font-bold text-red-300 leading-none"
-                title="Expired — auto-excluded from Max's prompt"
+                title="Expired — auto-excluded from Maxx's prompt"
               >
                 Expired
               </span>
@@ -808,7 +808,7 @@ function LoreEditor({
           rows={6}
           value={form.content}
           onChange={(e) => setField("content", e.target.value)}
-          placeholder="Tell Max the fact in plain language. Markdown is fine. Keep entries self-contained — Max may include any single entry in isolation."
+          placeholder="Tell Maxx the fact in plain language. Markdown is fine. Keep entries self-contained — Maxx may include any single entry in isolation."
           maxLength={8000}
         />
         <div className="mt-1 text-[10px] text-ink-500 text-right tabular-nums">
@@ -861,19 +861,19 @@ function LoreEditor({
             className="h-11 w-full rounded-xl bg-ink-800 border border-ink-600 px-3 text-white focus:outline-none focus:border-white transition"
           />
           <p className="text-[10px] text-ink-500 mt-1 leading-snug">
-            Auto-excluded from Max's prompt after this date.
+            Auto-excluded from Maxx's prompt after this date.
           </p>
         </div>
         <div className="flex flex-col gap-2 pt-1">
           <ToggleRow
             label="Active"
-            sub="Inactive entries stay in the table but don't reach Max."
+            sub="Inactive entries stay in the table but don't reach Maxx."
             value={form.isActive}
             onChange={(v) => setField("isActive", v)}
           />
           <ToggleRow
             label="Pinned"
-            sub="Always included in Max's prompt, regardless of budget."
+            sub="Always included in Maxx's prompt, regardless of budget."
             value={form.pinned}
             onChange={(v) => setField("pinned", v)}
           />

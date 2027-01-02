@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
 import { MaxAiLanding } from "@/features/max-ai/site/MaxAiLanding";
 
-export const metadata = { title: "Max AI — trading copilot" };
+export const metadata = { title: "Maxx AI — trading copilot" };
 
 export default function MaxAiSitePage() {
   if (!MAX_AI_CHART_VIEW && process.env.NODE_ENV !== "development") notFound();

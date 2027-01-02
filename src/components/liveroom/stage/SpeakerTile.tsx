@@ -300,7 +300,7 @@ export function SpeakerTile({
                   surface adds him to `speakers` or `audience`.
                   Human "Co-host" / "Host" / "Speaker" / "Listener"
                   labels are untouched. */}
-              {host.userId === "max-ai" || host.username === "maxai"
+              {host.userId === "max-ai" || host.username === "maxxai"
                 ? "Co-Pilot"
                 : role === "host"
                   ? "Host"

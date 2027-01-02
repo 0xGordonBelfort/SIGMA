@@ -18,13 +18,16 @@ export const MAX_AI_USER_ID = "max-ai";
 /** Database `User.username` for Max AI. Chosen specifically because
  *  it doesn't collide with the human "max" handle — see the
  *  technical breakdown re: identity collisions. */
-export const MAX_AI_USERNAME = "maxai";
+export const MAX_AI_USERNAME = "maxxai";
 
 /** Display name surfaced in UI label strings (NOT what the
  *  `<MaxIdentityName />` component renders — that's styled
  *  separately with "AI" in green — this string is the
  *  accessibility / aria fallback / plain-text export). */
-export const MAX_AI_DISPLAY_NAME = "Max AI";
+export const MAX_AI_DISPLAY_NAME = "Maxx AI";
+
+/** His name as a voice should read it: two X's are for the eye. */
+export const sayable = (text: string): string => text.replace(/\bmaxx\b/gi, "Max");
 
 /** Placeholder email for the row. The User model's `email` column is
  *  required + unique, but Max AI never authenticates via Supabase

@@ -163,7 +163,7 @@ export function scanResult(): VaultOutcome {
 /** Terminal-style scan lines streamed one-by-one before the verdict, in order. */
 export const SCAN_LINES: string[] = [
   "INITIALIZING QUANTUM SCANNER...",
-  "CROSS-REFERENCING WITH MAX AI...",
+  "CROSS-REFERENCING WITH MAXX AI...",
   "SCANNING FOR DIAMOND POINTS...",
   "ANALYZING ACCOUNT BEHAVIOR...",
   "CHECKING ENGAGEMENT HISTORY...",

@@ -675,10 +675,10 @@ export function TestAudioSpaceRoom({ currentUser, currentUserBadges }: Props) {
   const testLineIndexRef = useRef(0);
   const TEST_LINES = useMemo(
     () => [
-      "Hey, this is Max. Voice check — coming through clean and clear.",
-      "Max here. If you can hear me, the audio chain is wired up correctly.",
-      "Testing one, two, three. Max AI online and on-mic.",
-      "Hello from the co-host slot. Max, ready when you are.",
+      "Hey, this is Maxx. Voice check — coming through clean and clear.",
+      "Maxx here. If you can hear me, the audio chain is wired up correctly.",
+      "Testing one, two, three. Maxx AI online and on-mic.",
+      "Hello from the co-host slot. Maxx, ready when you are.",
     ],
     []
   );
@@ -769,13 +769,13 @@ export function TestAudioSpaceRoom({ currentUser, currentUserBadges }: Props) {
         onClick={handleTestMaxVoice}
         aria-label={
           maxSpeaking
-            ? "Stop Max's test voice line"
-            : "Play a test voice line from Max"
+            ? "Stop Maxx's test voice line"
+            : "Play a test voice line from Maxx"
         }
         title={
           maxSpeaking
-            ? "Stop Max's test voice line"
-            : "Play a test voice line from Max"
+            ? "Stop Maxx's test voice line"
+            : "Play a test voice line from Maxx"
         }
         className={
           "fixed z-[9999] right-3 inline-flex items-center gap-2 h-11 px-3 rounded-full text-[13px] font-extrabold transition border-2 shadow-2xl backdrop-blur " +
@@ -794,7 +794,7 @@ export function TestAudioSpaceRoom({ currentUser, currentUserBadges }: Props) {
         }}
       >
         <MaxAvatar size={20} glow={maxSpeaking} />
-        <span>{maxSpeaking ? "Stop Max" : "Test Max Voice"}</span>
+        <span>{maxSpeaking ? "Stop Maxx" : "Test Maxx Voice"}</span>
         <span
           aria-hidden
           className="text-[9px] uppercase tracking-widest px-1.5 py-0.5 rounded-full border border-amber-300 text-amber-200 leading-none"

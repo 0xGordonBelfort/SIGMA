@@ -13,17 +13,19 @@
 //
 //   1. HANDLE FORM — explicit `@`-prefixed mention. Reliable, no
 //      ambiguity. Variants accepted:
-//        @maxai @max-ai @max_ai @MaxAI @Max-AI @MAX_AI
+//        @maxxai @maxx-ai @maxx_ai, in any case, and with one X
+//        (@maxai @max-ai @max_ai), as it was written before
 //      Surrounded by word boundaries so "@maxai..." matches but
 //      "@maxairlines" does not. This form ALWAYS resolves to Max AI
 //      regardless of room state — there is no human account named
-//      `@maxai` (the username is reserved by the L1 seed).
+//      `@maxxai` or `@maxai` (lib/reserved-handles keeps both).
 //
 //   2. VOCATIVE FORM — natural-language address at the start of
 //      the message:
 //        "hey max", "hi max", "yo max", "max,", "max?", "max:",
 //        "max!", "ok max"
-//      The "max" token is matched case-insensitively. Word boundary
+//      "maxx" and "max" alike: a voice that is written down has one X.
+//      The token is matched case-insensitively. Word boundary
 //      after "max" so "maximum" / "maxed" don't false-positive.
 //      Vocative form is fuzzier — it WILL fire on rooms where a
 //      human "max" account is also present, in which case the
@@ -64,7 +66,7 @@ export interface MaxMentionMatch {
 //                             is a longer word)
 //   "max"                    (no @)
 //   "@max"                   (no 'ai' suffix; that's the human handle)
-const HANDLE_PATTERN = /@max[-_]?ai\b/i;
+const HANDLE_PATTERN = /@maxx?[-_]?ai\b/i;
 
 // ── Vocative patterns ─────────────────────────────────────────────
 // Each pattern is anchored at the START of the message (after
@@ -84,13 +86,13 @@ const HANDLE_PATTERN = /@max[-_]?ai\b/i;
 // like "I think max is the limit".
 const VOCATIVE_PATTERNS: RegExp[] = [
   // greeting + max
-  /^(?:hey|hi|hello|yo|sup|ok|okay|alright)\s+max\b/i,
+  /^(?:hey|hi|hello|yo|sup|ok|okay|alright)\s+maxx?\b/i,
   // max + immediate punctuation
-  /^max\s*[,:?!]/i,
+  /^maxx?\s*[,:?!]/i,
   // bare "max" followed by whitespace + at least one more character
   // (i.e. the message addresses max AND continues — not just "max"
   // alone, which is too vague to confidently route)
-  /^max\s+\S/i,
+  /^maxx?\s+\S/i,
 ];
 
 /** Run the detector against a chat-message body. */

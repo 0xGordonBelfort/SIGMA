@@ -63,7 +63,7 @@ import {
  *  why these values. Centralized here so a single env-var pull
  *  (or future config table) flips them everywhere. */
 const MAX_IDENTITY = "max-ai";
-const MAX_DISPLAY_NAME = "Max AI";
+const MAX_DISPLAY_NAME = "Maxx AI";
 const TOKEN_TTL = "30m"; // long enough for any single stream
 
 export interface MaxBotOpts {

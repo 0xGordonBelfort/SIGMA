@@ -43,10 +43,10 @@ export default async function MaxLorePage() {
         <MaxAvatar size={56} glow breathing />
         <div className="min-w-0">
           <h1 className="text-2xl font-extrabold tracking-tight text-white leading-tight">
-            Max AI · Core Lore
+            Maxx AI · Core Lore
           </h1>
           <p className="text-sm text-ink-300 mt-1 leading-snug">
-            The permanent knowledge base Max draws on when answering
+            The permanent knowledge base Maxx draws on when answering
             questions. Active entries flow into his system prompt; retired
             ones stay in the table for history. Edits propagate to live
             chat within ~30 seconds.

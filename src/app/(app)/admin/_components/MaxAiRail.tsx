@@ -66,7 +66,7 @@ export function MaxAiRail({
             </span>
             <div className="min-w-0 flex-1">
               <h2 className="text-[15px] font-extrabold text-white tracking-tight leading-tight">
-                Max AI
+                Maxx AI
               </h2>
               <p className="text-[11px] text-ink-400 leading-tight mt-0.5">
                 Co-Pilot · founder scope
@@ -117,10 +117,10 @@ export function MaxAiRail({
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-[14px] font-extrabold text-white tracking-tight">
-            Max AI · Co-Pilot
+            Maxx AI · Co-Pilot
           </h2>
           <p className="text-[11.5px] text-ink-400 leading-snug mt-0.5">
-            Ask Max about platform performance.
+            Ask Maxx about platform performance.
           </p>
         </div>
         <span

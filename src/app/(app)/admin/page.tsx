@@ -286,7 +286,7 @@ export default async function FounderDashboard() {
                 Live now
               </div>
               <div className="text-[11.5px] text-ink-400 leading-snug mt-0.5">
-                Max AI's current broadcast
+                Maxx AI's current broadcast
               </div>
             </div>
             <LiveBadge />

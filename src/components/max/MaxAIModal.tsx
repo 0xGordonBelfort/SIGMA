@@ -372,7 +372,7 @@ export function MaxConsole({
         <MaxAvatar size={34} glow live talking={speaking} />
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline gap-1.5 text-[14px] font-extrabold tracking-tight text-white">
-            <span>Max</span>
+            <span>Maxx</span>
             <span
               className="text-green-400"
               style={{ textShadow: "0 0 6px rgba(74, 222, 128, 0.55)" }}
@@ -477,11 +477,11 @@ export function MaxAIModal({
       className="fixed inset-0 z-[200] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="Max AI"
+      aria-label="Maxx AI"
     >
       <button
         type="button"
-        aria-label="Close Max AI"
+        aria-label="Close Maxx AI"
         onClick={onClose}
         className="absolute inset-0 cursor-default bg-black/55"
       />
@@ -686,7 +686,7 @@ function MaxThinking() {
   return (
     <div
       className="flex animate-max-message-in items-start gap-2.5"
-      aria-label="Max is thinking"
+      aria-label="Maxx is thinking"
     >
       <div className="pt-0.5">
         <MaxAvatar size={28} breathing />
@@ -772,10 +772,10 @@ const Composer = (() => {
             value={value}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
-            placeholder="Ask Max anything…"
+            placeholder="Ask Maxx anything…"
             rows={1}
             className="flex-1 resize-none border-0 bg-transparent px-1 py-1.5 text-[13.5px] leading-[20px] text-white placeholder:text-ink-500 focus:outline-none"
-            aria-label="Message Max"
+            aria-label="Message Maxx"
             style={{ maxHeight: 120 }}
           />
           <button

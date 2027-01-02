@@ -2133,7 +2133,7 @@ function CoPilotSection({
         <MaxAvatar size={20} />
         <div className="text-sm flex-1 min-w-0">
           <div className="text-white font-semibold flex items-center gap-1.5">
-            Enable Co-Pilot (Max AI)
+            Enable Co-Pilot (Maxx AI)
             <span
               className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
               style={{
@@ -2145,7 +2145,7 @@ function CoPilotSection({
             </span>
           </div>
           <div className="text-xs text-ink-400">
-            Max joins as a co-host with the green diamond avatar — can answer
+            Maxx joins as a co-host with the green diamond avatar — can answer
             questions, summarize, fact-check.
           </div>
         </div>
@@ -2160,7 +2160,7 @@ function CoPilotSection({
             className="text-[11px] uppercase tracking-wider text-green-300/85 font-bold mb-1.5 block"
             htmlFor="copilot-context"
           >
-            Give Max context for this space
+            Give Maxx context for this space
           </label>
           <Textarea
             id="copilot-context"

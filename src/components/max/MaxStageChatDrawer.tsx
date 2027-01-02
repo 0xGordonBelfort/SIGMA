@@ -800,7 +800,7 @@ export function MaxStageChatDrawer({
           | null;
         setSendError(
           data?.message ??
-            "Slow down — Max can't keep up. Try again in a moment."
+            "Slow down — Maxx can't keep up. Try again in a moment."
         );
         setDraft(body);
         return;
@@ -979,7 +979,7 @@ export function MaxStageChatDrawer({
         }}
         role="dialog"
         aria-modal="true"
-        aria-label="Stage chat with MAX AI"
+        aria-label="Stage chat with MAXX AI"
       >
         {/* Swipe zone — the drag-handle pill + the title strip
             below it. On mobile, dragging anywhere in this region
@@ -1077,7 +1077,7 @@ export function MaxStageChatDrawer({
                   </>
                 ) : (
                   <>
-                    <span className="text-white">MAX </span>
+                    <span className="text-white">MAXX </span>
                     <span
                       className="text-green-300"
                       style={{
@@ -1093,7 +1093,7 @@ export function MaxStageChatDrawer({
             ) : (
               <div className="flex-1 min-w-0">
                 <div className="text-[13px] font-extrabold text-white leading-none">
-                  Stage chat with MAX{" "}
+                  Stage chat with MAXX{" "}
                   <span
                     className="text-green-300"
                     style={{
@@ -1207,8 +1207,8 @@ export function MaxStageChatDrawer({
                   className="flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-lg cursor-pointer select-none hover:bg-white/5"
                   title={
                     privateMode
-                      ? "Private mode — Max won't respond. Tap to go public."
-                      : "Public — Max responds. Tap to go private."
+                      ? "Private mode — Maxx won't respond. Tap to go public."
+                      : "Public — Maxx responds. Tap to go private."
                   }
                 >
                   <span className="flex flex-col">
@@ -1217,8 +1217,8 @@ export function MaxStageChatDrawer({
                     </span>
                     <span className="text-[10px] text-ink-400 leading-tight">
                       {privateMode
-                        ? "Max won't respond"
-                        : "Max responds"}
+                        ? "Maxx won't respond"
+                        : "Maxx responds"}
                     </span>
                   </span>
                   <input
@@ -1228,7 +1228,7 @@ export function MaxStageChatDrawer({
                     aria-label={
                       privateMode
                         ? "Switch to public mode"
-                        : "Switch to private mode — Max won't respond"
+                        : "Switch to private mode — Maxx won't respond"
                     }
                     className="sr-only"
                   />
@@ -1262,7 +1262,7 @@ export function MaxStageChatDrawer({
                   className="flex items-center justify-between gap-3 px-2.5 py-2.5 rounded-lg cursor-pointer select-none hover:bg-white/5"
                   title={
                     voiceOn
-                      ? "Max speaking aloud — tap to mute"
+                      ? "Maxx speaking aloud — tap to mute"
                       : "Voice off — tap for audio replies"
                   }
                 >
@@ -1275,7 +1275,7 @@ export function MaxStageChatDrawer({
                     />
                     <span className="flex flex-col">
                       <span className="text-[13px] font-semibold text-white leading-tight">
-                        MAX voice
+                        MAXX voice
                       </span>
                       <span className="text-[10px] text-ink-400 leading-tight">
                         {voiceOn ? "Speaking replies aloud" : "Text only"}
@@ -1287,7 +1287,7 @@ export function MaxStageChatDrawer({
                     checked={voiceOn}
                     onChange={(e) => setVoiceOn(e.target.checked)}
                     aria-label={
-                      voiceOn ? "Mute Max's voice" : "Enable Max's voice"
+                      voiceOn ? "Mute Maxx's voice" : "Enable Maxx's voice"
                     }
                     className="sr-only"
                   />
@@ -1488,12 +1488,12 @@ export function MaxStageChatDrawer({
               onClick={() => stageVoice.toggle()}
               aria-pressed={stageVoice.listening}
               aria-label={
-                stageVoice.listening ? "Stop dictating" : "Talk to Max"
+                stageVoice.listening ? "Stop dictating" : "Talk to Maxx"
               }
               title={
                 stageVoice.listening
                   ? "Listening — tap to stop"
-                  : "Talk to Max"
+                  : "Talk to Maxx"
               }
               className={cn(
                 // Compact (order-1, smaller) in the launchpad header where
@@ -1609,7 +1609,7 @@ export function MaxStageChatDrawer({
           !localSpeaking ? (
             <div className="text-center text-ink-400 text-[12px] py-6 px-2">
               Nothing yet. Tap the mic or type below — every stage
-              member will see what you ask MAX.
+              member will see what you ask MAXX.
             </div>
           ) : (
             <>
@@ -1730,9 +1730,9 @@ export function MaxStageChatDrawer({
             ref={inputRef}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Ask Max…"
+            placeholder="Ask Maxx…"
             disabled={sending}
-            aria-label="Message to Max"
+            aria-label="Message to Maxx"
             className="flex-1 h-9 rounded-full bg-white/10 border border-white/15 px-3 text-[13px] text-white placeholder-white/40 focus:outline-none focus:border-green-400/60 focus:bg-white/15 disabled:opacity-50"
           />
           <button
@@ -1970,7 +1970,7 @@ function MessageRow({
               />
             </span>
             <span className="text-[11px] font-normal text-white/55 ml-1.5">
-              @maxai
+              @maxxai
             </span>
           </div>
           {/* Body — 14px to match the retail row exactly. */}
@@ -1985,7 +1985,7 @@ function MessageRow({
         {(onPinAnswer || onOverlayAnswer) && (
           <div className="shrink-0 -mr-1 mt-0.5">
             <ItemActionsMenu
-              label="Max answer"
+              label="Maxx answer"
               actions={[
                 ...(onPinAnswer
                   ? [{ label: "Pin", icon: Pin, onClick: onPinAnswer }]
@@ -2137,8 +2137,8 @@ function MessageRow({
           )}
           {message.private && (
             <span
-              aria-label="Private message — Max didn't respond"
-              title="Private — Max didn't respond"
+              aria-label="Private message — Maxx didn't respond"
+              title="Private — Maxx didn't respond"
               className="inline-flex items-center text-[9px] uppercase tracking-widest font-extrabold text-blue-300 ml-1"
               style={{
                 textShadow:
@@ -2312,7 +2312,7 @@ function ComposingRow({ entry }: { entry: ComposingEntryDisplay }) {
       </span>
       <div className="flex-1 min-w-0">
         <div className="text-[10px] uppercase tracking-widest font-extrabold leading-none mb-0.5">
-          <span className="text-white">MAX </span>
+          <span className="text-white">MAXX </span>
           <span
             className="text-green-300"
             style={{ textShadow: "0 0 4px rgba(74, 222, 128, 0.6)" }}
@@ -2332,7 +2332,7 @@ function ComposingRow({ entry }: { entry: ComposingEntryDisplay }) {
             so they read as a wave. */}
         <div
           className="inline-flex items-center gap-1 mt-1"
-          aria-label="Max is composing a reply"
+          aria-label="Maxx is composing a reply"
           role="status"
         >
           {[0, 1, 2].map((i) => (

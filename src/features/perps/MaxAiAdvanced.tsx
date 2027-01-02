@@ -116,7 +116,7 @@ import { FOCUS_RING, usePersistedFlags } from "./SidebarSection";
 const AnalysisChart = dynamic(() => import("@/features/max-ai/core/AnalysisChart"), { ssr: false });
 
 /** The one sentence a non-subscriber gets, under the locked row. */
-export const MAXAI_SUBSCRIPTION_NOTE = "Max AI is part of the Sigma subscription";
+export const MAXAI_SUBSCRIPTION_NOTE = "Maxx AI is part of the Sigma subscription";
 /** That sentence's element id. The locked switch now sits in another card
  *  (the Signals header) and still names the sentence as its description, so
  *  the id is shared rather than generated in the row. One ticket is mounted
@@ -929,7 +929,7 @@ export function MaxAiTopRow({
         </p>
       ) : (
         <p className="mt-2 text-center text-[10px] font-bold uppercase leading-[15px] tracking-wide text-[#8b938b]">
-          {enabled ? "Confidence" : "Max AI is off"}
+          {enabled ? "Confidence" : "Maxx AI is off"}
         </p>
       )}
     </div>
@@ -963,7 +963,7 @@ export function MaxAiSwitch({
         type="button"
         role="switch"
         aria-checked={enabled}
-        aria-label="Max AI"
+        aria-label="Maxx AI"
         data-maxai-switch
         onClick={(e) => {
           e.stopPropagation();
@@ -1000,7 +1000,7 @@ export function MaxAiSwitch({
       role="switch"
       aria-checked={false}
       aria-disabled="true"
-      aria-label="Max AI, locked"
+      aria-label="Maxx AI, locked"
       aria-describedby={describedBy}
       data-maxai-switch="locked"
       onClick={(e) => e.stopPropagation()}

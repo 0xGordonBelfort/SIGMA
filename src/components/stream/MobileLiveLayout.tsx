@@ -5848,7 +5848,7 @@ function VideoView({
                     : "bottom-3"
               )}
               role="region"
-              aria-label="Pinned Max AI response overlay — drag to reposition"
+              aria-label="Pinned Maxx AI response overlay — drag to reposition"
               onClick={(e) => e.stopPropagation()}
               // Drag-to-reposition. The wrapper carries the
               // pointer handlers + transform; the inner button
@@ -5876,7 +5876,7 @@ function VideoView({
                     e.stopPropagation();
                     onExpandMaxResponse?.(overlayMaxResponse);
                   }}
-                  aria-label="Expand Max AI response"
+                  aria-label="Expand Maxx AI response"
                   title="Tap to expand"
                   // Outer bubble — square-with-rounded-corners
                   // (`rounded-xl`). `pr-7` reserves room for the
@@ -5914,7 +5914,7 @@ function VideoView({
                     </span>
                   </span>
                   <span className="text-[11px] uppercase tracking-widest font-extrabold leading-none whitespace-nowrap">
-                    <span className="text-white">Max</span>
+                    <span className="text-white">Maxx</span>
                     <span className="text-white/40"> </span>
                     <span
                       className="text-green-300"
@@ -5939,7 +5939,7 @@ function VideoView({
                       e.stopPropagation();
                       setOverlayMaxResponse(null);
                     }}
-                    aria-label="Hide Max AI overlay"
+                    aria-label="Hide Maxx AI overlay"
                     // INSIDE the bubble's border (top-1 right-1)
                     // — was `-top-1.5 -right-1.5` (overhanging
                     // outside), which read as a floating sticker.
@@ -8287,13 +8287,13 @@ function FixedTitleRow({
                 aria-pressed={stageVoice.listening}
                 aria-label={
                   stageVoice.listening
-                    ? "Release to send to Max"
-                    : "Hold to talk to Max"
+                    ? "Release to send to Maxx"
+                    : "Hold to talk to Maxx"
                 }
                 title={
                   stageVoice.listening
                     ? "Listening — release to send"
-                    : "Hold to talk to Max"
+                    : "Hold to talk to Maxx"
                 }
                 className={cn(
                   "shrink-0 h-9 w-9 rounded-full inline-flex items-center justify-center border-2 transition select-none touch-none",
@@ -8750,7 +8750,7 @@ export function FixedTitleRowMenu({
                   "flex items-center gap-2"
                 )}
               >
-                <span className="flex-1">Max AI Co-Pilot</span>
+                <span className="flex-1">Maxx AI Co-Pilot</span>
                 <span
                   aria-hidden
                   className={cn(
@@ -8789,7 +8789,7 @@ export function FixedTitleRowMenu({
                   "flex items-center gap-2"
                 )}
               >
-                <span className="flex-1">Edit Max AI Lore</span>
+                <span className="flex-1">Edit Maxx AI Lore</span>
                 <span
                   aria-hidden
                   className="text-[10px] uppercase tracking-wider text-green-300/70 font-bold"
@@ -12178,7 +12178,7 @@ function PinnedMaxResponseCard({
         "snap-start snap-always shrink-0 relative p-3 flex flex-col items-start gap-2 transition active:scale-[0.99] text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-green-400/60"
       )}
       style={{ width: "100%" }}
-      aria-label={`Pinned Max AI response — tap to expand`}
+      aria-label={`Pinned Maxx AI response — tap to expand`}
     >
       {/* Header row — Max orb + two-tone "Max AI" label + question
           echo. `pr-7` reserves room for the 3-dot menu trigger
@@ -12195,7 +12195,7 @@ function PinnedMaxResponseCard({
           <MaxOrb size={30} glow breathing />
         </span>
         <span className="text-[11px] uppercase tracking-widest font-extrabold leading-none whitespace-nowrap shrink-0">
-          <span className="text-white">Max</span>
+          <span className="text-white">Maxx</span>
           <span className="text-white/40"> </span>
           <span
             className="text-green-300"
@@ -12334,7 +12334,7 @@ function PinnedMaxResponseExpandModal({
             "0 24px 60px rgba(0, 0, 0, 0.65), 0 0 24px rgba(74, 222, 128, 0.18), inset 0 0 0 1px rgba(74, 222, 128, 0.08)",
         }}
         role="dialog"
-        aria-label="Pinned Max AI response"
+        aria-label="Pinned Maxx AI response"
       >
         {/* Header — small Max orb + name on left, close X on right */}
         <div className="flex items-start gap-3">
@@ -12381,7 +12381,7 @@ function PinnedMaxResponseExpandModal({
           )}
           <div>
             <div className="text-[10px] uppercase tracking-widest text-green-300 font-bold mb-1">
-              Max AI
+              Maxx AI
             </div>
             <div className="text-[14px] text-green-50 leading-relaxed whitespace-pre-wrap break-words">
               {response.response}
@@ -13153,7 +13153,7 @@ function SpacesTile({
                   surface adds him to `speakers` or `audience`.
                   Human "Co-host" / "Host" / "Speaker" / "Listener"
                   labels are untouched. */}
-              {host.userId === "max-ai" || host.username === "maxai"
+              {host.userId === "max-ai" || host.username === "maxxai"
                 ? "Co-Pilot"
                 : role === "host"
                   ? "Host"
@@ -16296,7 +16296,7 @@ function FakeChatList({
                         users they can @-mention Max from the
                         chat composer to summon a reply. */}
                     <span className="text-[11px] font-normal text-white/55 ml-1.5">
-                      @maxai
+                      @maxxai
                     </span>
                   </>
                 ) : (

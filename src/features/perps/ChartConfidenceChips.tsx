@@ -112,7 +112,7 @@ function OverlaysMenu() {
         // Only while the menu exists: an id that points at nothing is worse
         // than no reference.
         aria-controls={open ? groupId : undefined}
-        aria-label={`Max AI overlays, ${shown} of ${OVERLAY_TYPES.length} shown`}
+        aria-label={`Maxx AI overlays, ${shown} of ${OVERLAY_TYPES.length} shown`}
         title="Overlays"
         className={chartToolsTriggerClass(open)}
       >
@@ -122,7 +122,7 @@ function OverlaysMenu() {
       {open && (
         // Opens from the right edge toward the chart: the trigger sits at the
         // header's right end, by the price scale.
-        <div id={groupId} role="group" aria-label="Max AI overlays" className={cn(CHART_TOOLS_PANEL_CLASS, "left-auto right-0")}>
+        <div id={groupId} role="group" aria-label="Maxx AI overlays" className={cn(CHART_TOOLS_PANEL_CLASS, "left-auto right-0")}>
           {OVERLAY_TYPES.map((t) => {
             const on = isOverlayOn(choices, t.key);
             return (
@@ -241,10 +241,10 @@ function MagnifierChip({ coin }: { coin: string | null }) {
       <button
         ref={buttonRef}
         type="button"
-        aria-label="Max AI read"
+        aria-label="Maxx AI read"
         // Not while the panel is open: the browser's own tooltip would come
         // up over it saying the same thing.
-        title={open ? undefined : "Max AI read"}
+        title={open ? undefined : "Maxx AI read"}
         aria-expanded={open}
         aria-describedby={open ? panelId : undefined}
         data-confidence-magnifier={scored ? "read" : "none"}

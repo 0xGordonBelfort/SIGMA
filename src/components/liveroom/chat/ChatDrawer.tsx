@@ -179,7 +179,7 @@ const DEMO_SEED_STAGE: StageMsg[] = [
   {
     id: "s1",
     kind: "user",
-    body: "Max, summarize the last 5 min for anyone just joining?",
+    body: "Maxx, summarize the last 5 min for anyone just joining?",
     senderUsername: "junodelta",
     senderDisplayName: "Juno",
     senderAvatarUrl: stageFace("junodelta"),
@@ -462,7 +462,7 @@ export function ChatDrawer({
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="text-[12px] font-extrabold text-white leading-none truncate">
-                      Stage chat with MAX{" "}
+                      Stage chat with MAXX{" "}
                       <span
                         className="text-green-300"
                         style={{
@@ -1089,7 +1089,7 @@ export function StageChatTab({
                   <VerifiedCheck size={16} title="Sigma — verified Co-Pilot" />
                   <DeltaChip title="Sigma" />
                   <span className="text-[11px] font-normal text-white/55 ml-1.5">
-                    @maxai
+                    @maxxai
                   </span>
                 </div>
                 <div className="text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
@@ -1229,7 +1229,7 @@ export function StageChatTab({
                         Public
                       </div>
                       <div className="text-[10px] text-ink-400">
-                        Everyone on stage · Max replies
+                        Everyone on stage · Maxx replies
                       </div>
                     </button>
                     <button
@@ -1245,7 +1245,7 @@ export function StageChatTab({
                         Private
                       </div>
                       <div className="text-[10px] text-ink-400">
-                        Stage-only · Max stays silent
+                        Stage-only · Maxx stays silent
                       </div>
                     </button>
                   </div>
@@ -1259,9 +1259,9 @@ export function StageChatTab({
               onClick={() => setListening((v) => !v)}
               aria-pressed={listening}
               aria-label={
-                listening ? "Turn off Max voice mode" : "Talk to Max (voice)"
+                listening ? "Turn off Maxx voice mode" : "Talk to Maxx (voice)"
               }
-              title="Talk to Max — speech to speech"
+              title="Talk to Maxx — speech to speech"
               className={cn(
                 "h-11 w-11 shrink-0 rounded-full inline-flex items-center justify-center border transition",
                 listening
@@ -1287,7 +1287,7 @@ export function StageChatTab({
                 if (e.key === "Enter") send();
               }}
               placeholder={
-                isPrivate ? "Private note to the stage…" : "Ask Max…"
+                isPrivate ? "Private note to the stage…" : "Ask Maxx…"
               }
               className={cn(
                 "flex-1 h-11 rounded-full border px-4 text-white text-sm placeholder:text-zinc-400 focus:outline-none transition",
@@ -1318,7 +1318,7 @@ export function StageChatTab({
         (() => {
           const m = messages.find((x) => x.id === msgMenu.id);
           if (!m) return null;
-          const uname = m.kind === "max" ? "maxai" : (m.senderUsername ?? "user");
+          const uname = m.kind === "max" ? "maxxai" : (m.senderUsername ?? "user");
           return (
             <ChatMsgMenu
               style={msgMenu.style}
