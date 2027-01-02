@@ -124,10 +124,10 @@ globalThis.fetch = (async (url: string, init?: { body?: string }) => {
       JSON.stringify({ result: tx ? { slot: tx.slot, version: 1, meta: tx.meta, transaction: { message: { accountKeys } } } : null })
     );
   }
-  const body = String(url).includes("/requests/")
-    ? { requests: [{ data: { outTxs: [{ hash: "0xdestination" }] } }] }
-    : { status: relaySays, originChainId: 792703809, destinationChainId: 8453 };
-  return new Response(JSON.stringify(body), { status: 200 });
+  // "gave up": it failed, and could not be returned. "failure" alone is on its way back.
+  const gaveUp = relaySays === "gave up";
+  const body = { status: gaveUp ? "failure" : relaySays, refundFailReason: gaveUp ? "INSUFFICIENT_FUNDS" : null, txHashes: relaySays === "success" ? ["0xdestination"] : [] };
+  return new Response(JSON.stringify(body), { status: String(url).includes("/intents/status/v3?requestId=") ? 200 : 404 });
 }) as unknown as typeof fetch;
 
 /** A transaction of this wallet that touches these token accounts, by number. */
@@ -811,11 +811,12 @@ async function main() {
         };
       },
     },
-    ...(["success", "refund", "failure", "pending"] as const).map((said): Story => ({
+    ...(["success", "refund", "gave up", "failure", "pending"] as const).map((said): Story => ({
       name: {
         success: "a bridge order the rail delivered is filled",
         refund: "one that was returned half an hour ago is closed even if nothing was seen to come back",
-        failure: "a bridge order the rail gave up on waits for a person",
+        "gave up": "a bridge order the rail gave up on waits for a person",
+        failure: "one that failed stays open until its dollars are returned",
         pending: "a bridge order on its way stays open",
       }[said],
       set: async () => {
@@ -828,7 +829,8 @@ async function main() {
         const end: End = {
           success: { state: "FILLED", available: FREE - 10.07, left: 10, fees: 0.07, tx: "0xdestination" },
           refund: { state: "REFUNDED", available: FREE - 10, left: 10 },
-          failure: { state: "NEEDS_REVIEW", available: FREE - 10.07, locked: 10.07 },
+          "gave up": { state: "NEEDS_REVIEW", available: FREE - 10.07, locked: 10.07 },
+          failure: { state: "BRIDGE_PENDING", available: FREE - 10.07, locked: 10.07 },
           pending: { state: "BRIDGE_PENDING", available: FREE - 10.07, locked: 10.07 },
         }[said];
         return { run: async () => advanceIntent(await row(id), connection), end: () => ended(id, end) };

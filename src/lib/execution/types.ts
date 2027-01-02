@@ -43,6 +43,14 @@ export type TradeIntent = {
    * Sigma's own curve and pools, whatever the coin.
    */
   outsideCoin?: true;
+  /**
+   * Sigma's fee on an order that is paid for on another network than Solana: the rail takes
+   * it out of what the order brings, for `to`, and only if the order goes through.
+   */
+  railFee?: { to: string; bps: number };
+  /** So much of the buying network's own coin comes along, in micro-USD: what the wallet
+   *  pays that network with when it sells again. */
+  topUpMicroUsd?: bigint;
 };
 
 export type ProviderId = "DEBRIDGE_DLN" | "RELAY" | "LIFI" | "SIGMA_SOLANA";
@@ -96,6 +104,8 @@ export type RouteQuote = {
    * hurts — surfaced so the UI can warn before the user commits.
    */
   costBps: number;
+  /** What the rail takes of it for Sigma, micro-USD (TradeIntent.railFee). */
+  railFeeMicroUsd?: bigint;
   /**
    * The slippage the rail will write into the transaction when it wants less
    * than the order allows. The least the user can receive follows from this
@@ -114,6 +124,18 @@ export type RouteQuote = {
   payload: unknown;
 };
 
+/** One transaction that a wallet on an EVM network is asked to sign. */
+export type EvmCall = {
+  to: `0x${string}`;
+  data: `0x${string}`;
+  /** Wei of the network's own coin, as an integer string. */
+  value: string;
+  chainId: number;
+  /** What it takes at the most, as the rail reckons it. An order can't be tried out before the
+   *  permission ahead of it is on chain. */
+  gas?: string;
+};
+
 /** A built, ready-to-sign transaction for the source chain. */
 export type BuiltRoute = {
   provider: ProviderId;
@@ -128,6 +150,8 @@ export type BuiltRoute = {
    */
   kind: "solana-tx" | "evm-tx";
   payload: string;
+  /** EVM: everything that is signed for it, in this order. The last one is the order. */
+  calls?: EvmCall[];
   providerOrderId: string | null;
   /** Floor enforced ON CHAIN, not merely advertised. */
   minReceiveRaw: bigint;
@@ -166,6 +190,8 @@ export type IntentStatus = {
     | "REFUNDED"
     | "FAILED";
   destTxId?: string | null;
+  /** Where the rail names more than one. */
+  destTxIds?: string[];
   filledRaw?: bigint | null;
   /** Set when PARTIAL: what the user holds and where. */
   stranded?: { chain: SigmaChain; token: string; raw: bigint } | null;

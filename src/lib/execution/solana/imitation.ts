@@ -37,6 +37,7 @@ export const KEEP = rentOf(0);
 const WSOL = "So11111111111111111111111111111111111111112";
 const JUPITER = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4";
 const BUDGET = "ComputeBudget111111111111111111111111111111";
+const RELAY = "99vQwtBwYtrqqD9YSXbdum3KBdxPAVxYTaQ3cfnJSrN2";
 const SYSTEM = SystemProgram.programId.toBase58();
 const ATA = ASSOCIATED_TOKEN_PROGRAM_ID.toBase58();
 const TOKEN = TOKEN_PROGRAM_ID.toBase58();
@@ -214,6 +215,10 @@ export function run(
         new PublicKey(at(1)).toBuffer().copy(a.data, 76);
         a.data.writeBigUInt64LE(d.readBigUInt64LE(1), 121);
       }
+    } else if (program === RELAY) {
+      // deposit_token: so much@8, for the order@16. Who pays stands second, their account
+      // sixth and Relay's behind it.
+      if (!move(at(4), at(5), at(6), d.readBigUInt64LE(8))) return gaveUp(n, 1, "Program log: Error: insufficient funds", TOKEN, RELAY);
     } else if (program === JUPITER) {
       // route_v2: in@8, quoted@16, slippage@24, platform fee@26. Ten accounts,
       // whom that fee goes to if there is one, then the step's: the venue, whom it

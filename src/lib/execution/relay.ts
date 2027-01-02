@@ -25,12 +25,12 @@
 // to the other instead of taking cross-chain buys down. Relay should simply
 // win on price nearly always.
 //
-// ── WHAT IS DELIBERATELY NOT DONE HERE ──
-// Relay exposes an `app` fee slot in its quote (fees.app, currently 0), which
-// could collect Sigma's cut inside the same transfer. That is left alone on
-// purpose: the platform fee belongs in ONE place, decided by the fee tier and
-// posted to the ledger, not split across a rail-specific mechanism where it
-// would arrive on the destination chain outside the ledger's accounting.
+// ── SIGMA'S FEE ──
+// An order that is paid for on Solana carries the fee in its own transaction
+// (feeLeg.ts). One that is paid for on another network can't. There Relay takes it
+// out of the order for us (its "app fee", TradeIntent.railFee), and only if the order
+// goes through. It is ours from then on, in dollars, and waits at Relay until the
+// wallet it was named for asks for it.
 
 import {
   AddressLookupTableAccount,
@@ -56,6 +56,7 @@ import {
   UnsafeRouteError,
   type BuildOptions,
   type BuiltRoute,
+  type EvmCall,
   type IntentStatus,
   type RouteProvider,
   type RouteQuote,
@@ -63,6 +64,30 @@ import {
 } from "@/lib/execution/types";
 
 const RELAY_API = "https://api.relay.link";
+
+/**
+ * Where an offer is asked for, and with which key.
+ *
+ * Relay closes its older doors on 23 February 2027. Until then they answer without a key
+ * too, but turn away whoever asks more than about five times in ten minutes, and for Relay
+ * that is everybody who trades here together. With RELAY_API_KEY it is the new one. The
+ * older one stands behind it for an answer in a form that isn't known here, and the one
+ * without a key behind both, for a key that is refused.
+ */
+function doors(): { path: string; key?: string }[] {
+  const key = process.env.RELAY_API_KEY;
+  return [...(key ? [{ path: "/quote/v3", key }, { path: "/quote/v2", key }] : []), { path: "/quote" }];
+}
+
+/** Relay's own contracts, the same on every EVM network it serves (read from its answers on
+ *  Base, BNB, Ethereum, HyperEVM and Robinhood, 2027-01-01). Only these may be given a coin. */
+const RELAY_CONTRACTS = new Set([
+  "0x5567954cd026cebfe486062cb75848e0f1c12e58",
+  "0xccc88a9d1b4ed6b0eaba998850414b24f1c315be",
+  "0x0729e2a4716d9f7dd17858d5d504426d228697f7",
+  "0xb92fe925dc43a0ecde6c8b1a2709c170ec4fff4f",
+  "0x4cd00e387622c35bddb9b4c962c136462338bc31",
+]);
 
 /** Legacy SPL-Token and Token-2022 program ids — the sell mint is owned by one.
  *
@@ -225,19 +250,22 @@ type RelayCurrency = {
 };
 type RelayQuoteResponse = {
   requestId?: string;
+  /** The older doors pack what is to be signed into `items`; the new one writes each as a
+   *  step of its own. */
   steps?: Array<{
-    id?: string;
     kind?: string;
+    requestId?: string;
+    data?: RelayStepData;
     items?: Array<{ data?: RelayStepData }>;
   }>;
-  fees?: Record<string, { amountUsd?: string | number }>;
+  fees?: Record<string, { amountUsd?: string | number; usd?: string | number }>;
   details?: {
     currencyIn?: RelayCurrency;
     currencyOut?: RelayCurrency;
-    totalImpact?: { usd?: string | number };
+    /** What comes along of the destination's own coin. */
+    currencyGasTopup?: RelayCurrency;
     timeEstimate?: number;
   };
-  message?: string;
 };
 type RelayStepData = {
   /** SVM: raw instructions, NOT a serialized transaction. */
@@ -249,11 +277,47 @@ type RelayStepData = {
   }>;
   addressLookupTableAddresses?: string[];
   /** EVM: a normal transaction request. */
+  from?: string;
   to?: string;
   value?: string;
   data?: string;
   chainId?: number;
+  gas?: string;
 };
+
+/** What Relay offers for an order, whichever door it came through. */
+interface Offer {
+  requestId: string | null;
+  /** What is to be signed for it, one after the other. */
+  steps: { kind: string; data: RelayStepData }[];
+  currencyIn: RelayCurrency;
+  currencyOut: RelayCurrency & { amount: string };
+  topUp?: RelayCurrency;
+  /** What it takes for Sigma. */
+  app?: string | number;
+  seconds: number;
+  /** When it was asked for. */
+  at: number;
+}
+
+/** Null: not an offer, in any form that is known here. */
+function offerOf(body: RelayQuoteResponse | null, at: number): Offer | null {
+  const out = body?.details?.currencyOut;
+  if (!body?.details || !out?.amount || !Array.isArray(body.steps)) return null;
+  const app = body.fees?.app;
+  return {
+    requestId: body.requestId ?? body.steps.find((s) => s.requestId)?.requestId ?? null,
+    steps: body.steps.flatMap(({ kind, data, items }) =>
+      (items ?? [{ data }]).map((item) => ({ kind: kind ?? "", data: item.data ?? {} }))
+    ),
+    currencyIn: body.details.currencyIn ?? {},
+    currencyOut: { ...out, amount: out.amount },
+    topUp: body.details.currencyGasTopup,
+    app: app?.amountUsd ?? app?.usd,
+    seconds: body.details.timeEstimate ?? 30,
+    at,
+  };
+}
 
 /**
  * Relay's USD figure in micro-USD, or null when the rail did not price it.
@@ -294,7 +358,6 @@ function relayHexToBytes(hex: unknown): Buffer {
   return Buffer.from(hex, "hex");
 }
 
-
 /* ── UPSTREAM TIMEOUTS ────────────────────────────────────────────
  * Every HTTP fetch this file makes ITSELF is a money path with a user
  * or the intent watcher waiting behind it. Without a signal, a hung
@@ -307,7 +370,7 @@ function relayHexToBytes(hex: unknown): Buffer {
  * `addressLookupTableAddresses`, and getLatestBlockhash — and those
  * carry no signal, because the bound would have to be threaded
  * through the Connection rather than a fetch call. They are still
- * unbounded. See the note on BUILD_TIMEOUT_MS below.
+ * unbounded: that takes a Connection with a `fetch` of its own.
  *
  * Sizing is from the in-repo precedents, NOT from estLatencyMs:
  * that value is `(timeEstimate ?? 30) * 1000`, the BRIDGE FILL time,
@@ -327,21 +390,10 @@ function relayHexToBytes(hex: unknown): Buffer {
  * breaker (see router.ts).
  */
 const QUOTE_TIMEOUT_MS = 8_000;
-/**
- * ⚠️ NOT WIRED TO ANYTHING. Declared with its siblings, never referenced.
- *
- * The only HTTP fetch inside build() is `this.fetchQuote(intent)`, which
- * already carries QUOTE_TIMEOUT_MS. What build() does that nothing bounds is
- * its @solana/web3.js traffic: `connection.getAddressLookupTable` once per
- * lookup-table address, then `connection.getLatestBlockhash`. Binding those
- * means giving the Connection a custom `fetch`, not adding a signal at a call
- * site, so it is a real change rather than a one-liner and has not been made.
- *
- * Kept, rather than deleted, so the value survives with the reasoning: 12s is
- * the pool-discovery precedent named above. Do not read its presence as proof
- * build() is covered — it is not.
- */
-const BUILD_TIMEOUT_MS = 12_000;
+/** How long an offer that was scored is still the one to sign. */
+const FRESH_MS = 15_000;
+/** How long a payment that was made may take to be named. */
+const NAMED_MS = 60_000;
 /** What one packet on Solana holds. */
 const MAX_TX_BYTES = 1_232;
 const STATUS_TIMEOUT_MS = 15_000;
@@ -364,49 +416,75 @@ export class RelayProvider implements RouteProvider {
     return from in RELAY_CHAIN_ID && to in RELAY_CHAIN_ID;
   }
 
-  private async fetchQuote(intent: TradeIntent): Promise<RelayQuoteResponse | null> {
-    // Only the TRANSPORT is caught here, not the body parsing below: a
-    // timeout or a dead socket is a MISSING quote, which is what this
-    // function's `| null` contract already means and what the router's
-    // breaker counts. A malformed body is a different thing and still
-    // throws, so it reaches the router labelled with the right provider.
-    let res: Response;
-    try {
-      res = await fetch(`${RELAY_API}/quote`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      cache: "no-store",
-      signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS),
-      body: JSON.stringify({
-        user: intent.sender,
-        recipient: intent.recipient,
-        originChainId: RELAY_CHAIN_ID[intent.sell.chain],
-        destinationChainId: RELAY_CHAIN_ID[intent.buy.chain],
-        originCurrency: intent.sell.token,
-        destinationCurrency: intent.buy.token,
-        amount: intent.sell.amountRaw.toString(),
-        // EXACT_INPUT: we are spending a known number of dollars. The output is
-        // whatever the route delivers, which is what minReceiveRaw then floors.
-        tradeType: "EXACT_INPUT",
-        // ── TELL THE RAIL OUR TOLERANCE, OR IT PICKS ITS OWN ──
-        // This was omitted, so intent.slippageBps never reached Relay and
-        // buyMinRaw was a floor only Sigma computed. types.ts calls that field
-        // "Floor enforced ON CHAIN, not merely advertised"; for this provider
-        // it was merely advertised.
-        //
-        // MEASURED against the live API on a Base->BSC USDC quote: with the
-        // field omitted Relay returns slippageTolerance.total = "200" (2.00%);
-        // sending "100" returns exactly "100" (1.00%). So a trade quoted at 1%
-        // was executable by the solver anywhere inside 2%, and every fill in
-        // that band is "success" to Relay — settled here as clean revenue with
-        // buyFilledRaw null and no PARTIAL row anywhere.
-        slippageTolerance: String(intent.slippageBps),
-      }),
-      });
-    } catch {
-      return null;
-    }
-    if (!res.ok) {
+  /** Null: nobody answered, which the router's breaker counts. */
+  private async ask(intent: TradeIntent): Promise<Offer | null> {
+    const { railFee, topUpMicroUsd } = intent;
+    const body = JSON.stringify({
+      user: intent.sender,
+      recipient: intent.recipient,
+      // What can't be delivered comes back to the wallet that paid for it.
+      refundTo: intent.sender,
+      originChainId: RELAY_CHAIN_ID[intent.sell.chain],
+      destinationChainId: RELAY_CHAIN_ID[intent.buy.chain],
+      originCurrency: intent.sell.token,
+      destinationCurrency: intent.buy.token,
+      amount: intent.sell.amountRaw.toString(),
+      // EXACT_INPUT: we are spending a known number of dollars. The output is
+      // whatever the route delivers, which is what minReceiveRaw then floors.
+      tradeType: "EXACT_INPUT",
+      // ── TELL THE RAIL OUR TOLERANCE, OR IT PICKS ITS OWN ──
+      // This was omitted, so intent.slippageBps never reached Relay and
+      // buyMinRaw was a floor only Sigma computed. types.ts calls that field
+      // "Floor enforced ON CHAIN, not merely advertised"; for this provider
+      // it was merely advertised.
+      //
+      // MEASURED against the live API on a Base->BSC USDC quote: with the
+      // field omitted Relay returns slippageTolerance.total = "200" (2.00%);
+      // sending "100" returns exactly "100" (1.00%). So a trade quoted at 1%
+      // was executable by the solver anywhere inside 2%, and every fill in
+      // that band is "success" to Relay — settled here as clean revenue with
+      // buyFilledRaw null and no PARTIAL row anywhere.
+      slippageTolerance: String(intent.slippageBps),
+      ...(railFee ? { appFees: [{ recipient: railFee.to, fee: String(railFee.bps) }] } : {}),
+      ...(topUpMicroUsd ? { topupGas: true, topupGasAmount: topUpMicroUsd.toString() } : {}),
+    });
+
+    for (const { path, key } of doors()) {
+      const at = Date.now();
+      // Only the TRANSPORT is caught here: a timeout or a dead socket is a
+      // MISSING offer. A malformed body is a different thing and throws, so it
+      // reaches the router labelled with the right provider.
+      let res: Response;
+      try {
+        res = await fetch(`${RELAY_API}${path}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...(key ? { "x-api-key": key } : {}) },
+          cache: "no-store",
+          signal: AbortSignal.timeout(QUOTE_TIMEOUT_MS),
+          body,
+        });
+      } catch {
+        return null;
+      }
+      if (res.ok) {
+        const offer = offerOf((await res.json()) as RelayQuoteResponse, at);
+        if (offer) return offer;
+        console.error(`[relay] ${path} answered in a form that isn't known here`);
+        continue;
+      }
+      const said = (await res.json().catch(() => null)) as { message?: unknown; errorCode?: unknown } | null;
+      if (key && (res.status === 401 || res.status === 403)) {
+        console.error("[relay] RELAY_API_KEY was refused: prices are asked for without it");
+        continue;
+      }
+      // A door that is gone says nothing about a route. Another one closed on 24 November 2026
+      // without anybody here noticing, so it is said.
+      if ((res.status === 404 || res.status === 410) && !said?.errorCode) {
+        console.error(`[relay] ${path} is closed`);
+        continue;
+      }
+      // The new door is stricter about the form of a question than the one behind it.
+      if (path === "/quote/v3" && said?.errorCode === "INVALID_REQUEST_PARAMS") continue;
       // ── A 4xx IS RELAY ANSWERING, NOT RELAY BEING DOWN ──
       // Measured 2026-11-24: an unsupported token comes back 400 with
       // {"message":"Unsupported currency"}; thin or unroutable sizes answer
@@ -415,29 +493,20 @@ export class RelayProvider implements RouteProvider {
       // — those ARE the rail failing to answer, which is what the breaker is
       // for.
       if (res.status >= 400 && res.status < 500 && res.status !== 429) {
-        let message = `HTTP ${res.status}`;
-        try {
-          const err = (await res.json()) as { message?: unknown };
-          if (typeof err?.message === "string" && err.message) message = err.message;
-        } catch {
-          /* a body we cannot read is still an answer of "no" */
-        }
+        const message = typeof said?.message === "string" && said.message ? said.message : `HTTP ${res.status}`;
         throw new NoRouteError(message.slice(0, 200));
       }
       return null;
     }
-    const body = (await res.json()) as RelayQuoteResponse;
-    if (!body.details?.currencyOut?.amount) return null;
-    return body;
+    return null;
   }
 
   async quote(intent: TradeIntent): Promise<RouteQuote | null> {
-    const body = await this.fetchQuote(intent);
-    if (!body) return null;
+    const offer = await this.ask(intent);
+    if (!offer) return null;
 
-    const inC = body.details!.currencyIn ?? {};
-    const outC = body.details!.currencyOut ?? {};
-    const outRaw = BigInt(outC.amount ?? "0");
+    const { currencyIn: inC, currencyOut: outC } = offer;
+    const outRaw = BigInt(outC.amount);
     const inRaw = BigInt(inC.amount ?? intent.sell.amountRaw.toString());
     if (outRaw <= 0n) return null;
 
@@ -464,65 +533,61 @@ export class RelayProvider implements RouteProvider {
     const inUsdMicro = usdToMicro(inC.amountUsd);
     if (outUsdMicro === null || inUsdMicro === null) return null;
 
+    // The network's own coin that comes along is theirs, and what is taken for Sigma is no
+    // cost of the route.
+    const railFeeMicroUsd = intent.railFee ? (usdToMicro(offer.app) ?? 0n) : undefined;
+    const worth = outUsdMicro + (usdToMicro(offer.topUp?.amountUsd) ?? 0n) + (railFeeMicroUsd ?? 0n);
+
     // Relay deducts its fee from the OUTPUT rather than inflating the input, so
     // inRaw equals what was asked for. netMicroUsd is still (value out) minus
     // (value spent) so it stays comparable with deBridge, which does the
     // opposite — see RouteQuote.netMicroUsd.
     const costBps =
       inUsdMicro > 0n
-        ? Number(((inUsdMicro - outUsdMicro) * 10_000n) / inUsdMicro)
+        ? Number(((inUsdMicro - worth) * 10_000n) / inUsdMicro)
         : 0;
-
-    const slippageDen = 10_000n;
-    const minReceiveRaw =
-      (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
 
     return {
       provider: this.id,
       estimatedOutRaw: outRaw,
-      netMicroUsd: outUsdMicro - inUsdMicro, // negative = the route costs value
-      feesMicroUsd: inUsdMicro > outUsdMicro ? inUsdMicro - outUsdMicro : 0n,
+      netMicroUsd: worth - inUsdMicro, // negative = the route costs value
+      feesMicroUsd: inUsdMicro > worth ? inUsdMicro - worth : 0n,
       requiredInRaw: inRaw,
       buyDecimals,
       outUsdMicro,
       inUsdMicro,
       costBps,
-      estLatencyMs: (body.details?.timeEstimate ?? 30) * 1000,
+      ...(railFeeMicroUsd !== undefined ? { railFeeMicroUsd } : {}),
+      estLatencyMs: offer.seconds * 1000,
       // Relay quotes are short-lived; the intent layer's own TTL is what the
-      // user actually sees, and it re-quotes on build.
+      // user actually sees.
       expiresAt: new Date(Date.now() + 60_000),
-      payload: { requestId: body.requestId, minReceiveRaw: minReceiveRaw.toString() },
+      payload: offer,
     };
   }
 
   async build(intent: TradeIntent, quote: RouteQuote, { fee: asked }: BuildOptions = {}): Promise<BuiltRoute> {
-    // Re-quote rather than reuse the scoring quote's steps. A solver's offer is
-    // live, and the bytes the user signs must come from the same response that
-    // produced the amounts we lock against — the deBridge path learned this as
-    // actualInRaw vs requiredInRaw drift.
-    // A "no route" on the re-quote keeps the shape build() has always had for
-    // a re-quote that failed (UnsafeRouteError -> ROUTE_REFUSED, nothing
-    // locked); NoRouteError is a quote()-time signal for the router only.
-    let body: RelayQuoteResponse | null;
-    try {
-      body = await this.fetchQuote(intent);
-    } catch (e) {
-      if (e instanceof NoRouteError) {
-        throw new UnsafeRouteError(`Relay would not re-quote this route (${e.railMessage})`);
+    // The bytes that are signed come from the same answer as the amounts we lock
+    // against: the deBridge path learned this as actualInRaw vs requiredInRaw drift.
+    // That is the answer that was scored, while it is fresh. An older one is asked for
+    // again, and a "no route" then keeps the shape build() has for it (UnsafeRouteError
+    // -> ROUTE_REFUSED, nothing locked).
+    let offer: Offer | null = quote.payload as Offer;
+    if (Date.now() - offer.at > FRESH_MS) {
+      try {
+        offer = await this.ask(intent);
+      } catch (e) {
+        if (e instanceof NoRouteError) {
+          throw new UnsafeRouteError(`Relay would not re-quote this route (${e.railMessage})`);
+        }
+        throw e;
       }
-      throw e;
+      // No answer says nothing about the route.
+      if (!offer) throw new RoutePreflightUnavailableError("Relay did not answer the re-quote");
     }
-    // No answer says nothing about the route.
-    if (!body) throw new RoutePreflightUnavailableError("Relay did not answer the re-quote");
 
-    const step = (body.steps ?? []).find((s) => s.kind === "transaction");
-    const data = step?.items?.[0]?.data;
-    if (!data) throw new UnsafeRouteError("Relay returned no transaction step");
-
-    const outRaw = BigInt(body.details?.currencyOut?.amount ?? "0");
-    const inRaw = BigInt(
-      body.details?.currencyIn?.amount ?? intent.sell.amountRaw.toString()
-    );
+    const outRaw = BigInt(offer.currencyOut.amount);
+    const inRaw = BigInt(offer.currencyIn.amount ?? intent.sell.amountRaw.toString());
     // ── THE RESPONSE MAY NOT SIZE THE ORDER ──
     // inRaw sizes BOTH the spend bound below and the ledger lock
     // (actualInRaw). An EXACT_INPUT order spends exactly what was asked, so a
@@ -539,20 +604,29 @@ export class RelayProvider implements RouteProvider {
     const minReceiveRaw =
       (outRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
 
-    const isSolanaSource = CHAINS[intent.sell.chain].chainType === "SOLANA";
+    // The floor the user was SHOWN — from the scored quote, never from a later
+    // one that a response could shade down.
+    const floorOutRaw =
+      (quote.estimatedOutRaw * (slippageDen - BigInt(intent.slippageBps))) / slippageDen;
 
-    if (!isSolanaSource) {
-      if (!data.to) throw new UnsafeRouteError("Relay EVM step has no `to`");
+    if (CHAINS[intent.sell.chain].chainType !== "SOLANA") {
+      if (outRaw < floorOutRaw) throw new UnsafeRouteError(`Relay offers ${outRaw} now, below the order's floor of ${floorOutRaw}`);
+      const calls = evmCalls(offer, intent, inRaw);
       return {
         provider: this.id,
         kind: "evm-tx",
-        payload: data.data ?? "0x",
-        providerOrderId: body.requestId ?? null,
+        payload: calls[calls.length - 1].data,
+        calls,
+        providerOrderId: offer.requestId,
         minReceiveRaw,
         actualInRaw: inRaw,
         lastValidBlockHeight: null,
       };
     }
+
+    const step = offer.steps.find((s) => s.kind === "transaction");
+    if (!step) throw new UnsafeRouteError("Relay returned no transaction step");
+    const { data } = step;
 
     // ── SVM: Relay hands back INSTRUCTIONS, not a transaction ──
     // So the message is compiled here, against a blockhash fetched now. The
@@ -627,10 +701,6 @@ export class RelayProvider implements RouteProvider {
     // also held to the instruction shape Relay is measured to build, and must
     // deliver the stock.
     const sameChain = intent.sell.chain === intent.buy.chain;
-    // The floor the user was SHOWN — from the scored quote, never the
-    // re-quote a response could shade down.
-    const floorOutRaw =
-      (quote.estimatedOutRaw * (10_000n - BigInt(intent.slippageBps))) / 10_000n;
     if (sameChain) assertSameChainSwapShape(instructions, intent, floorOutRaw);
     const { built: tx, fee } = await withFee(sender, asked, async (leg) => {
       const bytes = compile(leg);
@@ -671,7 +741,7 @@ export class RelayProvider implements RouteProvider {
       // preserved. Do not "restore" base64 here without changing all three
       // decoders in the same commit.
       payload: `0x${Buffer.from(tx.serialize()).toString("hex")}`,
-      providerOrderId: body.requestId ?? null,
+      providerOrderId: offer.requestId,
       minReceiveRaw,
       actualInRaw: inRaw,
       lastValidBlockHeight: BigInt(lastValidBlockHeight),
@@ -680,161 +750,87 @@ export class RelayProvider implements RouteProvider {
   }
 
   /**
-   * What landed, and where. Best-effort by design — a read failure must never
-   * turn a genuine fill into a failure, so every path degrades to nulls.
-   *
-   * Reads /requests/v2?id=, which carries the destination transaction. Verified
-   * against the live API: a successful request returns outTxs[0].hash, and
-   * SOMETIMES outTxs[0].stateChanges with per-address balance diffs — the
-   * "sometimes" is why filledRaw stays null rather than being inferred.
+   * What became of an order on two networks. One on Solana alone is never asked about here:
+   * the landed swap is its fill (advanceIntent.ts).
    */
-  private async fulfilmentDetail(
-    orderId: string,
-    sameChain = false
-  ): Promise<{
-    filledRaw: bigint | null;
-    destTxId: string | null;
-  }> {
-    const none = { filledRaw: null, destTxId: null };
+  async status(providerOrderId: string): Promise<IntentStatus> {
+    let body: {
+      status?: string;
+      /** What it paid out with. */
+      txHashes?: string[];
+      updatedAt?: number;
+      refundFailReason?: string | null;
+    };
     try {
       const res = await fetch(
-        `${RELAY_API}/requests/v2?id=${encodeURIComponent(orderId)}`,
-        { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
-      );
-      if (!res.ok) return none;
-      type StateChange = {
-        address?: string;
-        change?: {
-          kind?: string;
-          balanceDiff?: string;
-          data?: { tokenAddress?: string };
-        };
-      };
-      const body = (await res.json()) as {
-        requests?: Array<{
-          recipient?: string;
-          data?: {
-            outTxs?: Array<{ hash?: string }>;
-            inTxs?: Array<{ hash?: string; stateChanges?: StateChange[] }>;
-            metadata?: { currencyOut?: { currency?: { address?: string } } };
-          };
-        }>;
-      };
-      const req = body.requests?.[0];
-      const out = req?.data?.outTxs?.[0];
-      if (!sameChain) {
-        return {
-          filledRaw: null,
-          destTxId: typeof out?.hash === "string" ? out.hash : null,
-        };
-      }
-
-      // ── SAME CHAIN: THE SOURCE TRANSACTION IS THE FILL ──
-      // There is no destination transaction (outTxs carries no hash), so the
-      // fill lives in the user's own transaction. Relay records its balance
-      // diffs as inTxs[0].stateChanges — verified on live same-chain Solana
-      // requests, where the recipient's positive diff on the out currency
-      // equals metadata.currencyOut.amount exactly. Summed only for (recipient,
-      // out currency); anything missing or unparseable stays null rather than
-      // being inferred, exactly as the cross-chain branch above does.
-      const inTx = req?.data?.inTxs?.[0];
-      const destTxId = typeof inTx?.hash === "string" ? inTx.hash : null;
-      const recipient = req?.recipient;
-      const outMint = req?.data?.metadata?.currencyOut?.currency?.address;
-      let filledRaw: bigint | null = null;
-      if (recipient && outMint && Array.isArray(inTx?.stateChanges)) {
-        let sum = 0n;
-        let matched = false;
-        for (const sc of inTx.stateChanges) {
-          if (sc.address !== recipient) continue;
-          if (sc.change?.data?.tokenAddress !== outMint) continue;
-          const diff = sc.change?.balanceDiff;
-          if (typeof diff !== "string" || !/^-?[0-9]+$/.test(diff)) {
-            matched = false;
-            sum = 0n;
-            break;
-          }
-          matched = true;
-          sum += BigInt(diff);
-        }
-        if (matched && sum > 0n) filledRaw = sum;
-      }
-      return { filledRaw, destTxId };
-    } catch {
-      return none;
-    }
-  }
-
-  async status(providerOrderId: string, sourceTxId?: string): Promise<IntentStatus> {
-    try {
-      const res = await fetch(
-        `${RELAY_API}/intents/status?requestId=${encodeURIComponent(providerOrderId)}`,
+        `${RELAY_API}/intents/status/v3?requestId=${encodeURIComponent(providerOrderId)}`,
         { cache: "no-store", signal: AbortSignal.timeout(STATUS_TIMEOUT_MS) }
       );
       if (!res.ok) return { state: "BRIDGE_PENDING" };
-      const body = (await res.json()) as {
-        status?: string;
-        details?: unknown;
-        originChainId?: number;
-        destinationChainId?: number;
-        inTxHashes?: string[];
-      };
-      const s = (body.status ?? "").toLowerCase();
-
-      if (s === "success") {
-        // A same-chain swap (a Solana stock buy) reports both chain ids equal
-        // and no destination hash — its fill IS the source transaction.
-        const sameChain =
-          typeof body.originChainId === "number" &&
-          body.originChainId === body.destinationChainId;
-        const fetched = await this.fulfilmentDetail(providerOrderId, sameChain);
-        const detail = sameChain
-          ? {
-              filledRaw: fetched.filledRaw,
-              destTxId:
-                fetched.destTxId ??
-                (sourceTxId ? sourceTxId : null) ??
-                (typeof body.inTxHashes?.[0] === "string" ? body.inTxHashes[0] : null),
-            }
-          : fetched;
-        if (detail.filledRaw === null) {
-          // ⚠️ THE SHORTFALL TEST IS INERT WHENEVER THIS FIRES.
-          // intent-watcher's only min-out guard is
-          // `filled !== null && filled < intent.buyMinRaw`, so a null fill
-          // amount books the trade as clean no matter how short it landed.
-          // Relay's /requests/v2 does not always carry the destination
-          // stateChanges, and guessing a delivered amount from a partial
-          // payload would be worse than admitting we do not know it — a wrong
-          // figure here either fabricates a PARTIAL or hides a real one.
-          //
-          // The floor is now enforced by the RAIL instead (slippageTolerance
-          // is sent with the quote, see fetchQuote), which is stronger than
-          // detecting a shortfall after the fact. This log exists so the
-          // remaining detection gap stays visible rather than silent.
-          console.warn(
-            `[relay] ${providerOrderId} FILLED with no readable delivered ` +
-              `amount — the watcher's min-out shortfall test cannot run for it.`
-          );
-        }
-        return {
-          state: "FILLED",
-          filledRaw: detail.filledRaw,
-          destTxId: detail.destTxId,
-          raw: body,
-        };
-      }
-      if (s === "refund") return { state: "REFUNDED", raw: body };
-      if (s === "failure") return { state: "FAILED", raw: body };
-      // "pending", "delayed", "waiting", and "unknown" all mean "not terminal".
-      // Treating an unrecognised status as terminal would settle a trade that
-      // has not happened, so anything unfamiliar stays pending and is logged.
-      if (s && !["pending", "delayed", "waiting", "unknown"].includes(s)) {
-        console.warn(`[relay] unrecognised status ${JSON.stringify(body.status)} on ${providerOrderId}`);
-      }
-      return { state: "BRIDGE_PENDING", raw: body };
+      body = await res.json();
     } catch {
       // Could not ask. Not an answer, and specifically not a failure.
       return { state: "BRIDGE_PENDING" };
     }
+    switch ((body.status ?? "").toLowerCase()) {
+      case "success": {
+        const destTxIds = (body.txHashes ?? []).filter((hash) => typeof hash === "string" && hash);
+        // It is done once the payment is named too. That is waited for a little, and then
+        // the word alone counts.
+        if (destTxIds.length === 0 && Date.now() - (body.updatedAt ?? 0) < NAMED_MS) return { state: "DEST_PENDING", raw: body };
+        // How much arrived is not said, and never guessed: whoever settles it reads the payment.
+        return { state: "FILLED", filledRaw: null, destTxId: destTxIds[destTxIds.length - 1] ?? null, destTxIds, raw: body };
+      }
+      case "refund":
+        return { state: "REFUNDED", raw: body };
+      case "failure":
+        // Mostly on its way to a refund. It is the end only where that can't be made either.
+        return body.refundFailReason && body.refundFailReason !== "N/A"
+          ? { state: "FAILED", raw: body }
+          : { state: "BRIDGE_PENDING", raw: body };
+      case "waiting":
+      case "depositing":
+      case "pending":
+      case "submitted":
+        return { state: "BRIDGE_PENDING", raw: body };
+      default:
+        // Treating a word that isn't known as an end would settle a trade that has not
+        // happened, so it stays pending and is logged.
+        console.warn(`[relay] unrecognised status ${JSON.stringify(body.status)} on ${providerOrderId}`);
+        return { state: "BRIDGE_PENDING", raw: body };
+    }
   }
+}
+
+/**
+ * What the wallet signs for an order that is paid for on an EVM network, and nothing that
+ * Relay could slip in beside it: the permission for exactly this many of this coin, to one
+ * of Relay's own contracts, and the order itself to that same one. Neither takes any of the
+ * network's own coin along. So it can cost them this order, and never anything else of theirs.
+ */
+function evmCalls(offer: Offer, intent: TradeIntent, inRaw: bigint): EvmCall[] {
+  const { steps } = offer;
+  const order = steps[steps.length - 1]?.data.to?.toLowerCase() ?? "";
+  const allow = `0x095ea7b3${order.slice(2).padStart(64, "0")}${inRaw.toString(16).padStart(64, "0")}`;
+  const coin = intent.sell.token.toLowerCase();
+  const safe =
+    RELAY_CONTRACTS.has(order) &&
+    steps.length <= 2 &&
+    (steps.length < 2 || (steps[0].data.to?.toLowerCase() === coin && steps[0].data.data?.toLowerCase() === allow)) &&
+    steps.every(
+      ({ kind, data }) =>
+        kind === "transaction" &&
+        data.chainId === CHAINS[intent.sell.chain].evmChainId &&
+        (data.from ?? intent.sender).toLowerCase() === intent.sender.toLowerCase() &&
+        BigInt(data.value ?? "0") === 0n &&
+        /^0x([0-9a-f]{2})+$/i.test(data.data ?? "")
+    );
+  if (!safe) throw new UnsafeRouteError("Relay asks the wallet for something else than this order");
+  return steps.map(({ data }) => ({
+    to: data.to as `0x${string}`,
+    data: data.data as `0x${string}`,
+    value: "0",
+    chainId: data.chainId as number,
+    ...(data.gas && /^[0-9]+$/.test(data.gas) ? { gas: data.gas } : {}),
+  }));
 }

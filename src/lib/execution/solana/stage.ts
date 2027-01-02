@@ -222,7 +222,14 @@ export const jupiter = usual();
 type Said = { status: number; body: unknown };
 /** Relay does no stocks, and says so. */
 const unsupported = (): Said => ({ status: 400, body: { message: "Unsupported currency" } });
-export const relay: { says: () => Said } = { says: unsupported };
+const notPaid = (): Said => ({ status: 200, body: { status: "waiting" } });
+export type RelayAsked = { path: string; key: string | null; body: Record<string, unknown> };
+/** What it offers, and what it tells about an order. "nothing": no answer at all. */
+export const relay: { says: (asked: RelayAsked) => Said | "nothing"; tells: (order: string) => Said | "nothing"; heard: RelayAsked[] } = {
+  says: unsupported,
+  tells: notPaid,
+  heard: [],
+};
 
 /** What Jupiter's order desk answers: a finished transaction. */
 export type Order = {
@@ -476,9 +483,17 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     asked.execute.push({ requestId: signed.requestId, key: its });
     return reply(execute(signed));
   }
-  if (url.host === "api.relay.link" && url.pathname === "/quote") {
+  if (url.host === "api.relay.link" && ["/quote", "/quote/v2", "/quote/v3"].includes(url.pathname)) {
     asked.relay++;
-    return reply(relay.says());
+    relay.heard.push({ path: url.pathname, key: its, body: JSON.parse(String(init?.body)) });
+    const said = relay.says(relay.heard[relay.heard.length - 1]);
+    if (said === "nothing") throw new TypeError("fetch failed");
+    return reply(said);
+  }
+  if (url.host === "api.relay.link" && url.pathname === "/intents/status/v3") {
+    const said = relay.tells(url.searchParams.get("requestId")!);
+    if (said === "nothing") throw new TypeError("fetch failed");
+    return reply(said);
   }
   if (url.host === "api.relay.link" || url.pathname.startsWith("/swap/")) {
     asked.strays.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}`);
@@ -492,7 +507,7 @@ export function fresh(w: World = START) {
   Object.assign(jupiter, usual());
   Object.assign(desk, open247());
   Object.assign(market, fair());
-  relay.says = unsupported;
+  Object.assign(relay, { says: unsupported, tells: notPaid, heard: [] });
   launches.known = [];
   asked.jupiter = [];
   asked.desk = [];

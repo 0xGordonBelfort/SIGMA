@@ -536,7 +536,7 @@ async function main() {
     const usd = (n: number) => String(n);
     const relayQuote = (out: string, outUsd: number) => () => ({
       status: 200,
-      body: { requestId: "0x1", details: { currencyIn: { amount: "25000000", amountUsd: usd(25) }, currencyOut: { amount: out, amountUsd: usd(outUsd), currency: { decimals: 8 } }, timeEstimate: 1 } },
+      body: { requestId: "0x1", steps: [], details: { currencyIn: { amount: "25000000", amountUsd: usd(25) }, currencyOut: { amount: out, amountUsd: usd(outUsd), currency: { decimals: 8 } }, timeEstimate: 1 } },
     });
     fresh();
     relay.says = relayQuote("17000000", 24.99);
