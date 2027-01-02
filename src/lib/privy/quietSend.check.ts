@@ -326,10 +326,10 @@ void (async () => {
     const r = await end(WANT, w);
     say(r.error instanceof NotSent && w.sent.length === 1, "turned away at the door: nothing was sent", r);
   }
-  {
-    const w = world([rpc("already known")]);
+  for (const text of ["already known", "existing tx with same hash", "existing txn with same hash", "AlreadyKnown"]) {
+    const w = world([rpc(text)]);
     const r = await end(WANT, w);
-    say(r.hash === keccak256(w.sent[0]) && w.sent.length === 1, "the network has it already: that is a yes", r);
+    say(r.hash === keccak256(w.sent[0]) && w.sent.length === 1, `the network has it already ("${text}"): that is a yes`, r);
   }
   {
     const w = world(["loses it", "takes it"]);
@@ -544,12 +544,13 @@ void (async () => {
     const open = await Promise.all([has(["loses it", "loses it"], silent), has(["loses it", rpc("insufficient funds for gas * price + value")], nobody), has([used], silent), has([busy, "loses it"], silent)]);
     const not = await Promise.all([has([busy, busy]), has([rpc("insufficient funds for gas * price + value")]), has([odd, odd], nobody)]);
     say(taken.every((t) => t === "taken,true") && open.every((t) => t === ",true") && not.every((t) => t === ",false"), "that a node has it is said only where one has said it or shown it, and before the answer is given", { taken, open, not });
-    const little = ["max fee per gas less than block base fee", "transaction underpriced", "replacement transaction underpriced"].map((text) => offersTooLittle(new NotSent(text)));
+    const full = ["txpool is full", "baseFee sub-pool is full", "fee too low", "out of capacity", "FeeTooLow, EffectivePriorityFeePerGas too low 0 < 1", "transaction gas price below minimum: gas tip cap 0, minimum needed 1"];
+    const little = ["max fee per gas less than block base fee", "transaction underpriced", "replacement transaction underpriced", ...full].map((text) => offersTooLittle(new NotSent(text)));
     say(little.every(Boolean) && !["nonce too low: next nonce 8, tx nonce 7", "insufficient funds for gas * price + value"].some((text) => offersTooLittle(new NotSent(text))), "a no about the fee is told from every other one", little);
     const stale = ["nonce too low: next nonce 8, tx nonce 7", "nonce has already been used", "max fee per gas less than block base fee", "max priority fee per gas higher than max fee per gas", "replacement transaction underpriced", "transaction underpriced"].map((text) => wentStale(new NotSent(text)));
     say(
-      stale.every(Boolean) && !wentStale(new NotSent("insufficient funds for gas * price + value")) && !wentStale(new Error("nonce too low")),
-      "a fresh one would go through where the turn or the fee has moved, and only there",
+      stale.every(Boolean) && !["insufficient funds for gas * price + value", ...full].some((text) => wentStale(new NotSent(text))) && !wentStale(new Error("nonce too low")),
+      "a fresh one would go through where the turn or the fee has moved, and only there. Not where a node had no room: it may have kept it",
       stale
     );
   }
@@ -596,10 +597,11 @@ void (async () => {
               : { error: { code: -32601, message: `the method ${method} does not exist/is not available` } };
     const told = await at.fill(WANT);
     say(
-      told.nonce === 9 && told.gas === 210_000n && told.maxPriorityFeePerGas === 3n && told.maxFeePerGas > 100n && about("eth_estimateGas").length === 0,
-      "a node is asked for its turn and the fee, and not for a gas limit that is known",
+      told.nonce === 9 && told.gas === 210_000n && told.maxPriorityFeePerGas === 3n && told.maxFeePerGas === 203n && about("eth_estimateGas").length === 0,
+      "a node is asked for its turn and the fee, and not for a gas limit that is known. It may cost twice what it does now",
       { ...told, gas: String(told.gas), maxFeePerGas: String(told.maxFeePerGas), maxPriorityFeePerGas: String(told.maxPriorityFeePerGas) }
     );
+    say((await at.fill({ ...WANT, chainId: 1 })).maxFeePerGas === 153n, "and on Ethereum, where twice would be dollars that lie there for nothing, half as much again");
     say(about("eth_getTransactionCount").every((p) => p[1] === "pending"), "its turn is after those that still wait", about("eth_getTransactionCount"));
     const guessed = await at.fill({ ...WANT, gas: undefined });
     const [call] = (about("eth_estimateGas")[0] ?? []) as { to?: string; value?: string; data?: string; from?: string }[];

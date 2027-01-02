@@ -162,14 +162,14 @@ export class Look {
     this.least = Math.min(LEAST, left);
   }
 
-  /** It has asked enough, or for long enough. */
-  private get over(): boolean {
-    return this.left <= 0 || Date.now() >= this.until;
+  /** It has gone on for long enough. */
+  get over(): boolean {
+    return Date.now() >= this.until;
   }
 
-  /** With what is left another one would get nowhere. */
+  /** With the questions that are left another one would get nowhere. */
   get done(): boolean {
-    return this.over || this.left < this.least;
+    return this.over || this.left <= 0 || this.left < this.least;
   }
 
   on(chain: SigmaChain): Past {
@@ -179,7 +179,7 @@ export class Look {
   }
 
   private ask(): void {
-    if (this.over) throw new NoMoreQuestions("this look has asked enough");
+    if (this.over || this.left <= 0) throw new NoMoreQuestions("this look has asked enough");
     this.left -= 1;
   }
 

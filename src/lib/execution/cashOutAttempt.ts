@@ -392,7 +392,7 @@ async function toItsEnd(slot: string, kept: Attempt, h: Hands, tell: Tell): Prom
   if (said.sent === false && (said.again || STALE.has(said.error ?? ""))) return instead();
 
   const last = await follow(a, h, said);
-  if (last.sent === false) return kept.handIn || kept.given ? instead() : end(no(last.error ?? "NOT_SENT", last));
+  if (last.sent === false) return kept.handIn || kept.given || second ? instead() : end(no(last.error ?? "NOT_SENT", last));
   const gone = { ok: true as const, txId: last.txId ?? said.txId ?? "", withdrawalId: a.withdrawalId ?? "" };
   if (last.sent) return second ? "afresh" : end(gone);
   // Another one had its turn, or somebody else was to send it, and not a word came back.
@@ -420,6 +420,8 @@ async function handedIn(h: Hands, a: Attempt, tell: Tell, known: string[], note:
   if (a.handIn) return handIn(a.handIn);
   // The page was left while somebody else was sending it. Never a second time.
   if (a.given) return (await look(a, h, false)) ?? { state: "SIGNING", sent: null };
+  // Another device's was taken for it, and that is the one they were told of.
+  if (a.told === "sent" && a.withdrawalId) return (await look(a, h, false)) ?? { state: "SUBMITTED", sent: null };
 
   tell("building");
   const { chain, destination, amountMicroUsd, key } = a;

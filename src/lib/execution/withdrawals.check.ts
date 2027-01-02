@@ -11,7 +11,7 @@
 import type { Hex } from "viem";
 import type { CashOutResult } from "@/lib/execution/cashOutAttempt";
 import { anotherWallet, asServer, db, Device, evmKey, fresh, givenBackByHand, keeper, leftOrder, type Line, ME, net, noServer, type On, own, Page, play, secondAccount, type Sending, serve, stranger, server, settlement, sign, sleep, solKey, THEM, THEM_EVM, truth, watcher } from "./withdrawals.stage";
-import { checksumAddress } from "viem";
+import { checksumAddress, toHex } from "viem";
 import { mintAccount, tokenAccount, walletAccount } from "@/lib/execution/solana/imitation";
 import { assetFor } from "@/lib/ledger/assets";
 import { signatureOf } from "@/lib/solana/landSigned";
@@ -622,6 +622,46 @@ void (async () => {
     return [page.signed === 1 && isOver("robinhood", 10), truth("robinhood")];
   });
 
+  await story("robinhood", "a node counts one of theirs too many as it is signed, so its turn never comes: given back within half an hour, and it stays so", async () => {
+    const evm = net.robinhood;
+    const { answer } = evm;
+    evm.answer = async (method, params) => {
+      const said = await answer.call(evm, method, params);
+      if (method !== "eth_getTransactionCount" || params[1] !== "pending") return said;
+      evm.answer = answer;
+      return { result: toHex(Number((said as { result: Hex }).result) + 1) };
+    };
+    const page = new Page();
+    await page.slide({ on: "robinhood" });
+    const times = await untilOver("robinhood", 8);
+    const back = isOver("robinhood", 0);
+    // And then something does have the turn before it.
+    evm.byHand(evmKey.address, ELSEWHERE, 0n);
+    await sleep(HOUR);
+    await opens();
+    await sleep(MIN);
+    return [times <= 5 && back && isOver("robinhood", 0) && page.news.every((one) => NOT_SENT.test(one)) && page.device.heard.at(-1) === "not sent", [times, back, truth("robinhood"), page.news, page.device.heard]];
+  });
+  for (const on of EVM) {
+    await each(on, `${name[on]}: the same on two devices at the same moment, and once more on each of them while it still waits: one transfer, and they are told that it is on its way`, [0, 1], async (which) => {
+      net[on].mines = 6 * MIN;
+      const pages = [new Page(), new Page()];
+      const ends = await Promise.all(pages.map((page, i) => sleep(i * 5).then(() => page.slide({ on }))));
+      await sleep(10_000);
+      const again = await pages[which].slide({ on });
+      const told = pages[which].news.length;
+      await sleep(10 * MIN);
+      await opens();
+      await sleep(MIN);
+      const one = isOver(on, 5);
+      const third = await pages[which].slide({ on });
+      await sleep(10 * MIN);
+      await opens();
+      await sleep(MIN);
+      return [ends.every((end) => end.ok) && isWaiting(again) && told === 0 && one && third.ok && isOver(on, 10), [ends, again, told, one, third, truth(on)]];
+    });
+  }
+
   section("the same again, once it has arrived");
   for (const on of ALL) {
     await story(on, `${name[on]}: the app was closed since: they are told of it and nothing is signed, and the next slide sends another`, async () => {
@@ -997,6 +1037,31 @@ void (async () => {
       const page = new Page();
       const end = await page.slide({ on });
       return [!end.ok && end.error === "CANT_PAY_NETWORK" && end.balanceReleased === true && isOver(on, 0) && page.device.kept.size === 0 && page.signed === 1, [end, truth(on)]];
+    });
+    // So say geth, Erigon and Nethermind.
+    const has = ["already known", "existing tx with same hash", "existing txn with same hash", "AlreadyKnown"];
+    const full = ["txpool is full", "pending sub-pool is full", "fee too low", "out of capacity", "FeeTooLow, EffectivePriorityFeePerGas too low 0 < 1", "transaction gas price below minimum: gas tip cap 0, minimum needed 1"];
+    const words = [...has.flatMap((no) => [["lost", no], ["ok", no]] as const), ...full.map((no) => ["ok", no] as const)];
+    await each(on, `${name[on]}: one node has it and doesn't show it, the others have no room for it or say that they know it, each kind in its own words, and a block takes it after three quarters of an hour: on its way until then, and once`, words, async ([first, no]) => {
+      Object.assign(evm(), { sends: [first, { no }], hides: true, mines: 45 * MIN });
+      const end = await new Page().slide({ on });
+      let held = true;
+      for (let i = 0; i < 13; i++) {
+        await sleep(3 * MIN);
+        await opens();
+        held &&= truth(on).held === 5;
+      }
+      await sleep(6 * MIN);
+      await opens();
+      await sleep(MIN);
+      return [end.ok && held && isOver(on, 5), [end, held, truth(on)]];
+    });
+    await story(on, `${name[on]}: what the network asks goes up by a quarter as it is signed, and stays there: it goes all the same`, async () => {
+      evm().baseFee = 1_000_000_000n;
+      const page = new Page();
+      page.wallet = async () => void (evm().baseFee = 1_250_000_000n);
+      const end = await page.slide({ on });
+      return [end.ok && page.signed === 1 && isOver(on, 5), [end, page.signed, truth(on)]];
     });
     await story(on, `${name[on]}: another of theirs takes its turn while it is signed: a new one in the same slide`, async () => {
       const page = new Page();
@@ -2396,6 +2461,20 @@ void (async () => {
     }
     const t = truth("base");
     return [times < most && meanwhile === 23 && t.held === 0 && t.left.toFixed(6) === "1.000023", [times, meanwhile, t]];
+  });
+  await each("base", "some wait for their block on one network, and behind them is one on Solana that never got there: the next purchase has its dollars, which costs it no question", [1, 3], async (many) => {
+    net.base.mines = 5 * HOUR;
+    net.solana.fund(solKey.publicKey, 50);
+    net.solana.lands = null;
+    for (const on of [...Array<On>(many).fill("base"), "solana" as const]) {
+      const page = new Page();
+      void page.slide({ on, amountMicroUsd: String(5_000_000 + db.rows("withdrawal").length) });
+      await sleep(20_000);
+      page.open = false;
+      await sleep(4 * MIN);
+    }
+    await visit();
+    return [row(many).state === "FAILED" && truth("base").rows.filter((one) => one === "SUBMITTED").length === many, [row(many).state, truth("base")]];
   });
   await story("solana", "twenty are open on a network that can't be reached, and after them comes one on another that has arrived: it has its turn", async () => {
     net.robinhood.coins.set(evmKey.address.toLowerCase(), rawOf("robinhood", "100000000"));

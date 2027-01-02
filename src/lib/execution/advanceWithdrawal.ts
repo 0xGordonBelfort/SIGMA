@@ -36,7 +36,7 @@ import type { Withdrawal } from "@prisma/client";
 import type { Connection } from "@solana/web3.js";
 import { parseEventLogs, type Hex, type Log } from "viem";
 import { prisma } from "@/lib/prisma";
-import { handOver, networkAt, NotSent, offersTooLittle } from "@/lib/privy/quietSend";
+import { handOver, networkAt, NotSent, offersTooLittle, tooEarly } from "@/lib/privy/quietSend";
 import { askLater } from "@/lib/solana/askLater";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
@@ -111,6 +111,8 @@ export interface OwnBytes {
   /** Since when every try has been turned away, and since when in words that say why. */
   refusedAt?: number;
   unwantedAt?: number;
+  /** Since when every try has heard that the turn before theirs has not come yet. */
+  earlyAt?: number;
   /** Since when the wallet's turn is past theirs. */
   overtakenAt?: number;
   /** How far the blocks have been gone through for it. */
@@ -180,7 +182,7 @@ type Went = { hash: Hex } | { never: string };
  * Not a tuning knob. An EVM transaction has no last block, so what is absent from the
  * chain may still wait in a mempool, and the 90 s of a quote say nothing about that.
  */
-const OLD_ENOUGH_MS = 15 * 60_000;
+export const OLD_ENOUGH_MS = 15 * 60_000;
 /** Three clocks meet here: the row's is the database's, the blocks' is the chain's. */
 const CLOCKS_MS = 120_000;
 /** So long after it was built nobody sends one any more, and none still waits that no look has
@@ -223,14 +225,16 @@ const higher = (a: Record<string, number>, b: Record<string, number> = {}): Reco
 /* ─────────────────────────── EVM: our own bytes ────────────────────────── */
 
 /** Before the same bytes go out again. */
-const AGAIN_MS = 10_000;
+export const AGAIN_MS = 10_000;
 /** Turned away for so long by everybody asked, they don't go out any more: in words that say
  *  why, and in any others. */
 const UNWANTED_MS = 60_000;
 const REFUSED_MS = 3 * 60_000;
 
-/** What a node has had may still wait somewhere, and a no of another one says little then. */
-function nobodyTakes({ taken, sentAt, refusedAt = Infinity, unwantedAt = Infinity }: OwnBytes): boolean {
+/** What a node has had may still wait somewhere, and a no of another one says little then. And where the turn before it
+ *  has not come for so long, there is none: a node had counted one too many as it was signed. */
+export function nobodyTakes({ taken, sentAt, refusedAt = Infinity, unwantedAt = Infinity, earlyAt = Infinity }: Pick<OwnBytes, "taken" | "sentAt" | "refusedAt" | "unwantedAt" | "earlyAt">): boolean {
+  if (sentAt - earlyAt >= OLD_ENOUGH_MS) return true;
   if (taken) return sentAt - refusedAt >= OLD_ENOUGH_MS;
   return sentAt - unwantedAt >= UNWANTED_MS || sentAt - refusedAt >= REFUSED_MS;
 }
@@ -285,7 +289,8 @@ async function followOwnBytes(w: Withdrawal, own: OwnBytes, chain: SigmaChain, l
   );
   if (!refused || refused.unread) {
     // Where a node has just taken them, that is written down already, and this finds another row.
-    await note(sending, { refusedAt: undefined, ...(refused ? { outAt: own.outAt } : {}) });
+    const earlyAt = tooEarly(refused) ? (own.earlyAt ?? now) : undefined;
+    await note(sending, { refusedAt: undefined, earlyAt, ...(refused ? { outAt: own.outAt } : {}) });
     return true;
   }
   if (refused.late) {
@@ -699,7 +704,9 @@ export async function catchUpWithdrawals(userId: string, connection: Connection,
     for (const [i, row] of rows.entries()) {
       // The first of the next look, then. Were it begun now and got nowhere, it would count as looked
       // at, and with the same ones before it each time it would never get anywhere.
-      if (look.done) break;
+      if (look.over) break;
+      // One on Solana costs none of them.
+      if (look.done && !onSolana(row)) continue;
       try {
         await lookingAt([row]);
         await look.share(rows.length - i, () => bringWithdrawalUpToDate(row, connection, look));

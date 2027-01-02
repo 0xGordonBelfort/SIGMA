@@ -35,6 +35,7 @@ import {
   parseTransaction,
   recoverTransactionAddress,
   toHex,
+  type Chain,
   type Hex,
   type TransactionSerialized,
 } from "viem";
@@ -86,7 +87,7 @@ export interface Network {
 /** Nothing was sent, and nothing of it will be. */
 export class NotSent extends Error {
   override name = "NotSent";
-  /** Not that the network wants nothing of it: it was too busy to read it, each time. */
+  /** Not that the network wants nothing of it: it was too busy to read it, or had not got that far yet, each time. */
   unread = false;
   /** It was read each time, and turned away in words that nobody here knows. Nothing of it
    *  is anywhere. Whoever can look again later should, before calling it over. */
@@ -98,8 +99,10 @@ export class NotSent extends Error {
 /** The same, signed afresh, would go through: its turn was taken or the fee moved between
  *  the look and the send. */
 export const wentStale = (e: unknown): boolean => e instanceof NotSent && STALE.test(e.message);
+/** The one before it has not come yet. */
+export const tooEarly = (e: unknown): boolean => e instanceof NotSent && EARLY.test(e.message);
 /** It is only the fee that the network says no to. */
-export const offersTooLittle = (e: unknown): boolean => e instanceof NotSent && FEE.test(e.message);
+export const offersTooLittle = (e: unknown): boolean => e instanceof NotSent && (FEE.test(e.message) || NO_ROOM.test(e.message));
 
 const FILL_MS = 30_000;
 /** A wallet opened for the first time in a browser is fetched first. */
@@ -336,19 +339,24 @@ async function hadItsTurn(hash: Hex, by: { from: Hex; nonce: number }, network: 
 }
 
 /** The network has these very bytes. */
-const IN = /already known|already imported|already exists|\bknown transaction/i;
-/** Turned away unread, for now. */
-const BUSY = /rate limit|too many requests|exceeds defined limit/i;
+const IN = /already ?known|already imported|already exists|\bknown transaction|existing txn? with same hash/i;
+/** Robinhood's takes one only when the one before it stands in a block, and some of its machines see that a moment later. */
+const EARLY = /nonce too high|nonce gap/i;
+/** Turned away for now, and kept nowhere. */
+const BUSY = new RegExp(`rate limit|too many requests|exceeds defined limit|${EARLY.source}`, "i");
 /** A transaction of this wallet has its turn: has had it, or one that still waits for it. */
 const USED = /nonce too low|nonce has already been used|replacement transaction/i;
 const LATE = /nonce too low|nonce has already been used/i;
 /** About its fee, which the network may find good enough a minute later. */
 const FEE = /replacement transaction|underpriced|less than block base fee|higher than max fee/i;
+/** The same in the words of other kinds of node. Not with those that a fresh signature puts right: who says so may still
+ *  keep these bytes. */
+const NO_ROOM = /pool is full|out of capacity|fee ?too ?low|below .*(?:minimum|base fee)/i;
 /** A "no" that a fresh look at the network puts right. */
 const STALE = new RegExp(`${LATE.source}|${FEE.source}`, "i");
 /** Read, and turned away. */
 const NO =
-  /insufficient funds|nonce too (?:low|high)|nonce has already been used|replacement transaction|underpriced|less than block base fee|higher than max fee|intrinsic gas|exceeds block gas limit|exceeds the configured cap|max initcode size|transaction type not|invalid sender|invalid chain|execution reverted|method (?:not found|does not exist|is not available)|does not exist\/is not available|method not supported/i;
+  /insufficient funds|nonce too low|nonce has already been used|replacement transaction|underpriced|less than block base fee|higher than max fee|intrinsic gas|exceeds block gas limit|exceeds the configured cap|max initcode size|transaction type not|invalid sender|invalid chain|execution reverted|method (?:not found|does not exist|is not available)|does not exist\/is not available|method not supported/i;
 /** HTTP answers that mean nobody read it, and that will not change. A 408 or a 5xx is
  *  not one: a gateway can say those after it passed the transaction on. */
 const SHUT = new Set([400, 401, 402, 403, 404, 405, 413, 422]);
@@ -372,6 +380,11 @@ function answerOf(e: unknown): ["in" | "no" | "busy" | "lost", string, boolean] 
   return ["lost", text, read];
 }
 
+/** So many times the base fee it may cost at the most. With a fifth on top, as viem has it, some waited for ten hours
+ *  on Ethereum (30 hours of its blocks, read on 2027-01-02); with half, none for half an hour. More would be dollars that
+ *  have to lie there for nothing: it moves by an eighth a block, and there are twelve seconds to each. */
+export const bidOn = (chainId: number): number => (chainId === 1 ? 1.5 : 2);
+
 /** A network, asked through one node. */
 export function networkAt(url: string): Network {
   const read = createPublicClient({ transport: http(url, { timeout: 10_000, retryCount: 2 }) });
@@ -389,10 +402,10 @@ export function networkAt(url: string): Network {
     }
   };
   return {
-    fill: async ({ from, to, data, value, gas }) => {
+    fill: async ({ chainId, from, to, data, value, gas }) => {
       const [nonce, fees, limit] = await Promise.all([
         read.getTransactionCount({ address: from, blockTag: "pending" }),
-        read.estimateFeesPerGas({ chain: null, type: "eip1559" }),
+        read.estimateFeesPerGas({ chain: { fees: { baseFeeMultiplier: bidOn(chainId) } } as Chain, type: "eip1559" }),
         gas ?? read.estimateGas({ account: from, ...(to ? { to } : {}), data, value }),
       ]);
       return { nonce, gas: limit, maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas };

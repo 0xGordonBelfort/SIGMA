@@ -13,7 +13,8 @@ import { rateLimit, rateLimited } from "@/lib/rateLimit";
 /** A look that takes longer than the answer runs on behind it. */
 export const maxDuration = 60;
 
-/** Nobody's purchase waits for it, so it may ask as much as it takes to get on. */
+/** Nobody's purchase waits for it, so it may ask as much as it takes to get on. (Base's public node has had enough after
+ *  some thirty, for a second or two. What was found out by then is kept.) */
 const QUESTIONS = 80;
 
 export async function POST() {

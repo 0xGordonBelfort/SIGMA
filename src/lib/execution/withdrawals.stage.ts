@@ -1,6 +1,7 @@
 // The world withdrawals.check.ts plays a cash-out in: a clock, a pretend Solana, five
 // pretend EVM networks, a server whose processes can die between any two steps, and
 // somebody's devices. The routes, the books and the page's own flow in it are the real ones.
+// evmSale.stage.ts sells coins in the same one.
 //
 // Time passes only when nobody has anything left to do, so a story of 24 hours takes no
 // longer than one of a second, and plays out the same each time. Nothing leaves this
@@ -122,6 +123,8 @@ interface Node {
   readonly is?: Partial<Ways>;
 }
 const nodes: Record<string, Node> = {};
+/** Everybody else that the app asks, by their address. None, unless a stage puts them there. */
+export const others: Record<string, (to: URL, body: unknown) => { status?: number; body: unknown } | "drop"> = {};
 const spoken = (status: number, body: unknown, type = "application/json") => {
   const words = type === "application/json" ? JSON.stringify(body) : String(body);
   return { ok: status < 300, status, statusText: "", headers: new Headers({ "content-type": type }), json: async () => JSON.parse(words), text: async () => words } as unknown as Response;
@@ -129,10 +132,18 @@ const spoken = (status: number, body: unknown, type = "application/json") => {
 globalThis.fetch = (async (to: string | URL | Request, init?: RequestInit) => {
   const page = who.getStore()?.page;
   if (page && String(to).startsWith("/")) return spoken(200, await page.post(String(to), init?.body ? JSON.parse(String(init.body)) : undefined));
-  const node = nodes[new URL(String(to)).hostname];
-  if (!node) throw new Error(`nobody the app should ask: ${String(to)}`);
+  const url = new URL(String(to));
+  const node = nodes[url.hostname];
+  const other = others[url.hostname];
+  if (!node && !other) throw new Error(`nobody the app should ask: ${String(to)}`);
   await sleep(server.slow);
   step();
+  if (!node) {
+    const said = other(url, init?.body ? JSON.parse(String(init.body)) : undefined);
+    await sleep(server.slow);
+    if (said === "drop") throw new TypeError("fetch failed");
+    return spoken(said.status ?? 200, said.body);
+  }
   const asked = JSON.parse(String(init?.body)) as Ask | Ask[];
   type Ask = { id: unknown; method: string; params?: unknown[] };
   const questions = [asked].flat();
@@ -333,13 +344,28 @@ interface EvmTx {
   carried?: true;
   /** Which one it is of Privy's account, where that has sent it for the wallet (`nonce: null`). */
   turn?: number;
+  /** What it is, where it is no transfer, and what it has left in the log. */
+  deed?: Deed;
+  marks?: Mark[];
+}
+/** An entry in the log of a block. */
+export interface Mark {
+  address: string;
+  topics: Hex[];
+  data: Hex;
+}
+/** Another thing that a transaction does as it gets into a block. Null: it fails, and nothing of it stays. */
+export interface Deed {
+  does: (on: Evm, mined: number) => Mark[] | null;
+  gas: bigint;
 }
 /** Privy's account, which pays the network for somebody's wallet. */
 const PAYS = `0x${"9a".repeat(20)}`;
 /** The first transaction in that block: somebody's that nobody here knows. */
 const strangers = (block: number) => `0x5e${block.toString(16).padStart(62, "0")}` as Hex;
 const TRANSFER = keccak256(toHex("Transfer(address,address,uint256)"));
-const word = (address: string) => `0x${address.slice(2).toLowerCase().padStart(64, "0")}` as Hex;
+export const word = (address: string) => `0x${address.slice(2).toLowerCase().padStart(64, "0")}` as Hex;
+export const moved = (token: string, from: string, to: string, amount: bigint): Mark => ({ address: token, topics: [TRANSFER, word(from), word(to)], data: toHex(amount, { size: 32 }) });
 const UNKNOWN_HERE = "Archive requests require a personal token. Get one at: https://node.test";
 
 /** What their public nodes do, as it was measured 2027-01-01. */
@@ -367,17 +393,21 @@ interface Ways {
   older: string;
   /** What it says of a transaction that it has never heard of. */
   unknown: "null" | "archive";
+  /** It takes a transaction only once the one before it stands in a block. */
+  inOrder?: true;
+  /** It can't run transactions for somebody who only wants to see what they come to. */
+  noTrials?: true;
 }
 const ENOUGH = { status: 429, says: no("You reached Public endpoint rate limit, please upgrade to paid plan", 15) };
 const WAYS = {
-  robinhood: { blockMs: 139, counts: 2_000, logs: Infinity, ids: Infinity, range: 200_000, ahead: "block range extends beyond current head block", older: "historical state 5f0c is not available", unknown: "null" },
+  robinhood: { blockMs: 139, counts: 2_000, logs: Infinity, ids: Infinity, range: 200_000, ahead: "block range extends beyond current head block", older: "historical state 5f0c is not available", unknown: "null", inOrder: true },
   bsc: { blockMs: 450, counts: 10_000, logs: 10_000, ids: 10_000, range: 10_000, ahead: "block range extends beyond current head block", older: UNKNOWN_HERE, noneStatus: 403, unknown: "archive" },
   base: { blockMs: 200, counts: Infinity, logs: Infinity, ids: Infinity, range: 100, strict: true, busy: ENOUGH, older: UNKNOWN_HERE, unknown: "null" },
   ethereum: { blockMs: 12_000, counts: Infinity, logs: Infinity, ids: Infinity, range: 100, strict: true, busy: ENOUGH, older: UNKNOWN_HERE, unknown: "null" },
-  hyperevm: { blockMs: 984, counts: "now", logs: Infinity, ids: Infinity, range: 1_000, ahead: "invalid block range", busy: { status: 200, says: no("rate limited", -32_005), instead: true }, older: UNKNOWN_HERE, unknown: "null" },
+  hyperevm: { blockMs: 984, counts: "now", logs: Infinity, ids: Infinity, range: 1_000, ahead: "invalid block range", busy: { status: 200, says: no("rate limited", -32_005), instead: true }, older: UNKNOWN_HERE, unknown: "null", noTrials: true },
 } satisfies Record<string, Ways>;
 
-class Evm implements Node {
+export class Evm implements Node {
   sends: Sending[] = ["ok"];
   /** From being taken to being in a block. Null: no block takes it in. */
   mines: number | null;
@@ -404,6 +434,15 @@ class Evm implements Node {
   readonly native = new Map<string, bigint>();
   readonly code = new Set<string>();
   baseFee = 1_000_000_000n;
+  tip = 0n;
+  /** Other coins than the dollar, by their addresses. */
+  readonly more = new Map<string, { decimals: number; held: Map<string, bigint> }>();
+  /** Who may take how much of a coin from whom: `coin|from|by`. */
+  readonly leaves = new Map<string, bigint>();
+  /** What a transaction is that is no transfer. Null: it is one. */
+  reads: (tx: { to: string; data: string; value: bigint }, from: string) => Deed | null = () => null;
+  /** The wallet pays for what it sends. */
+  charges = false;
   /** So many turns of Privy's account are over, or have been given to something. */
   private given = 0;
   /** So many of them went to something that isn't here. */
@@ -439,15 +478,39 @@ class Evm implements Node {
       if (!due) break;
       due.mined = Math.max(due.at + this.mines!, this.made, ...this.txs.filter((t) => t.from === due.from && t.mined !== null).map((t) => t.mined!));
       const has = this.coins.get(due.from) ?? 0n;
-      due.ok = !this.fails && has >= due.amount;
-      if (due.ok) {
-        this.coins.set(due.from, has - due.amount);
-        this.coins.set(due.to, (this.coins.get(due.to) ?? 0n) + due.amount);
+      const { deed } = due;
+      if (deed) {
+        const done = this.fails ? null : this.run([deed], due.mined, true)[0];
+        due.ok = done !== null;
+        due.marks = done ?? [];
+        if (this.charges && due.nonce !== null) this.native.set(due.from, (this.native.get(due.from) ?? 0n) - deed.gas * (this.baseFee + this.tip));
+      } else {
+        due.ok = !this.fails && has >= due.amount;
+        if (due.ok) {
+          this.coins.set(due.from, has - due.amount);
+          this.coins.set(due.to, (this.coins.get(due.to) ?? 0n) + due.amount);
+        }
       }
       // What had the same turn is nowhere any more.
       if (due.nonce !== null) this.txs = this.txs.filter((t) => t === due || t.from !== due.from || t.nonce !== due.nonce);
     }
     this.made = now;
+  }
+
+  /** One after the other. What fails leaves nothing behind, and only for show none of them does. */
+  private run(deeds: Deed[], mined: number, stays: boolean): (Mark[] | null)[] {
+    const all = () => [this.coins, this.native, this.leaves, ...[...this.more.values()].map((coin) => coin.held)];
+    const copies = () => all().map((m) => [...m]);
+    const back = (was: [string, bigint][][]) => all().forEach((m, i) => (m.clear(), was[i].forEach(([k, v]) => m.set(k, v))));
+    const before = copies();
+    const done = deeds.map(({ does }) => {
+      const was = copies();
+      const marks = does(this, mined);
+      if (!marks) back(was);
+      return marks;
+    });
+    if (!stays) back(before);
+    return done;
   }
 
   async answer(method: string, params: unknown[]): Promise<Said> {
@@ -473,7 +536,17 @@ class Evm implements Node {
         return { result: { number: toHex(n), timestamp: toHex(Math.floor(this.timeOf(n) / 1_000)), baseFeePerGas: toHex(this.baseFee), hash: word("0x1"), transactions: params[1] ? all : [strangers(n)] } };
       }
       case "eth_maxPriorityFeePerGas":
-        return { result: "0x0" };
+        return { result: toHex(this.tip) };
+      case "eth_getBalance":
+        return { result: toHex(this.native.get(String(params[0]).toLowerCase()) ?? 0n) };
+      case "eth_simulateV1": {
+        if (this.is.noTrials) return no("Method not found", -32_601);
+        const [{ blockStateCalls }] = params as [{ blockStateCalls: { calls: { from: string; to: string; data: string; value?: string }[] }[] }];
+        const { calls } = blockStateCalls[0];
+        const deeds = calls.map(({ from, to, data, value }) => this.reads({ to: to.toLowerCase(), data, value: BigInt(value ?? 0) }, from.toLowerCase()) ?? { does: () => [], gas: 21_000n });
+        const done = this.fails ? calls.map(() => null) : this.run(deeds, NaN, false);
+        return { result: [{ calls: done.map((marks, i) => (marks ? { status: "0x1", gasUsed: toHex(deeds[i].gas), returnData: "0x", logs: marks } : { status: "0x0", gasUsed: toHex(deeds[i].gas), returnData: "0x", logs: [], error: { code: 3, message: "execution reverted" } })) }] };
+      }
       case "eth_estimateGas": {
         const [{ from }] = params as [{ from: string }];
         return (this.native.get(from.toLowerCase()) ?? 0n) > 0n ? { result: toHex(60_000) } : no("insufficient funds for gas * price + value: balance 0");
@@ -495,8 +568,10 @@ class Evm implements Node {
       case "eth_getCode":
         return { result: this.code.has(String(params[0]).toLowerCase()) ? "0xef0100" : "0x" };
       case "eth_call": {
-        const [{ data }] = params as [{ data: string }];
-        return { result: toHex(this.coins.get(`0x${data.slice(-40).toLowerCase()}`) ?? 0n, { size: 32 }) };
+        const [{ to, data }] = params as [{ to: string; data: string }];
+        const coin = to.toLowerCase() === this.token ? { decimals: assetFor(this.chain).decimals, held: this.coins } : this.more.get(to.toLowerCase());
+        if (!coin) return { result: "0x" };
+        return { result: toHex(data.startsWith("0x313ce567") ? coin.decimals : (coin.held.get(`0x${data.slice(-40).toLowerCase()}`) ?? 0n), { size: 32 }) };
       }
       case "eth_getTransactionByHash": {
         const t = this.txs.find((x) => x.hash === params[0]);
@@ -510,7 +585,7 @@ class Evm implements Node {
         return { result: this.receiptOf(t) };
       }
       case "eth_getLogs": {
-        const [q] = params as [{ address: string; topics: [Hex, Hex | Hex[], Hex]; fromBlock: string; toBlock: string }];
+        const [q] = params as [{ address: string | string[]; topics: (Hex | Hex[] | null)[]; fromBlock: string; toBlock: string }];
         const [first, last] = [Number(q.fromBlock), Number(q.toBlock)];
         if (last - first + 1 > this.is.range) {
           const wide = no(`query exceeds max block range ${this.is.range}`, -32_602);
@@ -518,10 +593,9 @@ class Evm implements Node {
         }
         if (this.is.ahead && last > this.blockAt(seen - this.lag)) return no(`${this.is.ahead}: requested ${last}`, -32_602);
         if (latest - first > this.is.logs) return no(this.is.older, -32_602);
-        const found = this.txs.filter(
-          (t) => t.ok && t.mined !== null && t.mined <= seen - this.lag && this.blockAt(t.mined) >= first && this.blockAt(t.mined) <= last && t.token === q.address.toLowerCase() && [q.topics[1]].flat().includes(word(t.from)) && q.topics[2] === word(t.to)
-        );
-        return { result: found.map((t) => this.log(t)) };
+        const these = [q.address].flat().map((a) => a.toLowerCase());
+        const found = this.txs.filter((t) => t.ok && t.mined !== null && t.mined <= seen - this.lag && this.blockAt(t.mined) >= first && this.blockAt(t.mined) <= last);
+        return { result: found.flatMap((t) => this.logsOf(t)).filter((l) => these.includes(l.address) && q.topics.every((want, i) => want === null || [want].flat().includes(l.topics[i]))) };
       }
       case "eth_sendRawTransaction":
         return this.take(params[0] as Hex);
@@ -530,16 +604,10 @@ class Evm implements Node {
     }
   }
 
-  receiptOf = (t: EvmTx) => ({ transactionHash: t.hash, status: t.ok ? "0x1" : "0x0", blockNumber: toHex(this.blockAt(t.mined!)), logs: t.ok ? [this.log(t)] : [] });
+  receiptOf = (t: EvmTx) => ({ transactionHash: t.hash, status: t.ok ? "0x1" : "0x0", blockNumber: toHex(this.blockAt(t.mined!)), logs: t.ok ? this.logsOf(t) : [] });
   private neverHeard = (): Said => (this.is.unknown === "null" ? { result: null } : no(UNKNOWN_HERE, -32_602));
-  private log = (t: EvmTx) => ({
-    address: t.token,
-    topics: [TRANSFER, word(t.from), word(t.to)],
-    data: toHex(t.amount, { size: 32 }),
-    blockNumber: toHex(this.blockAt(t.mined!)),
-    transactionHash: t.hash,
-    logIndex: "0x0",
-  });
+  private logsOf = (t: EvmTx) =>
+    (t.marks ?? [moved(t.token, t.from, t.to, t.amount)]).map((mark, i) => ({ ...mark, blockNumber: toHex(this.blockAt(t.mined!)), transactionHash: t.hash, logIndex: toHex(i) }));
 
   private async take(raw: Hex): Promise<Said> {
     const hash = keccak256(raw);
@@ -556,12 +624,17 @@ class Evm implements Node {
     const t = parseTransaction(raw as TransactionSerialized);
     const from = (await recoverTransactionAddress({ serializedTransaction: raw as TransactionSerialized })).toLowerCase();
     const mined = this.count(from);
+    const nonce = t.nonce ?? 0;
     if (this.txs.some((x) => x.hash === hash && x.mined === null)) return no("already known");
-    if (t.nonce! < mined) return no(`nonce too low: next nonce ${mined}, tx nonce ${t.nonce}`);
-    if (this.txs.some((x) => x.from === from && x.mined === null && x.nonce === t.nonce)) return no("replacement transaction underpriced");
+    if (nonce < mined) return no(`nonce too low: next nonce ${mined}, tx nonce ${nonce}`);
+    if (this.is.inOrder && nonce > mined) return no(`nonce too high: address ${from}, tx: ${nonce} state: ${mined}`);
+    if (this.txs.some((x) => x.from === from && x.mined === null && x.nonce === nonce)) return no("replacement transaction underpriced");
     if (t.maxFeePerGas! < this.baseFee) return no("max fee per gas less than block base fee");
-    if ((this.native.get(from) ?? 0n) < t.gas! * t.maxFeePerGas!) return no("insufficient funds for gas * price + value: balance 0, tx cost 1");
-    this.txs.push({ hash, from, nonce: t.nonce!, token: t.to!.toLowerCase(), to: `0x${t.data!.slice(34, 74)}`, amount: BigInt(`0x${t.data!.slice(74, 138)}`), at: now, mined: null, ok: false });
+    const value = t.value ?? 0n;
+    if ((this.native.get(from) ?? 0n) < t.gas! * t.maxFeePerGas! + value) return no("insufficient funds for gas * price + value: balance 0, tx cost 1");
+    const to = t.to!.toLowerCase();
+    const deed = this.reads({ to, data: t.data ?? "0x", value }, from);
+    this.txs.push({ hash, from, nonce, token: to, at: now, mined: null, ok: false, ...(deed ? { deed, to, amount: 0n } : { to: `0x${t.data!.slice(34, 74)}`, amount: BigInt(`0x${t.data!.slice(74, 138)}`) }) });
     return how === "lost" ? "drop" : how === "ok" ? { result: hash } : no(how.passedOn);
   }
 
@@ -694,6 +767,8 @@ client.withdrawal.create = async ({ data }) => {
   keys.set(key, writing);
   return writing;
 };
+const order = client.crossChainIntent.create;
+client.crossChainIntent.create = ({ data }) => order({ data: { createdAt: new Date(), ...data } });
 (globalThis as { prisma?: unknown }).prisma = client;
 
 /** What the server sends has to stand on its row already, with the dollars for it, and the
@@ -704,7 +779,9 @@ function writtenFirst(txId: string, bytes: string) {
     .rows("withdrawal", { txId })
     .filter((row) => row.state === "SUBMITTED" || row.state === "CONFIRMED" || ["TX_DROPPED", "TX_REVERTED"].includes(String(row.failureCode)))
     .some((row) => String(row.payload).includes(bytes) && db.rows("ledgerTransfer", { idempotencyKey: `wlock:${row.id}` }).length === 1);
-  if (!ok) server.early.push(txId);
+  const sale = db.rows("crossChainIntent").find((row) => (row.quote as { sent?: { raws: string[] } }).sent?.raws.includes(bytes));
+  // Nor a sale whose owner was told that nobody takes it.
+  if (sale?.failureCode === "BROADCAST_REJECTED" || (!sale && !ok)) server.early.push(`${txId}${sale ? ` of ${String(sale.id)}, ${String(sale.state)},` : ""}`);
 }
 
 class Reply {
@@ -774,13 +851,14 @@ export async function asServer<T>(work: () => Promise<T>): Promise<T | null> {
 
 /** One request, as it comes in. Null: nobody answers. */
 export function serve(path: string, body?: unknown): Promise<Reply | null> {
-  const [, , , id, submit] = path.split("/");
-  const route = path === "/api/intents/quote" ? (load("@/app/api/intents/quote/route") as Route) : !id ? ROUTES.build : submit ? ROUTES.submit : id === "open" || id === "balance" ? ROUTES[id] : ROUTES.status;
+  const [, , what, id, submit] = path.split("/");
+  const order = ["quote", "sell"].includes(id) ? id : submit ? "[id]/submit" : "[id]";
+  const route = what === "intents" ? (load(`@/app/api/intents/${order}/route`) as Route) : !id ? ROUTES.build : submit ? ROUTES.submit : id === "open" || id === "balance" ? ROUTES[id] : ROUTES.status;
   const json = async () => {
     if (body === undefined) throw new Error("no body");
     return JSON.parse(JSON.stringify(body)) as unknown;
   };
-  return asServer(() => route.POST({ json }, { params: Promise.resolve({ id }) }));
+  return asServer(() => route.POST({ json, url: `http://sigma.test${path}`, headers: new Headers() }, { params: Promise.resolve({ id }) }));
 }
 
 /** The timer's job (scripts/intent-watcher.ts), once over everything. */
