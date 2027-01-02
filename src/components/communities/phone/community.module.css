@@ -1,0 +1,217 @@
+/* A coin's community on the phone: what its room has that the chat kit has not
+   (chat/phone/chat.module.css), and its own page. */
+
+.art {
+  position: relative;
+  display: block;
+  flex: none;
+  overflow: hidden;
+  background: #0b0d0b;
+}
+
+/* ── under its name ── */
+
+/* One line. What has no room left on it goes to a second one, which is not seen. */
+.under {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+  height: 17px;
+  overflow: hidden;
+}
+
+.under > * {
+  height: 17px;
+}
+
+.lock {
+  flex: none;
+  color: #9a9ba3;
+}
+
+.total {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heart {
+  color: #fb7185;
+}
+
+.diamond {
+  color: #4ade80;
+}
+
+/* A sentence of two lines breaks in the middle, not before its last word. */
+.even {
+  display: block;
+  text-wrap: balance;
+}
+
+/* ── in the place of the box to write in ── */
+
+/* The box's own room and fade (chat.module.css), so the messages end where they do over it. A
+   finger on what fades is on the messages; `div`, to come before what the shell says of its foot. */
+div.foot {
+  box-sizing: border-box;
+  padding: 34px 12px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0) 0, #000 44px);
+  pointer-events: none;
+}
+
+/* The token page's own (phoneToken.module.css .buy). */
+.go {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 48px;
+  border-radius: 14px;
+  background: #4ade80;
+  font-size: 16px;
+  font-weight: 700;
+  color: #052e16;
+  pointer-events: auto;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.go:active {
+  background: #5ee38f;
+}
+
+.go:disabled {
+  opacity: 0.6;
+}
+
+/* ── a part of an airdrop ── */
+
+/* The pinned bar's glass. */
+.claim {
+  margin: 0 12px 8px;
+  padding: 11px 12px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 14px;
+  background: rgba(18, 20, 18, 0.84);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* What the claim itself says is written for the desktop's panel, in its smallest size. */
+.claim p {
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.claim .claimTitle {
+  margin: 0 0 7px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 19px;
+  color: #fff;
+}
+
+/* ── its own page ── */
+
+.page {
+  min-height: 100svh;
+}
+
+/* A finger needs more than what is drawn. */
+.reach {
+  position: relative;
+}
+
+.reach::after {
+  position: absolute;
+  inset: -4px;
+  content: "";
+}
+
+.maker {
+  position: relative;
+}
+
+.maker::after {
+  position: absolute;
+  inset: -14px -10px;
+  content: "";
+}
+
+/* The About tab's (token/phone), as large as leaves all three on one line. `--u`: what of a pixel
+   there is on a narrower phone (profile.module.css). */
+.links {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+div.links > a {
+  gap: calc(8 * var(--u));
+  padding: 0 calc(11 * var(--u));
+  font-size: calc(14.5 * var(--u));
+  white-space: nowrap;
+}
+
+/* Five names, each as wide as its words; `div`, for what the profile's own file says of them. */
+div.five > button {
+  flex: auto;
+}
+
+/* The app's bar stands over the end of a list. */
+div.body {
+  padding-bottom: calc(96px + env(safe-area-inset-bottom));
+}
+
+.sum {
+  margin-bottom: -6px;
+  padding: 12px 16px 0;
+}
+
+.crown {
+  flex: none;
+  color: #facc15;
+}
+
+.share {
+  flex: none;
+  font-size: 14px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: #9899a3;
+}
+
+.lines {
+  padding: 12px 16px 0;
+}
+
+/* Two of them are buttons. */
+div.lines > * {
+  align-items: center;
+  min-height: 44px;
+}
+
+.said {
+  padding: 4px 16px 0;
+}
+
+.said section {
+  padding: 15px 0 17px;
+  border-bottom: 1px solid #141714;
+}
+
+.said section:last-child {
+  border-bottom: 0;
+}
+
+.said h2 {
+  display: flex;
+  justify-content: space-between;
+  margin: 0 0 7px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b6c76;
+}

@@ -44,6 +44,7 @@ import {
   useUnreadNotifications,
 } from "@/components/notifications/UnreadBadge";
 import { HOME_PAGE, HOME_PAGE_EVENT, homeShown } from "@/components/nav/dexView";
+import { ownsBottomStrip } from "@/components/nav/phoneTop";
 import { openSearch, useSearchOpen } from "@/components/search/phone/openSearch";
 import { SearchBubble } from "@/components/search/phone/SearchBubble";
 import { warmPhoneThesis } from "@/components/thesis/ThesisComposeContext";
@@ -143,12 +144,7 @@ export function BottomMobileNav({ username, avatarUrl, onCompose }: Props) {
   // overlay with its own bar) or shows a scheduled / replay / ended card, so
   // the nav stays. Still hidden: the admin audio harness, the Go Live
   // composer and a space's edit form — exactly the pages that hid it before.
-  const seg = pathname.split("/");
-  const ownsBottomStrip =
-    seg[1] === "streams" &&
-    seg.length > 2 &&
-    (seg[2] === "test-audio-space" || seg[2] === "new" || seg.length > 3);
-  if (ownsBottomStrip) return null;
+  if (ownsBottomStrip(pathname)) return null;
 
   const here = (yes: boolean) => (yes ? ("page" as const) : undefined);
 

@@ -38,14 +38,14 @@ export function MaxIdentityName({
   return (
     <span
       className={cn("inline-flex items-baseline whitespace-nowrap", className)}
-      // Visual label is all-caps "MAX AI" — every surface (chat row,
+      // Visual label is all-caps "MAXX AI" (two X's: founder, 2027-01-01) — every surface (chat row,
       // cohost tile, future participant list) gets the same uppercase
       // treatment so Max's identity reads with a single consistent
-      // typographic voice. Aria-label stays sentence-case "Max AI"
+      // typographic voice. Aria-label stays sentence-case "Maxx AI"
       // for natural screen-reader pronunciation.
-      aria-label="Max AI"
+      aria-label="Maxx AI"
     >
-      <span>MAX</span>
+      <span>MAXX</span>
       <span aria-hidden>&nbsp;</span>
       <span
         className="text-green-300"

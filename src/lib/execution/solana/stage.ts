@@ -119,11 +119,15 @@ export const having = (...more: Array<[PublicKey, Account | null]>): World => {
   }
   return w;
 };
-export const chain: Chain & { down: string | null; asks: string[] } = {
+export const chain: Chain & { down: string | null; deaf: ((method: string, params: unknown[]) => boolean) | null; quiet: string | null; asks: string[] } = {
   world: START,
   blockhash: key().toBase58(),
   height: 5_000,
   down: null,
+  /** Single questions that it doesn't answer, by what they ask. */
+  deaf: null,
+  /** A question it thinks about for five seconds, and then can't answer. */
+  quiet: null,
   asks: [],
 };
 const node = createServer((req, res) => {
@@ -132,7 +136,8 @@ const node = createServer((req, res) => {
   req.on("end", () => {
     const { id, method, params } = JSON.parse(Buffer.concat(parts).toString()) as { id: string; method: string; params: unknown[] };
     chain.asks.push(method);
-    if (chain.down === method) return res.writeHead(503).end();
+    if (chain.down === method || chain.deaf?.(method, params)) return res.writeHead(503).end();
+    if (chain.quiet === method) return void setTimeout(() => res.writeHead(503).end(), 5_000);
     let answer: object;
     try {
       answer = { result: askNode(chain, method, params) };
@@ -219,7 +224,14 @@ export const jupiter = usual();
 type Said = { status: number; body: unknown };
 /** Relay does no stocks, and says so. */
 const unsupported = (): Said => ({ status: 400, body: { message: "Unsupported currency" } });
-export const relay: { says: () => Said } = { says: unsupported };
+const notPaid = (): Said => ({ status: 200, body: { status: "waiting" } });
+export type RelayAsked = { path: string; key: string | null; body: Record<string, unknown> };
+/** What it offers, and what it tells about an order. "nothing": no answer at all. */
+export const relay: { says: (asked: RelayAsked) => Said | "nothing"; tells: (order: string) => Said | "nothing"; heard: RelayAsked[] } = {
+  says: unsupported,
+  tells: notPaid,
+  heard: [],
+};
 
 /** What Jupiter's order desk answers: a finished transaction. */
 export type Order = {
@@ -416,6 +428,8 @@ const fair = () => ({
   /** One share: an order book, and the company's own price. */
   book: 146.6 as number | null,
   company: 146.58 as number | null,
+  /** What a coin costs by Jupiter's own list, for those it has. Null: it doesn't answer. */
+  listed: {} as Record<string, number> | null,
 });
 export const market = fair();
 
@@ -445,8 +459,15 @@ function priceSaid(url: URL): Said {
     const level = (px: number) => [{ px: String(px), sz: "900", n: 1 }];
     return { status: 200, body: { time: Date.now(), levels: [level(market.book * 0.9999), level(market.book * 1.0001)] } };
   }
-  if (url.host === "api.jup.ag" && url.pathname === "/price/v3" && market.company !== null) {
-    return { status: 200, body: { [STOCK.toBase58()]: { stockData: { price: market.company } } } };
+  const { listed } = market;
+  if (url.host === "api.jup.ag" && url.pathname === "/price/v3" && listed !== null) {
+    const asked = (url.searchParams.get("ids") ?? "").split(",");
+    const known = asked.flatMap((coin) => {
+      const company = coin === STOCK.toBase58() ? market.company : null;
+      return coin in listed || company !== null ? [[coin, { usdPrice: listed[coin], ...(company === null ? {} : { stockData: { price: company } }) }] as const] : [];
+    });
+    // One it has no price for is left out of its answer. (Without the company's own it says nothing.)
+    if (known.length > 0 || !asked.includes(STOCK.toBase58())) return { status: 200, body: Object.fromEntries(known) };
   }
   return silent;
 }
@@ -473,9 +494,17 @@ globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
     asked.execute.push({ requestId: signed.requestId, key: its });
     return reply(execute(signed));
   }
-  if (url.host === "api.relay.link" && url.pathname === "/quote") {
+  if (url.host === "api.relay.link" && ["/quote", "/quote/v2", "/quote/v3"].includes(url.pathname)) {
     asked.relay++;
-    return reply(relay.says());
+    relay.heard.push({ path: url.pathname, key: its, body: JSON.parse(String(init?.body)) });
+    const said = relay.says(relay.heard[relay.heard.length - 1]);
+    if (said === "nothing") throw new TypeError("fetch failed");
+    return reply(said);
+  }
+  if (url.host === "api.relay.link" && url.pathname === "/intents/status/v3") {
+    const said = relay.tells(url.searchParams.get("requestId")!);
+    if (said === "nothing") throw new TypeError("fetch failed");
+    return reply(said);
   }
   if (url.host === "api.relay.link" || url.pathname.startsWith("/swap/")) {
     asked.strays.push(`${init?.method ?? "GET"} ${url.host}${url.pathname}`);
@@ -489,7 +518,7 @@ export function fresh(w: World = START) {
   Object.assign(jupiter, usual());
   Object.assign(desk, open247());
   Object.assign(market, fair());
-  relay.says = unsupported;
+  Object.assign(relay, { says: unsupported, tells: notPaid, heard: [] });
   launches.known = [];
   asked.jupiter = [];
   asked.desk = [];
@@ -502,5 +531,7 @@ export function fresh(w: World = START) {
   chain.fails = null;
   chain.behind = null;
   chain.down = null;
+  chain.deaf = null;
+  chain.quiet = null;
   chain.asks = [];
 }

@@ -8,4 +8,32 @@
 // `.next/types/app/(app)/streams/new/page.ts: Property 'NewStreamPage' is
 // incompatible with index signature`. Keeping the route module to a single
 // default export is what makes that error structurally impossible.
-export { NewStreamPage as default } from "@/components/streams/NewStreamComposer";
+//
+// A phone has a page of its own (streams/phone/GoLivePage), which sends the
+// same request (streams/goLive).
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { NewStreamPage } from "@/components/streams/NewStreamComposer";
+import { GoLivePage } from "@/components/streams/phone/GoLivePage";
+import { getCurrentUser } from "@/lib/auth";
+import { likelyPhone } from "@/lib/likelyPhone";
+
+export default async function GoLiveRoute() {
+  const onPhone = await likelyPhone();
+  // Who the room opens with as its host. The page works without them too: whoever sends the
+  // request is the host, whatever this says.
+  const me = await getCurrentUser().catch(() => null);
+  const phone = (
+    <GoLivePage
+      host={
+        me && {
+          id: me.id,
+          username: me.username,
+          displayName: me.displayName,
+          avatarUrl: me.avatarUrl,
+          wallets: [me.walletAddress, me.embeddedWalletAddress].filter((w) => w !== null),
+        }
+      }
+    />
+  );
+  return <TwoLayouts desktop={onPhone ? phone : <NewStreamPage />} phone={phone} likelyPhone={onPhone} />;
+}

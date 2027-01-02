@@ -42,7 +42,7 @@ import {
 } from "@/lib/max/lore";
 import { routeReply } from "@/lib/max/router";
 import { ensureMaxAIUser } from "@/lib/max/bootstrap";
-import { MAX_AI_USER_ID } from "@/lib/max/identity";
+import { MAX_AI_USER_ID, sayable } from "@/lib/max/identity";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import { internalKey, internalUrl } from "@/lib/internalKey";
 import { spawnMaxBot } from "@/lib/max/bot-lifecycle";
@@ -516,7 +516,7 @@ async function maybeSpeakViaMaxBot(
         "content-type": "application/json",
         "x-internal-key": sidecarKey,
       },
-      body: JSON.stringify({ streamId, text }),
+      body: JSON.stringify({ streamId, text: sayable(text) }),
     });
   } catch (fetchErr) {
     console.warn(

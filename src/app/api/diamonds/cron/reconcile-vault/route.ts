@@ -27,11 +27,9 @@
 //
 // Auth: bearer token matching SIGMA_INTERNAL_TOKEN or CRON_SECRET (Vercel Cron invokes GET
 // with the latter), with an admin fallback so the founder can run it manually for testing.
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { refundPendingScan } from "@/lib/diamonds/server/vaultLedger";
 import { checkSignatureLanding } from "@/lib/diamonds/server/txConfirm";
 
@@ -47,22 +45,6 @@ export const maxDuration = 60;
 const STALE_MINUTES = 15;
 // Page size — a sweep handles at most this many per run; the next run picks up any remainder.
 const BATCH = 200;
-
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return provided.length === expected.length && timingSafeEqual(provided, expected);
-}
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
-    (t): t is string => !!t
-  );
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
-}
 
 async function runReconcile() {
   const cutoff = new Date(Date.now() - STALE_MINUTES * 60_000);

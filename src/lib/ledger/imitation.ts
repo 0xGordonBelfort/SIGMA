@@ -21,14 +21,20 @@ import { Prisma } from "@prisma/client";
 type Row = Record<string, unknown>;
 type Where = Record<string, unknown>;
 
-const TABLES = ["crossChainIntent", "ledgerAccount", "ledgerTransfer", "ledgerEntry", "wallet", "withdrawal"] as const;
+const TABLES = ["crossChainIntent", "ledgerAccount", "ledgerTransfer", "ledgerEntry", "wallet", "withdrawal", "agentWallet", "agentAction"] as const;
 type Table = (typeof TABLES)[number];
 type Tables = Record<Table, Map<string, Row>>;
 
-const UNIQUE: Partial<Record<Table, string[]>> = {
-  crossChainIntent: ["idempotencyKey"],
-  ledgerTransfer: ["idempotencyKey"],
-  ledgerAccount: ["ownerType", "ownerId", "kind", "currency", "caip2"],
+/** The first of a table is the one `upsert` goes by. `where`: it holds for these rows only. */
+const UNIQUE: Partial<Record<Table, { of: string[]; where?: Where }[]>> = {
+  crossChainIntent: [{ of: ["idempotencyKey"] }],
+  ledgerTransfer: [{ of: ["idempotencyKey"] }],
+  ledgerAccount: [{ of: ["ownerType", "ownerId", "kind", "currency", "caip2"] }],
+  agentWallet: [{ of: ["userId", "model"] }, { of: ["solana"] }, { of: ["evm"], where: { evm: { not: null } } }],
+  agentAction: [
+    { of: ["userId"], where: { state: "waiting" } },
+    { of: ["userId", "model"], where: { state: "working" } },
+  ],
 };
 
 const DEFAULTS: Partial<Record<Table, Row>> = {
@@ -39,9 +45,22 @@ const DEFAULTS: Partial<Record<Table, Row>> = {
   },
   ledgerAccount: { currency: "USD", caip2: "", balanceMicroUsd: 0n, hasFloor: true },
   ledgerTransfer: { naturalKey: null, attempt: 0, status: "POSTED", reversalOfId: null, metadata: null },
+  agentWallet: { positionUsd: null, dayLossUsd: null, can: [], pausedAt: null, privyWalletId: null, evm: null, evmWalletId: null, desk: null },
+  agentAction: {
+    yesAt: null, endedAt: null, outcome: null, step: 0, built: null, builtHash: null, sentAt: null, txId: null,
+    coin: null, units: null, usdMicro: null, placed: null,
+  },
 };
+/** What is written of a row: nothing for what was left out, and when it was. */
+const written = (table: Table, data: Row): Row => ({
+  ...(table.startsWith("agent") ? { updatedAt: new Date() } : {}),
+  ...Object.fromEntries(Object.entries(data).flatMap(([k, v]) => (v === undefined ? [] : [[k, v === Prisma.DbNull ? null : v]]))),
+});
 
 const empty = (): Tables => Object.fromEntries(TABLES.map((t) => [t, new Map()])) as Tables;
+
+/** Two moments are one where they say the same time. */
+const same = (a: unknown, b: unknown): boolean => a === b || (a instanceof Date && b instanceof Date && a.getTime() === b.getTime());
 
 /** The process that was talking to the database is gone. */
 export class Stopped extends Error {
@@ -81,6 +100,8 @@ export class ImitationDb {
   stopBefore = Infinity;
   /** Awaited before every statement. A check puts its random waits here. */
   turn: () => Promise<void> = async () => {};
+  /** How many wait at this moment for a row that another transaction has. */
+  waiting = 0;
 
   reset() {
     this.tables = empty();
@@ -124,14 +145,15 @@ export class ImitationDb {
         return !!of && this.fits(key === "account" ? "ledgerAccount" : "ledgerTransfer", of, want as Where, tx);
       }
       const has = row[key] as never;
-      if (want === null || typeof want !== "object" || want instanceof Date) return has === want;
-      const f = want as { in?: unknown[]; lt?: never; startsWith?: string; not?: unknown; equals?: unknown; mode?: string };
+      if (want === null || typeof want !== "object" || want instanceof Date) return same(has, want);
+      const f = want as { in?: unknown[]; lt?: never; gt?: never; startsWith?: string; not?: unknown; equals?: unknown; mode?: string };
       if (f.in) return f.in.includes(has);
       if (f.lt !== undefined) return has < f.lt;
+      if (f.gt !== undefined) return has > f.gt;
       if (f.startsWith !== undefined) return String(has).startsWith(f.startsWith);
-      if (f.not !== undefined) return has !== f.not;
+      if (f.not !== undefined) return !same(has, f.not);
       if (f.equals !== undefined) {
-        return f.mode === "insensitive" ? String(has).toLowerCase() === String(f.equals).toLowerCase() : has === f.equals;
+        return f.mode === "insensitive" ? String(has).toLowerCase() === String(f.equals).toLowerCase() : same(has, f.equals);
       }
       throw new Error(`imitation: no such filter on ${key}: ${JSON.stringify(want)}`);
     });
@@ -147,7 +169,9 @@ export class ImitationDb {
     const deadline = Date.now() + 5_000;
     for (let held = this.locks.get(key); held && held !== tx; held = this.locks.get(key)) {
       if (Date.now() > deadline) throw new Error(`imitation: deadlock on ${key}`);
+      this.waiting++;
       await held.over;
+      this.waiting--;
     }
     this.locks.set(key, tx);
     tx.holds.add(key);
@@ -188,24 +212,31 @@ export class ImitationDb {
   private async insert(table: Table, data: Row, tx: Open): Promise<Row> {
     const row: Row = {
       ...DEFAULTS[table],
-      id: `${table}-${++this.made}`,
+      // An agent's rows are asked for by address, where an id is letters and digits.
+      id: table.startsWith("agent") ? `${table}${String(++this.made).padStart(6, "0")}` : `${table}-${++this.made}`,
       createdAt: new Date(Date.now() + this.made),
-      ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)),
+      ...written(table, data),
     };
-    const unique = UNIQUE[table];
-    if (unique) {
-      const same = Object.fromEntries(unique.map((k) => [k, row[k]]));
-      await this.take(`${table}?${unique.map((k) => row[k]).join("|")}`, tx);
-      if (this.view(table, tx).some((r) => this.fits(table, r, same))) {
+    await this.only(table, row, null, tx);
+    tx.wrote[table].set(String(row.id), row);
+    return row;
+  }
+
+  /** No other row may have what a unique index holds `row` to. `was`: before this change. */
+  private async only(table: Table, row: Row, was: Row | null, tx: Open) {
+    for (const { of, where = {} } of UNIQUE[table] ?? []) {
+      const key = (r: Row) => of.map((k) => r[k]).join("|");
+      if (!this.fits(table, row, where) || (was && this.fits(table, was, where) && key(was) === key(row))) continue;
+      await this.take(`${table}?${key(row)}${Object.values(where).join()}`, tx);
+      const same = { ...where, ...Object.fromEntries(of.map((k) => [k, row[k]])) };
+      if (this.view(table, tx).some((r) => r.id !== row.id && this.fits(table, r, same))) {
         throw new Prisma.PrismaClientKnownRequestError("Unique constraint failed", {
           code: "P2002",
           clientVersion: "imitation",
-          meta: { target: unique },
+          meta: { target: of },
         });
       }
     }
-    tx.wrote[table].set(String(row.id), row);
-    return row;
   }
 
   private async change(table: Table, where: Where, data: Row, tx: Open): Promise<Row[]> {
@@ -214,10 +245,8 @@ export class ImitationDb {
       await this.take(`${table}#${id}`, tx);
       const now = this.view(table, tx).find((r) => r.id === id);
       if (!now || !this.fits(table, now, where, tx)) continue;
-      const row = {
-        ...now,
-        ...Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined)),
-      };
+      const row = { ...now, ...written(table, data) };
+      await this.only(table, row, now, tx);
       tx.wrote[table].set(String(id), row);
       changed.push(row);
     }
@@ -255,6 +284,11 @@ export class ImitationDb {
     return {
       findMany: find,
       count: async (a?: FindArgs) => (await find(a)).length,
+      aggregate: async ({ where, _sum }: { where: Where; _sum: Record<string, true> }) => {
+        const rows = await find({ where });
+        const sum = (of: string) => rows.reduce((s, r) => s + (r[of] as bigint), 0n);
+        return { _sum: Object.fromEntries(Object.keys(_sum).map((of) => [of, rows.length ? sum(of) : null])) };
+      },
       findFirst: async (a?: FindArgs) => (await find(a))[0] ?? null,
       findUnique: async (a: FindArgs) => (await find(a))[0] ?? null,
       create: ({ data }: { data: Row }) =>
@@ -274,7 +308,7 @@ export class ImitationDb {
         }),
       upsert: ({ where, create }: { where: Where; create: Row }) =>
         this.write(tx, async (t) => {
-          await this.take(`${table}?${UNIQUE[table]!.map((k) => create[k]).join("|")}`, t);
+          await this.take(`${table}?${UNIQUE[table]![0].of.map((k) => create[k]).join("|")}`, t);
           const there = this.view(table, t).find((r) => this.fits(table, r, where, t));
           return structuredClone(there ?? (await this.insert(table, create, t)));
         }),
@@ -284,8 +318,25 @@ export class ImitationDb {
   private face(tx?: Open) {
     return {
       ...Object.fromEntries(TABLES.map((t) => [t, this.model(t, tx)])),
-      /** postTransfer's guarded balance move, the one raw statement there is. */
-      $executeRaw: (sql: TemplateStringsArray, ...values: unknown[]) => {
+      /** What later orders were let off an earlier one's fee (tradeFee.ts, creditLeft). */
+      $queryRaw: async (q: Prisma.Sql) => {
+        if (!q.sql.includes(`SUM(("quote"->>'feeCredit')::bigint)`)) throw new Error("imitation: unknown SQL");
+        await this.statement();
+        const [userId, after, ...undone] = q.values as [string, Date, ...string[]];
+        const off = this.view("crossChainIntent", tx)
+          .filter((o) => o.userId === userId && (o.createdAt as Date) > after && !undone.includes(String(o.state)))
+          .map((o) => (o.quote as { feeCredit?: string }).feeCredit)
+          .filter((n) => n !== undefined);
+        return [{ off: off.length ? off.reduce((sum, n) => sum + BigInt(n), 0n) : null }];
+      },
+      /** An advisory lock, or postTransfer's guarded balance move. */
+      $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+        if (sql[0]?.includes("pg_advisory_xact_lock")) {
+          if (!tx) throw new Error("imitation: a lock outside a transaction is gone at once");
+          await this.statement();
+          await this.take(`lock?${values[0]}`, tx);
+          return 1;
+        }
         if (!sql[0]?.includes('UPDATE "LedgerAccount"')) throw new Error("imitation: unknown SQL");
         const [delta, id] = values as [bigint, string];
         return this.write(tx, async (t) => {

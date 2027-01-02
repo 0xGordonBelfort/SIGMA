@@ -45,8 +45,8 @@ import {
   REFERRAL_SUB_PCT_FOUNDER,
   REFERRAL_UNLOCK_LABEL,
   REFERRAL_DURATION_LABEL,
-  REFERRAL_VOLUME_LABEL,
-  REFERRAL_VOLUME_CEILING_LABEL,
+  REFERRAL_TRADE_LABEL,
+  REFERRAL_TRADE_COINS,
 } from "@/lib/referralProgram";
 
 export interface BadgeReferralRow {
@@ -68,6 +68,7 @@ export interface TokenReferralSummary {
     launchVolumeSol: number;
     dexVolumeSol: number;
     dexEarningsSol: number;
+    tradeEarningsUsd: number;
   };
   referred: {
     username: string;
@@ -182,8 +183,7 @@ export function ReferralsScreen({
         <p className="text-sm text-ink-300 mt-1">
           Share your link — earn {REFERRAL_SUB_PCT_MATRIX}% of every Matrix
           payment, {REFERRAL_SUB_PCT_FOUNDER}% of every org payment, and{" "}
-          {REFERRAL_VOLUME_LABEL} of your referees&apos; trading volume up to a{" "}
-          {REFERRAL_VOLUME_CEILING_LABEL} market cap. Paid{" "}
+          {REFERRAL_TRADE_LABEL} when they trade {REFERRAL_TRADE_COINS}. Paid{" "}
           {REFERRAL_DURATION_LABEL}.
         </p>
         {programAccess && referralUrl ? (
@@ -276,7 +276,7 @@ export function ReferralsScreen({
         <div className="rounded-2xl border border-[#232723] bg-[#151815] p-4">
           <div className="text-[10px] uppercase tracking-[0.14em] text-ink-400 font-bold inline-flex items-center gap-1.5">
             <Coins size={12} className="text-amber-300" />
-            Token trading (DEX)
+            Token trading
           </div>
           {tokenState === "loading" ? (
             <div className="mt-2 h-7 w-28 rounded bg-[#1e221e] animate-pulse" />
@@ -287,17 +287,21 @@ export function ReferralsScreen({
           ) : (
             <>
               <div className="mt-1 text-2xl font-extrabold tabular-nums text-amber-300">
-                {refSolUsd != null
-                  ? `$${((token?.totals.dexEarningsSol ?? 0) * refSolUsd).toLocaleString(undefined, { maximumFractionDigits: 2 })}`
-                  : "—"}{" "}
+                {(token?.totals.dexEarningsSol ?? 0) > 0 && refSolUsd == null
+                  ? "—"
+                  : usd(
+                      (token?.totals.dexEarningsSol ?? 0) * (refSolUsd ?? 0) +
+                        (token?.totals.tradeEarningsUsd ?? 0)
+                    )}{" "}
                 <span className="text-[13px] font-bold text-ink-400">
                   earned
                 </span>
               </div>
               <p className="text-[11px] text-ink-400 mt-1">
-                Paid on-chain from {token?.totals.referredCount ?? 0} referee
-                {(token?.totals.referredCount ?? 0) === 1 ? "" : "s"}&apos;
-                swap fees — separate from badge earnings.
+                {REFERRAL_TRADE_LABEL} when your{" "}
+                {token?.totals.referredCount ?? 0} referee
+                {(token?.totals.referredCount ?? 0) === 1 ? "" : "s"} trade{" "}
+                {REFERRAL_TRADE_COINS}.
               </p>
             </>
           )}

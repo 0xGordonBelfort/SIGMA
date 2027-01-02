@@ -72,9 +72,14 @@ function refused(e: unknown): boolean {
   return typeof said === "string" ? refusedByNode(said) : HTTP_REFUSED.test((e as Error | null)?.message ?? "");
 }
 
+/** So many slots later a block is there for good, or gone for good. */
+const SETTLED = 32;
+
 /**
  * One look at what became of a transaction. Null: it can still go either way,
  * so ask again. Throws when the chain could not be asked, which says nothing.
+ *
+ * For one that was sent just now. After a few minutes: askLater.
  */
 export async function askChain(
   connection: Pick<Connection, "getSignatureStatuses" | "getEpochInfo">,
@@ -100,7 +105,12 @@ export async function askChain(
   if (now.blockHeight === undefined || now.blockHeight <= lastValidBlockHeight) return null;
   const last = await look(true);
   if (last.seen) return told(last.seen);
-  return last.slot >= now.absoluteSlot ? { landed: false } : null;
+  // The last block it can be in is one more than that: the block being made does not
+  // count itself. A slot holds one block at most, so that one is at least as many slots
+  // back as it is blocks back. The height may be another node's word, ahead of this one or
+  // on a branch the chain then left, so this one must have seen that block settled.
+  const lastSlot = now.absoluteSlot - (now.blockHeight - lastValidBlockHeight - 1);
+  return last.slot >= lastSlot + SETTLED ? { landed: false } : null;
 }
 
 const pause = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));

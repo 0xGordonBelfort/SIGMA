@@ -385,6 +385,8 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
   const favorites = useLocalFavorites();
   const starred = favorites.has(favKey);
   const chain = launch.chain in DEX_CHAIN_META ? (launch.chain as DexChain) : null;
+  // What "this" is when somebody asks Max about it.
+  const looking = useMemo(() => ({ coin: { chain: launch.chain, address: mint, symbol: launch.ticker.replace(/^\$/, "") } }), [launch.chain, launch.ticker, mint]);
 
   const [range, setRange] = useState<RangeKey>("1h");
   const rangeBefore = useRef<RangeKey | null>(null);
@@ -1475,7 +1477,7 @@ function Page({ favoriteKey, open, onLink, onClose, onLeave = onClose, inRoom = 
                     <Share size={20} strokeWidth={2.2} />
                   </button>
                 </div>
-                <TokenMaxOrb />
+                <TokenMaxOrb looking={looking} />
               </div>
             </div>
           )}

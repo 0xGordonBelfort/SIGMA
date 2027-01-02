@@ -32,7 +32,9 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
+import { ArtImg } from "@/components/ui/ArtImg";
 import { CommunityArt } from "@/components/communities/CommunityArt";
+import { useLinkedToken } from "@/components/frats/useLinkedToken";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import { DEMO_MODE } from "@/lib/demoMode";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
@@ -111,6 +113,8 @@ export function FratProfile({
   const unlocked =
     (serverBacked && frat.payoutsEnabled) || verified >= PAYOUT_MIN_VERIFIED;
   const linkedRow = demoRowFor(frat.linkedMint, demo) ?? null;
+  const real = useLinkedToken(linkedRow ? null : frat.linkedMint).token;
+  const linked = linkedRow ?? real;
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-16">
@@ -214,15 +218,21 @@ export function FratProfile({
               href={`/launchpad?tab=dex&v2=${frat.linkedMint}`}
               className="inline-flex items-center gap-1.5 rounded-full border border-green-400/30 bg-green-500/[0.07] px-2.5 py-1 text-[12px] font-bold text-green-300 transition hover:bg-green-500/[0.14]"
             >
-              <Coins size={12} />
-              {linkedRow
-                ? `$${linkedRow.ticker} · ${linkedRow.name}`
-                : `${frat.linkedMint.slice(0, 4)}…${frat.linkedMint.slice(-4)}`}
-              {linkedRow && (
-                <span className="font-semibold text-green-400/70">
-                  {formatUsdCompact(linkedRow.marketCapUsd)} MC
+              {real?.imageUrl ? (
+                <span className="h-4 w-4 shrink-0 overflow-hidden rounded-[4px]">
+                  <ArtImg src={real.imageUrl} className="h-full w-full object-cover" />
                 </span>
+              ) : (
+                <Coins size={12} />
               )}
+              {linked
+                ? `$${linked.ticker} · ${linked.name}`
+                : `${frat.linkedMint.slice(0, 4)}…${frat.linkedMint.slice(-4)}`}
+              {linked?.marketCapUsd ? (
+                <span className="font-semibold text-green-400/70">
+                  {formatUsdCompact(linked.marketCapUsd)} MC
+                </span>
+              ) : null}
             </Link>
           </div>
         )}
@@ -339,6 +349,7 @@ function serializeVm(s: FratVM, demo: boolean): SerializedFrat {
       avatarUrl: m.avatarUrl ?? null,
       founder: m.founder === true,
       userId: null,
+      username: null,
     })),
   };
 }

@@ -12,7 +12,7 @@
 // Progress is read from the ROWS (how many pieces have an imageUrl), not from
 // the job's own tally, so the bar can never disagree with the grid beside it.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ComponentType } from "react";
 import { ImageIcon, Loader2, AlertTriangle, Check } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { responseErrorCopy, thrownErrorCopy, ViewerError } from "@/lib/mint/viewerError";
@@ -31,6 +31,21 @@ type Progress = {
   } | null;
 };
 
+/** What the phone's own drawing of this panel is made from (collections/phone/LayerTools). */
+export interface PictureToolsProps {
+  total: number;
+  rendered: number;
+  percent: number;
+  /** Every piece has its picture. */
+  done: boolean;
+  running: boolean;
+  failed: boolean;
+  busy: boolean;
+  error: string | null;
+  onStart: () => void;
+  onStop: () => void;
+}
+
 /** Poll cadence while a render is in flight. Fast enough that the number moves
  *  visibly, slow enough that a 9-minute job is ~180 requests, not thousands. */
 const POLL_MS = 3000;
@@ -38,9 +53,12 @@ const POLL_MS = 3000;
 export function CollectionRenderPanel({
   collectionId,
   className,
+  view: View,
 }: {
   collectionId: string;
   className?: string;
+  /** Drawn by this in place of the card. */
+  view?: ComponentType<PictureToolsProps>;
 }) {
   const [p, setP] = useState<Progress | null>(null);
   const [busy, setBusy] = useState(false);
@@ -118,6 +136,10 @@ export function CollectionRenderPanel({
   const status = p.job?.status;
   const running = status === "QUEUED" || status === "RUNNING";
   const failed = status === "FAILED";
+
+  if (View) {
+    return <View {...{ total: p.total, rendered: p.rendered, percent: p.percent, done: p.imagesRendered, running, failed, busy, error }} onStart={() => void start()} onStop={() => void cancel()} />;
+  }
 
   return (
     <div className={cn("rounded-2xl border border-ink-700 bg-ink-800 px-4 py-3.5", className)}>

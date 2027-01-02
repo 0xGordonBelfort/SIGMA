@@ -83,6 +83,7 @@ import {
 } from "@/lib/feeSharing/read";
 import { validateShareList, type ShareListInput, type ValidShareholder } from "@/lib/feeSharing/validate";
 import { SOLANA_RPC_URL } from "@/lib/solanaConfig";
+import { readTransaction } from "@/lib/solanaTransaction";
 import {
   pickJitoTipAccount,
   resolveSniperPlan,
@@ -406,11 +407,7 @@ export async function landedSignature(connection: Connection, landing: Landing):
  *  than guessing a program from the bare Custom code. */
 export async function fetchFailedTxLogs(connection: Connection, signature: string): Promise<string[] | null> {
   try {
-    const tx = await connection.getTransaction(signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
-    return tx?.meta?.logMessages ?? null;
+    return (await readTransaction(connection, signature))?.meta?.logMessages ?? null;
   } catch {
     return null;
   }

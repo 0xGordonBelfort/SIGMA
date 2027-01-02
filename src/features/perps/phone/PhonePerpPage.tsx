@@ -212,6 +212,8 @@ function Page({
 }: PhonePerpPageProps & { title: string; name: string; picture: string | null }) {
   const chartHeight = useChartHeight(inRoom);
   const { coin } = market;
+  // What "this" is when somebody asks Max about it.
+  const looking = useMemo(() => ({ coin: { chain: "hyperliquid", address: coin, symbol: title } }), [coin, title]);
   const live = useLivePrice(coin, "mainnet", PRICE_EVERY_MS);
   const priceNow = live.price.mid ?? live.ctx?.markPx ?? market.markPx;
   const cap = perpCap(market, priceNow);
@@ -860,7 +862,7 @@ function Page({
                     <Share size={20} strokeWidth={2.2} />
                   </button>
                 </div>
-                <TokenMaxOrb />
+                <TokenMaxOrb looking={looking} />
               </div>
             </div>
           )}

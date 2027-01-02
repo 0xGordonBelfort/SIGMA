@@ -64,7 +64,7 @@ export function MaxAiLanding({ chartHref = "/max-ai" }: { chartHref?: string }) 
               See what the chart is doing before you trade it.
             </h1>
             <p className="mt-4 max-w-[46ch] text-[15px] text-[#c9d1c9]">
-              Max AI reads perps, memes, stocks and NFTs and marks the patterns it detects, right on
+              Maxx AI reads perps, memes, stocks and NFTs and marks the patterns it detects, right on
               the chart. You decide what to do with them.
             </p>
             <div className="mt-6 flex flex-wrap items-center gap-3">

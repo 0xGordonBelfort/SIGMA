@@ -97,11 +97,10 @@ let sends = 0;
 let answers: Promise<unknown> = Promise.resolve();
 const chain = {
   getAccountInfo: async () => ({ data: Buffer.alloc(165) }),
-  getLatestBlockhashAndContext: async () => ({ context: { slot: 300 }, value: { blockhash: key(), lastValidBlockHeight: 500 } }),
+  getLatestBlockhash: async () => ({ blockhash: key(), lastValidBlockHeight: 500 }),
   sendRawTransaction: async () => (sends++, "sent"),
   getSignatureStatuses: async () => ({ context: { slot: 400 }, value: [{ slot: 399, confirmations: null, err: null, confirmationStatus: "confirmed" }] }),
   getEpochInfo: async () => ({ blockHeight: 400, absoluteSlot: 400 }),
-  getFirstAvailableBlock: async () => 0,
 };
 const signer = {
   signTransaction: async (tx: Transaction) => {

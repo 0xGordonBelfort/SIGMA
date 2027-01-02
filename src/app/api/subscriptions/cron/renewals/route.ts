@@ -9,7 +9,7 @@
 // scanned (their freeze logic is retired with the login wall — the app
 // is free to enter, so nobody may lose platform access over billing).
 //
-// Runs three passes on every invocation:
+// Runs five passes on every invocation (D and E are described where they run):
 //
 //   PASS A — T-24h prompt (SOLANA Matrix subs)
 //     For every ACTIVE / GRACE_PERIOD GREEN_MATRIX sub paid via SOLANA
@@ -53,15 +53,17 @@
 // Auth: bearer token matching SIGMA_INTERNAL_TOKEN or CRON_SECRET
 // (Vercel Cron invokes GET with the latter), admin-user fallback for
 // manual runs.
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { getCurrentUser } from "@/lib/auth";
-import { isAdminUser } from "@/lib/admin";
+import { isCronAuthorized } from "@/lib/cronAuth";
 import { runCreatorSubLifecycle } from "@/lib/creatorSubs";
+import { closeOpenClaims, unnamedClaims } from "@/lib/referralClaim";
+import { getConnection } from "@/lib/solanaConfig";
 import { addOneMonth } from "@/lib/utils";
 
-// Four passes of up to 500 rows each — well past the 10-15s default
+// isCronAuthorized uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
+// Passes of up to 500 rows each — well past the 10-15s default
 // serverless budget if the DB is slow or a backlog has built up, and a
 // truncated run silently drops whatever pass it died in. 60s is the
 // ceiling on every Vercel plan, so this is safe to set unconditionally.
@@ -74,14 +76,6 @@ const ORG_PAST_DUE_GRACE_MS = 7 * ONE_DAY_MS;
 const ORG_BASE_USD = 99;
 const ORG_SEAT_USD = 9;
 
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return (
-    provided.length === expected.length && timingSafeEqual(provided, expected)
-  );
-}
-
 /** Bulk whitelist lookup for a batch of org owners — the per-user
  *  isUserOrgWhitelisted would be one round-trip per scanned org. */
 async function whitelistedOwnerIds(ownerIds: string[]): Promise<Set<string>> {
@@ -92,17 +86,6 @@ async function whitelistedOwnerIds(ownerIds: string[]): Promise<Set<string>> {
     select: { userId: true },
   });
   return new Set(rows.map((r) => r.userId));
-}
-
-async function isCronAuthorized(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get("authorization") ?? "";
-  const tokens = [
-    process.env.SIGMA_INTERNAL_TOKEN,
-    process.env.CRON_SECRET,
-  ].filter((t): t is string => !!t);
-  if (tokens.some((t) => bearerTokenMatches(authHeader, t))) return true;
-  const me = await getCurrentUser();
-  return !!me && isAdminUser(me);
 }
 
 async function runRenewals() {
@@ -331,6 +314,18 @@ async function runRenewals() {
    * See runCreatorSubLifecycle. */
   const creatorSubs = await runCreatorSubLifecycle();
 
+  /* ─── PASS E — referral claims left under way ───────────────────
+   * A claim that broke off, or was not seen on chain in time, is ended
+   * by what the chain shows of its transfer: paid, or owed again. It
+   * sends nothing. Somebody whose rewards are all in such a claim has
+   * nothing to press that would do it. */
+  const referralClaimsOpen = await closeOpenClaims(getConnection()).catch((e: unknown) => {
+    console.error("[renewals] referral claims not looked at:", e instanceof Error ? e.message : e);
+    return null;
+  });
+  const unnamed = await unnamedClaims().catch(() => 0);
+  if (unnamed) console.error(`[renewals] ${unnamed} referral payouts are under way without a transfer: docs/referral-payouts.md, 2`);
+
   return NextResponse.json({
     ok: true,
     promptScanned: upcoming.length,
@@ -344,6 +339,7 @@ async function runRenewals() {
     orgsCanceled,
     creatorSubsGraced: creatorSubs.graced,
     creatorSubsLapsed: creatorSubs.lapsed,
+    referralClaimsOpen,
   });
 }
 

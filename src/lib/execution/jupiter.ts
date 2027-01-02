@@ -23,6 +23,9 @@
 // list (solana/jupiterChecks.ts), and the finished bytes are run against the
 // user's wallet (spendBound.ts). Only then may anybody sign them.
 //
+// Sigma's fee is the last thing in it (feeLeg.ts): one transfer more, after
+// everything Jupiter asked for.
+//
 // ── AND SOMEBODY WITHOUT ANY SOL ──
 // The user pays the network for these. A wallet that cannot is sent the other way
 // (jupiterPaid.ts), where Jupiter does.
@@ -41,12 +44,14 @@ import {
   NoRouteError,
   RoutePreflightUnavailableError,
   UnsafeRouteError,
+  type BuildOptions,
   type BuiltRoute,
   type IntentStatus,
   type RouteProvider,
   type RouteQuote,
   type TradeIntent,
 } from "@/lib/execution/types";
+import { withFee, type FeeLeg, type FeeLegRequest } from "@/lib/execution/feeLeg";
 import { buildPaid, quotePaid } from "@/lib/execution/jupiterPaid";
 import { solToReceive } from "@/lib/execution/solana/holding";
 import {
@@ -195,7 +200,7 @@ export class JupiterProvider implements RouteProvider {
     });
   }
 
-  async build(intent: TradeIntent, quote: RouteQuote): Promise<BuiltRoute> {
+  async build(intent: TradeIntent, quote: RouteQuote, { fee }: BuildOptions = {}): Promise<BuiltRoute> {
     // The least the user was shown they would get, and what the chain will be
     // told to insist on. The order may have been held tighter since the quote
     // (a stock's price check does that).
@@ -206,7 +211,7 @@ export class JupiterProvider implements RouteProvider {
       return await buildFrom(
         quote.payload as Asked<Answer>,
         (without) => ask(intent, without),
-        (answer) => this.assemble(intent, answer, minOut)
+        (answer) => this.assemble(intent, answer, minOut, fee)
       );
     } catch (e) {
       // ── ENOUGH SOL FOR AN ORDER, NOT FOR THIS ONE ──
@@ -221,7 +226,12 @@ export class JupiterProvider implements RouteProvider {
   }
 
   /** The finished, checked transaction for one answer. */
-  private async assemble(intent: TradeIntent, answer: Answer, minOut: bigint): Promise<BuiltRoute> {
+  private async assemble(
+    intent: TradeIntent,
+    answer: Answer,
+    minOut: bigint,
+    asked?: FeeLegRequest
+  ): Promise<BuiltRoute> {
     const connection = node();
     if (!answer.swapInstruction) throw new UnsafeRouteError("Jupiter's answer has no swap in it");
     const quoted = amount(answer.outAmount);
@@ -278,7 +288,7 @@ export class JupiterProvider implements RouteProvider {
 
     const owner = new PublicKey(intent.sender);
     /** `pays` is how many units the priority fee is reckoned on. */
-    const finish = (units: number, pays: number, perUnit: bigint): VersionedTransaction => {
+    const finish = (units: number, pays: number, perUnit: bigint, leg: FeeLeg | null): VersionedTransaction => {
       const most = (BigInt(MAX_PRIORITY_LAMPORTS) * 1_000_000n) / BigInt(pays);
       const message = new TransactionMessage({
         payerKey: owner,
@@ -291,6 +301,7 @@ export class JupiterProvider implements RouteProvider {
           ...surroundings.setup,
           swap,
           ...surroundings.cleanup,
+          ...(leg?.instructions ?? []),
         ],
       }).compileToV0Message(tables);
       if (message.header.numRequiredSignatures !== 1) {
@@ -307,16 +318,23 @@ export class JupiterProvider implements RouteProvider {
 
     // Run with all the room there is, then ask for what it took and a quarter
     // more: a limit far above the need makes a transaction slower to land.
-    const { unitsConsumed } = await assertSpendBounded(
-      connection,
-      finish(MAX_UNITS, USUAL_UNITS, price),
-      {
-        owner: intent.sender,
-        sell: { token: intent.sell.token, raw: route.inAmount },
-        buy: { token: intent.buy.token, raw: minOut, recipient: intent.recipient },
-      },
-      tables
-    );
+    const {
+      built: { unitsConsumed, leg },
+      fee,
+    } = await withFee(owner, asked, async (leg) => ({
+      leg,
+      ...(await assertSpendBounded(
+        connection,
+        finish(MAX_UNITS, USUAL_UNITS, price, leg),
+        {
+          owner: intent.sender,
+          sell: { token: intent.sell.token, raw: route.inAmount },
+          buy: { token: intent.buy.token, raw: minOut, recipient: intent.recipient },
+          fee: leg?.raw,
+        },
+        tables
+      )),
+    }));
     const needs = unitsConsumed ? Math.ceil(unitsConsumed * 1.25) + 10_000 : MAX_UNITS;
     // ── EVERY ORDER'S BYTES ARE ITS OWN ──
     // An order is found on chain again by its bytes, and two for the same amount
@@ -324,7 +342,7 @@ export class JupiterProvider implements RouteProvider {
     // would close both. A few odd units and a price a hair higher (never a tenth
     // of a cent) make that five million to one.
     const units = Math.min(MAX_UNITS, needs) - randomInt(0, 5_000);
-    const tx = finish(units, units, price + BigInt(randomInt(0, 1_000)));
+    const tx = finish(units, units, price + BigInt(randomInt(0, 1_000)), leg);
 
     return {
       provider: this.id,
@@ -334,6 +352,7 @@ export class JupiterProvider implements RouteProvider {
       minReceiveRaw: route.onChainFloor,
       actualInRaw: route.inAmount,
       lastValidBlockHeight: BigInt(blockhash.lastValidBlockHeight),
+      fee,
     };
   }
 

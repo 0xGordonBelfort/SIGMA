@@ -21,10 +21,11 @@
 // agree and a screenshot taken twice is identical.
 import {
   referralSubCutAtListUsd,
-  REFERRAL_VOLUME_BPS,
+  REFERRAL_TRADE_PCT,
   REFERRAL_MATRIX_PLAN_USD,
   REFERRAL_FOUNDER_PLAN_USD,
 } from "@/lib/referralProgram";
+import { FEE_TIERS } from "@/lib/launchpad/fees";
 
 /** Reference SOL price for valuing the SOL leg of demo figures. The live
  *  oracle overrides this wherever a real balance is priced (PortfolioView). */
@@ -88,7 +89,8 @@ export const SUB_LIFETIME_NET_USD = SUB_NET_MONTHLY_USD * SUB_MONTHS_LIVE;
  *
  * DERIVED from the real rule sheet (lib/referralProgram) rather than typed:
  * 39% of the $18 Matrix plan = $7.02/mo, 20% of the $99 Founder plan =
- * $19.80/mo, and 0.10% on referred trade volume.
+ * $19.80/mo, and a quarter of Sigma's fee on the coins they trade that did not
+ * launch here.
  */
 export const REF_SIGNUPS = 24;
 export const REF_MATRIX_ACTIVE = 9;
@@ -105,21 +107,13 @@ export const REF_MONTHLY_USD =
   REF_FOUNDER_ACTIVE * REF_FOUNDER_CUT_USD;
 
 /**
- * VOLUME SIDE. The 0.10% referral slice is charged PER TRADE and only below the
- * $15M market-cap ceiling, so the vast majority of referred volume — trades on
- * the big canonical caps — earns nothing. Both figures are stated so the demo
- * can show the split honestly instead of implying 0.10% of everything.
- *
- * ⚠️ THE RATE IS READ, NOT TYPED. REF_VOLUME_EARNED_SOL multiplies by
- * REFERRAL_VOLUME_BPS, which is derived from fees.ts — so when the DEX referral
- * leg moved 15 -> 10 bps this figure re-rated silently while this paragraph
- * still said 0.15%. The computation was right and the prose beside it was
- * wrong, which is the harder direction to notice. Keep them edited together.
+ * TRADING SIDE. Only the coins that did not launch on Sigma pay a referrer, so both
+ * volumes are stated. The rates are read, not typed.
  */
 export const REF_VOLUME_TOTAL_SOL = 1_284.6;
-export const REF_VOLUME_UNDER_CAP_SOL = 412.8;
+export const REF_VOLUME_OUTSIDE_SOL = 412.8;
 export const REF_VOLUME_EARNED_SOL =
-  (REF_VOLUME_UNDER_CAP_SOL * REFERRAL_VOLUME_BPS) / 10_000;
+  (((REF_VOLUME_OUTSIDE_SOL * FEE_TIERS.nonplatform_solana.totalBps) / 10_000) * REFERRAL_TRADE_PCT) / 100;
 export const REF_VOLUME_EARNED_USD = REF_VOLUME_EARNED_SOL * DEMO_SOL_USD;
 
 /** Referral income that has ever landed = 11 months of the recurring cut plus

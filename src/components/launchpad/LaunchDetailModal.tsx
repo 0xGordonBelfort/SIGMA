@@ -761,7 +761,7 @@ export function LaunchDetailModal({
     (a: { id: string; question: string; answer: string }): PinnedItem => ({
       id: `maxAi:${a.id}`,
       kind: "maxAi",
-      label: a.question.trim() ? a.question.trim() : "Max AI answer",
+      label: a.question.trim() ? a.question.trim() : "Maxx AI answer",
       sublabel: a.answer,
       data: { question: a.question, answer: a.answer },
     }),
@@ -4119,7 +4119,7 @@ function AnswerThreadModal({
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
-        aria-label="Max AI answer"
+        aria-label="Maxx AI answer"
       >
         {/* Header — Max identity + close. */}
         <div className="sticky top-0 flex items-center gap-2 px-4 py-3 border-b border-green-500/20 bg-black/95 backdrop-blur">
@@ -4131,7 +4131,7 @@ function AnswerThreadModal({
             <MaxOrb size={28} glow breathing />
           </span>
           <div className="flex-1 min-w-0 text-[14px] font-extrabold leading-none">
-            <span className="text-white">MAX </span>
+            <span className="text-white">MAXX </span>
             <span
               className="text-green-300"
               style={{
@@ -4166,7 +4166,7 @@ function AnswerThreadModal({
           )}
           <div>
             <div className="text-[10px] uppercase tracking-widest font-extrabold text-green-300/80 mb-1">
-              Max&rsquo;s answer
+              Maxx&rsquo;s answer
             </div>
             <div className="rounded-xl bg-green-500/5 border border-green-500/25 px-3 py-2 text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
               {thread.answer}

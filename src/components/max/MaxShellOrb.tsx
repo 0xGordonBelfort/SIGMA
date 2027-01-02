@@ -70,9 +70,9 @@ export function MaxShellOrb({
             ? dockExtended
               ? "Retract the dock"
               : "Extend the dock"
-            : "Open Max AI"
+            : "Open Maxx AI"
         }
-        title="Max"
+        title="Maxx"
         onClick={() => (togglesDock ? toggleDock() : setMaxOpen(true))}
         // Only the non-dock branch opens Max — warm its chunk on hover so
         // that branch's first click never waits on the fetch.

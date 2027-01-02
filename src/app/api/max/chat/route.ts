@@ -30,12 +30,14 @@
 //     key isn't set in the env yet, the router's keyword shell
 //     keeps Max responsive. (#2 priority — UX continuity.)
 //
-// Auth: requires a signed-in viewer. Rate limited per user via an
+// Auth: requires a signed-in viewer whose account has MAXX AI
+// (403 NOT_SUBSCRIBED without it). Rate limited per user via an
 // in-memory sliding window (see the limiter block below) — matters
 // because we pay per-token for every LLM reply.
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { routeReply } from "@/lib/max/router";
 import {
@@ -162,7 +164,16 @@ export async function POST(req: Request) {
       console.error("[/api/max/chat] auth lookup failed:", authErr);
       return bad(503, "Sign-in service is unavailable. Try again in a moment.");
     }
-    if (!user) return bad(401, "Sign in to chat with Max.");
+    if (!user) return bad(401, "Sign in to chat with Maxx.");
+    // MAXX AI, asked of the account here every time (connected-apps/access.ts):
+    // every reply costs us by the token. `message` is in Max's voice, for the
+    // client to show as his answer, like the limiter's below.
+    if (!(await getMaxAiAccess(user)).unlocked) {
+      return NextResponse.json(
+        { error: "NOT_SUBSCRIBED", message: "Talking to me comes with MAXX AI." },
+        { status: 403 }
+      );
+    }
 
     // ── Body parse + validate ───────────────────────────────────
     let body: ChatRequestBody;
@@ -218,7 +229,7 @@ export async function POST(req: Request) {
         {
           error: "RATE_LIMITED",
           retryAfterMs: gate.retryAfterMs,
-          message: `Slow down — Max can't keep up. Try again in ${Math.ceil(gate.retryAfterMs / 1000)}s.`,
+          message: `Slow down — Maxx can't keep up. Try again in ${Math.ceil(gate.retryAfterMs / 1000)}s.`,
         },
         { status: 429 }
       );

@@ -6,6 +6,7 @@ import {
   executionBlockedReason,
   fromThisApp,
 } from "@/features/perps/server/testnet";
+import { sendRefused } from "@/features/perps/server/testnetAccess";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -16,6 +17,8 @@ export async function POST(req: Request) {
   if (!fromThisApp(req)) {
     return NextResponse.json({ ok: false, error: "The request did not come from Sigma." }, { status: 403 });
   }
+  const refused = await sendRefused();
+  if (refused) return NextResponse.json({ ok: false, error: refused.error }, { status: refused.status });
   const body = (await req.json().catch(() => null)) as { coin?: unknown; oid?: unknown } | null;
   if (typeof body?.coin !== "string" || typeof body.oid !== "number") {
     return NextResponse.json({ ok: false, error: "Nothing to cancel." }, { status: 400 });

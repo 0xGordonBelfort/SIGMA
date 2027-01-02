@@ -7,7 +7,9 @@
    chain, then the contracts. A part whose turn has not come is greyed out and
    says nothing. */
 
-.page {
+/* Named twice: it stands beside the rewards page's .scroll, which sets the same,
+   and which of the two files comes later is not settled. */
+.page.page {
   padding-bottom: calc(118px + env(safe-area-inset-bottom));
 }
 
@@ -235,6 +237,23 @@
 /* What the pick can be set to, right under it. */
 .settings {
   margin-top: 6px;
+}
+
+/* The chain's own coin stands over the tabs of what else there is. */
+.ownPair {
+  flex: none;
+  margin: -4px -8px 10px;
+}
+
+.pairOn {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  background: #4de6fb;
+  color: #04222b;
 }
 
 /* The thing itself, and all that can be set on it. */

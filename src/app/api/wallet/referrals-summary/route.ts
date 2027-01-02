@@ -6,9 +6,11 @@
 //   • referred — every Affiliate row where the viewer is the referrer, with
 //     each referee's public profile bits + their lifetime launch (bonding
 //     curve TokenTrade) and DEX (DexSwap) volumes.
-//   • totals — referred count, summed volumes, and dexEarningsSol = the
+//   • totals — referred count, summed volumes, dexEarningsSol = the
 //     EXACT on-chain truth: sum of DexSwap.referralLamports paid to the
-//     viewer's wallets (referrerAddress), not a client-side re-derivation.
+//     viewer's wallets (referrerAddress), not a client-side re-derivation,
+//     and tradeEarningsUsd = their share of the fees on everything else
+//     their people traded (src/lib/referralTrades.ts), claimed or not.
 //
 // Per-referee volumes are resolved in TWO groupBy queries total (one per
 // ledger) over the union of all referees' wallet addresses — no N+1. A
@@ -31,6 +33,7 @@ import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { referralLink } from "@/lib/appOrigin";
 import { hasReferralProgramAccess } from "@/lib/referral";
+import { tradeEarningsUsd } from "@/lib/referralTrades";
 import {
   REFERRAL_LOCKED_REASON,
   REFERRAL_UNLOCK_LABEL,
@@ -150,6 +153,7 @@ export async function GET() {
       launchVolumeSol: referred.reduce((s, r) => s + r.launchVolumeSol, 0),
       dexVolumeSol: referred.reduce((s, r) => s + r.dexVolumeSol, 0),
       dexEarningsSol,
+      tradeEarningsUsd: await tradeEarningsUsd(me.id),
     },
     referred,
   });

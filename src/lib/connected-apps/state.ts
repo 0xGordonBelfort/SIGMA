@@ -15,6 +15,7 @@ import "server-only";
 import { prisma } from "@/lib/prisma";
 import { isXOAuthConfigured } from "@/lib/marketing/x/oauth";
 import { isXTokenCryptoConfigured } from "@/lib/marketing/x/tokenCrypto";
+import { walletsOf } from "@/lib/max/agent/store";
 import { getMaxAiAccess } from "./access";
 import { aiKeyCryptoProblem } from "./keyCrypto";
 import { keyStorage, keyTableExists, readKeyStatuses } from "./store";
@@ -76,12 +77,15 @@ export async function getConnectedAppsState(
   const x = { configured: xConfigured, connected: xConnected };
 
   if (!unlocked || !user) {
-    const storage = await settle<KeyStorage>(
-      "storage",
-      () => (aiKeyCryptoProblem() ? "no_key" : "ready"),
-      FALLBACK_STATE.storage
-    );
-    return { unlocked: false, x, storage, keys: noKeys() };
+    const [storage, modelWallet] = await Promise.all([
+      settle<KeyStorage>(
+        "storage",
+        () => (aiKeyCryptoProblem() ? "no_key" : "ready"),
+        FALLBACK_STATE.storage
+      ),
+      settle("model wallets", async () => !!user && (await walletsOf(user.id)).length > 0, false),
+    ]);
+    return { unlocked: false, ...(modelWallet ? { modelWallet } : {}), x, storage, keys: noKeys() };
   }
 
   const userId = user.id;

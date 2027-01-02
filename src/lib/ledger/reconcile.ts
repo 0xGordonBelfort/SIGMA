@@ -57,6 +57,7 @@ import { prisma as sharedPrisma } from "@/lib/prisma";
 import { assetFor } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { spentMicroUsd } from "@/lib/execution/settlement";
+import { collectedFee } from "@/lib/execution/feeLeg";
 import { isLedgerDollar } from "@/lib/execution/orderSide";
 
 type Db = PrismaClient | typeof sharedPrisma;
@@ -202,6 +203,19 @@ export async function checkBalanceDrift(db: Db = sharedPrisma): Promise<Finding>
   };
 }
 
+/** What an order that is under way has taken out of its wallet: the order, and
+ *  Sigma's fee where that went with it (feeLeg.ts). */
+const ORDER_IN_FLIGHT = {
+  sellCaip2: true,
+  sellToken: true,
+  sellRaw: true,
+  sellDecimals: true,
+  feeMicroUsd: true,
+  quote: true,
+} as const;
+const leftWith = (o: { sellRaw: bigint; sellDecimals: number; feeMicroUsd: bigint; quote: unknown }): bigint =>
+  spentMicroUsd(o) + collectedFee(o);
+
 /** Reads the real on-chain balance of every deposit address on one chain. */
 type CustodyReader = (chain: SigmaChain, addresses: string[]) => Promise<bigint>;
 
@@ -288,14 +302,14 @@ export async function checkCustody(
   // sends a coin the ledger never counted, and its raw amount is not money.
   const inFlight = await db.crossChainIntent.findMany({
     where: { state: { in: ["BRIDGE_PENDING", "DEST_PENDING"] } },
-    select: { sellCaip2: true, sellToken: true, sellRaw: true, sellDecimals: true },
+    select: ORDER_IN_FLIGHT,
   });
   const escrowedByCaip2 = new Map<string, bigint>();
   for (const i of inFlight) {
     if (!isLedgerDollar(i.sellCaip2, i.sellToken)) continue;
     escrowedByCaip2.set(
       i.sellCaip2,
-      (escrowedByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
+      (escrowedByCaip2.get(i.sellCaip2) ?? 0n) + leftWith(i)
     );
   }
 
@@ -305,14 +319,14 @@ export async function checkCustody(
   // shortfall be recognised without the reconciler pretending to know.
   const railStuck = await db.crossChainIntent.findMany({
     where: { state: "NEEDS_REVIEW", failureCode: "RAIL_FAILED_NEEDS_REVIEW" },
-    select: { sellCaip2: true, sellToken: true, sellRaw: true, sellDecimals: true },
+    select: ORDER_IN_FLIGHT,
   });
   const railStuckByCaip2 = new Map<string, bigint>();
   for (const i of railStuck) {
     if (!isLedgerDollar(i.sellCaip2, i.sellToken)) continue;
     railStuckByCaip2.set(
       i.sellCaip2,
-      (railStuckByCaip2.get(i.sellCaip2) ?? 0n) + spentMicroUsd(i)
+      (railStuckByCaip2.get(i.sellCaip2) ?? 0n) + leftWith(i)
     );
   }
 
@@ -629,6 +643,59 @@ export async function checkStuckOperations(db: Db = sharedPrisma): Promise<Findi
 }
 
 /**
+ * Fees that went to the treasury with their trade (execution/feeLeg.ts) and were
+ * booked as if they were still in the trader's wallet. The quote route sends none
+ * along while an older watcher holds a lease (tradeFee.ts), so this finds one that
+ * was started by hand. A WARN, and somebody sets the books right, each order once, by
+ * what it was:
+ *   · a PURCHASE has its fee in PLATFORM_FEE as if the dollars were still in the wallet,
+ *     and custody reads short by it: DEBIT EXTERNAL_WORLD, CREDIT PLATFORM_FEE;
+ *   · a SALE was charged twice, by its own transaction and again out of what it brought,
+ *     and it is the seller who is short: DEBIT USER_AVAILABLE, CREDIT PLATFORM_FEE.
+ * Going back to an older version of the app would do the same to every open order. So
+ * unset RAIL_FEE_TREASURY_SOLANA first, and let what is open close.
+ */
+export async function checkCarriedFees(db: Db = sharedPrisma): Promise<Finding> {
+  const check = "carried_fees";
+  try {
+    const rows = await db.$queryRawUnsafe<Array<{ id: string }>>(`
+      with booked as (
+        select i.id, t.id as transfer
+          from "CrossChainIntent" i
+          join "LedgerTransfer" t
+            on t.status = 'POSTED'
+           and (t."idempotencyKey" = 'unlock:' || i.id
+                or (t.kind = 'DEPOSIT_FINALIZE' and t.metadata ->> 'intentId' = i.id))
+         where i.state in ('FILLED', 'PARTIAL', 'REFUNDED')
+           and i.quote -> 'feeLeg' ->> 'status' = 'embedded'
+      )
+      select b.id
+        from booked b
+       group by b.id
+      having not bool_or(exists (
+               select 1
+                 from "LedgerEntry" e
+                 join "LedgerAccount" a on a.id = e."accountId"
+                where e."transferId" = b.transfer
+                  and e.direction = 'CREDIT'
+                  and a.kind = 'PLATFORM_FEE'))
+       limit 20
+    `);
+    if (rows.length === 0) return { severity: "OK", check, detail: "none" };
+    return {
+      severity: "WARN",
+      check,
+      detail:
+        `${rows.length}${rows.length === 20 ? "+" : ""} trade(s) paid Sigma's fee to the treasury on chain and were ` +
+        `booked without it (an older watcher settled them): custody, or a seller, is short by those fees.`,
+      data: { count: rows.length, first: rows[0].id },
+    };
+  } catch (e) {
+    return { severity: "WARN", check, detail: `could not read: ${String(e).slice(0, 120)}` };
+  }
+}
+
+/**
  * The fast, LOCAL solvency gate, for the money paths to call inline.
  *
  * Deliberately only the two pure-SQL invariants. The custody check needs an
@@ -684,6 +751,7 @@ export async function runReconciliation(
     await checkBalanceDrift(db),
     ...(await checkCustody(read, db)),
     ...(await checkStuckOperations(db)),
+    await checkCarriedFees(db),
   ];
   const worst = findings.reduce<Severity>(
     (acc, f) => (RANK[f.severity] > RANK[acc] ? f.severity : acc),

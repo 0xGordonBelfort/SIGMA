@@ -37,7 +37,7 @@ export function SignalsRail({
           )}
           {demo && status === "ready" && detections.length > 0 && (
             <span
-              title="Placed by a placeholder pattern matcher on mock data, to show the design. Not the Max AI model."
+              title="Placed by a placeholder pattern matcher on mock data, to show the design. Not the Maxx AI model."
               className="rounded border border-[#2c322c] px-1.5 py-px text-[9px] font-bold uppercase tracking-wide text-[#8b938b]"
             >
               Demo

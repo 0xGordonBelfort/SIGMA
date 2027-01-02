@@ -12,6 +12,8 @@ import "server-only";
 //   super chats                SuperChat.creatorAmountCents, paid ones
 //   subscriptions              CreatorSubPayment.creatorNetCents
 //   a referred person's plan   AffiliatePayout
+//   a referred person's trades the share kept on each order (referralTrades.ts);
+//                              on a pool of ours, DexSwap's referral column
 //
 // What a trade paid the creator is worked out from the launch's own split at
 // the rates in fees.ts (creatorShare.ts). Two things are left out:
@@ -34,6 +36,7 @@ import { Prisma } from "@prisma/client";
 import { PublicKey } from "@solana/web3.js";
 import { prisma } from "@/lib/prisma";
 import { referralLink } from "@/lib/appOrigin";
+import { referralRows } from "@/lib/referralTrades";
 import { toFeeChain } from "@/lib/launchpad/fees";
 import { ROBINHOOD_NETWORK_FILTER } from "@/lib/launchpad/evmNetwork";
 import { DEX_PROGRAM_ID, isDexConfigured } from "@/lib/solana/dexPrograms";
@@ -133,8 +136,8 @@ export async function readRewards(me: RewardsReader, offset: number): Promise<Re
 
   const day = (column: string) => Prisma.sql`to_char(${Prisma.raw(column)} - make_interval(mins => ${offset}::int), 'YYYY-MM-DD')`;
   const sums = await prisma.$queryRaw<SumRow[]>(Prisma.sql`
-    SELECT ${day('"createdAt"')} AS "day", 'plans' AS "src", NULL::text AS "mint", NULL::text AS "side", SUM("amountUsdCents")::float8 AS "amount"
-      FROM "AffiliatePayout" WHERE "payeeId" = ${me.id} AND "status" IN ('pending', 'processing', 'paid') GROUP BY 1
+    SELECT ${day('"createdAt"')} AS "day", "kind" AS "src", NULL::text AS "mint", NULL::text AS "side", SUM("cents")::float8 AS "amount"
+      FROM ${referralRows(me.id)} WHERE "status" IN ('pending', 'processing', 'paid', 'held') GROUP BY 1, 2
     UNION ALL
     SELECT ${day('COALESCE(c."paidAt", c."createdAt")')}, 'chats', NULL, NULL, SUM(c."creatorAmountCents")::float8
       FROM "SuperChat" c JOIN "Stream" s ON s."id" = c."streamId"
@@ -156,11 +159,8 @@ export async function readRewards(me: RewardsReader, offset: number): Promise<Re
     SELECT ${day('"createdAt"')}, 'curve', "mint", "side"::text, SUM("solLamports")::float8
       FROM "TokenTrade" WHERE "mint" = ANY(${solana}::text[]) GROUP BY 1, "mint", "side"
     UNION ALL
-    SELECT NULL, 'waiting', NULL, NULL, COALESCE(SUM("amountUsdCents"), 0)::float8
-      FROM "AffiliatePayout" WHERE "payeeId" = ${me.id} AND "status" = 'pending'
-    UNION ALL
-    SELECT NULL, 'moving', NULL, NULL, COALESCE(SUM("amountUsdCents"), 0)::float8
-      FROM "AffiliatePayout" WHERE "payeeId" = ${me.id} AND "status" = 'processing'
+    SELECT NULL, CASE "status" WHEN 'pending' THEN 'waiting' ELSE 'moving' END, NULL, NULL, FLOOR(SUM("cents"))::float8
+      FROM ${referralRows(me.id)} WHERE "status" IN ('pending', 'processing') GROUP BY "status"
     UNION ALL
     SELECT NULL, 'referred', NULL, NULL, COUNT(*)::float8 FROM "Affiliate" WHERE "referrerId" = ${me.id}
   `);
@@ -181,6 +181,7 @@ export async function readRewards(me: RewardsReader, offset: number): Promise<Re
     if (r.src === "waiting" || r.src === "moving" || r.src === "referred") counts[r.src] = r.amount;
     else if (r.day === null || !(r.amount > 0)) continue;
     else if (r.src === "plans" || r.src === "chats" || r.src === "subs") add(r.day, r.src, { cents: r.amount });
+    else if (r.src === "trades") add(r.day, "volume", { cents: r.amount });
     else if (r.src === "volume") add(r.day, "volume", { sol: r.amount / 1e9 });
     else if (r.mint !== null) {
       const m = mine.get(r.mint);
@@ -203,10 +204,9 @@ export async function readRewards(me: RewardsReader, offset: number): Promise<Re
   }
 
   const claims = await prisma.$queryRaw<{ at: Date; cents: number; tx: string | null; done: boolean }[]>(Prisma.sql`
-    SELECT MAX(COALESCE("paidAt", "createdAt")) AS "at", SUM("amountUsdCents")::float8 AS "cents", "externalId" AS "tx", bool_and("status" = 'paid') AS "done"
-      FROM "AffiliatePayout"
-      WHERE "payeeId" = ${me.id} AND "status" IN ('processing', 'paid')
-      GROUP BY "externalId" ORDER BY 1 DESC LIMIT ${MAX_CLAIMS}
+    SELECT MAX(COALESCE("paidAt", "createdAt")) AS "at", SUM("cents")::float8 AS "cents", "tx", bool_and("status" = 'paid') AS "done"
+      FROM ${referralRows(me.id)} WHERE "status" IN ('processing', 'paid')
+      GROUP BY "tx" ORDER BY 1 DESC LIMIT ${MAX_CLAIMS}
   `);
 
   return {

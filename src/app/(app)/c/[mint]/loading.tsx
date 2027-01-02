@@ -14,10 +14,24 @@
 // blocks.
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+//
+// Two screens, one of them drawn: under 1024px the phone's own, for the room
+// and for the coin's page behind it.
+
+import { PhoneWait } from "@/components/ui/PhoneWait";
 
 export default function CommunityLoading() {
   return (
-    <div className="mx-auto max-w-[1600px] animate-pulse">
+    <>
+      <PhoneWait />
+      <DesktopLoading />
+    </>
+  );
+}
+
+function DesktopLoading() {
+  return (
+    <div className="mx-auto max-w-[1600px] animate-pulse max-lg:hidden">
       {/* Identity header — same 48px square-rounded art + two-line title
           geometry as CommunityPage's header. */}
       <div className="mb-6 flex items-center gap-3">

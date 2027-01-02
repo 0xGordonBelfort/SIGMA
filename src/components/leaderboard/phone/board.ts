@@ -18,7 +18,7 @@ export const BOARD_TABS: readonly (readonly [key: BoardTab, label: string])[] = 
 export const tabOf = (asked: string | null): BoardTab => BOARD_TABS.find(([key]) => key === asked)?.[0] ?? "leaderboard";
 
 /** Sigma's boards, under the first of them. */
-export type BoardKind = "traders" | "diamonds" | "theses" | "communities" | "engagement";
+export type BoardKind = "traders" | "diamonds" | "theses" | "communities" | "prelaunch";
 
 const HOUR = 3_600_000;
 export const WINDOW_MS: Readonly<Record<WorthRange, number>> = { "24h": 24 * HOUR, "7d": 7 * 24 * HOUR, "30d": 30 * 24 * HOUR, all: Infinity };

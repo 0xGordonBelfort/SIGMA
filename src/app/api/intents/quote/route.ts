@@ -18,6 +18,7 @@ import { orderWithin } from "@/lib/execution/allIn";
 import { conversionKey, isNativeCoin } from "@/lib/execution/conversion";
 import { builtHashOf } from "@/lib/execution/landedScan";
 import { priceCheck } from "@/lib/execution/priceCheck";
+import { closeIfLetOffTwice, feeCreditOf, feeNotes, feeToCarry, invitationOf, whereTheFeeGoes } from "@/lib/execution/tradeFee";
 import { noRoute, notBuilt, notNow, notOutside, onlySoMuch, type Ordered } from "@/lib/execution/refusal";
 import { marketOf, type CoinMarket } from "@/lib/execution/solana/outsideCoin";
 import { assetFor, microUsdToRaw, rawToMicroUsd } from "@/lib/ledger/assets";
@@ -38,6 +39,7 @@ import { solanaRpcUrl } from "@/lib/execution/debridge";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 import { TRADE_MIN_USD } from "@/lib/trading/minimum";
 import { MAX_SLIPPAGE_BPS as PLATFORM_MAX_SLIPPAGE_BPS } from "@/lib/trading/slippage";
+import { STOCKS_NOT_HERE, stocksRegionOf } from "@/lib/stocks/region";
 import { spotEquityForMint, stockTokenFor } from "@/lib/stocks/spotEquities";
 import { catchUp } from "@/lib/execution/advanceIntent";
 
@@ -339,6 +341,12 @@ export async function POST(req: Request) {
    *  changes no routing and no fee: those follow `spotEquity` (same-chain)
    *  or stay the cross-chain path. */
   const stock = stockTokenFor(body.targetChain, body.targetToken);
+  // Where a stock may be bought from (lib/stocks/region.ts). Off until its switch
+  // is on, and never in the way of a sale.
+  if (stock && !stocksRegionOf(req.headers, "buy").allowed) {
+    const r = blocked("STOCKS_NOT_HERE", STOCKS_NOT_HERE, 403);
+    if (r) return r;
+  }
 
   // ── SOL → micro-USD, SERVER-SIDE, AND ONLY WHEN THERE IS SOL TO CONVERT ──
   // The comment on this block already said "a dollar amount needs no oracle at
@@ -387,11 +395,8 @@ export async function POST(req: Request) {
   //                     $2 order -> $0.021 cost ( 1.07%)
   //
   // With Relay as the default rail the flat cost fell ~40x, so the reason for a
-  // $5 floor went away with it. At $2 the platform fee is $0.10 — the flat
-  // band below $5 in CROSS_CHAIN_BANDS (src/lib/launchpad/fees.ts), NOT a
-  // percentage and NOT a "$0.05 floor", which has never existed in that table;
-  // $0.09 with a referral code. Against a $0.021 rail cost that is ~79%
-  // margin, so a $2 trade is genuinely worth doing rather than subsidised.
+  // $5 floor went away with it. That cost is the buyer's, out of what arrives.
+  // Sigma's own fee is 0.50% of the order at every size (fees.ts).
   //
   // What protects a small order if Relay were down, MEASURED rather than
   // assumed: deBridge returns NO QUOTE AT ALL below about $4 (verified at $2
@@ -433,47 +438,45 @@ export async function POST(req: Request) {
     if (r) return r;
   }
 
-  // ── SIGMA'S CROSS-CHAIN FEE ──
-  // A separate tier from the Solana DEX/launchpad economics, which are set
-  // on-chain and untouched by any of this (see npm run verify:fees). The
-  // schedule is BANDED, not a single rate — CROSS_CHAIN_BANDS in fees.ts is
-  // the source of truth: a flat $0.10 below $5, 2% to $47.50, a flat $0.95 to
-  // $190, then 0.50% (the headline rate) above it. A referral code takes 10%
-  // off every band, flat ones included. It is banded, rather than one rate
-  // with a floor, because the rail cost is nearly flat and a pure percentage
-  // either loses money on small orders or overcharges large ones.
+  // ── SIGMA'S FEE ──
+  // A tier of its own, apart from the launchpad and DEX economics, which are set
+  // on chain and untouched by any of this (npm run verify:fees). A flat 0.50% of
+  // the order on every network but Solana, 10% less for somebody who joined with
+  // another person's code: fees.ts, CROSS_CHAIN_BANDS.
   //
-  // `referredByCode` is set at signup and never expires, so a referred user is
-  // discounted on every cross-chain order rather than just their first.
-  const referred = Boolean(
-    (
-      await prisma.user.findUnique({
-        where: { id: user.id },
-        select: { referredByCode: true },
-      })
-    )?.referredByCode
-  );
-  // ── A SWAP ON ONE CHAIN IS NOT A BRIDGE, SO IT IS NOT BRIDGE-PRICED ──
-  // The bands above are the BRIDGE's schedule, and the fee model says so in
-  // as many words: a trade quoted from cross_chain is "charging bridge
-  // economics for a swap" (scripts/verify-fee-invariants.ts). Buying an xStock
-  // or an outside coin with Solana USDC never leaves Solana — it is Sigma
-  // routing someone else's pair, which is what the non-platform tier exists for
-  // (fees.ts nonplatform_solana, 0.70%, reached through resolveFeeTier with
-  // isPlatformLaunch:false). A $2 stock buy at bridge bands would cost 5%.
+  // Who brought them in is set at signup and never expires, so the discount is on
+  // every order rather than just their first. That person gets a quarter of this fee.
+  /** What this person's earlier orders left behind, looked at once for this one. Both
+   *  that wait for it are done after 4 seconds. */
+  let looked: Promise<void> | undefined;
+  const bringUpToDate = () => (looked ??= catchUp(user.id, mainnet, 4_000));
+  const [{ referred, referrerId }, credit] = await Promise.all([
+    invitationOf(user.id),
+    // A conversion has no fee that anything could come off.
+    !body.conversion ? feeCreditOf(user.id, dryRun ? undefined : bringUpToDate) : 0n,
+  ]);
+  // ── A SWAP ON SOLANA HAS ITS OWN RATE ──
+  // Buying an xStock or an outside coin with Solana USDC never leaves Solana: it
+  // is Sigma routing someone else's pair, which is what the non-platform tier is
+  // for (fees.ts nonplatform_solana, 0.70%, reached through resolveFeeTier with
+  // isPlatformLaunch:false).
   //
-  // ⚠️ The tier's 20 bps referral leg has no payout leg on the rail: the
-  // whole fee books to PLATFORM_FEE at settle (settlement.ts), as the bridge
-  // fee does. Paying referrers on rail buys is a separate decision.
+  // The 20 bps that tier sets apart for a referrer are the DEX program's own split.
+  // Here the referrer gets a quarter of the fee, whatever the network (tradeFee.ts).
   const swapTier = sameChain
     ? resolveFeeTier({ isPlatformLaunch: false, chain: "solana" })
     : null;
-  const feeOn = (order: bigint): bigint =>
+  const fullFee = (order: bigint): bigint =>
     body.conversion
       ? 0n
       : swapTier
         ? (order * BigInt(swapTier.totalBps)) / BigInt(BPS_DENOMINATOR)
         : computeCrossChainFeeMicroUsd(order, { referred });
+  /** Less the fee of an earlier order that was given back (feeCreditOf). */
+  const feeOn = (order: bigint): bigint => {
+    const fee = fullFee(order);
+    return fee > credit ? fee - credit : 0n;
+  };
   const notionalMicroUsd = body.amountIsTotal ? orderWithin(askedMicroUsd, feeOn) : askedMicroUsd;
   const feeMicroUsd = feeOn(notionalMicroUsd);
   /** The effective rate for THIS order, as every surface prints it. */
@@ -507,7 +510,7 @@ export async function POST(req: Request) {
   // to date after the answer.
   let available = await availableBalance(user.id);
   if (available < notionalMicroUsd + feeMicroUsd) {
-    await catchUp(user.id, mainnet, 4_000);
+    await bringUpToDate();
     available = await availableBalance(user.id);
   } else {
     after(() => catchUp(user.id, mainnet));
@@ -622,6 +625,7 @@ export async function POST(req: Request) {
   }
 
   const order: Ordered = { side: "buy", symbol: stock?.symbol ?? null, sameChain };
+  const feeGoesTo = dryRun || body.conversion ? null : whereTheFeeGoes(mainnet); // it never throws
   const checkPrice = priceCheck({ chain: body.targetChain, token: intent.buy.token, side: "buy" });
   const routeReport: { considered?: RouteDecision["considered"] } = {};
   const decision = await routeIntent(intent, routeReport);
@@ -840,8 +844,11 @@ export async function POST(req: Request) {
   // is "nothing was charged". Map each one to a code the client renders;
   // anything else is a real bug and still propagates.
   let built: Awaited<ReturnType<ReturnType<typeof providerFor>["build"]>>;
+  const feeTo = await feeGoesTo;
   try {
-    built = await providerFor(decision.best.provider).build(intent, decision.best);
+    built = await providerFor(decision.best.provider).build(intent, decision.best, {
+      fee: feeTo ? feeToCarry(feeTo, feeMicroUsd) : undefined,
+    });
   } catch (e) {
     if (e instanceof InsufficientSellBalanceError) {
       const haveMicroUsd = rawToMicroUsd(e.haveRaw, sellAsset.decimals);
@@ -990,6 +997,17 @@ export async function POST(req: Request) {
         feesMicroUsd: decision.best.feesMicroUsd.toString(),
         solUsd,
         amountSol: body.amountSol ?? null,
+        // What became of Sigma's fee. The books go by this and by nothing else
+        // (settlement.ts).
+        ...(feeTo
+          ? feeNotes({
+              to: feeTo,
+              feeMicroUsd,
+              letOff: fullFee(notionalMicroUsd) - feeMicroUsd,
+              outcome: built.fee,
+              referrerId,
+            })
+          : {}),
         considered: decision.considered.map((c) => ({
           provider: c.provider,
           netMicroUsd: c.netMicroUsd?.toString() ?? null,
@@ -1005,7 +1023,10 @@ export async function POST(req: Request) {
   }).catch(replayOnKeyConflict);
   if ("conflict" in created) return created.conflict;
   const row = created;
-  if (built.providerOrderId && (await closeIfShared({ id: row.id, userId: user.id, builtMessageHash }))) {
+  if (
+    (credit > 0n && (await closeIfLetOffTwice({ id: row.id, userId: user.id }))) ||
+    (built.providerOrderId && (await closeIfShared({ id: row.id, userId: user.id, builtMessageHash })))
+  ) {
     return NextResponse.json({ error: "QUOTE_STALE_RETRY",
         detail:
           "Prices moved while this was being prepared. Nothing was charged — try again." }, { status: 409 });
@@ -1036,10 +1057,12 @@ export async function POST(req: Request) {
   //
   // Checked against actualInRaw, not the notional: prependOperatingExpenses
   // makes what leaves the wallet larger than what was asked for, and the
-  // smaller figure is exactly the one that would pass and then fail.
+  // smaller figure is exactly the one that would pass and then fail. A fee that
+  // goes with the trade leaves the wallet too.
+  const feeLeaves = !!built.fee && "carried" in built.fee;
   try {
     const custodyMicroUsd = await readOnChainCustody(sellChain, [sender.address]);
-    const needMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals);
+    const needMicroUsd = rawToMicroUsd(built.actualInRaw, sellAsset.decimals) + (feeLeaves ? feeMicroUsd : 0n);
     if (custodyMicroUsd < needMicroUsd) {
       if (!dryRun) {
         await prisma.crossChainIntent.updateMany({

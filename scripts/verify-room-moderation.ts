@@ -333,36 +333,51 @@ async function main() {
   section("§E  The frat roster rules a Kick or Ban answers to");
   {
     check(
-      "MIN_MEMBERS is 2 and the payouts rule is PAYOUT_MIN_VERIFIED (3) — the members route's own numbers",
-      roster.MIN_MEMBERS === 2 && fratDemo.PAYOUT_MIN_VERIFIED === 3
+      "MIN_MEMBERS is 3 (founder 2026-12-30: three people, the founder one of them), the forms count to the same number, and the payouts rule is PAYOUT_MIN_VERIFIED (3)",
+      roster.MIN_MEMBERS === 3 && fratDemo.FRAT_MIN_MEMBERS === 3 && fratDemo.PAYOUT_MIN_VERIFIED === 3
     );
     const rows = [
       { userId: "creator", handle: "boss", role: "FOUNDER" as const },
       { userId: "a", handle: "alice", role: "MEMBER" as const },
       { userId: "b", handle: "bob", role: "MEMBER" as const },
+      { userId: "c", handle: "carol", role: "MEMBER" as const },
     ];
     const afterA = roster.rosterAfterRemoval(rows, "creator", "a");
     check(
       "removing a member leaves the founder's seat plus the rest",
-      afterA.removed === 1 && eq(afterA.seats.map((s) => s.userId), ["creator", "b"])
+      afterA.removed === 1 && eq(afterA.seats.map((s) => s.userId), ["creator", "b", "c"])
     );
     check(
-      "…which a 3-person frat may do (2 left)",
+      "…which a 4-person frat may do (3 left)",
       roster.rosterRuleViolation({ size: afterA.seats.length, payoutsEnabled: false, verified: 0 }) === null
     );
-    const two = rows.slice(0, 2);
-    const afterTwo = roster.rosterAfterRemoval(two, "creator", "a");
+    // Updated on purpose 2027-01-01: the minimum went from two to three, and
+    // the code says so. An older frat of two stays, and loses nobody either.
+    for (const n of [3, 2]) {
+      const after = roster.rosterAfterRemoval(rows.slice(0, n), "creator", "a");
+      check(
+        `a ${n}-person frat cannot lose a member → NEED_TWO_MEMBERS`,
+        after.removed === 1 &&
+          roster.rosterRuleViolation({ size: after.seats.length, payoutsEnabled: false, verified: 0 }) === "NEED_TWO_MEMBERS"
+      );
+    }
+    // The members PATCH replaces the whole roster, one change at a time: only
+    // an edit that takes somebody off is held to the minimum, so a frat below
+    // it can grow back.
     check(
-      "a 2-person frat cannot lose its last member → NEED_ONE_MEMBER",
-      afterTwo.removed === 1 &&
-        roster.rosterRuleViolation({ size: afterTwo.seats.length, payoutsEnabled: false, verified: 0 }) === "NEED_ONE_MEMBER"
+      "editBreaksMinimum: taking one of three off is refused; adding to a frat of two, swapping one of three, and sending a small roster as it is are not",
+      roster.editBreaksMinimum(rows.slice(0, 3), ["alice"]) === true &&
+        roster.editBreaksMinimum(rows.slice(0, 2), ["alice", "bob"]) === false &&
+        roster.editBreaksMinimum(rows.slice(0, 3), ["alice", "carol"]) === false &&
+        roster.editBreaksMinimum(rows.slice(0, 2), ["alice"]) === false &&
+        roster.editBreaksMinimum(rows.slice(0, 1), ["alice"]) === false
     );
     const notOn = roster.rosterAfterRemoval(rows, "creator", "stranger");
-    check("someone not on the roster removes nothing (removed 0)", notOn.removed === 0 && notOn.seats.length === 3);
+    check("someone not on the roster removes nothing (removed 0)", notOn.removed === 0 && notOn.seats.length === 4);
     const self = roster.rosterAfterRemoval(rows, "creator", "creator");
     check(
       "the FOUNDER row is never removable — even targeted, the founder keeps their seat",
-      self.removed === 0 && self.seats[0].userId === "creator" && self.seats.length === 3
+      self.removed === 0 && self.seats[0].userId === "creator" && self.seats.length === 4
     );
     const eligible = new Set(["creator", "a", "b"]);
     const isElig = (uid: string) => eligible.has(uid);
@@ -377,7 +392,7 @@ async function main() {
     );
     check(
       "…but a frat without payouts is only held to MIN_MEMBERS",
-      roster.rosterRuleViolation({ size: 2, payoutsEnabled: false, verified: 0 }) === null
+      roster.rosterRuleViolation({ size: 3, payoutsEnabled: false, verified: 0 }) === null
     );
     check(
       "badge coverage: every BOUND seat must have been asked about (an account with no badges is still covered); unbound seats need none",
@@ -933,15 +948,15 @@ async function main() {
     );
 
     // THE RACE: the owner's screen (and any read before the lock) saw
-    // founder + a + b. A roster save dropping b committed before the lock was
-    // granted, so the read UNDER the lock finds founder + a. Kicking a now
-    // would leave the founder alone — judged on what the lock sees, it is
-    // refused, and nothing is written.
-    const raced = recorder({ roster: { creatorId: "creator", payoutsEnabled: false, members: members("a") }, fratRemoved: 1 });
+    // founder + a + b + c. A roster save dropping c committed before the lock
+    // was granted, so the read UNDER the lock finds founder + a + b. Kicking a
+    // now would leave two — judged on what the lock sees, it is refused, and
+    // nothing is written.
+    const raced = recorder({ roster: { creatorId: "creator", payoutsEnabled: false, members: members("a", "b") }, fratRemoved: 1 });
     const racedOut = await run(raced, "kick", frat);
     check(
-      "a roster save landing before the lock is what the rules judge: Kick → 400 NEED_ONE_MEMBER on the roster read UNDER the lock",
-      eq(racedOut, { ok: false, status: 400, error: "NEED_ONE_MEMBER" }),
+      "a roster save landing before the lock is what the rules judge: Kick → 400 NEED_TWO_MEMBERS on the roster read UNDER the lock",
+      eq(racedOut, { ok: false, status: 400, error: "NEED_TWO_MEMBERS" }),
       JSON.stringify(racedOut)
     );
     check(
@@ -949,16 +964,18 @@ async function main() {
       eq(raced.log, ["lock frat-roster:f1", "frat.findUnique"]) && raced.writes.length === 0,
       raced.log.join(" → ")
     );
-    const racedBan = recorder({ roster: { creatorId: "creator", payoutsEnabled: false, members: members("a") }, fratRemoved: 1 });
+    const racedBan = recorder({ roster: { creatorId: "creator", payoutsEnabled: false, members: members("a", "b") }, fratRemoved: 1 });
     const racedBanOut = await run(racedBan, "ban", frat);
     check(
       "…a Ban refused by the rules writes no RoomBan either (no half-done Ban)",
-      eq(racedBanOut, { ok: false, status: 400, error: "NEED_ONE_MEMBER" }) && !racedBan.log.some((l) => WRITES.test(l)),
+      eq(racedBanOut, { ok: false, status: 400, error: "NEED_TWO_MEMBERS" }) && !racedBan.log.some((l) => WRITES.test(l)),
       racedBan.log.join(" → ")
     );
 
-    const payouts = recorder({ roster: { creatorId: "creator", payoutsEnabled: true, members: members("a", "b") }, fratRemoved: 1 });
-    const payoutsOut = await run(payouts, "ban", frat, { badges: allEligible });
+    // Four people, three of them verified (c is not): three are left, which
+    // the minimum allows, so it is the payouts rule that answers.
+    const payouts = recorder({ roster: { creatorId: "creator", payoutsEnabled: true, members: members("a", "b", "c") }, fratRemoved: 1 });
+    const payoutsOut = await run(payouts, "ban", frat, { badges: { asked: allEligible.asked, isEligible: (uid: string) => uid !== "c" } });
     check(
       "a payouts frat at exactly 3 verified (badges read for this roster) cannot lose one → 400 PAYOUTS_NEEDS_3_VERIFIED, nothing written",
       eq(payoutsOut, { ok: false, status: 400, error: "PAYOUTS_NEEDS_3_VERIFIED" }) && payouts.writes.length === 0,
@@ -1583,13 +1600,22 @@ async function main() {
     const members = read(MEMBERS);
     // Updated on purpose 2026-10-20 (R1-server-1): the payouts count moved
     // under the roster lock, onto the seats the edit writes (§H1), and Leave
-    // judges through rosterAfterLeave + the shared rules (§F3).
+    // judges through rosterAfterLeave + the shared rules (§F3). Updated on
+    // purpose 2027-01-01: the minimum is judged under the lock too, and only
+    // on an edit that takes somebody off (editBreaksMinimum, §E).
     check(
       `${MEMBERS}: the roster edit and Leave read the shared rules (MIN_MEMBERS, the payouts count, badge coverage) — one copy, not two`,
       /from "@\/lib\/frats\/roster"/.test(members) &&
-        /if \(!meetsMinMembers\(handles\.length \+ 1\)\) return bad\("NEED_ONE_MEMBER", 422\);/.test(members) &&
+        /if \(editBreaksMinimum\(priorRows, handles\)\) \{\s*return \{\s*ok: false as const,\s*status: 422,\s*body: \{ ok: false, error: "NEED_TWO_MEMBERS" \},\s*\};\s*\}/.test(members) &&
         /if \(!meetsPayoutsRule\(countVerifiedSeats\(seats, isEligible\)\)\) \{\s*return \{\s*ok: false as const,\s*status: 422,\s*body: \{ ok: false, error: "PAYOUTS_NEEDS_3_VERIFIED" \},\s*\};\s*\}/.test(members) &&
         !/const MIN_MEMBERS\s*=/.test(members) && !/isVerifiedHandle|PAYOUT_MIN_VERIFIED/.test(members)
+    );
+    const CREATE = "src/app/api/frats/route.ts";
+    const made = read(CREATE);
+    const few = made.search(/if \(!meetsMinMembers\(handles\.length \+ 1\)\) \{\s*return NextResponse\.json\(\{ ok: false, error: "NEED_TWO_MEMBERS", message: NEED_TWO_WORDS \}, \{ status: 400 \}\);\s*\}/);
+    check(
+      `${CREATE}: a frat is made with three people at least (the shared number, founder 2026-12-30): fewer → 400 NEED_TWO_MEMBERS, said in words, before anything is written`,
+      few > 0 && few < made.search(/prisma\.frat\.create\(/) && !/const MIN_MEMBERS\s*=|NEED_ONE_MEMBER/.test(made)
     );
   }
 
@@ -1629,6 +1655,7 @@ async function main() {
       // judged here too — under the lock, on the seats this edit writes (the
       // plan's, prior bindings kept), against badges read before the
       // transaction, coverage-checked.
+      const minimum = at(/if \(editBreaksMinimum\(priorRows, handles\)\) \{/);
       const payoutsFlag = at(/if \(frat\.payoutsEnabled\) \{\s*const live = await tx\.frat\.findUnique\(\{\s*where: \{ id \},\s*select: \{ payoutsEnabled: true \},\s*\}\);\s*if \(live\?\.payoutsEnabled\) \{/);
       const seatsAt = at(/const seats = \[\{ userId: frat\.creatorId, handle: founderHandle \}, \.\.\.plan\.seats\];/);
       const changed = at(/if \(!badgesCoverSeats\(seats, asked\)\) \{\s*return \{\s*ok: false as const,\s*status: 409,\s*body: \{ ok: false, error: "ROSTER_CHANGED" \},\s*\};\s*\}/);
@@ -1638,10 +1665,10 @@ async function main() {
       const del = t.indexOf("tx.fratMember.deleteMany(");
       const create = t.indexOf("tx.fratMember.createMany(");
       check(
-        "…then, in order and all under it: the roster as it stands, the plan (ROSTER_STALE), the payouts rule on the plan's seats (ROSTER_CHANGED, PAYOUTS_NEEDS_3_VERIFIED), the ban re-read (MEMBER_BANNED), and only then the replace-all",
-        prior > 0 && prior < plan && plan < stale && stale < payoutsFlag && payoutsFlag < seatsAt && seatsAt < changed &&
+        "…then, in order and all under it: the roster as it stands, the plan (ROSTER_STALE), the minimum for an edit that takes somebody off (NEED_TWO_MEMBERS), the payouts rule on the plan's seats (ROSTER_CHANGED, PAYOUTS_NEEDS_3_VERIFIED), the ban re-read (MEMBER_BANNED), and only then the replace-all",
+        prior > 0 && prior < plan && plan < stale && stale < minimum && minimum < payoutsFlag && payoutsFlag < seatsAt && seatsAt < changed &&
           changed < payoutsRule && payoutsRule < banRead && banRead < banHit && banHit < del && del < create,
-        `prior ${prior}, plan ${plan}, stale ${stale}, payouts ${payoutsFlag}, seats ${seatsAt}, changed ${changed}, rule ${payoutsRule}, banRead ${banRead}, banHit ${banHit}, delete ${del}, create ${create}`
+        `prior ${prior}, plan ${plan}, stale ${stale}, minimum ${minimum}, payouts ${payoutsFlag}, seats ${seatsAt}, changed ${changed}, rule ${payoutsRule}, banRead ${banRead}, banHit ${banHit}, delete ${del}, create ${create}`
       );
       const preTx = pt.slice(0, pt.indexOf("prisma.$transaction("));
       check(
@@ -1853,11 +1880,26 @@ async function main() {
     const bget = fnNamed(bsf, "GET");
     const bgetText = bget ? stripComments(bget.getText(bsf), "frats GET") : "";
     check(
-      `${BOARD} GET (the Frats board, and ?mine=1 for the chats dropdown): its one read is readFratBoard(where), answered {ok, frats: frats.map(serializeFrat)} as before`,
+      `${BOARD} GET (the Frats board, and ?mine=1 for a member's own list): its one read of frats is readFratBoard(where), and the board is answered {ok, frats: frats.map(serializeFrat)} as before`,
       !!bget && callsTo(bget, bsf, "readFratBoard").length === 1 &&
-        /const frats = await readFratBoard\(where\);\s*return NextResponse\.json\(\{ ok: true, frats: frats\.map\(serializeFrat\) \}\);/.test(bgetText) &&
+        /const frats = await readFratBoard\(where\);\s*if \(readerId === null\) return NextResponse\.json\(\{ ok: true, frats: frats\.map\(serializeFrat\) \}\);/.test(bgetText) &&
         !/prisma\./.test(bgetText),
-      bgetText.slice(-260)
+      bgetText.slice(-560)
+    );
+    check(
+      "…the last thing said in a frat is for ?mine=1 alone: asked once, after the board has been answered, and readerId is set only where the list was narrowed to the signed-in caller's own",
+      !!bget && callsTo(bget, bsf, "lastSaidIn").length === 1 &&
+        /lastSaidIn\(frats\.map\(\(f\) => f\.id\), readerId\)/.test(bgetText) &&
+        (bgetText.match(/readerId = /g) ?? []).length === 1 &&
+        /members: \{ some: \{ userId: user\.id \} \} \}\],\s*\};\s*readerId = user\.id;\s*\}/.test(bgetText),
+      bgetText.slice(-560)
+    );
+    const lastSrc = read("src/lib/frats/last.ts");
+    check(
+      "…and it says only what the room itself would show them: nothing deleted, no notice, nobody with a live ban, and nothing at all to a caller with one",
+      /r\."deletedAt" IS NULL AND r\."kind" IS NULL/.test(lastSrc) &&
+        /b\."scope" = 'frat:' \|\| f\.id AND b\."userId" = r\."senderId" AND b\."liftedAt" IS NULL/.test(lastSrc) &&
+        /b\."scope" = 'frat:' \|\| f\.id AND b\."userId" = \$\{readerId\} AND b\."liftedAt" IS NULL/.test(lastSrc)
     );
     check(
       "…?mine=1 still narrows to the caller's founded-or-member frats",

@@ -3308,14 +3308,14 @@ export function NewLiveRoomPreview({
           const code = typeof json?.error === "string" ? json.error : null;
           sayBolt(
             code === "MUTED"
-              ? "You're muted by the host, so you can't switch Max Co-Pilot right now."
+              ? "You're muted by the host, so you can't switch Maxx Co-Pilot right now."
               : code === "FORBIDDEN"
-                ? "Only people on stage can switch Max Co-Pilot."
+                ? "Only people on stage can switch Maxx Co-Pilot."
                 : code === "CREATOR_ONLY_CONTEXT"
-                  ? "Only the space's creator can change Max's context."
+                  ? "Only the space's creator can change Maxx's context."
                   : res.status === 403
-                    ? "You can't switch Max Co-Pilot right now."
-                    : "Couldn't switch Max Co-Pilot — try again."
+                    ? "You can't switch Maxx Co-Pilot right now."
+                    : "Couldn't switch Maxx Co-Pilot — try again."
           );
           return;
         }
@@ -3325,7 +3325,7 @@ export function NewLiveRoomPreview({
       })
       .catch(() => {
         setCoPilotEnabled(prev);
-        sayBolt("Couldn't switch Max Co-Pilot — try again.");
+        sayBolt("Couldn't switch Maxx Co-Pilot — try again.");
       });
   };
   // Edit Max AI Lore (⋯ menu, creator-only, Co-Pilot on). Same PUT the
@@ -3352,15 +3352,15 @@ export function NewLiveRoomPreview({
         setCoPilotContext(prev);
         sayBolt(
           json?.error === "CREATOR_ONLY_CONTEXT"
-            ? "Only the space's creator can change Max's lore."
+            ? "Only the space's creator can change Maxx's lore."
             : json?.error === "BAD_REQUEST"
-              ? "Max's lore is too long — keep it under 1,000 characters."
-              : "Couldn't save Max's lore — try again."
+              ? "Maxx's lore is too long — keep it under 1,000 characters."
+              : "Couldn't save Maxx's lore — try again."
         );
       }
     } catch {
       setCoPilotContext(prev);
-      sayBolt("Couldn't save Max's lore — try again.");
+      sayBolt("Couldn't save Maxx's lore — try again.");
     }
   };
   const acceptRequest = (

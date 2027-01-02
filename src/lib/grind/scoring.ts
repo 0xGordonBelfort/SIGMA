@@ -125,9 +125,8 @@ export type ScoredAuthor = {
  *  ⚠️ RECOMPUTE, NEVER INCREMENT (spec §6.5). Callers pass the full current
  *  observation set and get the whole leaderboard back. Three reasons, and all
  *  three are load-bearing:
- *    • a deleted post vanishes from search, so recomputation drops it — which
- *      closes post → farm → delete → keep the points. An incrementing ledger
- *      would bank it forever.
+ *    • a post that is gone from X stops counting (fairPlay.ts), and only a
+ *      recomputation drops it. An incrementing ledger would bank it forever.
  *    • the weights above WILL be tuned; recomputation re-prices history for
  *      free, where a ledger bakes in whichever weights were live that day.
  *    • the pull overlaps its window by an hour on purpose, so an incrementing

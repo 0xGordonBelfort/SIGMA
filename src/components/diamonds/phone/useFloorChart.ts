@@ -38,8 +38,8 @@ export interface FloorChart {
   spanMs: number;
 }
 
-export function useFloorChart(floor: Floor, priceNow: number, sizes: Partial<Record<ChartWindow, CandleSize>>): FloorChart {
-  const [range, setRange] = useState<RangeKey>("1h");
+export function useFloorChart(floor: Floor, priceNow: number, sizes: Partial<Record<ChartWindow, CandleSize>>, first: RangeKey = "1h"): FloorChart {
+  const [range, setRange] = useState<RangeKey>(first);
   const [opened] = useState(() => Date.now());
   const candle = drawnSize(range, sizes[range], FLOOR_AGE_MS, false);
   const made = useMemo(() => {

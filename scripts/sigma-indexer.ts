@@ -78,6 +78,7 @@ import {
 // for a launch mint, which is how we map SwapEvent.pool back to a mint.
 import { DEX_PROGRAM_ID, deriveDexPool } from "../src/lib/solana/dexPrograms";
 import { decodeMarketAccount } from "../src/lib/solana/marketDecode";
+import { readTransaction } from "../src/lib/solanaTransaction";
 import {
   ZEROCAP_GRANT_SEED,
   decodeZeroCapGrantAccount,
@@ -1177,10 +1178,7 @@ async function resolveDexPoolMint(pool: string): Promise<string | null> {
  *  the retry a paid referral would be written with a null referrer. */
 async function getTransactionWithRetry(signature: string) {
   for (let attempt = 1; ; attempt++) {
-    const tx = await connection.getTransaction(signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
+    const tx = await readTransaction(connection, signature);
     if (tx || attempt >= 3) return tx;
     await new Promise((r) => setTimeout(r, 500 * attempt));
   }
@@ -1413,10 +1411,7 @@ async function catchUpDexFromSlot(startSlot: number) {
         continue;
       }
       if (s.err) continue; // tx failed on-chain
-      const tx = await connection.getTransaction(s.signature, {
-        commitment: "confirmed",
-        maxSupportedTransactionVersion: 0,
-      });
+      const tx = await readTransaction(connection, s.signature);
       if (!tx?.meta?.logMessages) continue;
       await processDexTx(s.signature, s.slot, tx.meta.logMessages);
     }
@@ -1651,10 +1646,7 @@ async function catchUpFromSlot(startSlot: number) {
           hitStart = true;
           continue;
         }
-        const tx = await connection.getTransaction(s.signature, {
-          commitment: "confirmed",
-          maxSupportedTransactionVersion: 0,
-        });
+        const tx = await readTransaction(connection, s.signature);
         if (!tx?.meta?.logMessages) continue;
         await processTx(s.signature, s.slot, tx.meta.logMessages);
       }

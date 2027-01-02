@@ -9,16 +9,19 @@ import {
   killAll,
   setHalted,
 } from "@/features/perps/server/testnet";
+import { sendRefused } from "@/features/perps/server/testnetAccess";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
   // Before anything else: neither the halt nor, above all, the resume may be
-  // fired by another site's page.
+  // fired by another site's page, or by anybody but an admin.
   if (!fromThisApp(req)) {
     return NextResponse.json({ ok: false, error: "The request did not come from Sigma." }, { status: 403 });
   }
+  const refused = await sendRefused();
+  if (refused) return NextResponse.json({ ok: false, error: refused.error }, { status: refused.status });
   const body = (await req.json().catch(() => null)) as { resume?: unknown } | null;
   if (body?.resume === true) {
     setHalted(false);

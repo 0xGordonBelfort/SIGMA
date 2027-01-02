@@ -5,7 +5,8 @@
 // The sheet's optional third row (Robinhood equities) is a second key,
 // written in the same call when it was ticked, and by nothing else
 // (src/lib/equities/robinhoodLink.ts). Left unticked, that key is not
-// touched: an authorization given earlier stays.
+// touched: an authorization given earlier stays. The same while the link is
+// switched off (src/lib/equities/linkSwitch.ts), whatever the caller says.
 import "server-only";
 import { supabaseAdmin } from "@/lib/supabase/server";
 import {
@@ -13,6 +14,7 @@ import {
   CONSENT_VERSION,
   type ConsentRecord,
 } from "@/lib/consent-shared";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { EQUITIES_META_KEY, equitiesAuthorization } from "@/lib/equities/robinhoodLink";
 
 export async function recordConsent(
@@ -25,7 +27,7 @@ export async function recordConsent(
   const { error } = await supabaseAdmin.auth.admin.updateUserById(authUserId, {
     app_metadata: {
       [CONSENT_META_KEY]: record,
-      ...(options.equities === true
+      ...(options.equities === true && equitiesLinkOn()
         ? { [EQUITIES_META_KEY]: equitiesAuthorization(via, at) }
         : {}),
     },

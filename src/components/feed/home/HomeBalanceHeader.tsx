@@ -105,12 +105,9 @@
 // voice and text chat with Max AI — no wheel, no mode picker. If the user
 // isn't subscribed, the orb instead opens the bottom-up subscribe drawer with
 // the forty-nine dollar a month offer, same content as the sign-in flow."
-//   subscribed      the Max AI window (max/MaxAIModal). It opens straight on
-//                   the conversation: it has no wheel and no mode picker (the
-//                   old awakening sequence was removed from it long ago). You
-//                   type to Max; his replies can be read aloud from the
-//                   speaker button in its header. There is no microphone
-//                   input in Max yet, and this adds none.
+//   subscribed      Max's drawer (max/phone/MaxDrawer, 2026-12-30): hold the
+//                   button and talk, or type; he answers aloud. The desktop
+//                   keeps its window (max/MaxAIModal).
 //   not subscribed  MaxSubscribeDrawer: the welcome tour's own MAXX AI offer.
 //
 // ⚠️ "SUBSCRIBED" IS THE SERVER'S ANSWER, AND TODAY IT MEANS "AN ADMIN".
@@ -158,6 +155,7 @@ import { warmableLazy } from "@/components/dock/warmableLazy";
 import { searchRoom, type OpenRoom } from "@/components/liveroom/phone/openRoom";
 import { CameraOrOrb, RoomTop } from "@/components/liveroom/phone/RoomTop";
 import { MaxOrb } from "@/components/max/MaxOrb";
+import { devOrbSide, maxUnlocked as drawerOpens } from "@/components/max/phone/unlocked";
 import { openSearch } from "@/components/search/phone/openSearch";
 import { SearchBubble } from "@/components/search/phone/SearchBubble";
 import { SigmaMark } from "@/components/ui/SigmaMark";
@@ -183,18 +181,10 @@ const SAMPLE_GRACE_MS = 6_000;
 // can need: loaded then, and warmed as a finger or pointer reaches the orb
 // (the same split MaxShellOrb makes).
 const maxSurface = warmableLazy(
-  () => import("@/components/max/MaxAIModal"),
-  (m) => m.MaxAIModal
+  () => import("@/components/max/phone/MaxDrawer"),
+  (m) => m.MaxDrawer
 );
-const MaxAIModal = maxSurface.Component;
-
-/** See the header: a development build's way to look at either side of the
- *  orb. Null in every other build, and whenever the address does not ask. */
-function devOrbSide(): "offer" | "chat" | null {
-  if (process.env.NODE_ENV !== "development") return null;
-  const side = new URLSearchParams(window.location.search).get("maxOrb");
-  return side === "offer" || side === "chat" ? side : null;
-}
+const MaxDrawer = maxSurface.Component;
 
 /** The mark's square box. SigmaMark centres the logo in it, 84% of its height
  *  and about 47.5% of its width, so the box is pulled left by the empty quarter
@@ -245,16 +235,20 @@ export function HomeBalanceHeader({
   const sampleModel = useMemo(() => getPortfolioDemo(demo), [demo]);
   const [maxOpen, setMaxOpen] = useState(false);
   const [offerOpen, setOfferOpen] = useState(false);
-  const openOrb = useCallback(() => {
-    const side = devOrbSide() ?? (maxUnlocked ? "chat" : "offer");
+  // Without MAXX AI it is the offer, unless one of their models has a wallet
+  // from before (max/phone/unlocked).
+  const openOrb = useCallback(async () => {
+    const side = devOrbSide() ?? (maxUnlocked || (await drawerOpens()) ? "chat" : "offer");
     if (side === "chat") setMaxOpen(true);
     else setOfferOpen(true);
   }, [maxUnlocked]);
   // Only the conversation is a chunk worth warming, and only for someone the
-  // orb will open it for.
+  // orb will open it for. Whether it is, is asked by the press before the tap.
   const warm = useCallback(() => {
     if (maxUnlocked) void maxSurface.warm();
+    else void drawerOpens();
   }, [maxUnlocked]);
+  const closeMax = useCallback(() => setMaxOpen(false), []);
   const closeOffer = useCallback(() => setOfferOpen(false), []);
   const closeSearch = useCallback(() => searchRoom(false), []);
   const inRoom = room !== null;
@@ -292,9 +286,10 @@ export function HomeBalanceHeader({
     <button
       type="button"
       className={s.orb}
-      aria-label="Open Max AI"
+      aria-label="Open Maxx AI"
       aria-haspopup="dialog"
-      onClick={openOrb}
+      onClick={() => void openOrb()}
+      onPointerDown={warm}
       onPointerEnter={warm}
       onFocus={warm}
     >
@@ -348,7 +343,7 @@ export function HomeBalanceHeader({
       </div>
       {/* Mounted only once asked for: an always-mounted copy would fetch its
           chunk on every page load. */}
-      {maxOpen ? <MaxAIModal open onClose={() => setMaxOpen(false)} /> : null}
+      {maxOpen ? <MaxDrawer onClose={closeMax} /> : null}
       {offerOpen ? <MaxSubscribeDrawer onClose={closeOffer} /> : null}
     </section>
   );

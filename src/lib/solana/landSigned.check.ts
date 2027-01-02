@@ -162,11 +162,17 @@ async function main() {
   lag = 0;
   check("at its last block it can still land", (await askChain(connection, signature!, LAST_BLOCK)) === null);
   chain.height = LAST_BLOCK + 1;
+  check("one block later it can be in that one", (await askChain(connection, signature!, LAST_BLOCK)) === null);
+  chain.height += 32;
+  chain.slot += 32;
   const gone = await askChain(connection, signature!, LAST_BLOCK);
-  check("one block later, and not there: gone", gone?.landed === false, gone);
+  check("that one settled, and not there: gone", gone?.landed === false, gone);
   lag = 1;
-  check("a node that has not seen that block yet is not believed", (await askChain(connection, signature!, LAST_BLOCK)) === null);
+  check("a node that has not seen it settled is not believed", (await askChain(connection, signature!, LAST_BLOCK)) === null);
   lag = 0;
+  // As many blocks on, but thirty of the slots stayed empty: that block is further back.
+  chain.slot += 30;
+  check("nor is the one that says how far the chain is, where the two differ", (await askChain(connection, signature!, LAST_BLOCK))?.landed === false);
   check("with no last block on record it is never called gone", (await askChain(connection, signature!, Infinity)) === null);
   looks = 0;
   world = (look) => (chain.tx = look >= 2 ? CONFIRMED : null);

@@ -1,415 +1,174 @@
-// POST /api/affiliates/claim — claim v1: batch every `pending`
-// AffiliatePayout owed to the viewer into ONE on-chain USDC transfer
-// from the referral-payouts hot wallet, then mark the rows paid.
+// POST /api/affiliates/claim: pays out all the referral rewards somebody is owed, for
+// the subscriptions of the people they brought and for their trades, in ONE transfer of
+// USDC from the payouts wallet to their Sigma wallet.
 //
-// ⚠️ DELIBERATELY NOT ENTITLEMENT-GATED. The referral program is gated
-// behind the $18 Matrix subscription / $9 Delta badge (see
-// src/lib/referralProgram.ts), but that gate governs ACCRUAL, not
-// WITHDRAWAL. Per the perk-only lapse rule, a referrer whose subscription
-// lapses keeps every dollar already earned and simply stops earning new
-// ones — the gate lives at payout-WRITE time (resolveGatedPayoutPayee) and
-// at swap-build time (resolveReferrerWallet). Adding a gate here would
-// strand money a lapsed user is genuinely owed, which is not what
-// "perk-only" means. Do not "tighten" this without an explicit founder go.
+// ⚠️ DELIBERATELY NOT ENTITLEMENT-GATED. Whatever decides who may EARN
+// (src/lib/referralProgram.ts) never decides who may be PAID: a referrer who
+// loses the right to new rewards keeps every dollar already earned. Do not add
+// a gate here without an explicit founder go.
 //
-// Deliberately NO new tables (schema rule): the batch lives entirely on
-// the AffiliatePayout rows — `status` walks pending → processing → paid,
-// `paidAt` + `externalId` (the tx signature) record the settlement. A
-// future AffiliateClaim table can be backfilled from externalId groups.
+// The order is what makes a reward payable once (src/lib/referralClaim.ts):
+//   1. a claim left under way earlier is ended first, by what the chain shows of it
+//   2. what is owed is added up: $10 at least, and the payouts wallet has to have it
+//   3. the transfer is signed, and the node tries it out; nothing is sent
+//   4. its rewards are taken, pending → processing, with its signature on each; if one
+//      of them is in another claim by now, none is taken and nothing is sent (409)
+//   5. it is sent, and the chain is asked for it by its signature
+//   6. there: paid. Not there, and too late to get there: pending again (502). Not known
+//      yet when the time is up: it stays processing (202), and 1. ends it, for the next
+//      claim or in the hourly job.
 //
-// Flow:
-//   1. Auth + rate limit (3 claims/hour) + payout wallet resolution
-//      (payoutWallet(): embedded Sigma Wallet first, legacy fallback).
-//   2. 503 CLAIMS_NOT_CONFIGURED when REFERRAL_PAYOUTS_SECRET_KEY is
-//      absent (UI shows "claims opening soon"); 503 PAYOUTS_UNDERFUNDED
-//      when the float can't cover the batch (rows stay pending).
-//   3. DB transaction: select pending rows, enforce the $10 minimum,
-//      flip them to `processing` — the flip is the double-send guard: a
-//      concurrent claim's updateMany sees fewer rows than it selected
-//      and aborts with 409 CLAIM_IN_PROGRESS.
-//   4. ONE SPL transfer hot-wallet → claimant ATA (idempotent ATA
-//      create, payer = hot wallet), WithdrawModal's confirm strategy
-//      (fresh blockhash + lastValidBlockHeight raced against a hard
-//      timeout).
-//   5. Outcomes:
-//        confirmed        → rows: paid + paidAt + externalId=sig
-//        provably dead    → rows: back to pending (retry safe) — 502
-//        send REJECTED    → JSON-RPC error / preflight failure / HTTP
-//                           4xx: never broadcast → back to pending — 502
-//        send THREW (net) → the signature is taken from the signed tx
-//                           BEFORE submit, then resolved by status +
-//                           block height; only a provably dead or failed
-//                           tx reverts, anything else is UNKNOWN
-//        UNKNOWN          → rows STAY `processing` + loud server log;
-//                           202 { status: "processing", signature }.
-//                           Never auto-retried: the signed transfer may
-//                           still land, and a second send would pay
-//                           twice. RECOVERY (manual, documented in
-//                           docs/referral-payouts.md): check the sig on
-//                           the explorer — landed: mark rows paid with
-//                           it; dead: flip them back to pending.
+// 503 CLAIMS_NOT_CONFIGURED without REFERRAL_PAYOUTS_SECRET_KEY, 503 PAYOUTS_UNDERFUNDED
+// when the wallet can't cover the claim. Three claims an hour. docs/referral-payouts.md.
 import { NextResponse } from "next/server";
-import bs58 from "bs58";
-import {
-  Connection,
-  Transaction,
-  PublicKey,
-  SendTransactionError,
-  TransactionExpiredBlockheightExceededError,
-} from "@solana/web3.js";
+import { PublicKey, TransactionInstruction, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import {
   createAssociatedTokenAccountIdempotentInstruction,
   createTransferInstruction,
   getAssociatedTokenAddressSync,
 } from "@solana/spl-token";
 import { requireUser } from "@/lib/auth";
-import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { closeOpenClaims, owedRewards, RAW_PER_CENT, settleRewards, takeRewards } from "@/lib/referralClaim";
 import { payoutWallet } from "@/lib/referralCore";
 import { getReferralPayoutsKeypair } from "@/lib/referralPayouts";
-import { SOLANA_RPC_URL, USDC_MINT } from "@/lib/solanaConfig";
+import type { Claim } from "@/lib/referralTrades";
+import { landSigned, signatureOf, type Landing } from "@/lib/solana/landSigned";
+import { getConnection, USDC_MINT } from "@/lib/solanaConfig";
+
+/** The wait for the chain, and time for the rest. */
+export const maxDuration = 60;
+
+const MEMO_PROGRAM = new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr");
 
 /** Minimum claim — keeps dust batches from wasting network fees. */
 const MIN_CLAIM_CENTS = 10 * 100;
-/** Hard confirmation ceiling (same belt-and-suspenders as WithdrawModal). */
-const CONFIRM_TIMEOUT_MS = 60_000;
+/** How long a claim waits to hear that it was paid. It takes a few seconds. */
+const WAIT_MS = 40_000;
+
+const no = (error: string, status: number, more: object = {}) => NextResponse.json({ error, ...more }, { status });
+
+/** Where somebody's USDC is kept. Null for an address that no wallet can have. */
+function usdcAccountOf(wallet: string | null): { owner: PublicKey; account: PublicKey } | null {
+  if (!wallet) return null;
+  try {
+    const owner = new PublicKey(wallet);
+    return { owner, account: getAssociatedTokenAddressSync(USDC_MINT, owner) };
+  } catch {
+    return null; // not on the curve: a program's address, which nobody signs for
+  }
+}
+
+/** `work`, or null when it takes longer. */
+async function within<T>(ms: number, work: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((done) => (timer = setTimeout(() => done(null), ms)));
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 
 export async function POST() {
   let me;
   try {
     me = await requireUser();
   } catch {
-    return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
+    return no("UNAUTHORIZED", 401);
   }
 
-  const gate = await rateLimit(`affiliate-claim:${me.id}`, {
-    max: 3,
-    windowMs: 60 * 60 * 1000,
-  });
+  const gate = await rateLimit(`affiliate-claim:${me.id}`, { max: 3, windowMs: 60 * 60 * 1000 });
   if (!gate.ok) return rateLimited(gate.retryAfterMs);
 
-  // Destination — embedded Sigma Wallet first, legacy external fallback.
   const destination = payoutWallet({
     id: me.id,
     embeddedWalletAddress: me.embeddedWalletAddress ?? null,
     walletAddress: me.walletAddress ?? null,
   });
-  if (!destination) {
-    return NextResponse.json({ error: "NO_PAYOUT_WALLET" }, { status: 400 });
-  }
+  const to = usdcAccountOf(destination);
+  if (!to) return no("NO_PAYOUT_WALLET", 400);
 
   const hot = getReferralPayoutsKeypair();
-  if (!hot) {
-    return NextResponse.json(
-      { error: "CLAIMS_NOT_CONFIGURED" },
-      { status: 503 }
-    );
+  if (!hot) return no("CLAIMS_NOT_CONFIGURED", 503);
+
+  const connection = getConnection();
+  const underWay = await closeOpenClaims(connection, me.id);
+
+  const owed = await owedRewards(me.id);
+  if (owed.microUsd < BigInt(MIN_CLAIM_CENTS) * RAW_PER_CENT) {
+    return underWay > 0
+      ? no("CLAIM_IN_PROGRESS", 409)
+      : no("MINIMUM_NOT_MET", 400, { pendingCents: Number(owed.microUsd / RAW_PER_CENT), minimumCents: MIN_CLAIM_CENTS });
   }
 
-  // ── Batch + double-send guard: pending → processing, atomically ──
-  let ids: string[] = [];
-  let totalCents = 0;
+  const float = getAssociatedTokenAddressSync(USDC_MINT, hot.publicKey);
   try {
-    await prisma.$transaction(async (tx) => {
-      const rows = await tx.affiliatePayout.findMany({
-        where: { payeeId: me.id, status: "pending" },
-        select: { id: true, amountUsdCents: true },
-      });
-      ids = rows.map((r) => r.id);
-      totalCents = rows.reduce((s, r) => s + r.amountUsdCents, 0);
-      if (totalCents < MIN_CLAIM_CENTS) {
-        throw new Error("MINIMUM_NOT_MET");
-      }
-      const flipped = await tx.affiliatePayout.updateMany({
-        where: { id: { in: ids }, status: "pending" },
-        data: { status: "processing" },
-      });
-      if (flipped.count !== ids.length) {
-        // Another claim raced us — abort; their flip owns these rows.
-        throw new Error("CLAIM_IN_PROGRESS");
-      }
-    });
+    const { value } = await connection.getTokenAccountBalance(float, "confirmed");
+    if (BigInt(value.amount) < owed.microUsd) {
+      console.error(`[affiliates/claim] payouts wallet underfunded: need ${owed.microUsd}, have ${value.amount}`);
+      return no("PAYOUTS_UNDERFUNDED", 503);
+    }
   } catch (e) {
-    const msg = e instanceof Error ? e.message : "";
-    if (msg === "MINIMUM_NOT_MET") {
-      return NextResponse.json(
-        {
-          error: "MINIMUM_NOT_MET",
-          pendingCents: totalCents,
-          minimumCents: MIN_CLAIM_CENTS,
-        },
-        { status: 400 }
-      );
-    }
-    if (msg === "CLAIM_IN_PROGRESS") {
-      return NextResponse.json({ error: "CLAIM_IN_PROGRESS" }, { status: 409 });
-    }
-    throw e;
+    // No account, or no answer: nobody knows that it can pay.
+    console.error(`[affiliates/claim] payouts wallet not read: ${e instanceof Error ? e.message : e}`);
+    return no("PAYOUTS_UNDERFUNDED", 503);
   }
 
-  const revertToPending = () =>
-    prisma.affiliatePayout
-      .updateMany({
-        where: { id: { in: ids }, status: "processing" },
-        data: { status: "pending" },
-      })
-      .catch(() => {});
-
-  const connection = new Connection(SOLANA_RPC_URL, "confirmed");
-  const destPk = new PublicKey(destination);
-  const hotAta = getAssociatedTokenAddressSync(USDC_MINT, hot.publicKey);
-  const destAta = getAssociatedTokenAddressSync(USDC_MINT, destPk);
-  // USDC has 6 decimals; amounts are stored in cents → ×10^4.
-  const amountAtomic = BigInt(totalCents) * 10_000n;
-
-  // Float check — fail closed BEFORE broadcasting (rows revert).
+  let raw: Uint8Array;
+  let claim: Claim;
   try {
-    const bal = await connection.getTokenAccountBalance(hotAta, "confirmed");
-    if (BigInt(bal.value.amount) < amountAtomic) {
-      await revertToPending();
-      console.error(
-        `[affiliates/claim] payouts wallet underfunded: need ${amountAtomic}, have ${bal.value.amount}`
-      );
-      return NextResponse.json(
-        { error: "PAYOUTS_UNDERFUNDED" },
-        { status: 503 }
-      );
-    }
-  } catch {
-    await revertToPending();
-    return NextResponse.json({ error: "PAYOUTS_UNDERFUNDED" }, { status: 503 });
-  }
-
-  let sig: string | null = null;
-  try {
-    const tx = new Transaction();
-    // Idempotent ATA create for the claimant (payer = hot wallet) — a
-    // fresh Sigma Wallet with no USDC yet Just Works.
-    tx.add(
-      createAssociatedTokenAccountIdempotentInstruction(
-        hot.publicKey,
-        destAta,
-        destPk,
-        USDC_MINT
-      )
+    const newest = await connection.getLatestBlockhash("confirmed");
+    const transfer = new VersionedTransaction(
+      new TransactionMessage({
+        payerKey: hot.publicKey,
+        recentBlockhash: newest.blockhash,
+        instructions: [
+          // No two claims are one transfer, even of the same sum in the same moment: each
+          // would take it for its own, and it pays one of them.
+          new TransactionInstruction({ programId: MEMO_PROGRAM, keys: [], data: Buffer.from(`Sigma referral rewards ${crypto.randomUUID()}`) }),
+          // Theirs may not have held USDC yet.
+          createAssociatedTokenAccountIdempotentInstruction(hot.publicKey, to.account, to.owner, USDC_MINT),
+          createTransferInstruction(float, to.account, hot.publicKey, owed.microUsd),
+        ],
+      }).compileToV0Message()
     );
-    tx.add(
-      createTransferInstruction(hotAta, destAta, hot.publicKey, amountAtomic)
-    );
-
-    const blockhash = await connection.getLatestBlockhash("confirmed");
-    tx.feePayer = hot.publicKey;
-    tx.recentBlockhash = blockhash.blockhash;
-    tx.sign(hot);
-
-    // The txid is the fee-payer signature, fixed at SIGNING time. Take it
-    // from the signed tx BEFORE submitting: if sendRawTransaction throws
-    // after the RPC already forwarded the transfer (lost response, socket
-    // reset, gateway timeout), we must still hold the signature — otherwise
-    // the catch below would read "never sent", revert the rows to pending
-    // and a second claim would pay the same batch twice.
-    if (!tx.signature || tx.signature.every((b) => b === 0)) {
-      throw new Error("UNSIGNED"); // nothing broadcast — sig stays null
-    }
-    const signedSig = bs58.encode(tx.signature);
-    sig = signedSig;
-
-    try {
-      await connection.sendRawTransaction(tx.serialize(), {
-        preflightCommitment: "confirmed",
-      });
-    } catch (sendErr) {
-      // Classify BEFORE polling. A JSON-RPC error answer to sendTransaction
-      // (preflight/simulation failure, 'Blockhash not found', fee payer out
-      // of SOL) or a 4xx from the RPC gateway (429 after web3.js's own
-      // retries, 401/403) means the node rejected the transfer and never
-      // forwarded it — revert at once so the user can retry. Polling those
-      // would only end in "unknown" (the blockhash outlives the poll budget)
-      // and lock the balance in `processing` for nothing.
-      if (classifySendError(sendErr) === "rejected") {
-        console.warn(
-          `[affiliates/claim] send rejected before broadcast (${
-            sendErr instanceof Error ? sendErr.message.split("\n")[0] : "unknown"
-          }) — payouts reverted to pending`
-        );
-        await revertToPending();
-        return NextResponse.json(
-          { error: "CLAIM_SEND_FAILED" },
-          { status: 502 }
-        );
-      }
-      // Network-level failure (socket reset, gateway 5xx, timeout): the RPC
-      // may have forwarded the transfer before the response was lost.
-      // Resolve by the signature until the blockhash provably expires;
-      // only then is a revert safe.
-      const settled = await resolveSentSignature(
-        connection,
-        signedSig,
-        blockhash.lastValidBlockHeight
-      );
-      if (settled === "dead" || settled === "failed") {
-        await revertToPending();
-        return NextResponse.json(
-          { error: "CLAIM_SEND_FAILED" },
-          { status: 502 }
-        );
-      }
-      if (settled === "unknown") throw sendErr; // → 202 processing below
-      // settled === "confirmed": it landed despite the thrown send.
-      await prisma.affiliatePayout.updateMany({
-        where: { id: { in: ids }, status: "processing" },
-        data: { status: "paid", paidAt: new Date(), externalId: signedSig },
-      });
-      return NextResponse.json({
-        ok: true,
-        signature: signedSig,
-        claimedCents: totalCents,
-        payouts: ids.length,
-        destination,
-      });
-    }
-
-    const conf = await Promise.race([
-      connection.confirmTransaction(
-        {
-          signature: signedSig,
-          blockhash: blockhash.blockhash,
-          lastValidBlockHeight: blockhash.lastValidBlockHeight,
-        },
-        "confirmed"
-      ),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("CONFIRM_TIMEOUT")), CONFIRM_TIMEOUT_MS)
-      ),
-    ]);
-    if (conf.value.err) {
-      // Landed AND failed — funds didn't move; rows can retry.
-      await revertToPending();
-      return NextResponse.json({ error: "CLAIM_SEND_FAILED" }, { status: 502 });
-    }
-
-    await prisma.affiliatePayout.updateMany({
-      where: { id: { in: ids }, status: "processing" },
-      data: { status: "paid", paidAt: new Date(), externalId: signedSig },
-    });
-    return NextResponse.json({
-      ok: true,
-      signature: signedSig,
-      claimedCents: totalCents,
-      payouts: ids.length,
-      destination,
-    });
+    transfer.sign([hot]);
+    raw = transfer.serialize();
+    const tx = signatureOf(raw);
+    if (!tx) throw new Error("it has no signature");
+    const { value: tried } = await connection.simulateTransaction(transfer, { commitment: "confirmed", sigVerify: true });
+    if (tried.err) throw new Error(`it would fail with ${JSON.stringify(tried.err)}`);
+    claim = { tx, till: newest.lastValidBlockHeight };
+    if (!(await takeRewards(me.id, owed, claim))) return no("CLAIM_IN_PROGRESS", 409);
   } catch (e) {
-    if (!sig || e instanceof TransactionExpiredBlockheightExceededError) {
-      // Pre-broadcast failure, or provably-dead tx — retry is safe.
-      await revertToPending();
-      return NextResponse.json({ error: "CLAIM_SEND_FAILED" }, { status: 502 });
-    }
-    // UNKNOWN outcome — the signed transfer may still land. Rows stay
-    // `processing` (excluded from future claims) for MANUAL review;
-    // never auto-retry, a second send would pay twice.
-    console.error(
-      `[affiliates/claim] UNKNOWN OUTCOME — payouts ${ids.join(",")} left processing; verify sig ${sig} on the explorer (recovery: docs/referral-payouts.md)`
-    );
-    return NextResponse.json(
-      { status: "processing", signature: sig },
-      { status: 202 }
-    );
+    // Nothing was sent. If the rewards were taken after all and only that answer was
+    // lost, they name a transfer nobody will ever see, and come back.
+    console.error(`[affiliates/claim] not sent: ${e instanceof Error ? e.message : e}`);
+    return no("CLAIM_SEND_FAILED", 502);
   }
-}
 
-/**
- * Did a thrown sendRawTransaction provably never broadcast?
- *   "rejected"  — the RPC answered with a JSON-RPC error (web3.js wraps
- *                 it as SendTransactionError: preflight/simulation
- *                 failure, blockhash not found, insufficient funds for
- *                 fee) or with an HTTP 4xx (429 rate limit, auth). The
- *                 node refused the request before forwarding it.
- *                 EXCEPTION: "already been processed" means it DID land.
- *                 Connection refused / DNS failure: the request never
- *                 left this process.
- *   "ambiguous" — everything else (socket reset mid-response, gateway
- *                 5xx/408, timeouts): the transfer may be in flight.
- */
-function classifySendError(err: unknown): "rejected" | "ambiguous" {
-  if (!(err instanceof Error)) return "ambiguous";
-  const msg = err.message ?? "";
-  if (/already been processed|AlreadyProcessed/i.test(msg)) return "ambiguous";
-  if (err instanceof SendTransactionError) return "rejected";
-  // web3.js's HTTP client throws `${status} ${statusText}: ${body}`.
-  const http = /^(\d{3}) /.exec(msg);
-  if (http) {
-    const code = Number(http[1]);
-    return code >= 400 && code < 500 && code !== 408 ? "rejected" : "ambiguous";
+  const end: Landing | null = await within(
+    WAIT_MS,
+    // `relayed`: a no to the sending ends nothing. A provider can pass it on to one node
+    // and answer with another's no.
+    landSigned(connection, raw, { lastValidBlockHeight: claim.till, relayed: true, send: { preflightCommitment: "confirmed" } })
+  );
+  if (!end) {
+    console.warn(`[affiliates/claim] ${claim.tx} not seen on chain yet: its rewards stay processing until it is known`);
+    return NextResponse.json({ status: "processing", signature: claim.tx }, { status: 202 });
   }
-  // fetch() failures carry the socket error on `cause`. Only errors that
-  // prove the request never reached the RPC count as rejected.
-  const cause = (err as { cause?: { code?: unknown } }).cause;
-  const code = typeof cause?.code === "string" ? cause.code : "";
-  if (
-    code === "ECONNREFUSED" ||
-    code === "ENOTFOUND" ||
-    code === "EAI_AGAIN" ||
-    code === "ERR_INVALID_URL"
-  ) {
-    return "rejected";
-  }
-  return "ambiguous";
-}
 
-/** Budget for resolving a thrown send — stays under the route's own
- *  confirm ceiling so the request never hangs past CONFIRM_TIMEOUT_MS. */
-const RESOLVE_BUDGET_MS = 55_000;
-const RESOLVE_GAP_MS = 2_500;
-
-/**
- * After a thrown sendRawTransaction: poll the signature (with history
- * search) until it is found, or the blockhash's lastValidBlockHeight has
- * passed with the signature still absent (provably dead — no later block
- * can include it). Anything short of that is "unknown" and the caller
- * must leave the rows `processing`.
- */
-async function resolveSentSignature(
-  connection: Connection,
-  sig: string,
-  lastValidBlockHeight: number
-): Promise<"confirmed" | "failed" | "dead" | "unknown"> {
-  const deadline = Date.now() + RESOLVE_BUDGET_MS;
-  while (Date.now() < deadline) {
-    try {
-      const { value } = await connection.getSignatureStatuses([sig], {
-        searchTransactionHistory: true,
-      });
-      const st = value[0];
-      if (
-        st &&
-        (st.confirmationStatus === "confirmed" ||
-          st.confirmationStatus === "finalized")
-      ) {
-        return st.err == null ? "confirmed" : "failed";
-      }
-      if (!st) {
-        const height = await connection.getBlockHeight("confirmed");
-        if (height > lastValidBlockHeight) {
-          // Re-check once AFTER observing expiry: a status that appeared
-          // between the two reads must win over "dead".
-          const again = await connection.getSignatureStatuses([sig], {
-            searchTransactionHistory: true,
-          });
-          const st2 = again.value[0];
-          if (!st2) return "dead";
-          if (
-            st2.confirmationStatus === "confirmed" ||
-            st2.confirmationStatus === "finalized"
-          ) {
-            return st2.err == null ? "confirmed" : "failed";
-          }
-        }
-      }
-    } catch {
-      // transient RPC error — keep polling
-    }
-    await new Promise((r) => setTimeout(r, RESOLVE_GAP_MS));
+  const paid = end.landed && !end.err;
+  if (!paid) console.warn(`[affiliates/claim] ${claim.tx} paid nobody: ${end.landed ? JSON.stringify(end.err) : (end.error?.message ?? "never on chain")}`);
+  try {
+    await settleRewards(me.id, claim, paid);
+  } catch (e) {
+    // The chain has the answer, and it is asked again.
+    console.error(`[affiliates/claim] ${claim.tx} (${paid ? "paid" : "not paid"}) not written down: ${e instanceof Error ? e.message : e}`);
   }
-  return "unknown";
+  if (!paid) return no("CLAIM_SEND_FAILED", 502);
+  return NextResponse.json({
+    ok: true,
+    signature: claim.tx,
+    claimedCents: Number(owed.microUsd / RAW_PER_CENT),
+    payouts: owed.plans.length + owed.trades.length,
+    destination,
+  });
 }

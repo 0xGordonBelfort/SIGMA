@@ -3,7 +3,7 @@
 // ╠═══════════════════════════════════════════════════════════════════════╣
 // ║  Every number the founder specified for the referral program lives     ║
 // ║  here ONCE, as a named constant. Nothing downstream may hard-code a    ║
-// ║  0.39, a 0.20, a 15 bps or a 15_000_000 — import from here.            ║
+// ║  0.39, a 0.20 or a 0.25 — import from here.                            ║
 // ║                                                                        ║
 // ║  SOURCE OF TRUTH: founder directive, 2026-08-01 ("money & entitlements ║
 // ║  round"). It SUPERSEDES the previously-"locked" flat $7 / $19          ║
@@ -17,9 +17,13 @@
 // ║       • 39% of every $18/mo Matrix plan payment                        ║
 // ║       • 20% of every $99/mo Founder/Org plan payment                   ║
 // ║                                                                        ║
-// ║  2) VOLUME side (on-chain, SOL, paid by the swap program itself)       ║
-// ║       • 0.10% of transaction volume, UP TO $15M market cap             ║
-// ║       • at/above $15M market cap the referral slice is 0               ║
+// ║  2) TRADING side (USD, kept on each order, src/lib/referralTrades.ts)  ║
+// ║       • 25% of Sigma's fee on every coin and stock that did NOT        ║
+// ║         launch on Sigma                                                ║
+// ║       • nothing on coins launched on Sigma                             ║
+// ║                                                                        ║
+// ║  Both are shown with the Rewards and paid by ONE claim                 ║
+// ║  (POST /api/affiliates/claim).                                         ║
 // ║                                                                        ║
 // ║  ── WHO MAY EARN: EVERY ACCOUNT ────────────────────────────────────── ║
 // ║  The program is OPEN. Founder, 2026-12-23: "Referrals will go to       ║
@@ -49,13 +53,7 @@
 //     drift from the arithmetic.
 // The DB-touching entitlement gate lives in src/lib/referral.ts.
 
-import {
-  REFERRAL_FEE_BPS,
-  DEX_REFERRAL_FEE_BPS,
-  DEX_LARGE_REFERRAL_FEE_BPS,
-  DEX_LARGE_TIER_MARKET_CAP_USD,
-  BPS_DENOMINATOR,
-} from "@/lib/launchpad/fees";
+import { REFERRER_SHARE_PCT, referralShare } from "@/lib/launchpad/fees";
 
 /* ══ 1. WHO MAY EARN ════════════════════════════════════════════════════ */
 
@@ -182,138 +180,32 @@ export function referralSubCutAtListLabel(plan: ReferralSubPlan): string {
   return `$${referralSubCutAtListUsd(plan).toFixed(2)}`;
 }
 
-/* ══ 3. VOLUME SIDE ═════════════════════════════════════════════════════ */
+/* ══ 3. TRADING SIDE ════════════════════════════════════════════════════ */
 
 /**
- * 0.10% of transaction volume — 10 basis points, since the 2026-09-18 fee
- * migration moved the DEX referral leg. It was 0.15% / 15 bps before that.
+ * A QUARTER OF SIGMA'S FEE on every trade a referred person makes in a coin or a
+ * stock that did not launch on Sigma. Founder, 2027-01-01: "25% of all volumne for
+ * tokens not launched with us"; the flat quarter of the fee is theirs of 2026-12-25.
+ * On $1,000 that is $1.75 on Solana, where the fee is 0.70%, and $1.25 on the other
+ * networks, where it is 0.50%.
  *
- * ⚠️ THIS FOLLOWS THE DEX LEG, NOT THE BONDING LEG. It used to alias
- * `REFERRAL_FEE_BPS` (bonding) on the reasoning that both tiers happened to be
- * 15 bps. They diverged — the 2026-09-06 split moved bonding referral to 10 bps
- * while the DEX tier stayed at 15 — and the alias silently re-rated this whole
- * programme to 0.10%, advertising a number the chain did not pay. The two have
- * now CONVERGED again at 10, so the alias would be correct by value either way.
- * Keep it bound to the DEX leg regardless: matching numbers are a coincidence
- * of this migration, and the reason below is what actually makes it right.
+ * It comes out of Sigma's fee, so nobody pays more for having been brought in. What
+ * it is counted from and how it is kept: src/lib/referralTrades.ts.
  *
- * The DEX leg is the correct source because this programme IS the AMM volume
- * programme: it is capped at a $15M MARKET CAP, which only a graduated token
- * has, and it is paid on chain by programs/sigma-dex
- * (STD_REFERRAL_FEE_BPS = 10, constants.rs:65). A bonding-curve trade has no
- * market cap to compare against the ceiling.
- *
- * ⚠️ THIS BLOCK DESCRIBED AN OPEN DIVERGENCE THAT IS CLOSED, AND EVERY ONE OF
- * ITS THREE CLAIMS IS NOW FALSE. It read: "verifyReferralRuleSheet() still
- * asserts 15 and will now report 'Volume rate is 10 bps, founder specified 15
- * bps (0.15%)' … Nothing in verify:all reports the divergence either: this
- * function is reached only by scripts/referral-program-check.ts, which is
- * wired to no npm script."
- *   · verifyReferralRuleSheet() asserts 10, not 15 (see its body below:
- *     `if (REFERRAL_VOLUME_BPS !== 10)`), so it reports no divergence;
- *   · the founder-specified rate was settled AT 10 — a 15 bps payout would
- *     have exceeded the leg it is paid out of, which is why it moved;
- *   · the checker IS wired: `verify:referral` runs
- *     scripts/referral-program-check.ts and is one of the 40 gates in
- *     `verify:all`.
- * Left as a note rather than deleted because "this rate is unpinned" is the
- * kind of claim that stops the next reader looking for the gate that pins it.
+ * ── NOTHING ON COINS LAUNCHED ON SIGMA ──
+ * Their 1.30% is split by the contracts between the creator, Sigma and the pool.
+ * Until 2027-01-01 this sheet promised a referrer 0.10% of that volume, up to a $15M
+ * market cap. The swap has one place to name a payee, and since the fee split
+ * (2026-10-11) it is the creator's own team wallet, so no referrer was paid by it.
+ * An outside coin in a pool on Sigma's own exchange is the exception, in the
+ * contract itself: it pays 0.20 of its 0.70 to the wallet resolveReferrerWallet
+ * names (src/lib/referral.ts), at once, on chain.
  */
-export const REFERRAL_VOLUME_BPS = DEX_REFERRAL_FEE_BPS;
+export const REFERRAL_TRADE_PCT = REFERRER_SHARE_PCT;
 
-/**
- * The $15M market-cap CEILING on the volume side.
- *
- * ── HOW IT IS EVALUATED (stated precisely, because this is the part most
- *    likely to be got wrong) ──
- * PER-TRADE, against the token's market cap AT TRADE TIME. It is NOT a
- * lifetime cap per token and NOT a cumulative-volume cap: nothing is
- * accumulated, nothing is remembered. Each individual swap looks at where the
- * token sits right now and charges the tier that applies to that swap. A token
- * that crosses $15M stops paying referral on subsequent trades; a token that
- * falls back under $15M resumes. Every trade before the crossing keeps what it
- * already paid.
- *
- * The boundary is INCLUSIVE-ABOVE: `>= 15_000_000` is above the ceiling
- * (referral = 0), `< 15_000_000` is below it (referral = 10 bps). Exactly
- * $15,000,000.00 is therefore ABOVE. That is the incumbent `resolveDexTier`
- * comparison in fees.ts and is preserved rather than re-derived.
- *
- * ── WHAT HAPPENS TO THE SLICE ABOVE THE CEILING ──
- * It is NOT folded to House. Above $15M the whole fee schedule changes: the
- * total drops 130 bps → 30 bps (creator 5 / house 5 / LP 20 / referral 0), so
- * the 10 bps is simply never charged — the TRADER keeps it.
- *
- * ⚠️ AND IT IS NOT FOLDED TO HOUSE BELOW THE CEILING EITHER. This paragraph
- * used to close by contrasting the cap with "the *unreferred* case BELOW the
- * ceiling, where the 10 bps does fold to House (computeTradeFeesForTier in
- * fees.ts)". That contrast is gone, and it cited the very function that now
- * does the opposite: `dex_standard` carries `referralInsideCreator`, so an
- * unreferred swap leaves the slice in the CREATOR's leg — Sigma's 60 is
- * identical referred and unreferred, which `verify:referral` §4 asserts as an
- * equality across both breakdowns. sigma-dex agrees on chain (`compute_fees`
- * adds the slice to `creator` on every non-`Payable` referrer state).
- *
- * So the two cases differ in WHO keeps the 10 bps, and House is neither
- * answer: above the cap the TRADER never pays it, below the cap an
- * undelegated CREATOR keeps it. The one surviving fold to house is a venue
- * with NO creator (`nonplatform_*`, and sigma-dex's permissionless Tier 2
- * where `creator == Pubkey::default()`), because there is no creator leg to
- * return it to.
- *
- * ── ON-CHAIN AUTHORITY ──
- * The swap decides the tier itself, on every trade, from the pool's own
- * pre-trade reserves and the mint's supply against a fixed line in LAMPORTS
- * (poolIsLargeCap in src/lib/solana/dexPoolDecode.ts) — not from a USD number
- * the server sends and not from a stored flag. This constant governs what
- * Sigma DISPLAYS and what the server attributes; the pool's reserves are what
- * actually move lamports. ⚠️ They are NOT the same test: this ceiling is in
- * dollars and the chain's line is in SOL, so the two part by however far SOL
- * has moved from the rate the line was set at (about $88). Near the line the
- * server's attribution can disagree with the tier a trade was charged.
- */
-export const REFERRAL_VOLUME_MAX_MARKET_CAP_USD =
-  DEX_LARGE_TIER_MARKET_CAP_USD;
-
-/** "0.10%" — the volume rate as copy. Derived, never typed, so it follows
- *  REFERRAL_VOLUME_BPS rather than restating it. */
-export const REFERRAL_VOLUME_LABEL = `${(REFERRAL_VOLUME_BPS / 100).toFixed(2)}%`;
-
-/** "$15M" — the ceiling as copy. Derived, never typed. */
-export const REFERRAL_VOLUME_CEILING_LABEL = `$${
-  REFERRAL_VOLUME_MAX_MARKET_CAP_USD / 1_000_000
-}M`;
-
-/** True when a token at this market cap is at/above the ceiling. A missing
- *  market cap is treated as BELOW (a freshly graduated token starts ~$69K) —
- *  same defaulting as resolveDexTier. */
-export function isAboveReferralVolumeCeiling(
-  marketCapUsd: number | null | undefined
-): boolean {
-  return (
-    marketCapUsd != null &&
-    marketCapUsd >= REFERRAL_VOLUME_MAX_MARKET_CAP_USD
-  );
-}
-
-/** Referral bps that applies to a trade at this market cap: 10 below the
- *  ceiling, 0 at/above it. */
-export function referralVolumeBpsAtMarketCap(
-  marketCapUsd: number | null | undefined
-): number {
-  return isAboveReferralVolumeCeiling(marketCapUsd)
-    ? DEX_LARGE_REFERRAL_FEE_BPS
-    : REFERRAL_VOLUME_BPS;
-}
-
-/** The referrer's cut of one trade. `notional` is the trade size in whatever
- *  unit you pass (USD, SOL, lamports); the result is in the same unit. */
-export function referralVolumeCut(
-  notional: number,
-  marketCapUsd: number | null | undefined
-): number {
-  return (notional * referralVolumeBpsAtMarketCap(marketCapUsd)) / BPS_DENOMINATOR;
-}
+/** "25% of our fee", as copy. Say with it which coins it is for. */
+export const REFERRAL_TRADE_LABEL = `${REFERRAL_TRADE_PCT}% of our fee`;
+export const REFERRAL_TRADE_COINS = "coins that didn't launch on Sigma";
 
 /* ══ 4. SELF-CHECK ══════════════════════════════════════════════════════ */
 
@@ -333,19 +225,9 @@ export function verifyReferralRuleSheet(): string[] {
     bad.push(`Matrix plan is $${REFERRAL_MATRIX_PLAN_USD}, founder specified $18`);
   if (REFERRAL_FOUNDER_PLAN_USD !== 99)
     bad.push(`Founder plan is $${REFERRAL_FOUNDER_PLAN_USD}, founder specified $99`);
-  if (REFERRAL_VOLUME_BPS !== 10)
-    bad.push(`Volume rate is ${REFERRAL_VOLUME_BPS} bps, founder specified 10 bps (0.10%)`);
-  if (DEX_REFERRAL_FEE_BPS !== REFERRAL_VOLUME_BPS)
-    bad.push(
-      `fees.ts DEX referral (${DEX_REFERRAL_FEE_BPS} bps) has drifted from the bonding referral (${REFERRAL_VOLUME_BPS} bps) — the volume side must be one rate`
-    );
-  if (DEX_LARGE_REFERRAL_FEE_BPS !== 0)
-    bad.push(
-      `above the ceiling the referral slice is ${DEX_LARGE_REFERRAL_FEE_BPS} bps, must be 0`
-    );
-  if (REFERRAL_VOLUME_MAX_MARKET_CAP_USD !== 15_000_000)
-    bad.push(
-      `ceiling is $${REFERRAL_VOLUME_MAX_MARKET_CAP_USD}, founder specified $15,000,000`
-    );
+  if (REFERRAL_TRADE_PCT !== 25)
+    bad.push(`Trading share is ${REFERRAL_TRADE_PCT}% of the fee, founder specified 25%`);
+  if (referralShare(7_000_000n) !== 1_750_000n)
+    bad.push(`A $7.00 fee pays the referrer ${referralShare(7_000_000n)} micro-dollars, must be 1750000`);
   return bad;
 }

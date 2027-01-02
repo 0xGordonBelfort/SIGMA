@@ -1,0 +1,73 @@
+/* A collection's own page on a phone: what the marketplace's page of one (diamonds/phone)
+   has for a real one alone. */
+
+/* ── its pieces, as they are scrolled to ── */
+.run {
+  position: relative;
+}
+
+/* A screen's length before the last of them, and never seen: the next ones are asked for as
+   it comes up. */
+.end {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  height: 900px;
+  max-height: 100%;
+  pointer-events: none;
+}
+
+.coming {
+  aspect-ratio: 1;
+  border-radius: 12px;
+  background: #121412;
+  animation: coming 1.4s ease-in-out infinite;
+}
+
+@keyframes coming {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .coming {
+    animation: none;
+  }
+}
+
+/* ── who minted it ── */
+.who.who {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* The label, when there are more of them than stand under it: as tall as a thumb, in the
+   room the label has. */
+.all.all {
+  display: flex;
+  width: 100%;
+  min-height: 44px;
+  align-items: center;
+  justify-content: space-between;
+  margin: -5px 0 -13px;
+  text-align: left;
+}
+
+.all > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: #9899a3;
+}
+
+/* They bring a page's own edge with them. */
+.waits {
+  margin: 0 -16px;
+}
+
+.inSheet {
+  padding: 0 8px;
+}

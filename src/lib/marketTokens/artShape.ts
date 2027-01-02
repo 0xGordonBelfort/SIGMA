@@ -79,6 +79,18 @@ export function isCmsImageId(id: string): boolean {
   return /^[A-Za-z0-9_-]{6,96}$/.test(id);
 }
 
+/** The same vendor's picture of a token by its address:
+ *  https://cdn.dexscreener.com/tokens/<chain>/<address>.png; this is
+ *  "<chain>/<address>". */
+export function tokenImageKey(url: string): string | null {
+  const m = /^https:\/\/cdn\.dexscreener\.com\/tokens\/([^?#]+)\.png(?:[?#]|$)/.exec(url);
+  return m && isTokenImageKey(m[1]) ? m[1] : null;
+}
+
+export function isTokenImageKey(key: string): boolean {
+  return /^[a-z0-9]{2,20}\/[A-Za-z0-9]{20,64}$/.test(key);
+}
+
 /** CoinGecko's picture of a coin is at
  *  https://coin-images.coingecko.com/coins/images/<number>/<size>/<file>, and
  *  the board's vendor passes some of them on under its own address
@@ -119,6 +131,8 @@ export function isVenueIconName(name: string): boolean {
 export function artShapeQuery(url: string): string | null {
   const id = cmsImageId(url);
   if (id) return `id=${id}`;
+  const token = tokenImageKey(url);
+  if (token) return `token=${encodeURIComponent(token)}`;
   const coin = coinImageKey(url);
   if (coin) return `coin=${encodeURIComponent(coin)}`;
   const name = venueIconName(url);

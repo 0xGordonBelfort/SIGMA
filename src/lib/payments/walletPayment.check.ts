@@ -19,8 +19,8 @@ const say = (ok: boolean, what: string, got?: unknown) => {
 
 const payer = Keypair.generate();
 const LAST = 500;
-/** Where the chain stood when a payment was made. */
-const SLOT = 300;
+/** So many blocks later, and it is known to have missed them all. */
+const LATER = LAST + 40;
 const sign = () => {
   const tx = new Transaction({ feePayer: payer.publicKey, recentBlockhash: Keypair.generate().publicKey.toBase58() }).add(
     SystemProgram.transfer({ fromPubkey: payer.publicKey, toPubkey: Keypair.generate().publicKey, lamports: 1 })
@@ -43,14 +43,18 @@ function node(o: { send?: "takes" | "loses" | { refuses: string }; shows?: numbe
       if (typeof o.send === "object") throw Object.assign(new Error(`Simulation failed. Message: ${o.send.refuses}`), { transactionError: { message: `Transaction simulation failed: ${o.send.refuses}` } });
       return "sent";
     },
-    getSignatureStatuses: async () => {
+    getSignatureStatuses: async ([, ...neighbours]: string[]) => {
       if (o.down) throw new TypeError("fetch failed");
       seen.looks++;
+      const is = (err: unknown) => ({ slot: 9, confirmations: null, err, confirmationStatus: "confirmed" });
       const there = o.shows !== undefined && seen.looks >= o.shows;
-      return { context: { slot: 10_000 }, value: [there ? { slot: 9, confirmations: null, err: o.err ?? null, confirmationStatus: "confirmed" } : null] };
+      return { context: { slot: 10_000 }, value: [there ? is(o.err ?? null) : null, ...neighbours.map((slot) => (Number(slot) >= (o.first ?? 0) ? is(null) : null))] };
     },
-    getEpochInfo: async () => ({ blockHeight: o.height ?? 400, absoluteSlot: 9_000 }),
-    getFirstAvailableBlock: async () => o.first ?? 0,
+    // No slot is empty here, and what landed in a block is called by its number.
+    getEpochInfo: async () => ({ blockHeight: o.height ?? 400, absoluteSlot: o.height ?? 400 }),
+    getBlocks: async (_: number, to: number) => [to],
+    getBlock: async (slot: number) => ({ blockHeight: slot }),
+    getBlockSignatures: async (slot: number) => ({ signatures: [String(slot)] }),
   } as unknown as Pays.Till<unknown, unknown>["chain"] & { seen: typeof seen };
 }
 /** Nobody waits here. What would ask for ever is a fault too, and doesn't hang the run. */
@@ -121,7 +125,7 @@ function shop(on: ReturnType<typeof page>, chain: ReturnType<typeof node>, answe
       on.press(till, async () => {
         await before();
         signed.push(bought);
-        return { raw: sign(), lastBlock: LAST, slot: SLOT, bought };
+        return { raw: sign(), lastBlock: LAST, bought };
       }),
     finish: () => on.finish(till),
     close: () => on.clear(key),
@@ -236,12 +240,12 @@ async function main() {
       return page();
     };
     let on = await left();
-    let it = shop(on, node({ height: LAST + 1, first: SLOT }));
+    let it = shop(on, node({ height: LATER, first: LAST - 149 }));
     await it.finish();
     say(it.is().kept === null && it.is().said === NOT_PAID && it.told.length === 0, "found not to have landed by a node that goes back that far: forgotten, not paid", it.is());
 
     for (const [what, chain] of [
-      ["a node with a short history finds no trace of it", node({ height: LAST + 1, first: SLOT + 1 })],
+      ["a node with a short history finds no trace of it", node({ height: LATER, first: LAST - 148 })],
       ["the chain can't be asked", node({ down: true })],
     ] as const) {
       on = await left();
@@ -267,7 +271,7 @@ async function main() {
     const other = page();
     const here = page();
     const it = shop(here, chain);
-    const left = { signature: "theirs", wallet: "me", lastBlock: LAST, slot: SLOT, bought: B100 };
+    const left = { signature: "theirs", wallet: "me", lastBlock: LAST, bought: B100 };
     await it.press(A50, async () => void other.keep(other.keyOf("boosts", "me"), left));
     say(chain.seen.sends === 0 && it.is().kept?.signature === "theirs", "another tab paid while this one was signing: this one is never sent, and theirs stays", it.is());
     here.drop(here.keyOf("boosts", "me"), "another");

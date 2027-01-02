@@ -121,7 +121,14 @@ console.log("\n§2 Dispatch: only a registry stock, or a coin the server looked 
   // The flag is the whole difference between Sigma's own pool and somebody
   // else's, so it may only ever come from the lookup, and never from a client.
   const setters = filesWhere((code) => /\boutsideCoin\b\s*[:}=,]/.test(code));
-  check(setters.join() === "src/app/api/intents/quote/route.ts,src/lib/execution/sale.ts", "only the two that price an order ever set TradeIntent.outsideCoin", setters.join(", "));
+  check(setters.join() === "src/app/api/intents/quote/route.ts,src/lib/execution/sale.ts,src/lib/max/agent/trade.ts", "only the three that price an order ever set TradeIntent.outsideCoin", setters.join(", "));
+  const model = stripComments(read("src/lib/max/agent/trade.ts"), "src/lib/max/agent/trade.ts").replace(/\s+/g, " ");
+  check(
+    model.includes('[stock ? "outside" : marketOf(address, connection), readMints(connection, [address])]') &&
+      model.includes('if (market === "sigma") return "') &&
+      model.includes('if (market === "none" || !mint) return "') &&
+      model.includes("...(spotEquityForMint(token) ? {} : { outsideCoin: true as const })"),
+    "an AI model is offered no coin of Sigma's own: marketOf() is asked about every one that is not a registry stock");
   const route = stripComments(read("src/app/api/intents/quote/route.ts"), "src/app/api/intents/quote/route.ts");
   const assigned = route.match(/\boutsideCoin\s*=(?!=)[^;]*;/g) ?? [];
   const folded = route.replace(/\s+/g, " ");
@@ -236,10 +243,12 @@ console.log("\n§5a A rail's price is held against somebody else's before anythi
   const builders = filesWhere((code) => /providerFor\([^)]*\)\.build\(/.test(code.replace(/\s+/g, "")));
   const QUOTE = "src/app/api/intents/quote/route.ts";
   const SALE = "src/lib/execution/sale.ts";
-  check(builders.join() === `${QUOTE},${SALE}`, "a route is built in two places, for a purchase and for a sale", builders.join(", "));
+  const MODEL = "src/lib/max/agent/trade.ts";
+  check(builders.join() === `${QUOTE},${SALE},${MODEL}`, "a route is built in three places: a purchase, a sale, and either of them for an AI model's own wallet", builders.join(", "));
   for (const [what, rel, begins, refuses] of [
     ["a purchase", QUOTE, 'const checkPrice = priceCheck({ chain: body.targetChain, token: intent.buy.token, side: "buy" });', "if (!price.ok) { const r = blocked(price.no.code, price.no.detail, price.no.status); if (r) return r; } else if (price.roomBps !== null) { intent.slippageBps = Math.min(intent.slippageBps, price.roomBps); }"],
     ["a sale", SALE, 'const checkPrice = priceCheck({ chain: "solana", token, side: "sell" });', "if (!price.ok) return refused(price.no); if (price.roomBps !== null) intent.slippageBps = Math.min(intent.slippageBps, price.roomBps);"],
+    ["a model's trade", MODEL, 'const checkPrice = priceCheck({ chain: "solana", token, side });', "if (!price.ok) return price.no.detail; if (price.roomBps !== null) intent.slippageBps = Math.min(intent.slippageBps, price.roomBps);"],
   ] as const) {
     const src = stripComments(read(rel), rel).replace(/\s+/g, " ");
     const at = [begins, "await routeIntent(intent", "const price = await checkPrice({", refuses, ".build(intent"].map((s) => src.indexOf(s));
@@ -491,10 +500,10 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
   check(maxStockNotionalUsd(0n, 70) === 0 && maxStockNotionalUsd(10n ** 15n, 70) === STOCK_MAX_ORDER_USD,
     "MAX is 0 on an empty balance and capped at the ticket's ceiling");
   check(maxStockNotionalUsdFor("solana", 100_000_000n) === 99.3 &&
-      maxStockNotionalUsdFor("base", 100_000_000n) === 99.05 &&
-      maxStockNotionalUsdFor("base", 20_000_000n) === 19.6 &&
-      maxStockNotionalUsdFor("robinhood", 4_000_000n) === 3.9,
-    "MAX per chain: $100 → $99.30 Solana / $99.05 Base; $20 → $19.60; $4 → $3.90 (cross-chain bands)");
+      maxStockNotionalUsdFor("base", 100_000_000n) === 99.5 &&
+      maxStockNotionalUsdFor("base", 20_000_000n) === 19.9 &&
+      maxStockNotionalUsdFor("robinhood", 4_000_000n) === 3.98,
+    "MAX per chain: $100 → $99.30 Solana / $99.50 Base; $20 → $19.90; $4 → $3.98 (one flat 0.50% off Solana)");
   const p = (costBps: number) => ({ notionalMicroUsd: 100_000_000n, sigmaFeeMicroUsd: 700_000n, costBps });
   check(armSentence("BULL", 100, p(431)).startsWith("BULL is thinly traded") &&
       armSentence("NVDAX", 100, p(12)).startsWith("Tap again to spend $100.70 on NVDAX (incl. $0.70 fee)."),
@@ -509,6 +518,23 @@ console.log("\n§10 The stock buy lives inside the docking station, on the rail"
     "a pre-lock refusal names the stock and says 'Nothing was charged' exactly once, or that nothing was bought");
   check([stockSellRefusal("NVDAX"), stockDemoRefusal("NVDAX")].every((s) => s.includes("NVDAX") && /Nothing was charged/.test(s)),
     "the sell and sample-data refusals name the stock");
+}
+
+console.log("\n§11 Sigma's fee leaves with the trade (the running half is in routes, jupiter and orderBooks .check.ts)");
+{
+  const setting = /process\.env\.RAIL_FEE_TREASURY_SOLANA\b/;
+  // A check, and what a check stands on (stage.ts), may set it.
+  const readers = [...walk("src"), ...walk("scripts")].filter((f) => !/(\.check|[/.]stage)\.ts$/.test(f) && setting.test(code(f)));
+  check(readers.join() === "src/lib/execution/tradeFee.ts",
+    "the treasury's address is read in one place, by its own name, and by no watcher", readers.join(", "));
+  const carried = code("src/lib/execution/feeLeg.ts");
+  check(!/process\.env/.test(carried) && !/["']server-only["']/.test(carried),
+    "feeLeg.ts reads no setting and loads under plain Node: both watchers take it");
+  for (const w of ["scripts/intent-watcher.ts", "scripts/usdc-deposit-watcher.ts"]) {
+    check(/const LEASE_HOLDER = watcherHolder\(/.test(code(w)), `${w} holds its lease under a name that says it books a carried fee`);
+  }
+  check(/await checkCarriedFees\(db\)/.test(bodyAt(code("src/lib/ledger/reconcile.ts"), "export async function runReconciliation(")),
+    "the reconciliation names a fee that was carried and booked as if it was not");
 }
 
 console.log(`\n${failures === 0 ? "PASS" : `FAIL — ${failures} check(s)`}`);

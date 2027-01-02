@@ -48,12 +48,10 @@
 // is unset, because that is exactly the configuration in which the watchers get
 // the public endpoint. Treat that warning as load-bearing, not cosmetic.
 //
-// The EVM sibling in advanceWithdrawals hit the same shape and marks the row
-// (NO_RECEIPT_NEEDS_OPERATOR) so a stuck one is findable by query instead of by
-// grepping sidecar output. This module still writes no marker of its own —
-// deliberately: it is a read half, and a marker is a write on a money row.
-// What closes the visibility gap instead is checkStuckOperations, which now
-// counts every state these deferrals leave a row parked in.
+// This module writes no marker on such a row, deliberately: it is a read half, and
+// a marker is a write on a money row. What closes the visibility gap instead is
+// checkStuckOperations, which counts every state these deferrals leave a row
+// parked in.
 
 import {
   type Connection,
@@ -164,7 +162,7 @@ const PAGE_LIMIT = 1000;
  *
  * Now the loop pages until it can PROVE it has read back past the row's own
  * creation time, and if it cannot within this budget it THROWS rather than
- * reporting absence. Same discipline as the EVM branch of advanceWithdrawals,
+ * reporting absence. Same discipline as the EVM half of advanceWithdrawal.ts,
  * which proves its window from block timestamps and defers otherwise.
  */
 const MAX_PAGES = 20;
@@ -178,6 +176,24 @@ const MAX_PAGES = 20;
 const CLOCK_SLACK_MS = 2 * 60_000;
 
 /**
+ * Throws unless the node keeps what happened at that time. Many keep a day or two, and what
+ * is older is missing from a wallet's history without a word, as if it had never been.
+ */
+async function knowsSince(connection: Connection, ms: number): Promise<void> {
+  let from: number | null;
+  try {
+    const first = await connection.getFirstAvailableBlock();
+    if (first === 0) return;
+    from = await connection.getBlockTime(first);
+  } catch (e) {
+    throw new LandedScanUnavailable(e);
+  }
+  if (from === null || from * 1000 > ms) {
+    throw new LandedScanUnavailable(`this node keeps nothing from before ${from === null ? "its first block" : new Date(from * 1000).toISOString()}`);
+  }
+}
+
+/**
  * Look for a transaction, in these wallets' recent history, whose message is
  * byte-identical to the one we built.
  *
@@ -187,8 +203,9 @@ const CLOCK_SLACK_MS = 2 * 60_000;
  * incomplete scan is not evidence of absence.
  *
  * ── THE LAST SLOT IT CAN BE IN ──
- * A slot holds one block at most. So the block at the deadline is at least as
- * many slots behind `head` as it is blocks behind it, and two things follow.
+ * The last block is the one after the deadline: a block that is being made does not
+ * count itself. A slot holds one block at most, so that block is at least as many
+ * slots behind `head` as it is blocks behind it, and two things follow.
  *  · A node is believed only once it has seen that slot. The height comes from
  *    one node and this history may come from another, a few blocks behind: what
  *    it has not seen yet it would report as absent, for a transaction that
@@ -222,9 +239,12 @@ export async function findLandedByMessageHash(
     throw new LandedScanUnavailable("no candidate sender addresses to scan");
   }
   const floorMs = row.createdAt.getTime() - CLOCK_SLACK_MS;
-  const deadline = row.lastValidBlockHeight;
-  const dead = deadline !== null && head.height > deadline;
-  const lastSlot = dead ? head.slot - Number(head.height - deadline) : head.slot;
+  /** Asked once at the most, and only where a history ends. */
+  let keeps: Promise<void> | undefined;
+  const keepsTheFloor = () => (keeps ??= knowsSince(connection, floorMs));
+  const last = row.lastValidBlockHeight === null ? null : row.lastValidBlockHeight + 1n;
+  const dead = last !== null && head.height >= last;
+  const lastSlot = dead ? head.slot - Number(head.height - last) : head.slot;
 
   let scannedAny = false;
   for (const owner of owners) {
@@ -241,8 +261,10 @@ export async function findLandedByMessageHash(
     // Walk pages newest-first until we are provably older than the row.
     let before: string | undefined;
     let reachedFloor = false;
+    /** This wallet has no more, or this node has thrown the rest away. */
+    let ended = false;
 
-    for (let page = 0; page < MAX_PAGES && !reachedFloor; page++) {
+    for (let page = 0; page < MAX_PAGES && !reachedFloor && !ended; page++) {
       let signatures;
       try {
         signatures = await connection.getSignaturesForAddress(key, {
@@ -254,13 +276,7 @@ export async function findLandedByMessageHash(
         throw new LandedScanUnavailable(e);
       }
 
-      // A short page means this wallet's history simply ends here — that IS
-      // reaching the floor, because there is nothing older to read.
-      if (signatures.length === 0) {
-        reachedFloor = true;
-        break;
-      }
-      if (signatures.length < PAGE_LIMIT) reachedFloor = true;
+      if (signatures.length < PAGE_LIMIT) ended = true;
 
       for (const entry of signatures) {
         // Newest first, so once we are provably before the row existed, every
@@ -299,12 +315,14 @@ export async function findLandedByMessageHash(
       }
 
       before = signatures[signatures.length - 1]?.signature;
-      if (!before) reachedFloor = true;
     }
+
+    // A history that ends here reaches the floor only if this node would know of more.
+    if (ended && !reachedFloor) await keepsTheFloor();
 
     // Budget exhausted without reading back past the row. We have NOT shown
     // the transfer is absent, so we must not say so.
-    if (!reachedFloor) {
+    if (!ended && !reachedFloor) {
       throw new LandedScanUnavailable(
         `history for ${owner} did not reach back to ${row.createdAt.toISOString()} ` +
           `within ${MAX_PAGES} pages; refusing to report absence`

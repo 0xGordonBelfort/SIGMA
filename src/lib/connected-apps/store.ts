@@ -5,7 +5,8 @@
 // removal is a soft revoke (revokedAt stamped, encryptedKey blanked), like
 // XAccount: the row is never deleted. Reads for the browser select provider
 // and keyHint only: the envelope never leaves this file except into the
-// database.
+// database. It is opened in one place, openProviderKey below, for a call to
+// the provider on its owner's own behalf (max/agent/brain.ts).
 //
 // Until the SQL is applied, keyStorage() answers "not_migrated" and the
 // routes refuse writes with 503 NOT_MIGRATED instead of failing on a missing
@@ -15,7 +16,7 @@
 import "server-only";
 import { prisma } from "@/lib/prisma";
 import { pgTableExistsStrict } from "@/lib/pgProbe";
-import { aiKeyCryptoProblem, encryptAiKey, keyHint } from "./keyCrypto";
+import { aiKeyCryptoProblem, decryptAiKey, encryptAiKey, keyHint } from "./keyCrypto";
 import { NO_KEY, isKeyProvider, type KeyProvider, type KeyStatus, type KeyStorage } from "./providers";
 
 const KEY_TABLE = "AiProviderKey";
@@ -67,6 +68,18 @@ export async function saveProviderKey(
     update: { encryptedKey, keyHint: hint, validatedAt: now, revokedAt: null },
   });
   return { connected: true, hint: hint || null };
+}
+
+/** The account's own live key, for one call to its provider. It goes nowhere
+ *  else: not into an answer, a log or a cache. Null where there is none, or
+ *  where it can't be opened any more (the encryption key was changed). */
+export async function openProviderKey(userId: string, provider: KeyProvider): Promise<string | null> {
+  if (!(await keyTableExists())) return null;
+  const row = await prisma.aiProviderKey.findUnique({
+    where: { userId_provider: { userId, provider } },
+    select: { encryptedKey: true, revokedAt: true },
+  });
+  return !row || row.revokedAt ? null : decryptAiKey(row.encryptedKey, { userId, provider });
 }
 
 /** Soft revoke: the live row (if any) is stamped and its envelope blanked.

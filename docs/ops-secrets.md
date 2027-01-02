@@ -13,7 +13,7 @@ is hardcoded anywhere in `src/`, and none has a hardcoded `||`/`??` fallback**
 | `LIVEKIT_URL` | `src/lib/livekit.ts:56`, `src/lib/streams/egress.ts:122` | room service + egress return `null` |
 | `NEXT_PUBLIC_LIVEKIT_URL` | `src/components/liveroom/hooks/useRoomConnection.ts` | client never mints a token; room stays idle |
 | `STRIPE_WEBHOOK_SECRET` | `src/app/api/webhooks/stripe/route.ts:29` | 503 `WEBHOOK_SECRET_NOT_CONFIGURED` + one-shot console error |
-| `CRON_SECRET` | 12 sites under `src/app/api/**/cron/**` plus `hls-ready` | guard falls through to an **admin-user** check — never open |
+| `CRON_SECRET` | `src/lib/cronAuth.ts`, for every route under `src/app/api/**/cron/**` plus `hls-ready` and `ledger/reconcile` | the cron routes fall through to an **admin-user** check, the other two refuse — never open |
 
 All six are present in `.env` on this machine. Fail-closed behavior confirmed
 at each site: no code path treats an absent secret as permission.
@@ -95,7 +95,7 @@ it takes effect without a redeploy, and it may land a few minutes later as warm
 instances cycle — which means a rotation CAN strand a caller mid-flight and the
 overlap window matters. On top of that, every cron route accepts
 `SIGMA_INTERNAL_TOKEN` **or**
-`CRON_SECRET` (`src/lib/cronAuth.ts:63`), and `CRON_SECRET` was deliberately
+`CRON_SECRET` (`src/lib/cronAuth.ts`), and `CRON_SECRET` was deliberately
 left untouched, so those routes stayed authenticated throughout. The one route
 that accepts the internal token alone —
 `src/app/api/subscriptions/usdc/payment-failed` — falls back to admin-user auth

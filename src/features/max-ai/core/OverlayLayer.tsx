@@ -49,7 +49,7 @@ export function OverlayLayer({
       className="pointer-events-none absolute inset-0 z-[5] h-full w-full animate-sigma-overlay-in"
       aria-hidden={false}
       role="group"
-      aria-label="Max AI detections"
+      aria-label="Maxx AI detections"
     >
       <defs>
         <clipPath id={clipId}>

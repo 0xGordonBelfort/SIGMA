@@ -6,6 +6,7 @@
 // importable from route handlers without dragging client code in.
 
 import type { Prisma } from "@prisma/client";
+import type { UserBadge } from "@/components/org/BadgeIcon";
 
 export type FratWithMembers = Prisma.FratGetPayload<{
   include: {
@@ -29,6 +30,10 @@ export type SerializedFratMember = {
    *  roster time and never rewritten, so a member who renames themselves keeps
    *  a stale handle forever. Anything deciding who someone IS must compare this. */
   userId: string | null;
+  /** That account's name today: what their profile is found by. */
+  username: string | null;
+  /** What they wear beside their name, where it was asked for (./badges). */
+  badges?: UserBadge[];
 };
 
 export type SerializedFrat = {
@@ -77,6 +82,7 @@ export function serializeFrat(f: FratWithMembers): SerializedFrat {
       avatarUrl: m.user?.avatarUrl ?? null,
       founder: m.role === "FOUNDER",
       userId: m.userId,
+      username: m.user?.username ?? null,
     })),
   };
 }

@@ -16,6 +16,7 @@ import {
   type ParsedTransactionWithMeta,
   type PartiallyDecodedInstruction,
 } from "@solana/web3.js";
+import { readParsedTransaction } from "@/lib/solanaTransaction";
 import { IX, PREDICTION_ESCROW_PROGRAM_ID, Side, type SideStr } from "./programs";
 
 /** Machine-readable failure the routes turn into a JSON 4xx/5xx. */
@@ -55,10 +56,7 @@ async function getConfirmedTx(
     // finality takes ~13s+; this function would return TX_NOT_FOUND at status
     // 400, and mirrorEscrowBet does not retry a 4xx. Awaiting finality needs a
     // server-side reconciliation job, not a commitment bump here.
-    tx = await connection.getParsedTransaction(signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
+    tx = await readParsedTransaction(connection, signature);
   } catch {
     // RPC down ≠ tx invalid — 502 so the client can retry the mirror.
     return fail(

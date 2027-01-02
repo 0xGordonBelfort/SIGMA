@@ -1,4 +1,5 @@
 // GET /api/market-tokens/art-shape?id=<vendor picture id>&v=<reader version>
+// GET /api/market-tokens/art-shape?token=<chain>/<address>&v=<reader version>
 // GET /api/market-tokens/art-shape?coin=<number>/<file>&v=<reader version>
 // GET /api/market-tokens/art-shape?perp=<perps market>&v=<reader version>
 //
@@ -18,22 +19,22 @@
 // 64 px copy of a vendor's, about 2 KB: its smallest size, 32 is refused with
 // 422; CoinGecko's own 50 px one) and answers with a few numbers and colours.
 //
-// Not a proxy: `id` is letters, digits, dashes and underscores only, `coin` a
-// number and one file's name, `perp` a market's name, the address is built
-// HERE from it, and no byte of the picture is returned. One that is not known
-// there answers null.
+// Not a proxy: `id` is letters, digits, dashes and underscores only, `token` a
+// chain and an address, `coin` a number and one file's name, `perp` a market's
+// name, the address is built HERE from it, and no byte of the picture is
+// returned. One that is not known there answers null.
 //
 // An id names its picture for good (the vendor's ids are content addresses),
 // so an answer is kept for a month at the edge and a day in the browser. A
-// coin and a market keep their name when their picture is redrawn, so those
-// answers are kept a day. `v` is the reader's version: it only makes a changed
+// token, a coin and a market keep their name when their picture is redrawn, so
+// those answers are kept a day. `v` is the reader's version: it only makes a changed
 // reader ask again. A failure answers null for one minute, so it is asked
 // again soon.
 
 import { NextResponse } from "next/server";
 import { VENUE_ICON_BASE } from "@/features/perps/marketNames";
-import { ART_SAMPLE, artCover, isCmsImageId, isCoinImageKey, isVenueIconName, type ArtCover } from "@/lib/marketTokens/artShape";
-import { fetchPicture, squareOf } from "@/lib/marketTokens/picture";
+import { ART_SAMPLE, artCover, artShapeQuery, isCmsImageId, isCoinImageKey, isTokenImageKey, isVenueIconName, type ArtCover } from "@/lib/marketTokens/artShape";
+import { fetchPicture, leadsTo, squareOf } from "@/lib/marketTokens/picture";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -51,11 +52,23 @@ function remember(id: string, cover: ArtCover | null) {
   known.set(id, cover);
 }
 
+interface Asked {
+  id: string;
+  url: string;
+  accept: string;
+  keep: Record<string, string>;
+  /** The address is no picture: it sends on to one of the others here. */
+  leads?: true;
+}
+
 /** Where the picture asked about is, and how long its answer holds. */
-function pictureOf(q: URLSearchParams): { id: string; url: string; accept: string; keep: Record<string, string> } | null {
+function pictureOf(q: URLSearchParams): Asked | null {
   const perp = q.get("perp");
   if (perp !== null)
     return isVenueIconName(perp) ? { id: `perp:${perp}`, url: `${VENUE_ICON_BASE}${perp}.svg`, accept: "image/svg+xml", keep: DAY } : null;
+  const token = q.get("token");
+  if (token !== null)
+    return isTokenImageKey(token) ? { id: `token:${token}`, url: `https://cdn.dexscreener.com/tokens/${token}.png`, accept: "image/*", keep: DAY, leads: true } : null;
   const coin = q.get("coin");
   if (coin !== null) {
     if (!isCoinImageKey(coin)) return null;
@@ -68,16 +81,27 @@ function pictureOf(q: URLSearchParams): { id: string; url: string; accept: strin
     : null;
 }
 
+/** The bytes of a picture, or of the one its address sends on to: one this route
+ *  knows by name, or none. */
+async function bytesOf({ url, accept, leads }: Asked): Promise<Buffer | "none" | null> {
+  if (!leads) return fetchPicture(url, accept);
+  const at = await leadsTo(url);
+  if (at === null || at === "none") return at;
+  const query = artShapeQuery(at);
+  const real = query ? pictureOf(new URLSearchParams(query)) : null;
+  return real && !real.leads ? fetchPicture(real.url, real.accept) : "none";
+}
+
 export async function GET(req: Request) {
   const asked = pictureOf(new URL(req.url).searchParams);
   if (!asked) return NextResponse.json({ error: "INVALID_ID" }, { status: 400 });
-  const { id, url, accept } = asked;
+  const { id } = asked;
   const KEEP = { headers: asked.keep };
 
   const hit = known.get(id);
   if (hit !== undefined) return NextResponse.json({ cover: hit }, KEEP);
 
-  const bytes = await fetchPicture(url, accept);
+  const bytes = await bytesOf(asked);
   // The host gave no answer: the page asks again in a moment (ui/ArtImg).
   if (bytes === null) return NextResponse.json({ error: "NO_ANSWER" }, { status: 502, headers: { "Cache-Control": "no-store" } });
   let cover: ArtCover | null = null;

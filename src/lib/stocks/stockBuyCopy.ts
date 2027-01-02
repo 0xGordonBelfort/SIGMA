@@ -18,6 +18,7 @@
 //   • A buy is never offered beside a sample price (the viewer's demo switch).
 
 import { computeCrossChainFeeMicroUsd, FEE_TIERS } from "@/lib/launchpad/fees";
+import { STOCKS_NOT_HERE } from "./region";
 
 /** Above this round-trip cost the route is "thin": it still arms, but the
  *  cost is said before the tap that spends. */
@@ -69,6 +70,8 @@ export function armSentence(
  */
 export function ticketRefusal(symbol: string, detail: string): string {
   let s = detail.trim() || `Couldn't price ${symbol} just now.`;
+  // Said as it is: about the place, not about this stock.
+  if (s === STOCKS_NOT_HERE) return s;
   if (!s.includes(symbol)) s = `${symbol}: ${s}`;
   if (!NOTHING_CHARGED.test(s)) s = `${s.replace(/[.\s]*$/, ".")} Nothing was charged.`;
   return s;
@@ -148,18 +151,17 @@ export function maxStockNotionalUsd(availableMicroUsd: bigint, totalBps: number)
 
 /**
  * MAX for any registry stock. A Solana stock pays the non-platform Solana tier
- * (0.70% on top); a Base / Robinhood stock token is a bridged buy and pays the
- * cross-chain bands (flat $0.10 under $5, 2% to $47.50, flat $0.95 to $190,
- * 0.5% above) — the same schedule the quote route charges. Unreferred, the
- * larger fee, so MAX never fills an order the quote then refuses.
+ * (0.70% on top); a Base / Robinhood stock token is bought on another network and
+ * pays 0.50%, as the quote route charges it. Unreferred, the larger fee, so MAX
+ * never fills an order the quote then refuses.
  */
 export function maxStockNotionalUsdFor(chain: string, availableMicroUsd: bigint): number {
   if (chain === "solana") {
     return maxStockNotionalUsd(availableMicroUsd, FEE_TIERS.nonplatform_solana.totalBps);
   }
   if (availableMicroUsd <= 0n) return 0;
-  // n + fee(n) never decreases as n grows (the bands meet at every
-  // breakpoint), so binary-search the largest whole-cent notional that fits.
+  // n + fee(n) never decreases as n grows, so binary-search the largest
+  // whole-cent notional that fits.
   let lo = 0n;
   let hi = availableMicroUsd / 10_000n;
   const cap = BigInt(STOCK_MAX_ORDER_USD * 100);

@@ -6,12 +6,11 @@
 // so a second call with the SAME username succeeds and only fills wallet
 // columns that are still empty. A replayed call can never null out a
 // linked wallet, swap it for a different address, change the username,
-// or re-point affiliate attribution.
+// or move the referrer that stands.
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
-import { getCurrentUser } from "@/lib/auth";
-import { createClient as createSupabaseServerClient } from "@/lib/supabase/server";
+import { getAuthUser, getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createNotification } from "@/lib/notifications";
 import {
@@ -23,6 +22,8 @@ import { validateHandleFull } from "@/lib/handle-validation";
 import { getFounderUser } from "@/lib/admin";
 import { referralField } from "@/lib/payments/referral";
 import { resolveReferrer } from "@/lib/referral";
+import { stillSigningUp } from "@/lib/referralCore";
+import { onboardedAtFromMeta } from "@/app/onboarding/onboarding-state";
 
 const Schema = z.object({
   username: z.string().min(3).max(20).regex(/^[a-z0-9_]+$/),
@@ -62,21 +63,15 @@ const Schema = z.object({
       (v) => !v || isValidEthereum(v),
       "Invalid Ethereum wallet address"
     ),
-  // Either an affiliate referral code or a username (with or without leading @)
+  // Who invited them: a referral code or a username (with or without leading @)
   referrer: referralField,
 });
 
-// SECURITY: only attach a referrer to an account whose row was created
-// within this window of `now`. The `firstTime` heuristic (placeholder
-// username + no wallet + no referredByCode) is SELF-RESETTABLE — an
-// established owner can PATCH /api/me back to a placeholder username and
-// blank wallets, then re-POST bootstrap with a colluder's referral code
-// to retroactively mint an Affiliate row and skim the 40% DEX-fee payout
-// to an alt. Account age is NOT self-resettable (createdAt is immutable
-// through the app), so gating referrer resolution + affiliate.upsert on it
-// closes that hole. A genuine first-time signup bootstraps within seconds,
-// so 30 minutes is comfortably generous while still fatal to the attack.
-const REFERRER_ATTACH_WINDOW_MS = 30 * 60 * 1000;
+// A row this young is manifestly still mid-signup, whatever its username looks
+// like (the replay gate below). Who may still be given a referrer is a question of
+// its own, and answered by stillSigningUp (src/lib/referralCore.ts): `firstTime` is
+// SELF-RESETTABLE, an account's age and its "finished" flag are not.
+const FRESH_MS = 30 * 60 * 1000;
 
 // resolveReferrer (code-or-@username, self-blocking) used to live here as
 // a private helper; it moved VERBATIM to src/lib/referral.ts so the badge
@@ -190,12 +185,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "INVALID_BODY" }, { status: 400 });
   }
 
-  // Only accounts still inside the attach window may gain a referrer. See
-  // REFERRER_ATTACH_WINDOW_MS — this defeats the self-resettable-fingerprint
-  // attack where an old account fakes a first-time state to backfill an
-  // Affiliate row. Older accounts skip referrer attachment entirely.
-  const withinAttachWindow =
-    Date.now() - user.createdAt.getTime() <= REFERRER_ATTACH_WINDOW_MS;
+  const fresh = Date.now() - user.createdAt.getTime() <= FRESH_MS;
 
   // Replay gate. An account that already bootstrapped must not be able
   // to change its username through this route — deliberate handle
@@ -218,7 +208,7 @@ export async function POST(req: Request) {
   // widens `firstTime` only for genuinely fresh rows and cannot be used
   // by an old account to fake one.
   const firstTime =
-    (looksAutoProvisioned(user) || withinAttachWindow) &&
+    (looksAutoProvisioned(user) || fresh) &&
     !user.embeddedWalletAddress &&
     !user.walletAddress &&
     !user.referredByCode;
@@ -332,36 +322,37 @@ export async function POST(req: Request) {
       { status: 409 }
     );
 
-  // Resolve referrer (optional) — FIRST-TIME ONLY, and only for young
-  // accounts. Re-running this on a retry could re-point affiliate
-  // attribution to whatever code a replayed request happens to carry.
-  // Store the original input in referredByCode so we always have a paper
-  // trail of what they typed.
+  // WHO BROUGHT THEM IN (optional), from the first of these that there is:
+  //   1. the name they gave at the "Who invited you?" step (`referrer`);
+  //   2. the invite link they came through, which sign-in parks on the auth
+  //      account: email at its first step, /auth/callback for the others;
+  //   3. what an earlier call stored before it was cut off.
+  // Only while they are signing up, and ONCE: a referrer that stands is paid
+  // from what this account trades, and no later call moves them.
   //
-  // FALLBACK: the auth user's metadata. Email signup writes `referrer` there
-  // at step 1 and /auth/callback writes it for OAuth signups, precisely so
-  // attribution survives a confirmation link opened in another tab/browser
-  // and the /onboarding gate (which has no `?ref=` to send). Nothing used to
-  // read it back, so those referees were never linked. Same first-time +
-  // attach-window gate as a body-supplied code.
-  if (firstTime && withinAttachWindow && !data.referrer?.trim()) {
-    try {
-      const sb = await createSupabaseServerClient();
-      const {
-        data: { user: authUser },
-      } = await sb.auth.getUser();
-      const metaRef = authUser?.user_metadata?.referrer;
-      if (typeof metaRef === "string" && metaRef.trim()) {
-        data = { ...data, referrer: metaRef.trim().slice(0, 40) };
-      }
-    } catch {
-      /* best effort — attribution only */
-    }
+  // It asks nothing else of the account. It used to wait for `firstTime`, which
+  // an account with a linked wallet is not; the wallet is linked on every page,
+  // the profile steps included (EmbeddedWalletLinker), so whoever had theirs
+  // before the last step lost the person who had invited them.
+  const authUser = await getAuthUser().catch(() => null);
+  const signingUp = stillSigningUp({
+    createdAt: user.createdAt,
+    // Could not be read: then only the account's age speaks for it.
+    finished: !authUser || onboardedAtFromMeta(authUser.app_metadata) !== null,
+  });
+  const standing = signingUp
+    ? await prisma.affiliate.findUnique({ where: { referredId: user.id }, select: { id: true } })
+    : null;
+  let invitedBy: string | null = null;
+  if (signingUp && !standing) {
+    const parked: unknown = authUser?.user_metadata?.referrer;
+    invitedBy =
+      data.referrer ||
+      (typeof parked === "string" ? parked.trim().slice(0, 40) : "") ||
+      user.referredByCode ||
+      null;
   }
-  const referrer =
-    firstTime && withinAttachWindow
-      ? await resolveReferrer(data.referrer, user.id)
-      : null;
+  const referrer = await resolveReferrer(invitedBy, user.id);
 
   // Build the update as a MERGE, never a blind overwrite. The old code
   // wrote `data.x ?? null` for every wallet column, so a second call
@@ -372,7 +363,9 @@ export async function POST(req: Request) {
   //     silently kept as-is rather than swapped — moving a payout
   //     wallet requires the deliberate Settings → Wallet flow
   //     (PATCH /api/me), not a signup replay.
-  //   - username / referredByCode: first-time only.
+  //   - username: first-time only. referredByCode: as it was given, once it led
+  //     to somebody. It is what lowers this account's fees, so a code nobody has
+  //     is not kept.
   const updateData: Prisma.UserUpdateInput = {};
   const mergeWallet = (
     field:
@@ -449,8 +442,8 @@ export async function POST(req: Request) {
   mergeWallet("ethereumAddress", data.ethereumAddress);
   if (firstTime) {
     updateData.username = data.username;
-    updateData.referredByCode = data.referrer?.trim() || null;
   }
+  if (referrer && invitedBy && invitedBy !== user.referredByCode) updateData.referredByCode = invitedBy;
 
   // The dupUsername pre-check above is NOT atomic with this write: two
   // signups can both see the handle free in the same tick and only one
@@ -478,55 +471,17 @@ export async function POST(req: Request) {
   if (updated === null)
     return NextResponse.json({ error: "Username already taken" }, { status: 409 });
 
-  // Register the affiliate relationship (referrer is non-null only on
-  // first-time calls, so a replay can never rewrite attribution here).
+  // Two calls at once: the first row stands.
   if (referrer) {
     await prisma.affiliate.upsert({
       where: { referredId: user.id },
-      update: {
-        referrerId: referrer.id,
-        code: referrer.referralCode,
-      },
+      update: {},
       create: {
         referrerId: referrer.id,
         referredId: user.id,
         code: referrer.referralCode,
       },
     });
-  } else if (!firstTime && user.referredByCode && withinAttachWindow) {
-    // Self-heal a lost Affiliate row. Resolution runs only when firstTime,
-    // so a crash BETWEEN the user.update that wrote referredByCode and the
-    // affiliate.upsert above would permanently orphan the referral: the
-    // retry sees referredByCode set → firstTime=false → skips resolution.
-    // Here we re-resolve from the STORED user.referredByCode (never the
-    // request payload, so a replay can never re-point attribution) and
-    // upsert only if no Affiliate row exists yet — inside the attach
-    // window, so the same age gate that guards first attach also guards
-    // repair. Idempotent: a healthy account with an existing row is a
-    // cheap read that no-ops.
-    const existingAff = await prisma.affiliate.findUnique({
-      where: { referredId: user.id },
-    });
-    if (!existingAff) {
-      const storedReferrer = await resolveReferrer(
-        user.referredByCode,
-        user.id
-      );
-      if (storedReferrer) {
-        await prisma.affiliate.upsert({
-          where: { referredId: user.id },
-          update: {
-            referrerId: storedReferrer.id,
-            code: storedReferrer.referralCode,
-          },
-          create: {
-            referrerId: storedReferrer.id,
-            referredId: user.id,
-            code: storedReferrer.referralCode,
-          },
-        });
-      }
-    }
   }
 
   // Auto-follow the founder. Runs on EVERY bootstrap, not just `firstTime`.

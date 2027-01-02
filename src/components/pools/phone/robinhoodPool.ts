@@ -38,6 +38,7 @@ import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
 import type { usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { evmRpcUrl } from "@/lib/wallets/evmRpc";
 import { robinhoodChain } from "@/lib/wallets/robinhoodChain";
+import { againstOf } from "./against";
 import { units, type PoolSides } from "./poolMath";
 import { answered, curveRefusal, pause, type Hands, type Moved, type Wallet } from "./poolMoney";
 import { HOMES } from "./types";
@@ -63,11 +64,15 @@ export const NO_ADDRESS = /^0x0{40}$/;
 export const robinhoodShares = (client: PublicClient, pool: Address, owner: Address) =>
   client.readContract({ address: pool, abi: POOL_LIQUIDITY_ABI, functionName: "shares", args: [owner] });
 
-/** Null for one with nothing in it, or whose other side is not ETH. */
-export async function robinhoodSides(client: PublicClient, pool: Address): Promise<PoolSides | null> {
+/** Null for one with nothing in it, or whose other side is not ETH. `pairs`: one that is
+ *  paired with a dollar or a stock the app's lists have is read as well, to be shown. */
+export async function robinhoodSides(client: PublicClient, pool: Address, pairs = false): Promise<PoolSides | null> {
   const [state, shares] = await Promise.all([readPoolState(client, pool), client.readContract({ address: pool, abi: POOL_LIQUIDITY_ABI, functionName: "totalShares" })]);
-  if (!state.seeded || !NO_ADDRESS.test(state.quoteAsset) || shares === 0n) return null;
-  return { native: state.reserveQuote, coin: state.reserveToken, shares, feeBps: FEE_TIERS.dex_evm.totalBps };
+  if (!state.seeded || shares === 0n) return null;
+  const sides = { native: state.reserveQuote, coin: state.reserveToken, shares, feeBps: FEE_TIERS.dex_evm.totalBps };
+  if (NO_ADDRESS.test(state.quoteAsset)) return sides;
+  const against = pairs ? againstOf("robinhood", state.quoteAsset) : null;
+  return against && { ...sides, against };
 }
 
 /** Null for a coin that is on no curve of ours, or that has sold out on it. */

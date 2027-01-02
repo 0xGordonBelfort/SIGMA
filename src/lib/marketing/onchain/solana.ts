@@ -39,6 +39,7 @@ import {
   type Connection,
 } from "@solana/web3.js";
 import { getConnection } from "@/lib/solanaConfig";
+import { readTransaction } from "@/lib/solanaTransaction";
 import {
   allocationPda,
   gatePda,
@@ -338,7 +339,7 @@ export async function findPublishSnapshotSignature(
   const sigs = await connection.getSignaturesForAddress(allocationPda(mintPk), { limit: PUBLISH_LOOKUP_SIGNATURES }, "confirmed");
   for (const s of sigs) {
     if (s.err) continue;
-    const tx = await connection.getTransaction(s.signature, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+    const tx = await readTransaction(connection, s.signature);
     // Anchor logs "Instruction: <Name>" per handler, so this is the cheapest
     // discriminator we have without re-decoding the message. The launchpad's
     // handler is `publish_marketing_snapshot`; the retired program's

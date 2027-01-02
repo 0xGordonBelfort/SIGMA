@@ -31,6 +31,7 @@ import {
   type AlertDirection,
   type AlertMetric,
 } from "@/lib/alerts";
+import { orderNoticeHref, orderNoticeLine } from "@/lib/orders/notice";
 
 interface NotificationRowProps {
   n: NotificationRowData;
@@ -396,6 +397,34 @@ function decorate(n: NotificationRowData, viewerId: string): Decorated {
         // The alert's subject IS the mint, so this deep-links the token the
         // same way TOKEN_BUY does rather than dropping the user on the feed.
         href: `/trade-view-v2/${encodeURIComponent(a.subjectId)}`,
+      };
+    }
+    case "SPOT_ORDER": {
+      // A spot order's level was reached (src/lib/orders). Self-actored like
+      // PRICE_ALERT (actorId === recipientId: the owner), so the line opens
+      // with a dash after the owner's own name. The wording is the order's
+      // state WHEN THE ROW IS READ, not when it was written: only an order
+      // that is still ready invites a slide, and only by its newest row
+      // (orders/notice.ts).
+      const o = n.order;
+      if (!o) {
+        // No order to name: the orders tables are not there yet, the lookup
+        // failed, or the order is gone. The row does not know WHAT happened (a
+        // price reached, an end date passed), so it does not say.
+        return {
+          Icon: Bell,
+          rgb: "250,204,21",
+          summary: "— there is news on an order you placed.",
+          href: "/feed",
+        };
+      }
+      return {
+        Icon: Bell,
+        rgb: "250,204,21",
+        summary: orderNoticeLine(o),
+        // The token's page, naming the order, the way PRICE_ALERT and
+        // TOKEN_BUY deep-link their token.
+        href: orderNoticeHref(o),
       };
     }
     default:

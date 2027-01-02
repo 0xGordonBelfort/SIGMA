@@ -1,5 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
+import { hasCronToken } from "@/lib/cronAuth";
 import { runReconciliation } from "@/lib/ledger/reconcile";
 import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 
@@ -14,8 +14,8 @@ import { readOnChainCustody } from "@/lib/ledger/custodyReader";
 // comments refer to as "the reconciler"; no code read them. The first real
 // divergence sat undetected until someone compared the numbers by hand.
 //
-// Auth: server-to-server bearer matching SIGMA_INTERNAL_TOKEN or CRON_SECRET,
-// the same pattern as the other internal routes. This is deliberately NOT a
+// Auth: server-to-server bearer matching SIGMA_INTERNAL_TOKEN or CRON_SECRET
+// (hasCronToken), and no signed-in admin either. This is deliberately NOT a
 // user-facing endpoint: it enumerates per-chain custody totals.
 //
 // ── STATUS CODES ARE THE POINT ──
@@ -30,21 +30,8 @@ export const runtime = "nodejs";
 // Solvency is not cacheable.
 export const dynamic = "force-dynamic";
 
-function authorized(req: Request): boolean {
-  const header = req.headers.get("authorization") ?? "";
-  const tokens = [process.env.SIGMA_INTERNAL_TOKEN, process.env.CRON_SECRET].filter(
-    (t): t is string => !!t
-  );
-  if (tokens.length === 0) return false;
-  return tokens.some((t) => {
-    const provided = Buffer.from(header);
-    const expected = Buffer.from(`Bearer ${t}`);
-    return provided.length === expected.length && timingSafeEqual(provided, expected);
-  });
-}
-
 export async function GET(req: Request) {
-  if (!authorized(req)) {
+  if (!hasCronToken(req)) {
     return NextResponse.json({ error: "UNAUTHORIZED" }, { status: 401 });
   }
 

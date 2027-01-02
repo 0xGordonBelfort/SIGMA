@@ -119,8 +119,8 @@ export function SuperChatSlideIn({
         {onRead ? (
           <button
             type="button"
-            aria-label="Read this Super Chat aloud with Max AI"
-            title="Read aloud with Max AI"
+            aria-label="Read this Super Chat aloud with Maxx AI"
+            title="Read aloud with Maxx AI"
             onClick={() =>
               onRead({
                 username: sc.username,

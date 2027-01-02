@@ -1978,7 +1978,7 @@ function LiveTitleRowMenu({
                       )}
                     >
                       <Bot size={15} className="text-ink-300 shrink-0" />
-                      <span className="flex-1">Max AI</span>
+                      <span className="flex-1">Maxx AI</span>
                       <ChevronDown
                         size={14}
                         className="text-ink-400 shrink-0 transition-transform duration-200"
@@ -2121,7 +2121,7 @@ function LiveTitleRowMenu({
                               "flex items-center gap-2"
                             )}
                           >
-                            <span className="flex-1">Max AI Co-Pilot</span>
+                            <span className="flex-1">Maxx AI Co-Pilot</span>
                             <span
                               aria-hidden
                               className={cn(
@@ -2151,7 +2151,7 @@ function LiveTitleRowMenu({
                               "flex items-center gap-2"
                             )}
                           >
-                            <span className="flex-1">Edit Max AI Lore</span>
+                            <span className="flex-1">Edit Maxx AI Lore</span>
                             <span
                               aria-hidden
                               className="text-[10px] uppercase tracking-wider text-green-300/70 font-bold"

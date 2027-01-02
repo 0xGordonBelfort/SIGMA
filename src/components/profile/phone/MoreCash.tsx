@@ -34,6 +34,7 @@ import { ScrollLock } from "@/components/token/phone/ScrollLock";
 import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
 import { Avatar } from "@/components/ui/Avatar";
 import { shortWallet } from "@/lib/dashboard/preLaunch";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { invalidateLedgerBalance, microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
@@ -82,7 +83,7 @@ const onCurve = (address: string): boolean => {
   }
 };
 
-function Where({ networks, typed, was, onBack, onClose, onNext }: { networks: readonly DepositNetwork[]; typed: string; was: DepositNetwork | null; onBack: () => void; onClose: () => void; onNext: (address: string, on: DepositNetwork) => void }) {
+function Where({ networks, typed, was, onBack, onClose, onNext }: { networks: readonly DepositNetwork[]; typed: string; was: DepositNetwork | null; onBack?: () => void; onClose: () => void; onNext: (address: string, on: DepositNetwork) => void }) {
   const own = { solana: useDepositAddress("solana"), other: useDepositAddress("ethereum") };
   const [text, setText] = useState(typed);
   const [picked, setPicked] = useState(was);
@@ -155,6 +156,7 @@ export function MoreCash({
   xHandle,
   to,
   apps,
+  out = false,
   onClose,
 }: {
   /** The sample's balance on a practice run; not read on any other. */
@@ -166,13 +168,15 @@ export function MoreCash({
   to?: Payee;
   /** Opened on the apps: back from X, with what X said. */
   apps?: { x: XReturn | null };
+  /** Opened on the way out itself: where it goes is the first thing asked. */
+  out?: boolean;
   onClose: () => void;
 }) {
   const root = usePortalRoot();
   const [drawn] = useState(practiceOn);
   const networks = depositNetworks(drawn);
   const solana = networks.find((n) => n.chain === "solana");
-  const [step, setStep] = useState<Step>(() => (to && solana ? { at: "amount", verb: "send", on: solana, to: to.wallet, person: to } : { at: apps ? "apps" : "menu" }));
+  const [step, setStep] = useState<Step>(() => (to && solana ? { at: "amount", verb: "send", on: solana, to: to.wallet, person: to } : { at: apps ? "apps" : out ? "where" : "menu" }));
   const custody = useLedgerCustody(!drawn);
   const ledger = useLedgerBalance({ enabled: !drawn });
   const { withdraw } = useWithdraw();
@@ -232,13 +236,13 @@ export function MoreCash({
           <div className={f.ways}>
             <Way mark={<ArrowUpRight size={21} strokeWidth={2.4} />} name="Withdraw" under="To a wallet or an exchange" onClick={() => setStep({ at: "where" })} />
             {solana ? <Way mark={<SendHorizontal size={19} strokeWidth={2.2} />} name="Send" under="To anybody on Sigma" onClick={() => setStep({ at: "who" })} /> : null}
-            <Way mark={<Blocks size={20} strokeWidth={2.1} />} name="Connect apps" under="Robinhood, X, ChatGPT, Grok and Claude" onClick={() => setStep({ at: "apps" })} />
+            <Way mark={<Blocks size={20} strokeWidth={2.1} />} name="Connect apps" under={equitiesLinkOn() ? "Robinhood, X, ChatGPT, Grok and Claude" : "X, ChatGPT, Grok and Claude"} onClick={() => setStep({ at: "apps" })} />
           </div>
         </ChartSheet>
       ) : step.at === "apps" ? (
         <ConnectApps username={username} xHandle={xHandle} back={apps?.x ?? null} onBack={menu} onClose={onClose} />
       ) : step.at === "where" ? (
-        <Where networks={networks} typed={step.typed ?? ""} was={step.on ?? null} onBack={menu} onClose={onClose} onNext={(address, n) => setStep({ at: "amount", verb: "withdraw", on: n, to: address })} />
+        <Where networks={networks} typed={step.typed ?? ""} was={step.on ?? null} onBack={out ? undefined : menu} onClose={onClose} onNext={(address, n) => setStep({ at: "amount", verb: "withdraw", on: n, to: address })} />
       ) : step.at === "who" ? (
         <PersonSheet title="Send to" act="Send" green ask={ASK_HANDLE} near={{ name: "People you follow", at: `/api/users/${encodeURIComponent(username)}/following?limit=30` }} isWallet={() => false} isOn={() => false} busy={asking} said={said} onPick={(p) => void pick(p)} onClose={menu} />
       ) : step.at === "amount" && drawn && step.person ? (

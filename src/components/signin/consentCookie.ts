@@ -25,7 +25,9 @@
 // when the row was ticked. It is recorded with that agreement and no other,
 // lives exactly as long as the first cookie, and is cleared with it. A tick
 // that goes missing fails safe too: the consent is recorded without it, and
-// the link is made later from Settings.
+// the link is made later from Settings. While the link is switched off
+// (src/lib/equities/linkSwitch.ts) there is no row and no second cookie: it is
+// never set, read or cleared here.
 //
 // Browser-only (document.cookie, sessionStorage). Not httpOnly on purpose:
 // the code step has to read it.
@@ -35,6 +37,7 @@ import {
   agreementFrom,
   consentCookieValue,
 } from "@/lib/consent-shared";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 
 /** 30 minutes: long enough to fetch an emailed code. */
 const MAX_AGE_S = 1800;
@@ -95,6 +98,7 @@ function writeCookie(agreement: Agreement): void {
  *  encode), or none (null). Written whenever the first cookie is, so the two
  *  expire together. */
 function writeEquitiesTick(id: string | null): void {
+  if (!equitiesLinkOn()) return;
   document.cookie = id
     ? `${CONSENT_EQUITIES_COOKIE}=${id}; Max-Age=${MAX_AGE_S}; Path=/; SameSite=Lax${secureFlag()}`
     : `${CONSENT_EQUITIES_COOKIE}=; Max-Age=0; Path=/; SameSite=Lax${secureFlag()}`;
@@ -102,7 +106,7 @@ function writeEquitiesTick(id: string | null): void {
 
 /** True when the third row was ticked for the agreement `id`. */
 function equitiesTickedFor(id: string): boolean {
-  return cookieValue(CONSENT_EQUITIES_COOKIE) === id;
+  return equitiesLinkOn() && cookieValue(CONSENT_EQUITIES_COOKIE) === id;
 }
 
 /** Both cookies: the tick never outlives its agreement. */

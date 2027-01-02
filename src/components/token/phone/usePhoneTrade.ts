@@ -94,7 +94,9 @@ import { tradeFailureWords } from "@/lib/solana/describeTxError";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
 import { useTokenTrade } from "@/lib/solana/useTokenTrade";
 import { getConnection, IS_MAINNET } from "@/lib/solanaConfig";
+import { STOCKS_NOT_HERE } from "@/lib/stocks/region";
 import type { StockToken } from "@/lib/stocks/spotEquities";
+import { useStocksHere } from "@/lib/stocks/useStocksHere";
 import {
   stockLateFillSentence,
   stockPendingSentence,
@@ -420,6 +422,7 @@ export function usePhoneTrade(
   const heldUsd = heldTokens != null && priceUsd != null ? heldTokens * priceUsd : null;
   const canSell = kind !== "demo" && (heldTokens ?? 0) > 0;
   const buyOnly = stock !== null && stock.chain !== "solana";
+  const stocksHere = useStocksHere();
 
   const signIn = useCallback(() => {
     router.push(`/login?next=${encodeURIComponent(`${window.location.pathname}${window.location.search}`)}`);
@@ -445,6 +448,7 @@ export function usePhoneTrade(
     (side: TradeSide): TradeGate | null => {
       if (kind === "demo") return null;
       if (asset) {
+        if (stock && side === "buy" && !stocksHere) return { label: STOCKS_NOT_HERE };
         if (session.status === "no-session") return { label: "Sign in to trade", act: signIn };
         // With nothing to buy a coin with, the bar leads to it, as it does for
         // a launch.
@@ -498,7 +502,7 @@ export function usePhoneTrade(
       }
       return null;
     },
-    [kind, asset, coin, ledgerUsd, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, besideUsd, outOfDollars, wallet.address, wallet.ready, deposit, trade]
+    [kind, asset, stock, stocksHere, coin, ledgerUsd, isEvm, session.status, signIn, evm, evmNotice, solanaMint, hasSol, besideUsd, outOfDollars, wallet.address, wallet.ready, deposit, trade]
   );
 
   // The steps around a launch's trade, for the wallet it is made by.

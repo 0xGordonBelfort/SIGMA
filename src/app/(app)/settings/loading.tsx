@@ -13,6 +13,9 @@
 // share the same narrow-column card-stack silhouette.
 //
 // Pure presentational JSX, no async work — ships in the initial chunk.
+// A phone waits on its own page's top (components/settings/phone).
+
+import { SettingsWaiting } from "@/components/settings/phone/SettingsWaiting";
 
 /** One collapsed section-card placeholder — title + subtitle lines inside
  *  the same rounded-2xl bordered card chrome the real sections use. */
@@ -26,6 +29,14 @@ function SectionCardSkeleton() {
 }
 
 export default function SettingsLoading() {
+  return (
+    <SettingsWaiting>
+      <DesktopWaiting />
+    </SettingsWaiting>
+  );
+}
+
+function DesktopWaiting() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 space-y-8 animate-pulse">
       {/* ── Identity header — same 88px circular PFP + text stack. ── */}

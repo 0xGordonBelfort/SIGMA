@@ -5,7 +5,8 @@
 //   2. Sigma Wallet — hero section with SOL + USDC balance cards,
 //      Fund Wallet + View Address buttons (the most-used surface)
 //   2b. Robinhood equities — where the link to the member's own Robinhood
-//      account stands, and Connect (RobinhoodEquitiesCard)
+//      account stands, and Connect (RobinhoodEquitiesCard). Only while that
+//      link is switched on (src/lib/equities/linkSwitch.ts)
 //   3. Membership — subscription, owned org affiliate programs,
 //      worn affiliate badges (existing SubscriptionsPanel)
 //   4. Founder Badge — only fully expanded for the founder; everyone
@@ -24,6 +25,9 @@
 // Everything is dynamic per signed-in user. The wallet/profile reads
 // come from the same Prisma + LiveKit data sources the previous
 // settings page used; no schema changes.
+//
+// That is the desktop's. A phone has a page of its own at the same address
+// (components/settings/phone), over the same hooks (SettingsPage, below).
 
 import Link from "next/link";
 import { Suspense } from "react";
@@ -38,11 +42,20 @@ import {
   Share2,
 } from "lucide-react";
 import { getAuthUser, getCurrentUser } from "@/lib/auth";
+import { getBadgesForUsers } from "@/lib/badges";
+import { getCreatorRevenueDemo } from "@/lib/dashboard/demo";
+import { getDemoMode } from "@/lib/demoModeServer";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { prisma } from "@/lib/prisma";
+import { demoProfilePortfolio } from "@/lib/profile-demo";
+import { sampleTeam } from "@/lib/rewards/audience";
 import { referralLink } from "@/lib/appOrigin";
 import { Avatar } from "@/components/ui/Avatar";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { SettingsPhone } from "@/components/settings/phone/SettingsPhone";
 import { FOUNDER_EMAIL } from "@/lib/admin";
 import { hasReferralProgramAccess } from "@/lib/referral";
+import { referralMoney } from "@/lib/referralTrades";
 import {
   REFERRAL_SUB_PCT_MATRIX,
   REFERRAL_DURATION_LABEL,
@@ -61,21 +74,86 @@ import { StreamSetupCard } from "./StreamSetupCard";
 import { SigmaWalletSection } from "./SigmaWalletSection";
 import { RobinhoodEquitiesCard } from "./RobinhoodEquitiesCard";
 import { equitiesLinkState } from "@/lib/equities/linkState";
+import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { FounderBadgeCard } from "./FounderBadgeCard";
 import { SettingsSection } from "./SettingsSection";
 import { SettingsModalCard } from "./SettingsModalCard";
 import { PhoneWords } from "@/components/ui/PhoneWords";
+import { ownedOrgsOf, remindersOf, xHandleOf } from "./reads";
+import type { NotifPrefs } from "./useNotifSettings";
 
 export const dynamic = "force-dynamic";
 
+// A browser that calls itself a phone's has the phone's page at any width,
+// and none of the desktop's reads.
 export default async function SettingsPage() {
+  const onPhone = await likelyPhone();
+  const phone = <OwnPhoneSettings />;
+  return (
+    <TwoLayouts
+      desktop={onPhone ? phone : <DesktopSettings />}
+      phone={phone}
+      likelyPhone={onPhone}
+    />
+  );
+}
+
+type Viewer = NonNullable<Awaited<ReturnType<typeof getCurrentUser>>>;
+
+const notifPrefsOf = (user: Viewer): NotifPrefs => ({
+  notifLikes: (user as any).notifLikes ?? true,
+  notifComments: (user as any).notifComments ?? true,
+  notifReposts: (user as any).notifReposts ?? true,
+  notifQuotes: (user as any).notifQuotes ?? true,
+  notifMentions: (user as any).notifMentions ?? true,
+  notifFollowsLive: (user as any).notifFollowsLive ?? true,
+  notifNewFollower: (user as any).notifNewFollower ?? true,
+});
+
+async function OwnPhoneSettings() {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  const [demo, badges, xHandle, orgs, reminders] = await Promise.all([
+    getDemoMode(),
+    // A read of the badges that fails leaves the name without them, not the
+    // reader without their settings.
+    getBadgesForUsers([user.id]).catch(() => null),
+    xHandleOf(user.id),
+    ownedOrgsOf(user.id),
+    remindersOf(user.id),
+  ]);
+  const sample = getCreatorRevenueDemo(demo);
+  return (
+    <SettingsPhone
+      me={{
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        avatarUrl: user.avatarUrl,
+        badges: badges?.get(user.id) ?? [],
+      }}
+      email={user.email}
+      xHandle={xHandle}
+      prefs={notifPrefsOf(user)}
+      reminders={reminders}
+      orgs={orgs}
+      team={sample ? sampleTeam(sample.subscribers) : null}
+      worthUsd={demoProfilePortfolio(user.username, demo)?.valueUsd ?? null}
+    />
+  );
+}
+
+async function DesktopSettings() {
   const user = await getCurrentUser();
   if (!user) return null;
 
   // Where the Robinhood equities link stands for this account (2b below),
   // decided here on the server from the live Supabase account: the same Auth
   // read the layout already made for this request (getAuthUser is cached).
-  const equitiesLink = equitiesLinkState((await getAuthUser())?.app_metadata);
+  // Null while the link is switched off: nothing is read, and no card shows.
+  const equitiesLink = equitiesLinkOn()
+    ? equitiesLinkState((await getAuthUser())?.app_metadata)
+    : null;
 
   // FOUNDER_EMAIL only — matches badges.ts, the one place the founder badge
   // renders. isAdminUser here gave every admin an upload that showed nowhere.
@@ -108,29 +186,10 @@ export default async function SettingsPage() {
   });
   const subAny = sub as any;
 
-  // Orgs the viewer OWNS — they pay $99 base + $9/seat. Each row
-  // carries its current ACTIVE team-member list so the panel can
-  // render avatars + a per-member remove button.
-  const ownedOrgs = await prisma.organization.findMany({
-    where: { ownerId: user.id },
-    include: {
-      members: {
-        where: { status: "ACTIVE" },
-        include: {
-          user: {
-            select: {
-              id: true,
-              username: true,
-              displayName: true,
-              avatarUrl: true,
-            },
-          },
-        },
-        orderBy: { addedAt: "desc" },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-  });
+  // Orgs the viewer OWNS — each row carries its current ACTIVE
+  // team-member list so the panel can render avatars + a per-member
+  // remove button.
+  const ownedOrgs = await ownedOrgsOf(user.id);
 
   // Affiliate badges the viewer is WEARING (orgs they're in but don't
   // own). Free for the user — surfaced so they know who's sponsoring
@@ -154,10 +213,7 @@ export default async function SettingsPage() {
     orderBy: { addedAt: "desc" },
   });
 
-  const earnings = await prisma.affiliatePayout.aggregate({
-    where: { payeeId: user.id, status: "paid" },
-    _sum: { amountUsdCents: true },
-  });
+  const earnings = await referralMoney(user.id);
 
   // Referral program entitlement — same source as the badges
   // (getBadgesForUsers): $18 Matrix subscription OR a $9 Delta seat.
@@ -167,31 +223,7 @@ export default async function SettingsPage() {
 
   // Per-followee notification preferences ("reminders") so the
   // NotificationsSettings panel can render the live list.
-  const reminderRows = await prisma.follow.findMany({
-    where: {
-      followerId: user.id,
-      notifyOn: { in: ["POSTS", "POSTS_AND_REPLIES"] },
-    },
-    include: {
-      following: {
-        select: {
-          id: true,
-          username: true,
-          displayName: true,
-          avatarUrl: true,
-        },
-      },
-    },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
-  const reminders = reminderRows.map((r) => ({
-    id: r.following.id,
-    username: r.following.username,
-    displayName: r.following.displayName,
-    avatarUrl: r.following.avatarUrl,
-    notifyOn: r.notifyOn as "POSTS" | "POSTS_AND_REPLIES",
-  }));
+  const reminders = await remindersOf(user.id);
 
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 space-y-8">
@@ -244,7 +276,7 @@ export default async function SettingsPage() {
           so it sits under the wallet. The state is the server's
           (equitiesLink, above); the card only draws it and owns its
           own chrome. */}
-      <RobinhoodEquitiesCard initial={equitiesLink} />
+      {equitiesLink ? <RobinhoodEquitiesCard initial={equitiesLink} /> : null}
 
       {/* ── 3. MEMBERSHIP ──────────────────────────────────────────
           Rendered inline (no SettingsSection wrapper) because the
@@ -270,24 +302,7 @@ export default async function SettingsPage() {
               }
             : null
         }
-        ownedOrgs={ownedOrgs.map((o) => ({
-          id: o.id,
-          slug: o.slug,
-          name: o.name,
-          badgeUrl: o.badgeUrl,
-          status: o.status,
-          currentPeriodEndIso: o.currentPeriodEnd
-            ? o.currentPeriodEnd.toISOString()
-            : null,
-          members: o.members.map((m) => ({
-            id: m.id,
-            userId: m.user.id,
-            username: m.user.username,
-            displayName: m.user.displayName,
-            avatarUrl: m.user.avatarUrl,
-            addedAtIso: m.addedAt.toISOString(),
-          })),
-        }))}
+        ownedOrgs={ownedOrgs}
         wornBadges={wornMemberships.map((m) => ({
           membershipId: m.id,
           org: {
@@ -370,15 +385,7 @@ export default async function SettingsPage() {
           icon={<Bell size={16} />}
         >
           <NotificationsSettings
-            prefs={{
-              notifLikes: (user as any).notifLikes ?? true,
-              notifComments: (user as any).notifComments ?? true,
-              notifReposts: (user as any).notifReposts ?? true,
-              notifQuotes: (user as any).notifQuotes ?? true,
-              notifMentions: (user as any).notifMentions ?? true,
-              notifFollowsLive: (user as any).notifFollowsLive ?? true,
-              notifNewFollower: (user as any).notifNewFollower ?? true,
-            }}
+            prefs={notifPrefsOf(user)}
             reminders={reminders}
           />
         </SettingsModalCard>
@@ -504,7 +511,7 @@ export default async function SettingsPage() {
                 ? await referralLink(user.referralCode)
                 : null
             }
-            lifetimeEarningsCents={earnings._sum.amountUsdCents ?? 0}
+            lifetimeEarningsCents={earnings.paid}
             programAccess={referralAccess}
           />
         </SettingsModalCard>

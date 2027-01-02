@@ -196,7 +196,7 @@ function matchAboutMax(t: string): string | null {
     )
   ) {
     return [
-      "I'm Max — Sigma's in-house companion. I keep tabs on every live space, every Pump.Max raise, every post and pin across the platform.",
+      "I'm Maxx — Sigma's in-house companion. I keep tabs on every live space, every Pump.Max raise, every post and pin across the platform.",
       "Ask me what's happening, who's hosting what, how points work, or how to get more out of the app. I'm meant to feel like the friend who actually reads the release notes.",
     ].join(" ");
   }
@@ -414,7 +414,7 @@ function matchHowDoI(t: string): string | null {
       return "In any live room, tap the **Σ** glyph in the chat composer to open the Super Chat composer. Pick an amount, optionally write a message, and the Super Chat lands in the room's pinned strip with a celebration.";
     }
     if (/\b(co.?pilot|enable max)\b/.test(t)) {
-      return "When you start a new space (Live → Go Live → Advanced), there's an **Enable Co-Pilot (Max AI)** toggle. Flip it on and you'll get a textarea to seed me with the conversation's intent — that context applies only to that space.";
+      return "When you start a new space (Live → Go Live → Advanced), there's an **Enable Co-Pilot (Maxx AI)** toggle. Flip it on and you'll get a textarea to seed me with the conversation's intent — that context applies only to that space.";
     }
     return "Specific helps me help you — what action are you trying to take? Posting, going live, pinning, contributing to a raise, claiming points, something else?";
   }

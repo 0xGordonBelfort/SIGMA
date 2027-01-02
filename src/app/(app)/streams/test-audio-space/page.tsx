@@ -64,7 +64,7 @@ async function ensureTestStream(userId: string): Promise<void> {
         status: "LIVE",
         coPilotEnabled: true,
         coPilotContext:
-          "This is a test space used by developers to validate Max AI as a live-room co-host. Be conversational, helpful, and engaged. Reply as if you're chatting in a small dev room with the team.",
+          "This is a test space used by developers to validate Maxx AI as a live-room co-host. Be conversational, helpful, and engaged. Reply as if you're chatting in a small dev room with the team.",
         creatorId: userId,
       },
       create: {
@@ -74,7 +74,7 @@ async function ensureTestStream(userId: string): Promise<void> {
         status: "LIVE",
         coPilotEnabled: true,
         coPilotContext:
-          "This is a test space used by developers to validate Max AI as a live-room co-host. Be conversational, helpful, and engaged. Reply as if you're chatting in a small dev room with the team.",
+          "This is a test space used by developers to validate Maxx AI as a live-room co-host. Be conversational, helpful, and engaged. Reply as if you're chatting in a small dev room with the team.",
         roomName: TEST_ROOM_NAME,
         creatorId: userId,
       },

@@ -17,7 +17,7 @@ import { HollowDollarIcon } from "@/components/icons/HollowDollarIcon";
 import { Avatar } from "@/components/ui/Avatar";
 import { creatorFeeLabelFor } from "@/lib/launchpad/fees";
 import { creatorSubSplit } from "@/lib/pricing";
-import { REFERRAL_SUB_PCT_FOUNDER, REFERRAL_SUB_PCT_MATRIX } from "@/lib/referralProgram";
+import { REFERRAL_SUB_PCT_FOUNDER, REFERRAL_SUB_PCT_MATRIX, REFERRAL_TRADE_LABEL } from "@/lib/referralProgram";
 import { KIND_OF, SOURCE_NAME, dayWords, localDay, money, sumPaid, usdOf, type RewardKind, type RewardSource } from "@/lib/rewards/types";
 import { SUPER_CHAT_CREATOR_PCT } from "@/lib/super-chats-shared";
 import { BillMark, MailMark, RocketMark } from "./marks";
@@ -41,15 +41,14 @@ export const SOURCE_MARK: Record<RewardSource, ReactNode> = {
 };
 
 /** What each pays, where it is charged today. Thesis markets run on play
- *  money, so there is no rate to print for them yet; nor is there one for a
- *  referred person's trades, which no contract pays a share of. */
+ *  money, so there is no rate to print for them yet. */
 const RATE: Record<RewardSource, string | null> = {
   fees: LAUNCH_PAYS,
   chats: `${SUPER_CHAT_CREATOR_PCT}% of every super chat`,
   subs: `${SUB_KEEPS} of every payment`,
   thesis: null,
   plans: `${PLAN_PAYS} of their subscription`,
-  volume: null,
+  volume: `${REFERRAL_TRADE_LABEL} on outside coins`,
 };
 
 /** What each kind of money has made so far. */

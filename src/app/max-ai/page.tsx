@@ -7,7 +7,7 @@ import { notFound } from "next/navigation";
 import { MAX_AI_CHART_VIEW } from "@/features/max-ai/flags";
 import { MaxAiChartView, type ForcedState } from "@/features/max-ai/standalone/MaxAiChartView";
 
-export const metadata = { title: "Max AI" };
+export const metadata = { title: "Maxx AI" };
 
 const STATES: ForcedState[] = ["loading", "empty", "no-signals", "error"];
 

@@ -24,9 +24,9 @@
 // middleware bounces /login back to /feed while the Supabase session is
 // still valid.
 //
-// THE SCREEN (founder-approved canvas, 2026-12-20) is four steps:
-// Platforms, Name and @handle, Picture and banner, Bio
-// (src/components/onboarding/steps/). Connect X moved to the welcome tour's
+// THE SCREEN (founder-approved canvas, 2026-12-20) is five steps:
+// Platforms, Name and @handle, Who invited you (2027-01-01), Picture and
+// banner, Bio (src/components/onboarding/steps/). Connect X moved to the welcome tour's
 // Connected Apps slide, right after MAXX AI (founder, 2026-12-21), so this
 // page no longer reads the X link or the X round trip's ?x= result. The
 // @handle is required, the rest optional. When the steps end, finished or
@@ -35,6 +35,7 @@
 
 import { redirect } from "next/navigation";
 import { getAuthUser, getCurrentUser, isFrozenSession } from "@/lib/auth";
+import { resolveReferrer } from "@/lib/referral";
 import { ProfileSteps } from "@/components/onboarding/steps/ProfileSteps";
 import {
   handleChosenOf,
@@ -108,6 +109,10 @@ export default async function OnboardingPage({
     !handleChosenOf(authUser);
   const prefillHandle = neverStarted ? "" : user.username;
 
+  // Whoever sent the invite link they came through, or whom they named last time.
+  const parked: unknown = authUser?.user_metadata?.referrer;
+  const inviter = await resolveReferrer(typeof parked === "string" ? parked : null, user.id);
+
   return (
     <ProfileSteps
       next={next}
@@ -120,6 +125,11 @@ export default async function OnboardingPage({
         avatarUrl: user.avatarUrl,
         bannerUrl: user.bannerUrl,
         platforms: platformsOf(authUser),
+        invitedBy: inviter && {
+          username: inviter.username,
+          displayName: inviter.displayName,
+          avatarUrl: inviter.avatarUrl,
+        },
         signInMethod: signInMethodOf(authUser),
       }}
     />

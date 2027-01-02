@@ -71,11 +71,13 @@ import {
 import type { Transaction } from "@solana/web3.js";
 import type { PrivyChainType } from "@/lib/wallets/chains";
 import type { EvmSendReport } from "@/lib/privy/evmSendWatch";
+import type { PermitHands } from "@/lib/orders/permit/browser";
 import type {
   SignedTestnetApproval,
   TestnetApprovalRequest,
 } from "@/features/perps/hl/approvals";
 import type { SignedTestnetWithdraw } from "@/features/perps/hl/withdraw";
+import type { SignMove } from "@/lib/max/agent/perps/send";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -202,7 +204,8 @@ export type PrivySnapshot = {
   authenticated: boolean;
   user: { wallet?: { address: string } } | null;
   wallets: PrivyWalletEntry[];
-  /** Every wallet Privy has linked to this user, both chains. See the type. */
+  /** Every wallet that is this user's, both chains. See the type. Never one that
+   *  was made for a model of theirs (selectWallet.ts, ownWallets). */
   linkedWallets: PrivyLinkedWallet[];
   fundWallet: (address?: string, what?: { dollars?: boolean }) => Promise<void>;
   importWallet: () => Promise<void>;
@@ -262,6 +265,28 @@ export type PrivySnapshot = {
   fundPerpsWallet: (args: { expected: string; chainId: number; amount: string }) => Promise<{
     status: "completed" | "cancelled";
   }>;
+  /** The owner's permission for their own orders to fill by themselves
+   *  (src/lib/orders/permit/browser.ts, the one caller), and no general way to
+   *  let somebody sign with a wallet. Three things, on an EMBEDDED wallet of
+   *  this account's and on no other: Sigma's trading key is put on it WITH the
+   *  list that holds it to its trades, never without one; every such key is
+   *  taken off; and one list is signed for, whose rules are built inside the
+   *  bridge (src/lib/orders/permit/request.ts). Do not add a generic
+   *  addSigners or generateAuthorizationSignature here. */
+  orderPermission: PermitHands;
+  /** A wallet for a model they connect to Max (src/lib/max/agent/hands.ts, the one
+   *  caller). `make` has Privy make one more Solana wallet of this account's, and
+   *  that is all it can do; `token` is who they are, in Privy's own words, which is
+   *  how the server learns what wallets there are. Signing for one goes through
+   *  signSolanaTransaction, by its address. `makeEvm` makes the second one, which
+   *  its perps account is of, and `move` signs one thing with it: dollars between
+   *  that account and this person's own, "in" or "out" (perps/send.ts). */
+  modelWallets: {
+    token: () => Promise<string>;
+    make: () => Promise<void>;
+    makeEvm: () => Promise<void>;
+    move: SignMove;
+  };
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -292,6 +317,8 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   signHyperliquidTestnetWithdraw: SDK_NOT_MOUNTED,
   depositPerpsTestnet: SDK_NOT_MOUNTED,
   fundPerpsWallet: SDK_NOT_MOUNTED,
+  orderPermission: { putKeyOn: SDK_NOT_MOUNTED, takeKeysOff: SDK_NOT_MOUNTED, signList: SDK_NOT_MOUNTED },
+  modelWallets: { token: SDK_NOT_MOUNTED, make: SDK_NOT_MOUNTED, makeEvm: SDK_NOT_MOUNTED, move: SDK_NOT_MOUNTED },
   smartWalletReady: false,
 };
 

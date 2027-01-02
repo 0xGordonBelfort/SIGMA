@@ -459,6 +459,22 @@
   min-width: 0;
 }
 
+/* A side that opens its own chart. */
+.halfDoor {
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.halfDoor > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+
+.halfDoor > svg {
+  flex: none;
+  color: #6b6c76;
+}
+
 .lines {
   margin: 0;
 }
@@ -483,6 +499,25 @@
 .lines dd {
   margin: 0;
   font-weight: 600;
+}
+
+/* A slide whose words are a whole sentence: two lines of them, clear of the search button
+   that stands over the bar's end on the page. */
+.sentenceSlide {
+  --slide-words: 15px;
+}
+
+.sentenceSlide > div > div:nth-child(2) {
+  line-height: 1.25;
+  text-wrap: balance;
+  white-space: normal;
+}
+
+/* A whole sentence, over two lines against the right edge. */
+.lines .sentence {
+  max-width: min(15.1em, calc(100% - 112px));
+  font-size: clamp(13px, 3.8vw, 15px);
+  text-align: right;
 }
 
 /* ── taking some out ── */

@@ -48,6 +48,7 @@ import {
   userAccount,
 } from "@/lib/ledger/accounts";
 import { assetFor, isFastWithdraw, rawToMicroUsd } from "@/lib/ledger/assets";
+import { collectedFee } from "@/lib/execution/feeLeg";
 import { orderSide } from "@/lib/execution/orderSide";
 import { caip2For, type SigmaChain } from "@/lib/wallets/chains";
 
@@ -201,18 +202,24 @@ export async function creditDepositPending(
  *
  * It is the fee the user was shown, and never more than what arrived. A plain
  * deposit, or dollars a rail returned, pays nothing.
+ *
+ * ── AND NOTHING IS TAKEN TWICE ──
+ * Where the sale's own transaction has paid it already (feeLeg.ts), what arrived is
+ * what was left after it. `feeMicroUsd` is then 0, and `collected` is the fee, which
+ * only has to be written down.
  */
 async function saleFeeOn(
   userId: string,
   messageHash: unknown,
   microUsd: bigint
-): Promise<{ intentId: string; feeMicroUsd: bigint } | null> {
+): Promise<{ intentId: string; feeMicroUsd: bigint; collected: bigint } | null> {
   if (typeof messageHash !== "string") return null;
   const order = await prisma.crossChainIntent.findFirst({
     where: { userId, builtMessageHash: messageHash },
     select: {
       id: true,
       feeMicroUsd: true,
+      quote: true,
       sellCaip2: true,
       sellToken: true,
       buyCaip2: true,
@@ -220,9 +227,11 @@ async function saleFeeOn(
     },
   });
   if (!order || order.feeMicroUsd <= 0n || orderSide(order) !== "sell") return null;
+  const collected = collectedFee(order);
   return {
     intentId: order.id,
-    feeMicroUsd: order.feeMicroUsd < microUsd ? order.feeMicroUsd : microUsd,
+    feeMicroUsd: collected > 0n ? 0n : order.feeMicroUsd < microUsd ? order.feeMicroUsd : microUsd,
+    collected,
   };
 }
 
@@ -303,6 +312,15 @@ export async function finalizeDeposit(
       amountMicroUsd: fee,
     });
   }
+  if (sale && sale.collected > 0n) {
+    // Earned and collected in one line, as an order's own release has it
+    // (settlement.ts): nothing of it is in this user's wallet any more.
+    const accountId = await platformFeeAccount(sale.intentId);
+    legs.push(
+      { accountId, direction: "DEBIT", amountMicroUsd: sale.collected },
+      { accountId, direction: "CREDIT", amountMicroUsd: sale.collected }
+    );
+  }
 
   return postTransfer({
     kind: "DEPOSIT_FINALIZE",
@@ -312,7 +330,13 @@ export async function finalizeDeposit(
     metadata: {
       chain: o.chain,
       asset: asset.symbol,
-      ...(sale ? { intentId: sale.intentId, feeMicroUsd: fee.toString() } : {}),
+      ...(sale
+        ? {
+            intentId: sale.intentId,
+            feeMicroUsd: fee.toString(),
+            ...(sale.collected > 0n ? { feeCollectedMicroUsd: sale.collected.toString() } : {}),
+          }
+        : {}),
     },
     legs,
   });

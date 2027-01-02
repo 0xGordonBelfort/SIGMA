@@ -18,12 +18,12 @@
 
 .back {
   position: absolute;
-  top: -3px;
-  left: -10px;
+  top: -5px;
+  left: -12px;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   color: #fff;
 }
 

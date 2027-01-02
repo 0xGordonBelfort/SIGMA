@@ -84,7 +84,7 @@ export const pinnedSoon = (room: { id: string }): PinnedPost | null => (PINNED_S
  *  desktop's own lines (chat/ChatDrawer), by those who are on this stage. */
 const STAGES: Readonly<Record<string, readonly Omit<StageLine, "id">[]>> = {
   __fake_alpha_chat__: [
-    { who: "leofounder", words: "Max, summarize the last 5 min for anyone just joining?", quiet: false },
+    { who: "leofounder", words: "Maxx, summarize the last 5 min for anyone just joining?", quiet: false },
     { who: MAXX_AI, words: "On it. The host walked through the buyback design, MC crossed $2M, and two co-hosts joined to talk liquidity. Ask me to go deeper on any of it.", quiet: false },
     { who: "ariascout", words: "psst, keep the next drop quiet until we're ready to announce", quiet: true },
   ],

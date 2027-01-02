@@ -266,7 +266,7 @@ export async function POST(
       {
         error: "RATE_LIMITED",
         retryAfterMs: gate.retryAfterMs,
-        message: `Slow down — Max can't keep up. Try again in ${Math.ceil(gate.retryAfterMs / 1000)}s.`,
+        message: `Slow down — Maxx can't keep up. Try again in ${Math.ceil(gate.retryAfterMs / 1000)}s.`,
       },
       { status: 429 }
     );

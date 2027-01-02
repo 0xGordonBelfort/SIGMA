@@ -1,0 +1,206 @@
+/* What only a conversation has on the phone: a group's two pictures, a shared result, and the
+   people of a group. Everything else is the chat's (chat/phone/chat.module.css). */
+
+/* Two of a group, as the list of conversations has them (alerts/phone/alerts.module.css .second). */
+.pair {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 40px;
+}
+
+.pair > span {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+.pair > span + span {
+  top: auto;
+  right: 0;
+  bottom: 0;
+  left: auto;
+  border-radius: 9px;
+  box-shadow: 0 0 0 2px #000;
+}
+
+/* ── A shared result ──
+   A trade's is green and a pool's blue; what went down is red in both. */
+
+.card,
+.small {
+  --mark: #4ade80;
+  --edge: rgba(74, 222, 128, 0.3);
+  --glow: rgba(74, 222, 128, 0.18);
+  --sum: var(--mark);
+}
+
+.pool {
+  --mark: #38bdf8;
+  --edge: rgba(56, 189, 248, 0.3);
+  --glow: rgba(56, 189, 248, 0.18);
+}
+
+.down {
+  --sum: #fb7185;
+}
+
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 264px;
+  max-width: 100%;
+  padding: 14px 14px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 15px;
+  background: radial-gradient(120% 95% at 82% 8%, var(--glow), rgba(0, 0, 0, 0) 60%), #0b0d0b;
+  color: #fff;
+  text-decoration: none;
+}
+
+.cardWho {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.cardNames,
+.cardNames > * {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardNames b {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 17px;
+}
+
+.cardNames span {
+  font-size: 12.5px;
+  line-height: 15px;
+  color: #9a9ba3;
+}
+
+.cardTitle {
+  margin-top: 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 16px;
+  color: #9a9ba3;
+}
+
+.cardSum {
+  overflow: hidden;
+  font-size: 27px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 32px;
+  color: var(--sum);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardMore {
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 19px;
+  color: var(--sum);
+}
+
+.cardFoot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 18px;
+  color: var(--mark);
+}
+
+.small {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  min-width: 190px;
+  height: 56px;
+  padding: 0 42px 0 10px;
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  background: #171a17;
+}
+
+.smallWords {
+  min-width: 0;
+}
+
+.smallWords > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.smallWords span {
+  font-size: 12.5px;
+  line-height: 16px;
+  color: #9a9ba3;
+}
+
+.smallWords b {
+  font-size: 15px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 19px;
+  color: var(--sum);
+}
+
+.smallWords small {
+  margin-left: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ── Who is in a group ── */
+
+.over {
+  flex: none;
+  padding: 0 0 6px;
+}
+
+.over h2 {
+  margin: 0;
+  overflow: hidden;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 34px;
+  color: #fff;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ways {
+  flex: none;
+  padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
+}
+
+.leave {
+  width: 100%;
+  height: 48px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+  font-size: 16px;
+  font-weight: 600;
+  color: #fb7185;
+}

@@ -70,6 +70,9 @@ export interface MarketDesk {
   scan: () => Promise<ScanEnd>;
 }
 
+/** What a collection's own page asks of it. */
+export type CollectionDesk = Pick<MarketDesk, "money" | "mint">;
+
 /** What the server knows already when the page is sent (lib/diamonds/server/phoneMarket.ts). */
 export interface MarketStart {
   forSale: readonly { bundle: DiamondBundleVM; seller: Person }[];

@@ -58,8 +58,8 @@ export function executionBlockedReason(): string | null {
   // next line), where the fence has no geo headers to read and lets requests
   // through (eligibility.ts, rule 6). "blocked" refuses as before.
   if (PERPS_TRADING_REGION === "blocked") return "Trading is blocked by the region gate.";
-  // One shared test wallet behind an unauthenticated route: a developer's
-  // machine only. A deployment needs per-user agents first.
+  // One shared test wallet: a developer's machine only. A deployment needs
+  // per-user agents first.
   if (process.env.NODE_ENV === "production") return "Testnet execution runs in development only.";
   if (!process.env.HL_TESTNET_AGENT_PRIVATE_KEY) return "No agent key is configured.";
   if (!userAddress()) return "No test wallet address is configured.";
@@ -76,7 +76,8 @@ export function executionBlockedReason(): string | null {
  *  them get as far as this check: the credit route, where the Perps page is
  *  switched on, and kill, which makes it before anything else (its halt and
  *  its resume work where execution is refused). There the other five refuse
- *  first (executionBlockedReason). */
+ *  first (executionBlockedReason). Who is asking is the next question, for
+ *  the seven routes of the shared wallet testnetAccess.ts's. */
 export function fromThisApp(req: Request) {
   const type = (req.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
   if (type !== "application/json") return false;

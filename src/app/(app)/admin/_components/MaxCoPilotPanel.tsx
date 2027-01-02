@@ -59,7 +59,7 @@ const FEATURE_FLAGS = [
   {
     key: "liveChat",
     label: "Live chat replies",
-    desc: "Max answers questions in active stream chat.",
+    desc: "Maxx answers questions in active stream chat.",
   },
   {
     key: "dmReplies",
@@ -74,7 +74,7 @@ const FEATURE_FLAGS = [
   {
     key: "modActions",
     label: "Mod actions",
-    desc: "Allow Max to mute or hide content.",
+    desc: "Allow Maxx to mute or hide content.",
   },
 ] as const;
 
@@ -118,7 +118,7 @@ export function MaxCoPilotPanel({
       };
       if (!res.ok || !data.reply) {
         throw new Error(
-          data.message ?? `Max couldn't answer (${res.status}). Try again.`
+          data.message ?? `Maxx couldn't answer (${res.status}). Try again.`
         );
       }
       setTranscript((prev) => [
@@ -254,7 +254,7 @@ export function MaxCoPilotPanel({
           {thinking && (
             <div className="max-w-[88%] inline-flex items-center gap-2 text-[12px] text-ink-400 px-2 py-1">
               <Loader2 size={12} className="animate-spin" />
-              Max is thinking…
+              Maxx is thinking…
             </div>
           )}
         </div>
@@ -267,7 +267,7 @@ export function MaxCoPilotPanel({
             type="text"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            placeholder="Ask Max (answers from Core Lore)"
+            placeholder="Ask Maxx (answers from Core Lore)"
             disabled={thinking}
             className="w-full bg-transparent text-[13px] text-white placeholder-ink-500 px-4 py-3.5 pr-12 focus:outline-none"
           />
@@ -425,7 +425,7 @@ export function MaxCoPilotPanel({
           }}
         >
           <Sparkles size={13} />
-          Manage Max AI
+          Manage Maxx AI
           <ArrowRight
             size={13}
             className="transition-transform duration-150 group-hover:translate-x-0.5"

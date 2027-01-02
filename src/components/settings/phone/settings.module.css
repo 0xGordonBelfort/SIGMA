@@ -1,0 +1,576 @@
+/* Settings on the phone, measured on 390 x 844: the hub, Wallet and Privacy, and what their drawers
+   have beyond the drawers they are built from (rewards/phone/controls, profile/phone/funds). A group
+   is the drawers' own glass (globals.css, --drawer-*). A class that stands on an element beside
+   another file's is written twice: which file comes last differs between development and a build. */
+
+.page {
+  isolation: isolate;
+  min-height: calc(100dvh - 6.5rem - env(safe-area-inset-bottom));
+  /* The search button stands above the bar: the end of a page comes clear of it. */
+  padding-bottom: 54px;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Black from the first paint on. PhoneGround makes the body so once the page is awake; until then the
+   top below would stand on the app's own ground as a black band. */
+.page::before {
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background: #000;
+  content: "";
+}
+
+/* ── the top: it stays, and the page goes under it ── */
+.top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 -16px;
+  padding: calc(8px + env(safe-area-inset-top)) 16px 14px;
+  background: linear-gradient(180deg, #000 74%, rgba(0, 0, 0, 0));
+}
+
+.back.back {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 22px;
+  color: #fff;
+  transition: transform 0.12s ease;
+}
+
+.back:active {
+  transform: scale(0.94);
+}
+
+.back svg {
+  margin-left: -3px;
+}
+
+.title {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.018em;
+  line-height: 26px;
+}
+
+/* ── a group of rows ── */
+.part + .part {
+  margin-top: 14px;
+}
+
+.partName {
+  margin: 26px 2px 10px;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 22px;
+}
+
+.group {
+  overflow: hidden;
+  border: 1px solid var(--drawer-line);
+  border-radius: 18px;
+  background: var(--drawer-pane);
+}
+
+.row {
+  position: relative;
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  padding: 0 12px 0 16px;
+  text-align: left;
+  color: #fff;
+}
+
+/* From the word on, and not under the mark. */
+.row + .row::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 52px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+  content: "";
+}
+
+.row:active {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 12px;
+}
+
+/* As large as the networks' plates beside it. */
+.tile.tile {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.name {
+  flex: none;
+  font-size: 16px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  line-height: 22px;
+}
+
+.value {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  margin-left: 16px;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #9899a3;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  flex: none;
+  margin-left: 6px;
+  color: #6b6c76;
+}
+
+.red {
+  color: #fb7185;
+}
+
+/* ── who it is ── */
+.person {
+  min-height: 84px;
+  padding-left: 14px;
+}
+
+.who {
+  flex: 1;
+  min-width: 0;
+  margin-left: 13px;
+}
+
+.whoName {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+  line-height: 23px;
+}
+
+.whoWords,
+.whoHandle {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.whoHandle {
+  display: block;
+  margin-top: 1px;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 19px;
+  color: #9899a3;
+}
+
+/* ── Wallet: what there is, and the two ways it moves ── */
+.balance {
+  margin: 4px 2px 0;
+}
+
+.figure {
+  margin: 0;
+  font-size: clamp(34px, 11vw, 43px);
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+
+.cents {
+  color: #52525b;
+}
+
+.figureUnder {
+  margin: 2px 0 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #9899a3;
+}
+
+.acts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin: 18px -2px 0;
+}
+
+.go.go {
+  display: grid;
+  place-items: center;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 16px;
+}
+
+/* A row that is more than one button: the address itself, its copy and its code. */
+.address {
+  min-height: 62px;
+  padding: 0 6px 0 0;
+}
+
+.address + .row::before,
+.entry + .entry::before {
+  left: 64px;
+}
+
+.addressOf {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 62px;
+  padding-left: 16px;
+  text-align: left;
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  color: #c9cad1;
+}
+
+.icon:active {
+  background: rgba(255, 255, 255, 0.07);
+}
+
+/* One that is written in. */
+.entry input {
+  flex: 1;
+  min-width: 0;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: #fff;
+  text-overflow: ellipsis;
+}
+
+.entry input::placeholder,
+.field input::placeholder {
+  color: #6b6c76;
+}
+
+.entry {
+  min-height: 56px;
+}
+
+.entryName {
+  flex: none;
+  width: 86px;
+  margin-left: 12px;
+  font-size: 16px;
+  font-weight: 550;
+  line-height: 22px;
+}
+
+.entryWords {
+  flex: 1;
+  font-size: 16px;
+  font-weight: 500;
+  color: #9899a3;
+}
+
+.entry .icon {
+  margin-right: -6px;
+}
+
+/* The slide's foot is a drawer's, let down into its padding: here it stands on the page. */
+.saving {
+  margin-top: 14px;
+  padding-bottom: 20px;
+}
+
+/* ── Privacy: a name, and the sentence it stands for ── */
+.says {
+  position: relative;
+  display: flex;
+  padding: 15px 16px 16px;
+}
+
+.says + .says::before {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 52px;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+  content: "";
+}
+
+.saysWords {
+  flex: 1;
+  min-width: 0;
+}
+
+.saysWords h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  line-height: 24px;
+}
+
+.saysWords p {
+  margin: 3px 0 0;
+  font-size: 15px;
+  font-weight: 450;
+  line-height: 21px;
+  color: #9899a3;
+}
+
+/* ── in the drawers: the same group, and what each of its lines does ── */
+.list {
+  overflow: hidden;
+  border: 1px solid var(--drawer-line);
+  border-radius: 16px;
+  background: var(--drawer-field);
+}
+
+.pick {
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 9px 0 16px;
+  text-align: left;
+  color: #fff;
+}
+
+.pickTall {
+  min-height: 62px;
+  padding-left: 12px;
+}
+
+.pick + .pick,
+.field + .field,
+.field + .pick {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.pickName {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 550;
+  letter-spacing: -0.005em;
+  line-height: 21px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickWords {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin-left: 12px;
+}
+
+.pickWords .pickName {
+  flex: none;
+}
+
+.pickUnder {
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A server or a key: as many of its letters as there is room for. */
+.chars {
+  overflow: hidden;
+  font-size: 15.5px;
+  font-weight: 500;
+  line-height: 21px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  height: 54px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  font-size: 16px;
+  font-weight: 500;
+  color: #fff;
+}
+
+.under {
+  margin-top: 14px;
+}
+
+.tick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-right: 7px;
+  border: 1.5px solid rgba(255, 255, 255, 0.28);
+  border-radius: 7px;
+}
+
+.ticked {
+  border-color: #fb7185;
+  background: #fb7185;
+  color: #450a12;
+}
+
+/* ── an organization ── */
+.org {
+  display: grid;
+  gap: 10px;
+}
+
+.org + .org {
+  margin-top: 10px;
+}
+
+.orgTop {
+  display: flex;
+  align-items: center;
+  min-height: 58px;
+  color: #fff;
+}
+
+/* One that was never paid for has no date. */
+.onePane.onePane {
+  grid-template-columns: 1fr;
+}
+
+.orgBlank {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 11px;
+  background: var(--drawer-field);
+}
+
+/* ── who is blocked ── */
+.choose {
+  position: relative;
+  flex: none;
+  height: 34px;
+  margin-left: 12px;
+  padding: 0 13px;
+  border: 1px solid #262a26;
+  border-radius: 9px;
+  box-shadow: 0 5px 14px -4px rgba(96, 165, 250, 0.38);
+  background: #0b0d0b;
+  font-size: 14px;
+  font-weight: 650;
+  color: #fff;
+}
+
+/* A finger needs more than its 34. */
+.choose::after {
+  position: absolute;
+  inset: -6px 0;
+  content: "";
+}
+
+.chosen {
+  border-color: #328550;
+  color: #4ade80;
+}
+
+.foot {
+  flex: none;
+  padding: 12px 0 calc(16px + env(safe-area-inset-bottom));
+}
+
+.no {
+  margin: 0 0 11px;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: #fb7185;
+  text-align: center;
+}
+
+.back:focus-visible,
+.icon:focus-visible,
+.orgTop:focus-visible,
+.choose:focus-visible {
+  outline: 2px solid #4de6fb;
+  outline-offset: 2px;
+}
+
+/* Inside a group its edge would be cut off. */
+.row:focus-visible,
+.addressOf:focus-visible,
+.pick:focus-visible {
+  border-radius: 16px;
+  outline: 2px solid #4de6fb;
+  outline-offset: -3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back {
+    transition: none;
+  }
+}

@@ -52,6 +52,8 @@ import {
   // useFundWallet is the EVM one, takes `{ address }` (not a bare string) and
   // carries the bsc/robinhood silent-mainnet-fallback caveat below.
   useFundWallet as useSolanaFundWalletHook,
+  // One more wallet of the same person, for a model (modelWallets below).
+  useCreateWallet as useSolanaCreateWalletHook,
 } from "@privy-io/react-auth/solana";
 // @solana/kit builds the Rpc objects PrivyClientConfig.solana.rpcs requires.
 //
@@ -65,6 +67,8 @@ import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
 import { createEvmSendWatch, type EvmSendReport } from "@/lib/privy/evmSendWatch";
 import { networkAt, NotSent, sendQuietly, SIGN_MS, within, type ToSign, type Wanted } from "@/lib/privy/quietSend";
+import { findEmbeddedWallet, madeAs, ownWallets } from "@/lib/privy/selectWallet";
+import { signMove, type MoveWay, type SignedMove } from "@/lib/max/agent/perps/send";
 // npm i viem — not previously a dependency of this repo.
 // hyperEvm and hyperliquid are BOTH exported by viem at id 999; importing
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
@@ -106,6 +110,9 @@ import {
 } from "@/features/perps/hl/deposit";
 import { buildOnrampRequest } from "@/features/perps/hl/onramp";
 import { PERPS_NETWORK } from "@/features/perps/config";
+import type { PermitHands } from "@/lib/orders/permit/browser";
+import { dueNow } from "@/lib/orders/permit/due";
+import type { PermitWallet } from "@/lib/orders/permit/types";
 import type {
   EvmEoaSendArgs,
   EvmSmartWalletSendArgs,
@@ -173,6 +180,20 @@ type PrivySdk = {
       opts?: { address?: string }
     ) => Promise<{ signature: string }>;
   };
+  /** One more EVM wallet of the same person, for a model's perps account (modelWallets below). */
+  useCreateWallet?: () => { createWallet: (opts?: { createAdditional?: boolean }) => Promise<unknown> };
+  /** Other keys on the owner's wallets, and the owner's signature over a request
+   *  to Privy. Both reached ONLY through the order-permission bridge below. */
+  useSigners?: () => {
+    addSigners: (input: { address: string; signers: { signerId: string; policyIds: string[] }[] }) => Promise<unknown>;
+    removeSigners: (input: { address: string }) => Promise<unknown>;
+  };
+  useAuthorizationSignature?: () => {
+    generateAuthorizationSignature: (input: unknown) => Promise<{ signature: string }>;
+  };
+  useUser?: () => { refreshUser: () => Promise<unknown> };
+  /** Who they are, signed by Privy: what /api/wallets/link is given, too. */
+  getIdentityToken?: () => Promise<string | null>;
 };
 
 const sdk = PrivySdkModule as unknown as PrivySdk;
@@ -471,8 +492,10 @@ assertProvisioningConfig();
  * context whenever the underlying data changes.
  */
 function SnapshotPublisher({
+  appId,
   onSnapshot,
 }: {
+  appId: string;
   onSnapshot: (snapshot: PrivySnapshot) => void;
 }) {
   // Hooks must be called unconditionally (rules of hooks); stub any
@@ -521,29 +544,37 @@ function SnapshotPublisher({
   // address shape.
   const { wallets: solanaWallets } = useSolanaWalletsHook();
 
+  // What goes out to the app, and NOT all of what Privy lists: a wallet that was
+  // made for a model of theirs is in both hooks like any other, and is nobody's
+  // "my wallet" (selectWallet.ts, ownWallets). Signing by name still finds it
+  // (walletFor).
   const linkedWallets: PrivyLinkedWallet[] = useMemo(() => {
-    const evm: PrivyLinkedWallet[] = wallets.map((w) => ({
-      address: w.address,
-      chainType: "ethereum" as const,
-      privyWalletId: null,
-      walletClientType: w.walletClientType,
-      imported: (w as { imported?: boolean }).imported,
-      delegated: (w as { delegated?: boolean }).delegated,
-    }));
+    const evm = wallets.map((w) => {
+      const entry = w as { imported?: boolean; delegated?: boolean; walletIndex?: number | null };
+      const is: PrivyLinkedWallet = {
+        address: w.address,
+        chainType: "ethereum",
+        privyWalletId: null,
+        walletClientType: w.walletClientType,
+        imported: entry.imported,
+        delegated: entry.delegated,
+      };
+      return { ...madeAs({ ...is, walletIndex: entry.walletIndex }, user?.linkedAccounts), is };
+    });
 
-    // ConnectedStandardSolanaWallet exposes `address` and signing methods only
-    // — no chainType and no walletClientType. The hook returns Solana wallets
-    // exclusively, so the chain is implied rather than read.
-    const sol: PrivyLinkedWallet[] = (solanaWallets ?? []).map((w) => ({
-      address: w.address,
-      chainType: "solana" as const,
-      privyWalletId: null,
-    }));
+    // ConnectedStandardSolanaWallet exposes `address`, the wallet it stands for and
+    // signing methods only — no chainType and no walletClientType. The hook returns
+    // Solana wallets exclusively, so the chain is implied rather than read.
+    const sol = (solanaWallets ?? []).map((w) => {
+      const is: PrivyLinkedWallet = { address: w.address, chainType: "solana", privyWalletId: null };
+      const privys = (w.standardWallet as { isPrivyWallet?: boolean } | undefined)?.isPrivyWallet === true;
+      return { ...madeAs(is, user?.linkedAccounts, privys), is };
+    });
 
-    const all = [...sol, ...evm];
+    const all = ownWallets([...sol, ...evm]).map((w) => w.is);
 
     if (typeof window !== "undefined") {
-      const sig = `${authenticated}:${sol.length}:${evm.length}`;
+      const sig = `${authenticated}:${all.length}:${sol.length}:${evm.length}`;
       const g = window as unknown as Record<string, unknown>;
       if (g.__sigmaLinkedSig__ !== sig) {
         g.__sigmaLinkedSig__ = sig;
@@ -559,7 +590,7 @@ function SnapshotPublisher({
       }
     }
     return all;
-  }, [wallets, solanaWallets, authenticated]);
+  }, [wallets, solanaWallets, authenticated, user]);
 
   // Privy doesn't guarantee stable identities for the action callbacks
   // across renders, so route them through stable wrappers — otherwise
@@ -568,7 +599,11 @@ function SnapshotPublisher({
   const actionsRef = useRef({ solanaFundWallet, evmFundWallet, importWallet, connectWallet });
   actionsRef.current = { solanaFundWallet, evmFundWallet, importWallet, connectWallet };
   const solanaAddrRef = useRef<string | null>(null);
-  solanaAddrRef.current = solanaWallets?.[0]?.address ?? null;
+  solanaAddrRef.current = linkedWallets.find((w) => w.chainType === "solana")?.address ?? null;
+  /** The person's own EVM wallet, which their perps account is of. Never a model's: linkedWallets
+   *  has none of those. */
+  const ownEvmRef = useRef<string | null>(null);
+  ownEvmRef.current = findEmbeddedWallet(linkedWallets, "ethereum")?.address ?? null;
   // Solana on-ramp ONLY. This used to call the root (EVM) useFundWallet with a
   // bare string, which threw "Wallet funding is not enabled" uncaught on every
   // Deposit/Fund click (e2e F2/F4). Errors are now RETHROWN on purpose: the
@@ -631,6 +666,35 @@ function SnapshotPublisher({
       },
     }));
   const { signTypedData: evmSignTyped } = useSignTyped();
+  // Held for the order-permission bridge ONLY (see orderPermission below).
+  const useSignersHook =
+    sdk.useSigners ??
+    (() => {
+      const none = async () => {
+        throw new Error("SIGNERS_UNAVAILABLE — SDK has no useSigners");
+      };
+      return { addSigners: none, removeSigners: none };
+    });
+  const { addSigners, removeSigners } = useSignersHook();
+  const useRequestSignature =
+    sdk.useAuthorizationSignature ??
+    (() => ({
+      generateAuthorizationSignature: async () => {
+        throw new Error("REQUEST_SIGNATURE_UNAVAILABLE — SDK has no useAuthorizationSignature");
+      },
+    }));
+  const { generateAuthorizationSignature: signRequest } = useRequestSignature();
+  const { refreshUser } = (sdk.useUser ?? (() => ({ refreshUser: async () => undefined })))();
+  // Held for the bridge that gives a model its wallet ONLY (modelWallets below).
+  const { createWallet: makeSolanaWallet } = useSolanaCreateWalletHook();
+  const useMakeEvm =
+    sdk.useCreateWallet ??
+    (() => ({
+      createWallet: async () => {
+        throw new Error("EVM_CREATE_UNAVAILABLE — SDK has no useCreateWallet");
+      },
+    }));
+  const { createWallet: makeEvmWallet } = useMakeEvm();
 
   const signRef = useRef({
     solSign,
@@ -641,6 +705,12 @@ function SnapshotPublisher({
     sendEvmTx,
     signEvmTx,
     evmSignTyped,
+    addSigners,
+    removeSigners,
+    signRequest,
+    refreshUser,
+    makeSolanaWallet,
+    makeEvmWallet,
     wallets,
   });
   signRef.current = {
@@ -652,6 +722,12 @@ function SnapshotPublisher({
     sendEvmTx,
     signEvmTx,
     evmSignTyped,
+    addSigners,
+    removeSigners,
+    signRequest,
+    refreshUser,
+    makeSolanaWallet,
+    makeEvmWallet,
     wallets,
   };
 
@@ -833,6 +909,18 @@ function SnapshotPublisher({
     []
   );
 
+  // DOLLARS BETWEEN THE PERSON'S PERPS ACCOUNT AND A MODEL'S — another sibling, and it refuses
+  // the other two's primary types as they refuse its. The caller names the model's account and
+  // an amount, and never where it goes: one end is always the person's own wallet, the other has
+  // to be an embedded one of theirs as well. What is free is read again right before it is
+  // signed, and the signature must recover to the wallet it comes from (lib/max/agent/perps/send.ts).
+  const stableSignModelMove = useCallback(async ({ way, account, amount }: { way: MoveWay; account: string; amount: string | null }): Promise<SignedMove> => {
+    const own = embeddedEvm(ownEvmRef.current ?? "", "send that");
+    const model = embeddedEvm(account, "take that");
+    const [from, to] = way === "in" ? [own, model] : [model, own];
+    return signMove({ from: from.master, to: to.master, amount }, async (typedData) => (await signed(signRef.current.evmSignTyped(typedData, { address: from.embedded.address }))).signature);
+  }, []);
+
   // PERPS TEST-NETWORK DEPOSIT (Circle CCTP, Arbitrum Sepolia → the tester's
   // own PERPS account). Two signatures out of one press: the
   // ReceiveWithAuthorization, then the extension call. The route is checked on
@@ -897,7 +985,8 @@ function SnapshotPublisher({
       amount: string;
     }): Promise<{ status: "completed" | "cancelled" }> => {
       const req = buildOnrampRequest({
-        wallets: signRef.current.wallets ?? [],
+        // (Theirs alone: a model's can stand before it.)
+        wallets: (signRef.current.wallets ?? []).filter((w) => w.address.toLowerCase() === ownEvmRef.current?.toLowerCase()),
         expected,
         chainId,
         amount,
@@ -917,6 +1006,87 @@ function SnapshotPublisher({
       return { status: result && result.status === "completed" ? "completed" : "cancelled" };
     },
     []
+  );
+
+  // ORDERS THAT FILL BY THEMSELVES — their owner's permission
+  // (src/lib/orders/permit), and nothing like a general way to let somebody sign.
+  // The caller names one of this account's own wallets, by an address that is
+  // looked up among the embedded ones; a key goes on only together with the list
+  // that holds it to its trades; and what is signed is one request, for this build's
+  // own network and for minutes, whose rules are built here from figures
+  // (permit/request.ts). Privy ask their user nothing for any of the three: whoever
+  // calls this has asked.
+  const orderPermission = useMemo((): PermitHands => {
+    /** As the kit spells it. */
+    const own = ({ chain, address }: PermitWallet): string =>
+      chain === "solana" ? walletFor(address).address : embeddedEvm(address, "let an order fill by itself").embedded.address;
+    /** For these two the kit looks the wallet up in what it knows of its user,
+     *  which after a sign-up can be older than the wallets are (WHERE THE WALLETS
+     *  ACTUALLY ARE, above). So where it cannot, that is read anew, and whoever
+     *  asked for this asks again in a moment. */
+    const orKnowBetter = async (work: Promise<unknown>): Promise<void> => {
+      try {
+        await work;
+      } catch (e) {
+        await signRef.current.refreshUser().catch(() => undefined);
+        throw e;
+      }
+    };
+    return {
+      async putKeyOn(wallet, signerId, listId) {
+        if (!signerId || !listId) throw new Error("Refused: a key goes on a wallet only with its list.");
+        await orKnowBetter(signRef.current.addSigners({ address: own(wallet), signers: [{ signerId, policyIds: [listId] }] }));
+      },
+      async takeKeysOff(wallet) {
+        await orKnowBetter(signRef.current.removeSigners({ address: own(wallet) }));
+      },
+      async signList(wallet, listId, grants, expiresAt) {
+        // (Fetched when a list is first signed: most visits never do.)
+        const [{ listRequest, mayBeSigned }, { networkOf, placesOn }] = await Promise.all([import("@/lib/orders/permit/request"), import("@/lib/orders/permit/places")]);
+        own(wallet);
+        const places = placesOn(wallet.chain);
+        if (!places || wallet.network !== networkOf(wallet.chain)) throw new Error("Refused: Sigma has no market on that network here.");
+        if (!mayBeSigned(expiresAt, Date.now())) throw new Error("Refused: a list is signed for minutes.");
+        const { signature } = await signRef.current.signRequest(listRequest({ appId, wallet, places, listId, grants, expiresAt }));
+        return signature;
+      },
+    };
+    // (The two that look a wallet up read the refs, as every bridge here does.)
+  }, [appId]);
+  // That permission is made to last anew while its owner comes by, whatever page they
+  // open (src/lib/orders/permit/due.ts). Nothing is loaded or asked for anybody who
+  // has not given one in this browser.
+  useEffect(() => {
+    if (!ready || !authenticated) return;
+    const see = () => {
+      if (document.visibilityState !== "visible" || !dueNow(linkedWallets.map((w) => w.address))) return;
+      void import("@/lib/orders/usePermission").then((its) => its.renewPermission(orderPermission)).catch(() => undefined);
+    };
+    see();
+    document.addEventListener("visibilitychange", see);
+    return () => document.removeEventListener("visibilitychange", see);
+  }, [ready, authenticated, linkedWallets, orderPermission]);
+
+  // A WALLET FOR A MODEL (src/lib/max/agent). One more embedded Solana wallet of this
+  // account's: the kit gives it the number after the highest, so it is never the one
+  // everything else here is about (ownWallets). It is made without a question, like
+  // the first two at sign-up: it is empty, and nothing but its owner puts money in.
+  const modelWallets = useMemo(
+    (): PrivySnapshot["modelWallets"] => ({
+      async token() {
+        const it = await sdk.getIdentityToken?.();
+        if (!it) throw new Error("PRIVY_NO_IDENTITY — Privy has nobody signed in here yet.");
+        return it;
+      },
+      async make() {
+        await signed(signRef.current.makeSolanaWallet({ createAdditional: true }));
+      },
+      async makeEvm() {
+        await signed(signRef.current.makeEvmWallet({ createAdditional: true }));
+      },
+      move: stableSignModelMove,
+    }),
+    [stableSignModelMove]
   );
 
   const stableSendEvmSmartWalletTransaction = useCallback(
@@ -984,7 +1154,9 @@ function SnapshotPublisher({
       user: user ?? null,
       // Root useWallets() is EVM-only, so tag every entry accordingly rather
       // than letting a consumer guess from the address shape.
-      wallets: wallets.map((w) => ({ ...w, chainType: "ethereum" as const })),
+      wallets: wallets
+        .filter((w) => linkedWallets.some((own) => own.chainType === "ethereum" && own.address === w.address))
+        .map((w) => ({ ...w, chainType: "ethereum" as const })),
       linkedWallets,
       fundWallet: stableFundWallet,
       importWallet: stableImportWallet,
@@ -997,6 +1169,8 @@ function SnapshotPublisher({
       signHyperliquidTestnetWithdraw: stableSignHyperliquidTestnetWithdraw,
       depositPerpsTestnet: stableDepositPerpsTestnet,
       fundPerpsWallet: stableFundPerpsWallet,
+      orderPermission,
+      modelWallets,
       smartWalletReady: !!smartWalletClient,
     });
   });
@@ -1082,7 +1256,7 @@ export default function PrivySdkHost({
           getClientForChain, which useSignAndSubmit surfaces rather than
           silently charging the user. */}
       <SmartWalletsProvider config={{ paymasterContext: paymasterContext() }}>
-        <SnapshotPublisher onSnapshot={onSnapshot} />
+        <SnapshotPublisher appId={appId} onSnapshot={onSnapshot} />
       </SmartWalletsProvider>
     </RealPrivyProvider>
   );

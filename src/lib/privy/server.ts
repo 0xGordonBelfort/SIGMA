@@ -22,6 +22,7 @@ import "server-only";
 // reinstate it.
 
 import { PrivyClient, isEmbeddedWalletLinkedAccount } from "@privy-io/node";
+import { ownWallets, type Made } from "@/lib/privy/selectWallet";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 const PRIVY_APP_SECRET = process.env.PRIVY_APP_SECRET;
@@ -48,19 +49,107 @@ export function privyServer(): PrivyClient | null {
   return cached;
 }
 
+let cachedForOrders: PrivyClient | null = null;
+
+/** The same app, for orders that fill by themselves (src/lib/orders/server/
+ *  signer.ts, which is the only caller). It gives up after a few seconds and
+ *  never repeats a call by itself: the kit waits for as long as an answer tells
+ *  it to, and a list of rules that is sent again late would be written over a
+ *  newer one. */
+export function privyForOrders(): PrivyClient | null {
+  if (!PRIVY_APP_ID || !PRIVY_APP_SECRET) return null;
+  cachedForOrders ??= new PrivyClient({
+    appId: PRIVY_APP_ID,
+    appSecret: PRIVY_APP_SECRET,
+    maxRetries: 0,
+    timeout: 6_000,
+  });
+  return cachedForOrders;
+}
+
 /** One embedded wallet, normalised out of Privy's snake_case payload. */
-export type PrivyEmbeddedWallet = {
-  address: string;
+export type PrivyEmbeddedWallet = Made & {
   /** Privy's own discriminator. Only these two matter to Sigma today. */
   chainType: "ethereum" | "solana";
   /** Privy's server wallet id. */
   privyWalletId: string | null;
-  imported: boolean;
   delegated: boolean;
 };
 
+type PrivyUser = Awaited<ReturnType<ReturnType<PrivyClient["users"]>["get"]>>;
+
+const embeddedOf = (user: PrivyUser): PrivyEmbeddedWallet[] =>
+  (user.linked_accounts ?? [])
+    .filter(isEmbeddedWalletLinkedAccount)
+    .filter(
+      (a): a is typeof a & { chain_type: "ethereum" | "solana" } =>
+        a.chain_type === "ethereum" || a.chain_type === "solana"
+    )
+    .map((a) => ({
+      address: a.address,
+      chainType: a.chain_type,
+      privyWalletId: a.id ?? null,
+      embedded: true,
+      imported: a.imported ?? false,
+      delegated: a.delegated ?? false,
+      index: a.wallet_index ?? null,
+      since: a.first_verified_at ?? null,
+    }));
+
+/** Who holds this identity token, by Privy's own id for them, and the wallets the
+ *  token names. ⚠️ Of a wallet it says the address and the kind and nothing more:
+ *  the kit fills in number 0 and "not imported" for every one of them
+ *  (@privy-io/node lib/identity-token.js), so which one is the person's own can't
+ *  be read from it. `everyWalletOf` can. */
+async function holderOf(idToken: string): Promise<{ id: string; wallets: PrivyEmbeddedWallet[] } | null> {
+  const client = privyServer();
+  if (!client) return null;
+
+  let user;
+  try {
+    user = await client.users().get({ id_token: idToken });
+  } catch (e) {
+    // Privy's SDK throws typed errors; an auth failure is the caller's problem
+    // and anything else is ours. Err toward "ours" — a false 503 is a retry,
+    // a false 401 tells a legitimate user their session is broken.
+    const name = (e as { name?: string } | null)?.name ?? "";
+    if (name === "AuthenticationError" || name === "BadRequestError") return null;
+    throw new PrivyTransportError(e);
+  }
+  return { id: user.id, wallets: embeddedOf(user) };
+}
+
+/** Every embedded wallet of this person, their models' too, as Privy's own record
+ *  has them. One request to Privy. */
+async function everyWalletOf(privyUserId: string): Promise<PrivyEmbeddedWallet[]> {
+  const client = privyServer();
+  if (!client) throw new PrivyTransportError("not configured");
+  try {
+    return embeddedOf(await client.users()._get(privyUserId, { maxRetries: 1, timeout: 8_000 }));
+  } catch (e) {
+    throw new PrivyTransportError(e);
+  }
+}
+
+/** Whoever holds this token: the wallets that are theirs (ownWallets), and the ones
+ *  that were made beside them. Null as below. */
+export async function walletsForIdentityToken(
+  idToken: string
+): Promise<{ own: PrivyEmbeddedWallet[]; more: PrivyEmbeddedWallet[] } | null> {
+  const holder = await holderOf(idToken);
+  if (!holder) return null;
+  const all = await everyWalletOf(holder.id);
+  const own = ownWallets(all);
+  return { own, more: all.filter((w) => !own.includes(w)) };
+}
+
 /**
- * The authoritative wallet list for whoever holds this identity token.
+ * The authoritative list of the wallets that ARE whoever holds this identity
+ * token's: never one that was made for a model of theirs (ownWallets).
+ *
+ * `known` is what this account was linked to before. The token can only say that
+ * there is one of a kind, and then that is theirs. Where it names two, or one that
+ * is not the one we know, Privy's own record is asked which is which.
  *
  * ── WHY A TOKEN AND NOT AN ADDRESS LIST ──
  * The caller does not get to say which addresses are theirs. An earlier version
@@ -76,35 +165,15 @@ export type PrivyEmbeddedWallet = {
  * caller must not treat that as "this user has no wallets" and delete rows.
  */
 export async function embeddedWalletsForIdentityToken(
-  idToken: string
+  idToken: string,
+  known: readonly { chainType: "ethereum" | "solana"; address: string }[]
 ): Promise<PrivyEmbeddedWallet[] | null> {
-  const client = privyServer();
-  if (!client) return null;
-
-  let user;
-  try {
-    user = await client.users().get({ id_token: idToken });
-  } catch (e) {
-    // Privy's SDK throws typed errors; an auth failure is the caller's problem
-    // and anything else is ours. Err toward "ours" — a false 503 is a retry,
-    // a false 401 tells a legitimate user their session is broken.
-    const name = (e as { name?: string } | null)?.name ?? "";
-    if (name === "AuthenticationError" || name === "BadRequestError") return null;
-    throw new PrivyTransportError(e);
-  }
-
-  const accounts = user?.linked_accounts ?? [];
-  return accounts
-    .filter(isEmbeddedWalletLinkedAccount)
-    .filter(
-      (a): a is typeof a & { chain_type: "ethereum" | "solana" } =>
-        a.chain_type === "ethereum" || a.chain_type === "solana"
-    )
-    .map((a) => ({
-      address: a.address,
-      chainType: a.chain_type,
-      privyWalletId: a.id ?? null,
-      imported: a.imported ?? false,
-      delegated: a.delegated ?? false,
-    }));
+  const holder = await holderOf(idToken);
+  if (!holder) return null;
+  const { wallets } = holder;
+  const same = (a: { address: string }, b: { address: string }) => a.address.toLowerCase() === b.address.toLowerCase();
+  const plain = wallets.every(
+    (w) => !wallets.some((o) => o !== w && o.chainType === w.chainType) && !known.some((k) => k.chainType === w.chainType && !same(k, w))
+  );
+  return ownWallets(plain ? wallets : await everyWalletOf(holder.id));
 }

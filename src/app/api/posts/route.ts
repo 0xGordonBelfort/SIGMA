@@ -6,6 +6,7 @@
 // POST /api/posts                            -> create
 import { after, NextResponse } from "next/server";
 import { z } from "zod";
+import { postsNow } from "@/lib/max/agent/store";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, requireUser } from "@/lib/auth";
 import {
@@ -116,6 +117,9 @@ const CreateSchema = z.object({
   // When set, the post is a "live space share" — feed renders it as a card
   // with the live-space metadata. Author can pair quote text with the share.
   streamId: z.string().nullable().optional(),
+  // The voice order this post carries out (lib/max/agent): it is made once for
+  // each, however often the phone asks after an answer that got lost.
+  maxAction: z.string().max(64).optional(),
   media: PostMedia,
 });
 
@@ -250,6 +254,10 @@ export async function POST(req: Request) {
         { status: 404 }
       );
     }
+  }
+
+  if (body.maxAction && !(await postsNow(user.id, body.maxAction))) {
+    return NextResponse.json({ error: "ALREADY_POSTED" }, { status: 409 });
   }
 
   const post = await prisma.post.create({

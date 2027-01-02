@@ -1,0 +1,265 @@
+/* The Pre-Launch board's own pieces. Its rows, its rank card and its colours are the other
+   boards' (board.module.css). */
+
+/* The small X after the pill's word. The row of pills takes words only. */
+.pills {
+  display: contents;
+}
+
+.pills [id="board-prelaunch"]::after {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-left: 5px;
+  background: currentColor;
+  vertical-align: -0.5px;
+  content: "";
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M18.24 2.25h3.31l-7.23 8.26L22.83 21.75h-6.66l-5.21-6.82-5.97 6.82H1.68l7.73-8.84L1.25 2.25h6.83l4.71 6.23 5.45-6.23Zm-1.16 17.52h1.83L7.08 4.13H5.12l11.96 15.64Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M18.24 2.25h3.31l-7.23 8.26L22.83 21.75h-6.66l-5.21-6.82-5.97 6.82H1.68l7.73-8.84L1.25 2.25h6.83l4.71 6.23 5.45-6.23Zm-1.16 17.52h1.83L7.08 4.13H5.12l11.96 15.64Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+/* ── which coin, when it was counted ── */
+.strip {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  margin-top: 10px;
+}
+
+.coin {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  height: 100%;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.art {
+  position: relative;
+  flex: none;
+  overflow: hidden;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
+}
+
+.words {
+  min-width: 0;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 21px;
+  color: #868d86;
+}
+
+.top svg {
+  flex: none;
+}
+
+.name {
+  overflow: hidden;
+  font-size: 17px;
+  font-weight: 650;
+  line-height: 21px;
+  color: #fff;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub {
+  display: flex;
+  gap: 7px;
+  height: 18px;
+  margin-top: 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #6b716b;
+  white-space: nowrap;
+}
+
+.tag {
+  overflow: hidden;
+  color: #9aa19a;
+  text-overflow: ellipsis;
+}
+
+.updated {
+  flex: none;
+}
+
+.tool {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: #6b716b;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tool:last-child {
+  margin-right: -13px;
+}
+
+.toolOn {
+  color: #4de6fb;
+}
+
+/* ── the reader ── */
+.figure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 21px;
+}
+
+/* Beside a rank of four digits on a narrow phone it is the ticker that gives way. */
+.figureShare {
+  overflow: hidden;
+  max-width: calc(100vw - 234px);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #868d86;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 72px;
+  margin-top: 8px;
+  padding: 12px 14px 12px 16px;
+  border-radius: 14px;
+  background: #111411;
+}
+
+.noteWords {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #fff;
+}
+
+.noteWords span {
+  display: block;
+  margin-top: 2px;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  color: #868d86;
+}
+
+.bad {
+  font-size: 14px;
+  color: #fb7185;
+}
+
+.act {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-width: 96px;
+  height: 38px;
+  padding: 0 14px;
+  border: 1px solid #262a26;
+  border-radius: 11px;
+  background: #0b0d0b;
+  box-shadow: 0 5px 14px -4px rgba(96, 165, 250, 0.38);
+  font-size: 14px;
+  font-weight: 700;
+  color: #fff;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.act::after {
+  position: absolute;
+  inset: -4px;
+  content: "";
+}
+
+/* ── what somebody's posts drew ── */
+/* What has no room goes onto a line nobody sees: a figure is there whole or not at all. */
+.drew {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 9px;
+  overflow: hidden;
+  height: 20px;
+}
+
+.drewOne {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ── how points work ── */
+.counts {
+  margin: 0;
+  padding: 4px 16px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 16px;
+  background: var(--drawer-field);
+  list-style: none;
+}
+
+.counts li {
+  display: flex;
+  align-items: center;
+  height: 36px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.counts i {
+  flex: none;
+  width: 24px;
+  font-style: normal;
+  color: #4de6fb;
+}
+
+.counts span {
+  overflow: hidden;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: #9899a3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rules {
+  margin: 4px 0 0;
+  padding: 0;
+  font-size: 14px;
+  line-height: 19px;
+  color: #9899a3;
+  list-style: none;
+}
+
+.rules li + li {
+  margin-top: 9px;
+}
+
+.facts {
+  margin: 0;
+}

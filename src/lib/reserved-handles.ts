@@ -29,6 +29,9 @@ export const RESERVED_HANDLES = new Set<string>([
   "facebook", "twitter", "x", "elonmusk", "elon", "vitalik", "satoshi",
   "satoshinakamoto",
 
+  // Maxx AI, however it is spelled
+  "maxx", "maxxai", "maxx_ai", "maxai", "max_ai",
+
   // Obvious cyber/spam
   "test", "test1", "test123", "demo", "sample", "example", "default",
   "guest", "anonymous", "anon", "user", "username", "someone", "nobody",

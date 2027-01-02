@@ -1,8 +1,8 @@
 "use client";
 
-// Sigma's other boards, under the first tab beside Traders: diamond points, theses, the
-// communities of coins, and the posts of a pre-launch. Each is the desktop's own, read from the
-// same route, in the rows of this page.
+// Sigma's other boards, under the first tab beside Traders: diamond points, theses and the
+// communities of coins. Each is the desktop's own, read from the same route, in the rows of
+// this page. Pre-Launch (./PreLaunch) has those rows too.
 
 import Link from "next/link";
 import type { ReactNode } from "react";
@@ -14,7 +14,6 @@ import { EmptyList, ReadAgain, WaitingRows } from "@/components/token/phone/TabP
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { demoExtrasFor } from "@/lib/communities/demo";
 import type { CommunityCardVM } from "@/lib/communities/discovery";
-import type { XLeaderboardRow } from "@/lib/marketing/leaderboard";
 import { cn } from "@/lib/utils";
 import type { Somebody } from "./board";
 import b from "./board.module.css";
@@ -24,7 +23,7 @@ import { useBoardRead, type BoardRead } from "./useBoard";
 type Named = Pick<Somebody, "id" | "username" | "displayName" | "avatarUrl"> & { badges?: UserBadge[] };
 
 /** Somebody of a board that says no more of them than who they are. */
-const somebody = (r: Named, place: number | null = null): Somebody => ({
+export const somebody = (r: Named, place: number | null = null): Somebody => ({
   id: r.id,
   username: r.username,
   displayName: r.displayName,
@@ -36,7 +35,7 @@ const somebody = (r: Named, place: number | null = null): Somebody => ({
   sample: false,
 });
 
-function Listed<T>({ read, words, children }: { read: BoardRead<readonly T[]>; words: string; children: (rows: readonly T[]) => ReactNode }) {
+export function Listed<T>({ read, words, children }: { read: BoardRead<readonly T[]>; words: string; children: (rows: readonly T[]) => ReactNode }) {
   return (
     <div className={b.list}>
       {!read.data ? (
@@ -54,7 +53,7 @@ function Listed<T>({ read, words, children }: { read: BoardRead<readonly T[]>; w
   );
 }
 
-function PersonLine({ who, place, under, right }: { who: Somebody; place: number; under?: ReactNode; right: ReactNode }) {
+export function PersonLine({ who, place, under, right }: { who: Somebody; place: number; under?: ReactNode; right: ReactNode }) {
   return (
     <li className={b.row}>
       <Rank place={place} />
@@ -165,26 +164,6 @@ export function Communities() {
             </li>
           );
         })
-      }
-    </Listed>
-  );
-}
-
-/** Points for posts about a coin before its launch. */
-export function Engagement() {
-  const read = useBoardRead<{ rows: XLeaderboardRow[] }>("/api/marketing/leaderboard?limit=20");
-  return (
-    <Listed read={{ ...read, data: read.data?.rows ?? null }} words="No posts to rank yet">
-      {(rows) =>
-        rows.map((r) => (
-          <PersonLine
-            key={r.userId}
-            who={somebody({ ...r, id: r.userId })}
-            place={r.rank}
-            under={`${countCompact(r.postCount)} ${r.postCount === 1 ? "post" : "posts"}`}
-            right={<span className={cn(b.gain, b.up)}>{Math.round(r.points).toLocaleString("en-US")}</span>}
-          />
-        ))
       }
     </Listed>
   );

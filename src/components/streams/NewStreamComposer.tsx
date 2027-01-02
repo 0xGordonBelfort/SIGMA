@@ -42,10 +42,18 @@ import {
   TokenLinkField,
   type LinkedToken,
 } from "@/components/streams/TokenLinkField";
-import { ScheduleWheel, fromKeys } from "@/components/streams/ScheduleWheel";
-
-type RecordOption = "LIVE_ONLY" | "LIVE_AND_RECORD";
-type Mode = "NOW" | "SCHEDULE";
+import { ScheduleWheel } from "@/components/streams/ScheduleWheel";
+// What a room is set up with and what is sent for it: the phone's page sends the same.
+import {
+  defaultScheduleLocal,
+  formatSlot,
+  goLiveBody,
+  type Mode,
+  type Privacy,
+  type RecordOption,
+  type TokenGateChain,
+  type WalletChoice,
+} from "@/components/streams/goLive";
 
 /* ── The composer's bottom CTA ──────────────────────────────────────────────
    The button was still the shared <Button> primary: white fill, black text,
@@ -124,98 +132,6 @@ const TOGGLE_BASE_CLASS =
 const TOGGLE_ON_CLASS = "border-[#22c55e] bg-[#22c55e]/15 text-[#4ade80]";
 const TOGGLE_OFF_CLASS =
   "border-ink-600 bg-ink-900/60 text-ink-400 hover:bg-ink-800 hover:text-white";
-
-/** Media mode every Live Space is created with.
- *
- *  The host-facing "Audio space / Video space" picker is gone: the Live
- *  Spaces layout lets a host turn their camera on or off at will once
- *  inside the room, so choosing up front no longer decides anything.
- *
- *  VIDEO is the ONLY default that keeps that promise. `toggleCam` in
- *  src/components/liveroom/hooks/useRoomConnection.ts early-returns
- *  unless `mode === "VIDEO"` ("audio rooms have no camera leg"), so an
- *  AUDIO default would ship a permanently dead camera button in every
- *  room. It also matches the Stream.mode column's own schema default
- *  (@default(VIDEO)).
- *
- *  The POST /api/streams contract is untouched — the route still
- *  validates `mode: z.enum(["VIDEO", "AUDIO"])` and we keep sending the
- *  field; only the value we send is now fixed. A host who never opens
- *  their camera simply runs a voice-only room. */
-const SPACE_MEDIA_MODE = "VIDEO" as const;
-
-/** Where Super Chat USDC lands. "MINE" routes to the user's saved
- *  Solana wallet; "CHARITY" routes to a separately-entered address
- *  the host designates as their charity / cause wallet. The two
- *  options are mutually exclusive — a stream picks one. */
-type WalletChoice = "MINE" | "CHARITY";
-/** Single-select privacy mode. Replaces the two parallel toggles
- *  (Request Access + Token Gate) with one radio group so the user
- *  can't end up in a confusing "both on" state.
- *    • PUBLIC          — open to everyone (default).
- *    • REQUEST_ACCESS  — listeners send a join request, host approves.
- *    • TOKEN_GATE      — viewers must hold a configured Solana mint.
- *    • REFERRAL_ONLY   — only users who joined via the host's
- *                        referral link can enter (UI captures intent;
- *                        backend gate is on the wiring roadmap). */
-type Privacy =
-  | "PUBLIC"
-  | "REQUEST_ACCESS"
-  | "TOKEN_GATE"
-  | "REFERRAL_ONLY"
-  | "SUBSCRIBERS";
-
-/** Can this mint be sent as `tagMint`?
- *
- *  This MUST mirror the route's OPERATIVE guard, not its schema bound. The
- *  zod field is the looser `z.string().min(32).max(64)`, but the handler then
- *  runs `looksLikeMint` — base58, 32-44 — and SILENTLY DISCARDS anything that
- *  fails it (src/app/api/streams/route.ts:21-23, 167-170), forcing the space
- *  back to COMMUNITY. Checking only the schema bound let 45+ char fixture
- *  mints through the client and straight into that silent drop: the host saw
- *  a linked ticker and a green Creator badge, then got an untagged Community
- *  space with no explanation. Same regex, one source of truth. */
-export const TAGGABLE_MINT_RE = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
-
-export function isTaggableMint(mint: string | null | undefined): boolean {
-  return TAGGABLE_MINT_RE.test((mint ?? "").trim());
-}
-
-// Default scheduled time = tomorrow at 9 AM in the viewer's local zone.
-function defaultScheduleLocal(): { date: string; time: string } {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  d.setHours(9, 0, 0, 0);
-  const yyyy = d.getFullYear();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const dd = String(d.getDate()).padStart(2, "0");
-  return { date: `${yyyy}-${mm}-${dd}`, time: "09:00" };
-}
-
-/** One human-readable line for a `scheduleDate` / `scheduleTime` pair, e.g.
- *  "Tue, Aug 4, 9:00 AM". Empty string when the pair is unset or malformed —
- *  callers render their own placeholder rather than an "Invalid Date".
- *
- *  Goes through ScheduleWheel's `fromKeys` (numeric Date constructor) on
- *  purpose: `new Date("2026-08-04")` is parsed as UTC midnight by spec, so
- *  formatting the string form would show the previous day to anyone west of
- *  Greenwich. */
-function formatSlot(
-  date: string,
-  time: string,
-  opts?: Intl.DateTimeFormatOptions
-): string {
-  const d = fromKeys(date, time);
-  if (!d) return "";
-  return new Intl.DateTimeFormat(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    ...opts,
-  }).format(d);
-}
 
 /** The element that actually scrolls behind the composer.
  *
@@ -528,13 +444,8 @@ export function NewStreamPage() {
       cancelled = true;
     };
   }, []);
-  const [tokenGateChain, setTokenGateChain] = useState<
-    | "SOLANA_NFT"
-    | "SOLANA_SPL"
-    | "BTC_INSCRIPTION"
-    | "DOGE_INSCRIPTION"
-    | "ERC20"
-  >("SOLANA_NFT");
+  const [tokenGateChain, setTokenGateChain] =
+    useState<TokenGateChain>("SOLANA_NFT");
   const [tokenGateMint, setTokenGateMint] = useState("");
   const [tokenGateMinAmount, setTokenGateMinAmount] = useState("");
 
@@ -971,34 +882,9 @@ export function NewStreamPage() {
       scheduledForIso = local.toISOString();
     }
 
-    // Resolve Super Chats wallet.
-    //   • MINE — leave the override null so the API falls back to
-    //     the creator's saved walletAddress at receive time.
-    //   • CHARITY with an address — send it as both the Super Chats
-    //     override AND the room's charity wallet (so the host info
-    //     dropdown shows it as a tipping target too).
-    //   • CHARITY left BLANK — identical to MINE: both fields stay null,
-    //     i.e. "no override". The charity address is optional, so a blank
-    //     one is a valid answer, never an error and never a blocked
-    //     submit. Trimmed first, so whitespace counts as blank.
-    let superChatReceiverWallet: string | null = null;
-    let charityWalletAddress: string | null = null;
-    if (superChatsEnabled && walletChoice === "CHARITY") {
-      const trimmed = charityWallet.trim();
-      if (trimmed) {
-        superChatReceiverWallet = trimmed;
-        charityWalletAddress = trimmed;
-      }
-    }
-
-    // Privacy → API field mapping.
-    const requestAccessRequired = privacy === "REQUEST_ACCESS";
-    const tokenGateEnabled = privacy === "TOKEN_GATE";
-    const subscriberGateEnabled = privacy === "SUBSCRIBERS";
-
     // Validate the token gate config client-side so the user gets a
     // clear error before we hit the API.
-    if (tokenGateEnabled) {
+    if (privacy === "TOKEN_GATE") {
       if (tokenGateChain !== "SOLANA_NFT" && tokenGateChain !== "SOLANA_SPL") {
         setError(
           "Only Solana gating is live right now — pick Solana NFT or SPL Token."
@@ -1041,58 +927,29 @@ export function NewStreamPage() {
       const res = await fetch("/api/streams", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          // Trimmed: the server's z.string().min(1) happily accepts a title of
-          // pure spaces, which the CTA's own `!title.trim()` guard already
-          // refuses — sending the raw value made the two disagree.
-          title: title.trim(),
-          description,
-          // Always VIDEO — see SPACE_MEDIA_MODE. The field is still sent so
-          // the API contract (z.enum(["VIDEO","AUDIO"])) is unchanged.
-          mode: SPACE_MEDIA_MODE,
-          backgroundUrl: backgroundUrl ?? undefined,
-          recordingEnabled: recordOption === "LIVE_AND_RECORD",
-          charityWalletAddress,
-          shareToTimeline: shareToTimeline && !promptForQuote,
-          requestAccessRequired,
-          superChatsEnabled,
-          superChatReceiverWallet,
-          subscriberGateEnabled,
-          tokenGateEnabled,
-          tokenGateChain: tokenGateEnabled ? tokenGateChain : null,
-          tokenGateMint: tokenGateEnabled ? tokenGateMint.trim() || null : null,
-          tokenGateMinAmount:
-            tokenGateEnabled && tokenGateChain === "SOLANA_SPL"
-              ? Number(tokenGateMinAmount) || null
-              : null,
-          // Max AI Co-Pilot — sent regardless of toggle so the API can
-          // explicitly receive `false` (and clear any stale context).
-          // Context is only meaningful when the toggle is on; the API
-          // route additionally normalizes empty/whitespace to null.
-          coPilotEnabled,
-          coPilotContext: coPilotEnabled ? coPilotContext.trim() || null : null,
-          goLive: mode === "NOW",
-          ...(scheduledForIso ? { scheduledFor: scheduledForIso } : {}),
-          // Live Spaces tagging — surface this room under the token's Live
-          // Spaces. The server re-validates CREATOR against the connected wallet.
-          //
-          // Length-gated on purpose: the route's schema is
-          // `tagMint: z.string().min(32).max(64)`, so a fixture-only synthetic
-          // mint (the screener mints some as "<ticker>sigmadex") would fail
-          // VALIDATION and 400 the whole create. The server already discards
-          // any tagMint that fails its own looksLikeMint guard, so omitting an
-          // untaggable mint loses nothing and keeps the space creatable.
-          ...(taggedToken && isTaggableMint(taggedToken.mint)
-            ? {
-                spaceType,
-                tagMint: taggedToken.mint,
-                tagTicker: taggedToken.ticker,
-                // Only meaningful with a tagged token: open the room in Trading
-                // View by default vs as a normal video/audio content stream.
-                showTradingViewDefault,
-              }
-            : {}),
-        }),
+        // The wallet, the gates and the tagged token are worked out in goLiveBody.
+        body: JSON.stringify(
+          goLiveBody({
+            title,
+            description,
+            backgroundUrl: backgroundUrl ?? undefined,
+            recordOption,
+            shareToTimeline: shareToTimeline && !promptForQuote,
+            superChatsEnabled,
+            walletChoice,
+            charityWallet,
+            privacy,
+            tokenGateChain,
+            tokenGateMint,
+            tokenGateMinAmount,
+            coPilotEnabled,
+            coPilotContext,
+            scheduledFor: scheduledForIso,
+            taggedToken,
+            spaceType,
+            showTradingViewDefault,
+          })
+        ),
       });
       // Defensive parse — a non-JSON error body (e.g. a 500 HTML page)
       // must surface as a form error, not an unhandled throw that
@@ -1809,14 +1666,7 @@ export function NewStreamPage() {
                         <select
                           value={tokenGateChain}
                           onChange={(e) =>
-                            setTokenGateChain(
-                              e.target.value as
-                                | "SOLANA_NFT"
-                                | "SOLANA_SPL"
-                                | "BTC_INSCRIPTION"
-                                | "DOGE_INSCRIPTION"
-                                | "ERC20"
-                            )
+                            setTokenGateChain(e.target.value as TokenGateChain)
                           }
                           className="h-11 w-full appearance-none rounded-xl bg-ink-800 border border-ink-600 px-3 pr-9 text-white focus:outline-none focus:border-white transition"
                         >
@@ -2283,7 +2133,7 @@ function CoPilotSection({
         <MaxAvatar size={20} />
         <div className="text-sm flex-1 min-w-0">
           <div className="text-white font-semibold flex items-center gap-1.5">
-            Enable Co-Pilot (Max AI)
+            Enable Co-Pilot (Maxx AI)
             <span
               className="text-[8px] uppercase font-bold tracking-wide px-1 py-px rounded-full border border-green-400 text-green-300 bg-transparent leading-none"
               style={{
@@ -2295,7 +2145,7 @@ function CoPilotSection({
             </span>
           </div>
           <div className="text-xs text-ink-400">
-            Max joins as a co-host with the green diamond avatar — can answer
+            Maxx joins as a co-host with the green diamond avatar — can answer
             questions, summarize, fact-check.
           </div>
         </div>
@@ -2310,7 +2160,7 @@ function CoPilotSection({
             className="text-[11px] uppercase tracking-wider text-green-300/85 font-bold mb-1.5 block"
             htmlFor="copilot-context"
           >
-            Give Max context for this space
+            Give Maxx context for this space
           </label>
           <Textarea
             id="copilot-context"

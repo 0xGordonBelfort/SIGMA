@@ -69,7 +69,7 @@ export interface Linked {
 }
 
 /** MAXX AI, by its own handle, among those who speak in the room's chats. */
-export const MAXX_AI = "maxai";
+export const MAXX_AI = "maxxai";
 
 /** A line of the Stage Chat. */
 export interface StageLine {

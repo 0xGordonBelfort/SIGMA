@@ -14,6 +14,7 @@ import {
   REF_LIFETIME_USD,
   REF_MONTHLY_USD,
   REF_SIGNUPS,
+  REF_VOLUME_EARNED_USD,
   SUB_LIFETIME_NET_USD,
   SUB_MONTHS_LIVE,
   SUB_NET_MONTHLY_USD,
@@ -81,7 +82,8 @@ export function sampleRewards(real: RewardsAnswer, revenue: CreatorRevenueVM): R
     // Before that, a month at a time.
     ...older.map((m, i) => once(m.usd, "fees", 31 + 30 * (older.length - 1 - i), today)),
     ...monthly(SUB_LIFETIME_NET_USD - SUB_NET_MONTHLY_USD, "subs", months, 34, today),
-    ...monthly(REF_LIFETIME_USD - REF_MONTHLY_USD, "plans", months, 38, today),
+    ...monthly(REF_LIFETIME_USD - REF_VOLUME_EARNED_USD - REF_MONTHLY_USD, "plans", months, 38, today),
+    ...monthly(REF_VOLUME_EARNED_USD, "volume", months, 41, today),
   ];
   const at = Date.parse(`${today}T17:00:00Z`);
   const claims: ClaimRow[] = revenue.payouts.rows.map((p, i) => ({

@@ -5,8 +5,9 @@
 //
 //   POST /api/frats          create a frat (auth; creator becomes FOUNDER)
 //   GET  /api/frats          board list (public); ?mine=1 → only the
-//                            caller's frats (founded or member of); one
-//                            committed snapshot per response (lib/frats/read)
+//                            caller's frats (founded or member of), each
+//                            with the last thing said in it; one committed
+//                            snapshot per response (lib/frats/read)
 //
 // Enforcement lives HERE, not in the client meter:
 //   • payoutsEnabled requires ≥ PAYOUT_MIN_VERIFIED (3) registered
@@ -16,7 +17,8 @@
 //     cast's attestation (isVerifiedHandle — itself flag-gated) covers
 //     the fixture handles so the walkthrough flow still works, and a
 //     flag-off deploy gets the strict real-badge rule only.
-//   • Roster caps mirror the client: 2..32 total members.
+//   • Roster caps mirror the client: 3..32 total members, the founder
+//     included (MIN_MEMBERS, lib/frats/roster).
 //
 // Ids use the historical slug grammar `sq-<slug>-<suffix>` (NOT cuid) so
 // /sq/[id] routes, sq-* chat keys, and the chats dropdown keep working.
@@ -30,8 +32,10 @@ import { rateLimit, rateLimited } from "@/lib/rateLimit";
 import { getBadgesForUsers } from "@/lib/badges";
 import { isSyndicateEligible } from "@/lib/syndicates/demo";
 import { isVerifiedHandle, PAYOUT_MIN_VERIFIED } from "@/lib/frats/demo";
+import { meetsMinMembers, NEED_TWO_WORDS } from "@/lib/frats/roster";
 import { serializeFrat, type FratWithMembers } from "@/lib/frats/serialize";
 import { readFratBoard } from "@/lib/frats/read";
+import { lastSaidIn } from "@/lib/frats/last";
 import { getCreatorSubSettings } from "@/lib/creatorSubs";
 
 export const dynamic = "force-dynamic";
@@ -145,7 +149,10 @@ export async function POST(req: Request) {
     if (h === founderHandle) continue; // founder rides its own row
     if (!handles.includes(h)) handles.push(h);
   }
-  if (handles.length < 1) return bad("NEED_ONE_MEMBER", 422);
+  // The founder and two others at least (founder 2026-12-30).
+  if (!meetsMinMembers(handles.length + 1)) {
+    return NextResponse.json({ ok: false, error: "NEED_TWO_MEMBERS", message: NEED_TWO_WORDS }, { status: 400 });
+  }
   if (handles.length > MAX_MEMBERS - 1) return bad("TOO_MANY_MEMBERS", 422);
 
   // Resolve @handles to real accounts where they exist (username is the
@@ -232,6 +239,7 @@ export async function GET(req: Request) {
   const mine = url.searchParams.get("mine") === "1";
 
   let where: Prisma.FratWhereInput = {};
+  let readerId: string | null = null;
   if (mine) {
     let user;
     try {
@@ -242,6 +250,7 @@ export async function GET(req: Request) {
     where = {
       OR: [{ creatorId: user.id }, { members: { some: { userId: user.id } } }],
     };
+    readerId = user.id;
   }
 
   // ── ONE COMMITTED SNAPSHOT PER BOARD ──
@@ -252,6 +261,13 @@ export async function GET(req: Request) {
   // beside a payouts flag it no longer earns (Leave clears the flag in the
   // same commit as its removal) (lib/frats/read).
   const frats = await readFratBoard(where);
+  if (readerId === null) return NextResponse.json({ ok: true, frats: frats.map(serializeFrat) });
 
-  return NextResponse.json({ ok: true, frats: frats.map(serializeFrat) });
+  // What was said stays with the members: only ?mine=1 has it. Without it the
+  // list still stands.
+  const last = await lastSaidIn(frats.map((f) => f.id), readerId).catch((err) => {
+    console.warn("[frats] last messages failed:", err instanceof Error ? err.message : err);
+    return null;
+  });
+  return NextResponse.json({ ok: true, frats: frats.map((f) => ({ ...serializeFrat(f), last: last?.get(f.id) ?? null })) });
 }

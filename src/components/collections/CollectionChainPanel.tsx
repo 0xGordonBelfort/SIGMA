@@ -8,7 +8,7 @@
 // Every figure shown comes back from the server AFTER it re-read the chain
 // (/confirm, /mints); nothing here advances a counter on its own.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ComponentType } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -24,6 +24,28 @@ import {
 import { thrownErrorCopy } from "@/lib/mint/viewerError";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 
+/** What the phone's own drawing of this panel is made from (collections/phone/ChainTools):
+ *  the same state and the same steps, without the card. */
+export interface SolanaTools {
+  live: boolean;
+  soldOut: boolean;
+  publicMint: boolean;
+  /** Where the time that buyers have for it stands. */
+  when: "soon" | "live" | "over";
+  minted: number;
+  royaltyBps: number;
+  collectionMint: string | null;
+  busy: "create" | "mint" | "enable" | null;
+  error: string | null;
+  onCreate: () => void;
+  onOpen: () => void;
+  onMint: () => void;
+  onDone?: (what: ToolDone) => void;
+}
+
+/** What has just gone through. */
+export type ToolDone = "create" | "enable" | "mint" | "claim" | "generate";
+
 export function CollectionChainPanel({
   collectionId,
   name,
@@ -34,6 +56,9 @@ export function CollectionChainPanel({
   minted,
   supply,
   publicMint,
+  when = "live",
+  view: View,
+  onDone,
 }: {
   collectionId: string;
   name: string;
@@ -45,6 +70,11 @@ export function CollectionChainPanel({
   supply: number;
   /** Buyers may mint — the creator named Sigma's mint authority as a delegate. */
   publicMint: boolean;
+  /** For `view` alone. */
+  when?: SolanaTools["when"];
+  /** Drawn by this in place of the card. */
+  view?: ComponentType<SolanaTools>;
+  onDone?: (what: ToolDone) => void;
 }) {
   const router = useRouter();
   const [busy, setBusy] = useState<"create" | "mint" | "enable" | null>(null);
@@ -66,6 +96,7 @@ export function CollectionChainPanel({
     try {
       const r = await createCollectionOnChain({ collectionId, name, royaltyBps });
       setLast(`On chain: ${r.collectionMint.slice(0, 6)}… · plugin ${r.totalBps} bps · tx ${r.createTxSig.slice(0, 8)}…`);
+      onDone?.("create");
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The chain step failed — try again shortly."));
@@ -81,6 +112,7 @@ export function CollectionChainPanel({
     try {
       const r = await enablePublicMint({ collectionId, collectionMint });
       setLast(`Public minting on · Sigma mint authority ${r.mintDelegate.slice(0, 6)}… named as delegate`);
+      onDone?.("enable");
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "Enabling public minting failed — try again shortly."));
@@ -96,12 +128,24 @@ export function CollectionChainPanel({
     try {
       const r = await mintNextAsset({ collectionId, collectionMint, name, itemIndex: minted });
       setLast(`Minted #${r.itemIndex}: ${r.asset.slice(0, 6)}… · ${r.minted}/${r.supply} · tx ${r.txSig.slice(0, 8)}…`);
+      onDone?.("mint");
       router.refresh();
     } catch (e) {
       setError(thrownErrorCopy(e, "The mint failed — try again shortly."));
     } finally {
       setBusy(null);
     }
+  }
+
+  if (View) {
+    return (
+      <View
+        {...{ live, soldOut, publicMint, when, minted, royaltyBps, collectionMint, busy, error, onDone }}
+        onCreate={() => void putOnChain()}
+        onOpen={() => void openToBuyers()}
+        onMint={() => void mintOne()}
+      />
+    );
   }
 
   return (
@@ -207,6 +251,21 @@ export function CollectionChainPanel({
   );
 }
 
+/** The same of what the resales have brought in. */
+export interface RoyaltyTools {
+  /** Null until it is read, and until the rate is known. */
+  usd: number | null;
+  /** There is something to claim. */
+  some: boolean;
+  /** Another wallet made it. */
+  stranger: boolean;
+  loading: boolean;
+  busy: boolean;
+  error: string | null;
+  onClaim: () => void;
+  onAgain: () => void;
+}
+
 const solFigure = (l: bigint) => (Number(l) / 1e9).toFixed(Number(l) >= 1e9 ? 2 : 4);
 
 /** Resale royalties land on the collection's RoyaltyConfig PDA (the sole
@@ -214,7 +273,7 @@ const solFigure = (l: bigint) => (Number(l) / 1e9).toFixed(Number(l) >= 1e9 ? 2 
  *  connected wallet and collects in one signature: `split` whatever arrived
  *  since the last split, then `claim` this wallet's ledger. Figures are
  *  re-read from the chain after the claim; nothing is assumed. */
-function RoyaltiesBlock({ collectionMint }: { collectionMint: string }) {
+export function RoyaltiesBlock({ collectionMint, view: View, onDone }: { collectionMint: string; view?: ComponentType<RoyaltyTools>; onDone?: (what: ToolDone) => void }) {
   const { price: solUsd } = useSolUsd();
   const [view, setView] = useState<RoyaltyView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -254,11 +313,26 @@ function RoyaltiesBlock({ collectionMint }: { collectionMint: string }) {
       const r = await claimRoyalties({ collectionMint });
       setView(r.after);
       setLast(`Claimed ${solFigure(claimed)} SOL · tx ${r.txSig.slice(0, 8)}…`);
+      onDone?.("claim");
     } catch (e) {
       setError(thrownErrorCopy(e, "The claim failed. Try again shortly."));
     } finally {
       setClaiming(false);
     }
+  }
+
+  if (View) {
+    return (
+      <View
+        usd={view === null || solUsd === null ? null : (Number(total) / 1e9) * solUsd}
+        some={total > 0n}
+        stranger={view?.role === null}
+        busy={claiming}
+        {...{ loading, error }}
+        onClaim={() => void claim()}
+        onAgain={() => void load()}
+      />
+    );
   }
 
   return (

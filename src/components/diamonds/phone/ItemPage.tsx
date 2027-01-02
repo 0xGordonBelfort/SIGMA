@@ -6,6 +6,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import Link from "next/link";
 import { ChevronLeft, Share, Star } from "lucide-react";
 import p from "@/components/pools/phone/pools.module.css";
 import s from "@/components/token/phone/phoneToken.module.css";
@@ -14,6 +15,7 @@ import { shareLink } from "@/components/token/phone/shareLink";
 import { TokenMaxOrb } from "@/components/token/phone/TokenMaxOrb";
 import { cn } from "@/lib/utils";
 import { useMarketStars } from "./marketStars";
+import m from "./market.module.css";
 
 /** A button at the foot with nothing to do now. */
 export const SHUT = { background: "#151815", color: "#6b6c76" } as const;
@@ -26,6 +28,8 @@ export interface ItemPageProps {
   art: ReactNode;
   title: ReactNode;
   sub: ReactNode;
+  /** Whose name `sub` is, where they are somebody here: it opens them. */
+  by?: string;
   /** A drawer is open over it: Escape is the drawer's. */
   under: boolean;
   onClose: () => void;
@@ -36,7 +40,7 @@ export interface ItemPageProps {
   over: ReactNode;
 }
 
-export function ItemPage({ id, path, name, art, title, sub, under, onClose, children, foot, over }: ItemPageProps) {
+export function ItemPage({ id, path, name, art, title, sub, by, under, onClose, children, foot, over }: ItemPageProps) {
   const [host, setHost] = useState<HTMLElement | null>(null);
   const { isStarred, toggle } = useMarketStars();
   const starred = isStarred(id);
@@ -81,7 +85,13 @@ export function ItemPage({ id, path, name, art, title, sub, under, onClose, chil
                 </span>
               </div>
               <div className={s.subRow}>
-                <span className={s.sub}>{sub}</span>
+                {by ? (
+                  <Link href={`/profile/${encodeURIComponent(by)}`} className={m.by}>
+                    <span className={s.sub}>{sub}</span>
+                  </Link>
+                ) : (
+                  <span className={s.sub}>{sub}</span>
+                )}
               </div>
             </div>
           </div>

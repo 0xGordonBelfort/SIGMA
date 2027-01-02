@@ -91,7 +91,7 @@ let warnedUnsafeXaiBase = false;
 /** Where Grok keys are checked, or null to refuse. `opts.baseUrl` comes from
  *  code (a test's stub) and is taken as given; XAI_API_BASE_URL comes from the
  *  deployment and must pass isSafeKeyDestination. Empty counts as unset. */
-function xaiBaseUrl(fromOpts: string | undefined): string | null {
+export function xaiBaseUrl(fromOpts: string | undefined): string | null {
   if (fromOpts != null) return stripTrailingSlashes(fromOpts.trim());
   const fromEnv = process.env.XAI_API_BASE_URL?.trim();
   if (!fromEnv) return XAI_DEFAULT_BASE_URL;

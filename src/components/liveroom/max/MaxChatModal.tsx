@@ -46,7 +46,7 @@ const SEED: MaxMsg[] = [
   {
     id: "m0",
     kind: "max",
-    body: "Hey — I'm Max, Sigma's co-pilot. Ask me anything about this room, the token, or what's moving. I can post recaps, drop overlays, or say things aloud to the room.",
+    body: "Hey — I'm Maxx, Sigma's co-pilot. Ask me anything about this room, the token, or what's moving. I can post recaps, drop overlays, or say things aloud to the room.",
   },
 ];
 
@@ -215,7 +215,7 @@ export function MaxChatModal({
       <div
         ref={panelRef}
         role="dialog"
-        aria-label="Chat with Max AI"
+        aria-label="Chat with Maxx AI"
         onClick={(e) => e.stopPropagation()}
         className="relative flex h-[52%] w-full flex-col overflow-hidden rounded-t-3xl border-t border-white/10 bg-ink-900"
         style={{ boxShadow: "0 -18px 40px rgba(0, 0, 0, 0.55)" }}
@@ -237,7 +237,7 @@ export function MaxChatModal({
                 <MaxIdentityName className="text-[15px] font-extrabold leading-tight" />
                 <VerifiedCheck size={15} title="Sigma — verified Co-Pilot" />
                 <span className="text-[11px] font-normal text-white/55">
-                  @maxai
+                  @maxxai
                 </span>
               </div>
               <div className="text-[11px] text-ink-400 leading-tight mt-0.5">
@@ -279,7 +279,7 @@ export function MaxChatModal({
                       title="Sigma — verified Co-Pilot"
                     />
                     <span className="text-[11px] font-normal text-white/55 ml-1">
-                      @maxai
+                      @maxxai
                     </span>
                   </div>
                   <div className="text-[14px] text-ink-100 leading-snug whitespace-pre-wrap break-words">
@@ -335,7 +335,7 @@ export function MaxChatModal({
                   send();
                 }
               }}
-              placeholder="Message Max…"
+              placeholder="Message Maxx…"
               className="flex-1 h-10 rounded-full bg-ink-950 border border-ink-700 px-4 text-[13px] text-white placeholder:text-ink-500 focus:outline-none focus:border-green-400/60 transition"
             />
             <button
@@ -357,16 +357,16 @@ export function MaxChatModal({
               shareViaDM(
                 menuMsg.kind === "max"
                   ? {
-                      title: "@maxai",
-                      subtitle: "Max AI chat",
+                      title: "@maxxai",
+                      subtitle: "Maxx AI chat",
                       emoji: "Σ",
-                      message: `"${menuMsg.body}" — @maxai in Max AI chat`,
+                      message: `"${menuMsg.body}" — @maxxai in Maxx AI chat`,
                     }
                   : {
                       title: `@${currentUser.username}`,
-                      subtitle: "Max AI chat",
+                      subtitle: "Maxx AI chat",
                       avatarUrl: currentUser.avatarUrl ?? undefined,
-                      message: `"${menuMsg.body}" — @${currentUser.username} in Max AI chat`,
+                      message: `"${menuMsg.body}" — @${currentUser.username} in Maxx AI chat`,
                     }
               )
             }

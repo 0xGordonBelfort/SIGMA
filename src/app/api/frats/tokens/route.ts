@@ -41,6 +41,7 @@ export async function GET(req: Request) {
         name: true,
         imageUrl: true,
         marketCapUsd: true,
+        change24hPct: true,
         chain: true,
       },
     });
@@ -53,6 +54,7 @@ export async function GET(req: Request) {
         // null = NOT KNOWN (aggregateSweep withholds it on a quote-paired
         // market) — pass the absence through; the picker renders "—".
         marketCapUsd: r.marketCapUsd != null ? Number(r.marketCapUsd) : null,
+        change24hPct: r.change24hPct != null ? Number(r.change24hPct) : null,
         chain: r.chain,
       })),
     });

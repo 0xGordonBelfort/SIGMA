@@ -13,8 +13,6 @@ export interface KeptPayment<B = unknown> {
   wallet: string;
   /** The last block it can still land in. */
   lastBlock: number;
-  /** Where the chain stood when it was made. */
-  slot: number;
   /** Exactly what it pays for, as the server is told. */
   bought: B;
 }
@@ -71,7 +69,7 @@ function stored(key: string): string | null {
 function read(raw: string | null): KeptPayment | null {
   try {
     const kept = JSON.parse(raw ?? "null") as KeptPayment | null;
-    return typeof kept?.signature === "string" && typeof kept.lastBlock === "number" && typeof kept.slot === "number" ? kept : null;
+    return typeof kept?.signature === "string" && typeof kept.lastBlock === "number" ? kept : null;
   } catch {
     return null;
   }

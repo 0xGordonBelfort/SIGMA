@@ -54,7 +54,7 @@ import {
 export type EvmTapeUnsupported = { unsupported: string; detail?: string };
 
 const ONE_ETH = 10n ** 18n;
-const TOKEN_DECIMALS = 18; // SigmaLaunchToken, fixed
+const TOKEN_DECIMALS = 18; // independent — SigmaLaunchToken, the Robinhood ERC-20, fixed
 
 /** Lookback in blocks for each Stats-card window, ~10 blocks/s, capped. */
 function lookbackBlocks(window: string): { blocks: bigint; capped: boolean } {

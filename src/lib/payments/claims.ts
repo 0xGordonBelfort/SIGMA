@@ -8,6 +8,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { connection } from "@/lib/solana";
+import { readParsedTransaction } from "@/lib/solanaTransaction";
 
 /** How long after they are given the terms can be paid. A payment is signed for in the same
  *  breath, and can land for about a minute and a half. */
@@ -46,7 +47,7 @@ export async function termsPaid<T extends object>(what: string, token: string | 
   if (terms.u !== userId) return null;
   if (Date.now() <= terms.x) return terms;
   // A chain that doesn't answer leaves the terms of the day, and the route asks it too: it says so.
-  const paid = await connection.getParsedTransaction(signature, { maxSupportedTransactionVersion: 0 }).catch(() => null);
+  const paid = await readParsedTransaction(connection, signature).catch(() => null);
   return paid?.blockTime && paid.blockTime * 1000 <= terms.x ? terms : null;
 }
 

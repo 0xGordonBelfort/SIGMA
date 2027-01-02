@@ -7,13 +7,21 @@
 // otherwise. Read-only — unlike
 // the chat page this never upserts the Community row, so a profile view
 // can't create state.
+//
+// A PHONE HAS A PAGE OF ITS OWN HERE (components/communities/phone/CoinPage),
+// drawn from the same figures: bothPages, at the foot.
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
+import { getCurrentUser } from "@/lib/auth";
 import { getBadgesForUser } from "@/lib/badges";
 import {
   CommunityProfile,
   type CommunityProfileData,
 } from "@/components/communities/CommunityProfile";
+import { CoinPagePhone } from "@/components/communities/phone/CommunityPhone";
+import { meOf, type CoinOf } from "@/components/communities/phone/rules";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
 import { demoExtrasFor } from "@/lib/communities/demo";
@@ -23,10 +31,19 @@ export const dynamic = "force-dynamic";
 
 export default async function CommunityProfilePage({
   params,
+  searchParams,
 }: {
   params: Promise<{ mint: string }>;
+  searchParams: Promise<{ as?: string }>;
 }) {
   const { mint } = await params;
+
+  // Development only: a coin of no launch, with one of everything on its page.
+  if (process.env.NODE_ENV === "development" && mint === "practice") {
+    const { as } = await searchParams;
+    const { practiceCoin } = await import("@/components/communities/phone/coinSamples");
+    return <CoinPagePhone key={as} coin={practiceCoin(as)} me={meOf(await getCurrentUser())} />;
+  }
 
   const launch = await prisma.tokenLaunch.findUnique({
     where: { mint },
@@ -93,7 +110,7 @@ export default async function CommunityProfilePage({
       motif: extras.motif,
       hue: extras.hue,
     };
-    return <CommunityProfile data={data} />;
+    return bothPages(data, "demo");
   }
 
   // Real badges only for a resolvable Sigma creator (the discovery cards'
@@ -151,5 +168,11 @@ export default async function CommunityProfilePage({
     creatorAddress: launch.creatorAddress ?? null,
   };
 
-  return <CommunityProfile data={data} />;
+  return bothPages(data);
+}
+
+async function bothPages(data: CommunityProfileData, made?: CoinOf["made"]) {
+  const onPhone = await likelyPhone();
+  const phone = <CoinPagePhone key={data.mint} coin={{ ...data, made }} me={meOf(await getCurrentUser())} />;
+  return <TwoLayouts desktop={onPhone ? phone : <CommunityProfile data={data} />} phone={phone} likelyPhone={onPhone} />;
 }

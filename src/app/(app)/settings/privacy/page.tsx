@@ -10,11 +10,16 @@
 //   - The App Store listing (mirrored in `app-store-strings.ts`)
 //   - The native iOS Info.plist usage descriptions (also in that
 //     same file)
-// If the wording changes, update all three together.
+//   - The phone's page at this address (components/settings/phone/
+//     PrivacyPage), which has the same three sentences
+// If the wording changes, update all of them together.
 
 import { Card } from "@/components/ui/Card";
 import { Camera, Mic, Shield, Trash2 } from "lucide-react";
 import { BackToSettings } from "@/components/nav/BackToSettings";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { PrivacyPhone } from "@/components/settings/phone/SettingsPhone";
+import { likelyPhone } from "@/lib/likelyPhone";
 
 export const metadata = {
   title: "Privacy Policy · Sigma",
@@ -22,7 +27,19 @@ export const metadata = {
     "How Sigma handles microphone, camera, and account data. Recordings are opt-in by the host. Account deletion is one tap from your profile settings.",
 };
 
-export default function PrivacySettingsPage() {
+export default async function PrivacySettingsPage() {
+  const onPhone = await likelyPhone();
+  const phone = <PrivacyPhone />;
+  return (
+    <TwoLayouts
+      desktop={onPhone ? phone : <DesktopPrivacy />}
+      phone={phone}
+      likelyPhone={onPhone}
+    />
+  );
+}
+
+function DesktopPrivacy() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-6 space-y-5">
       {/* Back to Settings — consistent affordance across every

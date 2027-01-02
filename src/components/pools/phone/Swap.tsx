@@ -1,6 +1,7 @@
 "use client";
 
-// Swap: cash for one of Sigma's coins, a coin for cash, or one coin for another.
+// Swap: cash for one of Sigma's coins or a company's stock, either of them for cash, or
+// one coin for another.
 //
 // The two side by side with the arrow that turns them round, the amount in dollars,
 // four shares of what is held, and the slide. Founder, 2026-08-17, of the pool's own
@@ -11,11 +12,13 @@
 //
 // Cash is SOL or ETH, by the network of the coin on the other side, and it is only ever
 // drawn as dollars. Two coins trade with each other on one network, so a coin of the
-// other one turns the first into cash. It ends as a buy or a sell does (AfterSwap.tsx).
+// other one turns the first into cash, and so does a stock, which trades for the reader's
+// dollars alone (stockSwap.ts). It ends as a buy or a sell does (AfterSwap.tsx).
 
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { ArrowRight, CirclePlus, Delete } from "lucide-react";
+import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { PadAmount, useTyping } from "@/components/token/phone/PadAmount";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
@@ -26,19 +29,23 @@ import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { ReadAgain } from "@/components/token/phone/TabParts";
 import type { TradeDone } from "@/components/token/phone/usePhoneTrade";
 import { EmptyList } from "@/components/ui/EmptyList";
+import { STOCKS_NOT_HERE } from "@/lib/stocks/region";
+import { useStocksHere } from "@/lib/stocks/useStocksHere";
 import { TRADE_MIN_USD, tooLittle } from "@/lib/trading/minimum";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
 import type { SwapEngine } from "./engine";
+import { FindSide } from "./FindSide";
 import { once, useRunning } from "./oneAtATime";
 import { DASH, Foot, KEYS, MOST_USD, PickSide, SideArt, SideCard, coinsText, sideKey, sidePrice, sideTicker, type Side } from "./parts";
 import { coinsFor } from "./payWith";
-import { plain, priced, roomOf, swapOf, units } from "./poolMath";
+import { plain, priced, roomOf, swapOf, units, withHeld } from "./poolMath";
 import p from "./pools.module.css";
 import { sampleSwap } from "./sampleEngine";
 import type { SwapAsk, SwapPair } from "./swapMoney";
 import { HOMES, isNamed, placeOf, type PoolCoin } from "./types";
 import { useSides, type PoolMarket } from "./usePools";
+import { useSwapStocks } from "./useSwapStocks";
 
 /** The reader's wallet, with everything it trades by. */
 const realSwap = warmableLazy(() => import("./RealEngine"), (m) => m.RealSwap);
@@ -84,14 +91,17 @@ interface Pair {
   to: Side | null;
 }
 
+/** More rows than this are looked through by name. */
+const LONG = 8;
+
 /** What it opens on: the coins the address names, or cash for the first of them all. */
-function firstPair({ coins, waiting }: PoolMarket, from: string | null, to: string | null): Pair {
-  const named = (name: string | null) => (name === null ? undefined : coins.find((one) => isNamed(one, name)));
+function firstPair({ coins, waiting }: PoolMarket, stocks: readonly PoolCoin[], from: string | null, to: string | null): Pair {
+  const named = (name: string | null) => (name === null ? undefined : [...coins, ...stocks].find((one) => isNamed(one, name)));
   const gives = named(from);
   const gets = named(to);
   if (waiting && ((from !== null && !gives) || (to !== null && !gets))) return { from: from === null ? CASH : coinSide(gives), to: coinSide(gets) };
   if (gives && gives !== gets && (!gets || placeOf(gets) === placeOf(gives))) return { from: coinSide(gives), to: coinSide(gets) ?? CASH };
-  return { from: CASH, to: coinSide(gets ?? coins.find((one) => one.sample && one.ticker === "GOAT") ?? coins[0]) };
+  return { from: CASH, to: coinSide(gets ?? coins.find((one) => one.sample && one.ticker === "GOAT") ?? coins[0] ?? (waiting ? undefined : stocks.find((one) => one.priceUsd !== null))) };
 }
 
 const endWords = ({ from, to, usd }: SwapAsk) => `Swapped ${usdFull(usd)}${from ? ` of ${from.ticker}` : ""} for ${to?.ticker ?? "cash"}`;
@@ -103,9 +113,14 @@ export interface SwapProps {
   to: string | null;
   /** Another tab is open: it stays as it is until the reader is back. */
   hidden: boolean;
+  /** The samples alone are swapped (the preview page). */
+  samples?: boolean;
 }
 
-export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps) {
+const NO_STOCKS: readonly PoolCoin[] = [];
+
+export function Swap({ market, from: firstFrom, to: firstTo, hidden, samples = false }: SwapProps) {
+  const demo = useDemoMode();
   const [picked, setPicked] = useState<Pair | null>(null);
   const [share, setShare] = useState<number | null>(null);
   const [pad, setPad] = useState(false);
@@ -113,23 +128,38 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
   const [end, setEnd] = useState<{ coin: PoolCoin; done: TradeDone } | null>(null);
   const busy = useRunning("swap");
   const { coins, pools, prices, sample, practice } = market;
+  const listed = useSwapStocks(!hidden && !samples, sample.held);
+  const stocks = samples ? NO_STOCKS : listed;
+  const here = useStocksHere();
 
   // Both are looked up on every draw, so they are always as last read.
   const { from, to } = useMemo<Pair>(() => {
-    if (!picked) return firstPair(market, firstFrom, firstTo);
-    const now = (side: Side | null) => (side?.kind === "coin" ? coinSide(coins.find((one) => one.key === side.coin.key) ?? side.coin) : side);
+    if (!picked) return firstPair(market, stocks, firstFrom, firstTo);
+    const now = (side: Side | null) => (side?.kind === "coin" ? coinSide([...coins, ...stocks].find((one) => one.key === side.coin.key) ?? side.coin) : side);
     return { from: now(picked.from), to: now(picked.to) };
-  }, [picked, market, coins, firstFrom, firstTo]);
+  }, [picked, market, coins, stocks, firstFrom, firstTo]);
   // What it opened on stays, whatever the list puts first later on.
   if (!picked && !market.waiting && to) setPicked({ from, to });
   const main = coinIn(to) ?? coinIn(from);
-  const nativeUsd = main && (pools.find((one) => one.coin.key === main.key)?.nativeUsd ?? prices[main.home]);
-  const fromSides = useSides(coinIn(from), market, !hidden);
-  const toSides = useSides(coinIn(to), market, !hidden);
+  // A stock trades for the reader's dollars, and a dollar is one.
+  const nativeUsd = main && (main.stock ? 1 : (pools.find((one) => one.coin.key === main.key)?.nativeUsd ?? prices[main.home]));
+  const fromRead = useSides(coinIn(from), market, !hidden);
+  const toRead = useSides(coinIn(to), market, !hidden);
+  // The list leaves out what is paired with anything but SOL or ETH. One that was picked
+  // before its pool could be read may turn out to be.
+  const apart = fromRead?.against ? coinIn(from) : toRead?.against ? coinIn(to) : null;
+  const fromSides = apart ? null : fromRead;
+  const toSides = apart ? null : toRead;
   const fromCoin = useMemo(() => priced(coinIn(from), fromSides, nativeUsd), [from, fromSides, nativeUsd]);
   const toCoin = useMemo(() => priced(coinIn(to), toSides, nativeUsd), [to, toSides, nativeUsd]);
-  const pretend = main !== null && (main.sample || practice);
+  // With the Demo switch on no real stock is traded, here as on its own page.
+  const pretends = (coin: PoolCoin) => coin.sample || practice || (demo && coin.stock !== undefined);
+  const pretend = main !== null && pretends(main);
   const real = useRealSwap();
+  // It comes in around all that is drawn here, which starts over with it. So it waits for a
+  // list that is open: somebody may be typing in it.
+  const [live, setLive] = useState(false);
+  if (real && main && !picking && !live) setLive(true);
 
   const most = from?.kind === "cash" ? MAX_ORDER_USD : MOST_USD;
   const typing = useTyping("", { most });
@@ -150,12 +180,15 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
   const swap = async (engine: SwapEngine, ask: SwapAsk) => {
     const end = await once("swap", () => engine.swap(ask));
     // Said wherever the reader has gone meanwhile: the swap went on.
-    if (!alive.current || !end.ok) toast(end.ok ? endWords(ask) : end.message);
-    if (end.ok) {
+    if (!alive.current || !end.ok) {
+      const says = end.ok ? endWords(ask) : end.message;
+      if (says) toast(says);
+    }
+    if (end.ok || end.sent) {
       setPad(false);
       setShare(null);
       write("");
-      setEnd(end);
+      if (end.ok) setEnd(end);
     } else if (end.cashUsd !== undefined) {
       // The first coin is cash by now, and that is what is left to swap.
       setPicked({ from: CASH, to });
@@ -208,18 +241,19 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     onSides(picking === "from" ? { from: side, to: beside } : { from: beside, to: side });
   };
 
-  if (coins.length === 0 && !market.waiting) {
+  if (coins.length + stocks.length === 0 && !market.waiting) {
     if (hidden) return null;
     return market.failed ? <ReadAgain onAgain={market.reload} /> : <EmptyList words="No coins yet" />;
   }
 
   const face = (engine: SwapEngine) => {
-    const held = fromCoin ? fromCoin.heldUsd : from ? engine.cashUsd : null;
+    const gives = fromCoin && engine.heldUsd !== undefined ? withHeld(fromCoin, engine.heldUsd) : fromCoin;
+    const held = gives ? gives.heldUsd : from ? engine.cashUsd : null;
     const decimals = main ? HOMES[main.home].decimals : 0;
-    const amount = fromCoin
+    const amount = gives
       ? share !== null
-        ? ((fromCoin.held ?? 0n) * BigInt(share)) / 100n
-        : coinsFor(fromCoin, usd)
+        ? ((gives.held ?? 0n) * BigInt(share)) / 100n
+        : coinsFor(gives, usd)
       : nativeUsd
         ? units(usd / nativeUsd, decimals)
         : 0n;
@@ -231,9 +265,16 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     const room = fromCoin && fromSides && toCoin && toSides && nativeUsd ? roomOf(toSides) : null;
     const over = room !== null && swapOf(fromSides, null, amount) - engine.kept > room;
     const small = tooLittle(usd, fromCoin !== null && (share === 100 || (held !== null && held - usd < 0.01)));
-    const { gate } = engine;
+    const away = toCoin?.stock !== undefined && !here;
+    const gate = away
+      ? { label: STOCKS_NOT_HERE }
+      : apart
+        ? { label: `Can't swap ${apart.ticker} right now` }
+        : fromCoin && engine.oneWay
+          ? { label: `Can't sell ${fromCoin.ticker} right now` }
+          : engine.gate;
     const pair: SwapPair | null = fromCoin ? { from: fromCoin, to: toCoin } : toCoin ? { from: null, to: toCoin } : null;
-    const ask = pair && nativeUsd && held !== null ? { ...pair, amount, usd, nativeUsd, kept: engine.kept } : null;
+    const ask = pair && nativeUsd && held !== null ? { ...pair, amount, usd, share, nativeUsd, kept: engine.kept } : null;
     const ready = !busy && !gate && ask !== null && typed && !short && !over && !small && got !== 0n;
     const label = busy
       ? "Swapping\u2026"
@@ -261,7 +302,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
           art={<SideArt side={side} size={36} />}
           name={now ? sideTicker(now) : "\u00a0"}
           under={now ? sidePrice(now) : "\u00a0"}
-          disabled={busy || coins.length === 0}
+          disabled={busy || coins.length + stocks.length === 0}
           onPick={() => setPicking(which)}
         />
       );
@@ -328,8 +369,9 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     const figureOf = (side: Side) => (side.kind === "cash" ? (engine.cashUsd === null ? "" : usdFull(engine.cashUsd)) : heldOf(side) > 0 ? usdFull(heldOf(side)) : sidePrice(side));
     // Under a cent is nothing; a coin whose worth has not come yet is not under one.
     const has = (side: Side) => side.kind === "cash" || ((side.coin.held ?? 0n) > 0n && (side.coin.heldUsd ?? 1) >= 0.01);
-    const all: Side[] = [CASH, ...coins.map((coin): Side => ({ kind: "coin", coin }))];
+    const all: Side[] = [CASH, ...[...coins, ...stocks].map((coin): Side => ({ kind: "coin", coin }))];
     const rows = picking === "from" ? all.filter(has).sort((a, b) => heldOf(b) - heldOf(a)) : all;
+    const Picker = rows.length > LONG ? FindSide : PickSide;
 
     return (
       <div className={p.swap} style={hidden ? { display: "none" } : undefined}>
@@ -349,7 +391,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
         </div>
         {shares}
         {available}
-        <div className={p.foot}>{slide}</div>
+        <div className={cn(p.foot, away && p.sentenceSlide)}>{slide}</div>
         {pad
           ? createPortal(
               <div
@@ -402,7 +444,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
                   ))}
                 </div>
                 {available}
-                <div className={t.padFoot}>{slide}</div>
+                <div className={cn(t.padFoot, away && p.sentenceSlide)}>{slide}</div>
                 <ScrollLock />
               </div>,
               document.body
@@ -411,7 +453,7 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
         {picking
           ? createPortal(
               <div className={p.overPad}>
-                <PickSide
+                <Picker
                   title={picking === "from" ? "You swap" : "You get"}
                   rows={rows.map((side) => ({
                     side,
@@ -429,18 +471,18 @@ export function Swap({ market, from: firstFrom, to: firstTo, hidden }: SwapProps
     );
   };
 
-  const drawn = (live: SwapEngine) => face(pretend ? sampleSwap(sample, pools, (coin) => (coin.key === fromCoin?.key ? fromSides : toSides)) : live);
-  const ended = end && { ...end, coin: [toCoin, fromCoin, ...coins].find((one) => one?.key === end.coin.key) ?? end.coin };
+  const drawn = (live: SwapEngine) => face(pretend ? { ...sampleSwap(sample, pools, (coin) => (coin.key === fromCoin?.key ? fromSides : toSides)), oneWay: live.oneWay } : live);
+  const ended = end && { ...end, coin: [toCoin, fromCoin, ...coins, ...stocks].find((one) => one?.key === end.coin.key) ?? end.coin };
   return (
     <>
-      {real && main ? (
+      {live && main ? (
         <realSwap.Component coin={main} buys={toCoin !== null} nativeUsd={nativeUsd}>
           {drawn}
         </realSwap.Component>
       ) : (
         drawn(LOADING)
       )}
-      {ended ? <afterSwap.Component {...ended} practice={practice || ended.coin.sample} onClose={() => setEnd(null)} /> : null}
+      {ended ? <afterSwap.Component {...ended} practice={pretends(ended.coin)} onClose={() => setEnd(null)} /> : null}
     </>
   );
 }

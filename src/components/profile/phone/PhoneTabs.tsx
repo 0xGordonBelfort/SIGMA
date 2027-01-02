@@ -4,6 +4,7 @@
 // reference of 2026-12-25). What each lists comes from ./useLists.
 
 import { useCallback, useMemo, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { PostCard } from "@/components/post/PostCard";
 import { Door, warmDoor } from "@/components/post/phone/door";
 import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
@@ -17,6 +18,7 @@ import { openPosition } from "./openPerson";
 import { positionOf } from "./positionView";
 import { Positions } from "./Positions";
 import { OlderRows, WaitRows } from "./Row";
+import { phoneStart } from "./start";
 import type { ProfilePerson } from "./types";
 import { SampleLists, useLists, type Listed, type Lists } from "./useLists";
 
@@ -29,7 +31,6 @@ export interface PhoneTabsProps {
   /** What to say in place of their posts: a private account's, or one with a
    *  block between the two. Null where the reader may see them. */
   closed: string | null;
-  startOn: { tab: ProfileTab; kind?: ActKind };
   demo: boolean;
 }
 
@@ -38,19 +39,29 @@ interface OfBook {
   book: Listed<PublicBook>;
 }
 
-export function PhoneTabs({ book, ...props }: PhoneTabsProps & OfBook) {
+/** Where it opens. */
+interface OfStart {
+  startOn: ReturnType<typeof phoneStart>;
+}
+
+export function PhoneTabs({ book, ...given }: PhoneTabsProps & OfBook) {
+  // The address says it, and not the page as the server sent it: Back brings that page again,
+  // with the tab it was left on in the address only.
+  const named = useSearchParams().get("tab");
+  const [startOn] = useState(() => phoneStart(named ?? undefined));
+  const props = { ...given, startOn };
   // The samples come with the market board and the list of perps, which a
   // profile without them has no use for.
   return props.demo ? <SampleLists person={props.person}>{(lists) => <Tabs {...props} lists={lists} />}</SampleLists> : <RealTabs {...props} book={book} />;
 }
 
-function RealTabs({ book, ...props }: PhoneTabsProps & OfBook) {
+function RealTabs({ book, ...props }: PhoneTabsProps & OfBook & OfStart) {
   const [opened, setOpened] = useState<readonly ProfileTab[]>([props.startOn.tab]);
   const lists = useLists(props.person.username, book, { closed: props.closed !== null, theses: opened.includes("thesis"), all: opened.includes("activity") });
   return <Tabs {...props} lists={lists} onTab={(tab) => setOpened((was) => (was.includes(tab) ? was : [...was, tab]))} />;
 }
 
-function Tabs({ person, viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & { lists: Lists; onTab?: (tab: ProfileTab) => void }) {
+function Tabs({ person, viewerUserId, closed, startOn, lists, onTab }: PhoneTabsProps & OfStart & { lists: Lists; onTab?: (tab: ProfileTab) => void }) {
   const [tab, setTab] = useState<ProfileTab>(startOn.tab);
   const [kind, setKind] = useState<ActKind>(startOn.kind ?? "all");
   const [door, setDoor] = useState<DoorAsk | null>(null);

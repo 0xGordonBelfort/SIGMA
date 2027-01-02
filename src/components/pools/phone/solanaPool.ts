@@ -15,17 +15,26 @@ import { decodeConfigAccount, decodeMarketAccount } from "@/lib/solana/marketDec
 import { deriveSigmaConfig, deriveSigmaMarket } from "@/lib/solana/programs";
 import type { UseSigmaApi } from "@/lib/solana/useSigma";
 import type { UseSigmaDexApi } from "@/lib/solana/useSigmaDex";
+import { readTransaction } from "@/lib/solanaTransaction";
+import { againstIn } from "./against";
 import { plain, roomOf, units, type PoolSides } from "./poolMath";
 import { answered, curveRefusal, type Hands, type Moved, type Wallet } from "./poolMoney";
 import { HOMES, type PoolCoin } from "./types";
 
 const { decimals, keep } = HOMES.solana;
 
+const sidesOf = ({ pool: { solReserves, tokenReserves, lpSupply }, largeTier }: DexPoolState): PoolSides | null =>
+  lpSupply === 0n ? null : { native: solReserves, coin: tokenReserves, shares: lpSupply, feeBps: dexTotalBps(largeTier) };
+
 /** Null for one with nothing in it, or whose other side is not SOL. */
-export function solanaSides(state: DexPoolState | null): PoolSides | null {
-  if (!state || state.isQuotePool || state.pool.lpSupply === 0n) return null;
-  const { solReserves, tokenReserves, lpSupply } = state.pool;
-  return { native: solReserves, coin: tokenReserves, shares: lpSupply, feeBps: dexTotalBps(state.largeTier) };
+export const solanaSides = (state: DexPoolState | null): PoolSides | null => (!state || state.isQuotePool ? null : sidesOf(state));
+
+/** One whose other side is a dollar or a stock, by its record of that. Null for one with
+ *  nothing in it, or paired with something the app's lists don't have. */
+export function solanaPairSides(state: DexPoolState | null, coin: string, record: AccountInfo<Buffer> | null): PoolSides | null {
+  const sides = state?.isQuotePool ? sidesOf(state) : null;
+  const against = record && againstIn(record.data, coin);
+  return sides && against && { ...sides, against };
 }
 
 export const solanaCurveKey = (coin: string) => deriveSigmaMarket(new PublicKey(coin))[0];
@@ -40,7 +49,7 @@ export function solanaCurve(account: AccountInfo<Buffer> | null): PoolSides | nu
 /** What a transaction of theirs changed in the wallet, and what there is of SOL since. */
 const movedBy = (connection: Connection, owner: string, coin: string, id: string): Promise<Moved & { left: bigint }> =>
   answered(async () => {
-    const meta = (await connection.getTransaction(id, { commitment: "confirmed", maxSupportedTransactionVersion: 0 }))?.meta;
+    const meta = (await readTransaction(connection, id))?.meta;
     if (!meta) return null;
     const of = (balances: readonly TokenBalance[] | null | undefined) =>
       (balances ?? []).reduce((sum, one) => (one.owner === owner && one.mint === coin ? sum + BigInt(one.uiTokenAmount.amount) : sum), 0n);
@@ -105,7 +114,7 @@ export function solanaWallet({ connection, dex, sigma, owner, referrer }: Solana
       const closed = `${coin.ticker} can't be bought right now.`;
       if (onPool(coin)) {
         const [pool, config] = await Promise.all([dex.fetchPoolState(new PublicKey(coin.key)), connection.getAccountInfo(deriveDexConfig()[0], "confirmed")]);
-        return pool && !(config && decodeDexConfigAccount(config.data)?.paused) ? null : closed;
+        return solanaSides(pool) && !(config && decodeDexConfigAccount(config.data)?.paused) ? null : closed;
       }
       const [market, config] = await connection.getMultipleAccountsInfo([solanaCurveKey(coin.key), deriveSigmaConfig()[0]], "confirmed");
       const curve = solanaCurve(market);

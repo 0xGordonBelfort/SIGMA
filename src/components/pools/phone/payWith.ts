@@ -8,7 +8,7 @@
 // they picked it. Pure.
 
 import { foresee, plain, units, type PoolAdd, type PoolSides } from "./poolMath";
-import { HOMES, type Pool, type PoolCoin } from "./types";
+import { HOMES, otherOf, type Pool, type PoolCoin } from "./types";
 
 /** The reader's cash is the pool's own SOL or ETH side. */
 export const CASH = "cash";
@@ -130,7 +130,7 @@ export function depositOf(plan: PayPlan, pool: Pool, kept: bigint): { native: bi
     }
   }
   const coins = coinsFor(coin, coinUsd);
-  return { native: units(cashUsd / nativeUsd, HOMES[coin.home].decimals) - kept, coin: coins, spare: (coin.held ?? 0n) - coins, swaps: plan.swaps, others };
+  return { native: units(cashUsd / nativeUsd, otherOf(coin.home, pool.sides).decimals) - kept, coin: coins, spare: (coin.held ?? 0n) - coins, swaps: plan.swaps, others };
 }
 
 /** What would go in, paid that way, as the pool stands now. `feeBps`: what selling
@@ -139,8 +139,8 @@ export function foreseen(plan: PayPlan, pool: Pool, feeBps: (key: string) => num
   const ask = depositOf(plan, pool, kept);
   if (ask === null || pool.nativeUsd === null) return null;
   const sold = ask.others.reduce((sum, one) => sum + one.usd * (1 - feeBps(one.from) / 10_000), 0);
-  return foresee(pool.sides, ask.native + units(sold / pool.nativeUsd, HOMES[pool.coin.home].decimals), ask.coin, ask.swaps);
+  return foresee(pool.sides, ask.native + units(sold / pool.nativeUsd, otherOf(pool.coin.home, pool.sides).decimals), ask.coin, ask.swaps);
 }
 
-/** What an amount of a pool's own SOL or ETH is in dollars. */
-export const nativeWorth = (pool: Pool, native: bigint) => plain(native, HOMES[pool.coin.home].decimals) * (pool.nativeUsd ?? 0);
+/** What an amount of a pool's own SOL or ETH is in dollars, or of what stands there. */
+export const nativeWorth = (pool: Pool, native: bigint) => plain(native, otherOf(pool.coin.home, pool.sides).decimals) * (pool.nativeUsd ?? 0);

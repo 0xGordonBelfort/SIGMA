@@ -121,19 +121,21 @@ export type EvmStockToken = {
   symbol: string;
   name: string;
   decimals: number;
+  /** Who issued the token: Coinbase on Base, Robinhood its own. */
+  issuer: string;
 };
 
 export const EVM_STOCK_TOKENS_CHECKED_ON = "2026-11-24";
 
 export const EVM_STOCK_TOKENS: readonly EvmStockToken[] = [
-  { chain: "base", address: "0xb20000000000000000000078ee7ce2fE4908108C", symbol: "NVDAc", name: "NVIDIA Corporation", decimals: 8 },
-  { chain: "base", address: "0xb200000000000000000000397293Cb8cda9a10c5", symbol: "SNDKc", name: "Sandisk Corporation", decimals: 8 },
-  { chain: "base", address: "0xb2000000000000000000002D0BA3164cc74f58B7", symbol: "GOOGLc", name: "Alphabet Inc.", decimals: 8 },
-  { chain: "base", address: "0xb2000000000000000000008bC8786B856E61707C", symbol: "METAc", name: "Meta Platforms Inc.", decimals: 8 },
-  { chain: "base", address: "0xb200000000000000000000C2e324d24d7eEcd1fb", symbol: "AAPLc", name: "Apple Inc.", decimals: 8 },
-  { chain: "base", address: "0xB200000000000000000000f720C26062Bc3067Da", symbol: "TTWOc", name: "Take-Two Interactive Software, Inc.", decimals: 8 },
-  { chain: "robinhood", address: "0xdF0992E440dD0be65BD8439b609d6D4366bf1CB5", symbol: "CRCL", name: "Circle Internet Group • Robinhood Token", decimals: 18 },
-  { chain: "robinhood", address: "0x48E39E56aCdbA37b09020C0b734A613C9a2f100A", symbol: "BB", name: "Blackberry • Robinhood Token", decimals: 18 },
+  { chain: "base", address: "0xb20000000000000000000078ee7ce2fE4908108C", symbol: "NVDAc", name: "NVIDIA Corporation", decimals: 8, issuer: "Coinbase" },
+  { chain: "base", address: "0xb200000000000000000000397293Cb8cda9a10c5", symbol: "SNDKc", name: "Sandisk Corporation", decimals: 8, issuer: "Coinbase" },
+  { chain: "base", address: "0xb2000000000000000000002D0BA3164cc74f58B7", symbol: "GOOGLc", name: "Alphabet Inc.", decimals: 8, issuer: "Coinbase" },
+  { chain: "base", address: "0xb2000000000000000000008bC8786B856E61707C", symbol: "METAc", name: "Meta Platforms Inc.", decimals: 8, issuer: "Coinbase" },
+  { chain: "base", address: "0xb200000000000000000000C2e324d24d7eEcd1fb", symbol: "AAPLc", name: "Apple Inc.", decimals: 8, issuer: "Coinbase" },
+  { chain: "base", address: "0xB200000000000000000000f720C26062Bc3067Da", symbol: "TTWOc", name: "Take-Two Interactive Software, Inc.", decimals: 8, issuer: "Coinbase" },
+  { chain: "robinhood", address: "0xdF0992E440dD0be65BD8439b609d6D4366bf1CB5", symbol: "CRCL", name: "Circle Internet Group • Robinhood Token", decimals: 18, issuer: "Robinhood" },
+  { chain: "robinhood", address: "0x48E39E56aCdbA37b09020C0b734A613C9a2f100A", symbol: "BB", name: "Blackberry • Robinhood Token", decimals: 18, issuer: "Robinhood" },
 ];
 
 const EVM_BY_KEY: ReadonlyMap<string, EvmStockToken> = new Map(
@@ -178,4 +180,21 @@ export function stockTokenFor(
 export function companyFor(chain: string | null | undefined, address: string | null | undefined): Company | null {
   const stock = stockTokenFor(chain, address);
   return stock && companyOf(stock.symbol);
+}
+
+/** The company alone, for a row that has no room for more: the tokens on Robinhood say
+ *  whose they are behind it ("Blackberry • Robinhood Token"). */
+export const companyName = (stock: Pick<StockToken, "name">): string => stock.name.split(" • ")[0];
+
+/** What a stock's token is, said once where its facts stand and nowhere else. */
+export const STOCK_TOKEN_IS = "A token that follows the share. It is not the share itself.";
+
+/** The registry's word for an issuer where the app says a shorter one. */
+const ISSUER_SAID: Readonly<Record<string, string>> = { "Backed Assets (xStocks)": "Backed" };
+
+/** Who issued a registry stock's token, as the app says it; null for any other token. */
+export function stockIssuer(chain: string | null | undefined, address: string | null | undefined): string | null {
+  if (!chain || !address) return null;
+  const issuer = chain === "solana" ? spotEquityForMint(address)?.issuer : EVM_BY_KEY.get(`${chain}:${address.toLowerCase()}`)?.issuer;
+  return issuer ? (ISSUER_SAID[issuer] ?? issuer) : null;
 }

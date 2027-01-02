@@ -5,9 +5,9 @@
 // shape: Next's two shareable configs pulled in through FlatCompat, because
 // eslint-config-next 15.x still ships them in the legacy eslintrc format.
 //
-// `npm run lint` is `eslint .`. In CI it runs with continue-on-error (see
-// .github/workflows/launchpad-gates.yml) until the existing baseline is clean
-// — make it blocking then, not before, or every PR goes red on old code.
+// `npm run lint` is `eslint .`. CI runs scripts/verify-lint-baseline.ts instead:
+// the old code's errors are written down in scripts/lint-baseline.json, and
+// their number may fall, never rise.
 //
 // @eslint/eslintrc (FlatCompat) is a direct devDependency.
 

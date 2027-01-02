@@ -10,11 +10,12 @@
 // reads no cookie and no auth data, and never answers with anything. The
 // body is taken apart field by field (features/perps/readReportBody.ts);
 // besides it, the line carries the browser's user-agent, cut short, and this
-// build's commit. A report that is too large, not JSON, or from another site
-// is dropped without a word.
+// build's commit. A report that is too large, not JSON, from another site or
+// one too many from its address is dropped without a word.
 import { NextResponse } from "next/server";
 import { SIGMA_PERPS } from "@/features/perps/config";
 import { cleanReadReport } from "@/features/perps/readReportBody";
+import { rateLimit } from "@/lib/rateLimit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -32,6 +33,10 @@ export async function POST(request: Request) {
   // this page's report.
   const site = request.headers.get("sec-fetch-site");
   if (site && site !== "same-origin") return done();
+  // A page sends twelve at the most (readReport.ts).
+  const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+  const gate = await rateLimit(`perps:read-failure:${ip}`, { max: 60, windowMs: 60_000 });
+  if (!gate.ok) return done();
   let raw: string;
   try {
     raw = await request.text();

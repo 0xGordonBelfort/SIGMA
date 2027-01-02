@@ -257,7 +257,7 @@ export function useRobinhoodLaunch(form: CreateConsoleState) {
         bigRedTargetMcapUsd: cap ?? undefined,
         bigRedBuybackBps: red ? bigRed.buybackBps : undefined,
         tokenizedAgent: false,
-        quoteAssetKey: ETH,
+        quoteAssetKey: form.quoteAssetKey,
         referralWallet: teamWallet ?? undefined,
       },
     };
@@ -274,7 +274,7 @@ export function useRobinhoodLaunch(form: CreateConsoleState) {
         devBps: split.dev,
         holdersBps: split.holders,
         bigRed: { buybackBps: red ? bigRed.buybackBps : 0, autoTrigger: trigger },
-        quoteKey: ETH,
+        quoteKey: form.quoteAssetKey,
       });
     } catch (e) {
       if (refused(e) || (await settle(mine, 12)) === "not there") throw e;

@@ -6,7 +6,7 @@
 // from settings/page.tsx with the destructive red treatment the page
 // already uses (SubscriptionCard's cancel button). The confirm modal
 // clones the SubscriptionCard manage-modal shell and requires typing
-// the @handle before the destructive POST.
+// the @handle before the destructive POST (useDeleteAccount.ts).
 //
 // On success: POST /api/auth/signout (same call the account-switcher
 // sign-out uses — the session cookie still points at a deleted auth
@@ -14,7 +14,7 @@
 import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import { ChevronRight, Loader2, Trash2, X } from "lucide-react";
-import { clearUserLocalState } from "@/lib/clearUserLocalState";
+import { useDeleteAccount } from "./useDeleteAccount";
 
 export function DeleteAccountRow({ username }: { username: string }) {
   const [open, setOpen] = useState(false);
@@ -55,16 +55,7 @@ function DeleteAccountModal({
   username: string;
   onClose: () => void;
 }) {
-  const [confirmText, setConfirmText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Set when the server refuses with EMBEDDED_WALLET_NOT_EMPTY: the Sigma
-  // Wallet is reachable only through this account, so deleting it strands
-  // whatever is left there. The user must tick the acknowledgement to go on.
-  const [walletWarning, setWalletWarning] = useState<string | null>(null);
-  const [walletAck, setWalletAck] = useState(false);
-
-  const matches = confirmText.trim() === username;
+  const { confirmText, setConfirmText, matches, busy, error, walletWarning, walletAck, setWalletAck, deleteAccount } = useDeleteAccount(username);
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
@@ -73,62 +64,6 @@ function DeleteAccountModal({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose, busy]);
-
-  async function deleteAccount() {
-    if (!matches || busy) return;
-    if (walletWarning && !walletAck) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const res = await fetch("/api/me/delete", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          confirm: confirmText.trim(),
-          acknowledgeWalletFunds: walletAck,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (data.error === "STRIPE_CANCEL_FAILED") {
-          throw new Error(
-            "We couldn't stop your subscription billing, so nothing was deleted. Please try again or contact support."
-          );
-        }
-        if (data.error === "EMBEDDED_WALLET_NOT_EMPTY") {
-          setWalletWarning(
-            data.detail ??
-              "Your Sigma Wallet may still hold funds you'd lose access to."
-          );
-          setBusy(false);
-          return;
-        }
-        if (data.error === "CONFIRM_MISMATCH") {
-          throw new Error("The handle you typed doesn't match your account.");
-        }
-        // `detail` first: the refusals that block deletion (a balance still to
-        // withdraw, retained withdrawal history, a settling Vault scan) each
-        // carry a sentence explaining what to do. Falling straight through to
-        // `error` showed the raw code — "LEDGER_BALANCE_NONZERO" — which tells
-        // the user nothing actionable.
-        throw new Error(
-          data.detail ?? data.error ?? `Delete failed (${res.status})`
-        );
-      }
-      // Account is gone — clear the now-orphaned session cookie and
-      // land on the public home page (same flow as the sign-out
-      // button in the account switcher).
-      await fetch("/api/auth/signout", { method: "POST" }).catch(() => null);
-      // Same wipe as every other sign-out: no sigma:* key is user-scoped, so
-      // the next account on this browser would inherit this one's armed
-      // quick-buy amount, presets, wallet and watchlist.
-      clearUserLocalState();
-      window.location.href = "/";
-    } catch (err) {
-      setError((err as Error).message);
-      setBusy(false);
-    }
-  }
 
   // Portal to <body>: the settings wrapper carries `@container`
   // (container-type establishes a containing block), which would trap

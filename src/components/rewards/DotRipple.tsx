@@ -53,11 +53,12 @@ const smoothstep = (e0: number, e1: number, x: number) => {
  *  are fainter: RING_AMT), and how long one ring takes to reach the next
  *  ring's place. Slow on purpose: a swell, not a pulse. */
 const MOVING_RING_AMT = 0.62;
-const RING_PERIOD_MS = 2600;
+export const RING_PERIOD_MS = 2600;
 
 /** `phase` moves the rings outward (radians; one full turn is one ring's
- *  spacing). Left out, the ripple is the still one the boards draw. */
-function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint, phase?: number) {
+ *  spacing). Left out, the ripple is the still one the boards draw. `swell`
+ *  makes the dots larger and brighter (1: as they are; Max's drawer, with a voice). */
+export function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint, phase?: number, swell = 1) {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
   const cw = Math.round(s.w * dpr);
   const ch = Math.round(s.h * dpr);
@@ -95,12 +96,12 @@ function drawRipple(canvas: HTMLCanvasElement, s: RippleSpec, tint: RippleTint, 
         smoothstep(s.fadeTop[0], s.fadeTop[1], y) *
         (1 - smoothstep(s.fadeBottom[0], s.fadeBottom[1], y));
       const b = fall * (1 - ringAmt + ringAmt * ring * ring) * v;
-      const opacity = BASE * v + GAIN * b;
+      const opacity = BASE * v + GAIN * b * swell;
       if (opacity < MIN_OPACITY) continue;
       ctx.globalAlpha =
         tint === "green" ? Math.min(opacity * GREEN_GAIN, GREEN_MAX) : Math.min(opacity, 0.9);
       ctx.beginPath();
-      ctx.arc(x, y, DOT_R, 0, Math.PI * 2);
+      ctx.arc(x, y, DOT_R * (1 + (swell - 1) * 0.35 * fall), 0, Math.PI * 2);
       ctx.fill();
     }
   }

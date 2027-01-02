@@ -4,6 +4,7 @@
 // `@/lib/solana` importers.
 import { PublicKey, ParsedTransactionWithMeta } from "@solana/web3.js";
 import { SOLANA_RPC_URL, USDC_MINT, getConnection } from "@/lib/solanaConfig";
+import { readParsedTransaction } from "@/lib/solanaTransaction";
 
 export { SOLANA_RPC_URL, USDC_MINT };
 
@@ -31,10 +32,7 @@ export async function verifyUsdcPayment(opts: {
   const payer = opts.fromWallet?.trim();
   if (!payer) return false;
 
-  const tx: ParsedTransactionWithMeta | null = await connection.getParsedTransaction(
-    opts.signature,
-    { maxSupportedTransactionVersion: 0 }
-  );
+  const tx: ParsedTransactionWithMeta | null = await readParsedTransaction(connection, opts.signature);
   if (!tx || tx.meta?.err) return false;
 
   // The payer must have signed the transaction — otherwise anyone could
@@ -87,10 +85,7 @@ export async function verifyUsdcTransfers(
 ): Promise<boolean> {
   if (expected.length === 0) return false;
 
-  const tx: ParsedTransactionWithMeta | null = await connection.getParsedTransaction(
-    signature,
-    { maxSupportedTransactionVersion: 0 }
-  );
+  const tx: ParsedTransactionWithMeta | null = await readParsedTransaction(connection, signature);
   if (!tx || tx.meta?.err) return false;
 
   if (fromWallet) {
@@ -170,10 +165,7 @@ export async function verifySolTransfer(opts: {
   const dest = opts.toAddress?.trim();
   if (!payer || !dest || opts.minLamports <= 0n) return false;
 
-  const tx: ParsedTransactionWithMeta | null =
-    await connection.getParsedTransaction(opts.signature, {
-      maxSupportedTransactionVersion: 0,
-    });
+  const tx: ParsedTransactionWithMeta | null = await readParsedTransaction(connection, opts.signature);
   if (!tx || tx.meta?.err) return false;
 
   const keys = tx.transaction.message.accountKeys;

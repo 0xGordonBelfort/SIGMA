@@ -5,6 +5,7 @@ import bs58 from "bs58";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { rateLimit, rateLimited } from "@/lib/rateLimit";
+import { readTransaction } from "@/lib/solanaTransaction";
 import { fetchCoreAsset } from "@/lib/solana/nftCore";
 import { assetReadBack, releaseMintReservation, signatureOutcome } from "@/lib/solana/nftMintSettle";
 
@@ -174,7 +175,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
   const connection = new Connection(url, "confirmed");
 
-  const tx = await connection.getTransaction(body.txSig, { commitment: "confirmed", maxSupportedTransactionVersion: 0 });
+  const tx = await readTransaction(connection, body.txSig);
   if (!tx) {
     return NextResponse.json({ error: "TX_NOT_FOUND", message: "That transaction is not confirmed yet. Try again in a moment." }, { status: 409 });
   }

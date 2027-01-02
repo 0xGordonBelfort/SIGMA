@@ -16,6 +16,7 @@ import { prisma } from "@/lib/prisma";
 import { referralLink } from "@/lib/appOrigin";
 import { affiliateCutCents, SUBSCRIPTION_PRICE_USD } from "@/lib/stripe";
 import { hasReferralProgramAccess } from "@/lib/referral";
+import { referralMoney } from "@/lib/referralTrades";
 import {
   listSubscriptionsReferredBy,
   listOrganizationsReferredBy,
@@ -46,7 +47,7 @@ export async function loadReferralsScreen(me: {
 }): Promise<ReferralsScreenData> {
 
 
-  const [affiliates, namedSubIds, namedOrgIds, pendingAgg, paidAgg, processingAgg] =
+  const [affiliates, namedSubIds, namedOrgIds, money] =
     await Promise.all([
       prisma.affiliate.findMany({
         where: { referrerId: me.id },
@@ -54,18 +55,7 @@ export async function loadReferralsScreen(me: {
       }),
       listSubscriptionsReferredBy(me.id),
       listOrganizationsReferredBy(me.id),
-      prisma.affiliatePayout.aggregate({
-        where: { payeeId: me.id, status: "pending" },
-        _sum: { amountUsdCents: true },
-      }),
-      prisma.affiliatePayout.aggregate({
-        where: { payeeId: me.id, status: "paid" },
-        _sum: { amountUsdCents: true },
-      }),
-      prisma.affiliatePayout.aggregate({
-        where: { payeeId: me.id, status: "processing" },
-        _sum: { amountUsdCents: true },
-      }),
+      referralMoney(me.id),
     ]);
   const referredIds = affiliates.map((a) => a.referredId);
   const referredSet = new Set(referredIds);
@@ -169,8 +159,8 @@ export async function loadReferralsScreen(me: {
     programAccess,
     badgeMonthlyUsd,
     badgeRows,
-    pendingCents: pendingAgg._sum.amountUsdCents ?? 0,
-    paidCents: paidAgg._sum.amountUsdCents ?? 0,
-    processingCents: processingAgg._sum.amountUsdCents ?? 0,
+    pendingCents: money.pending,
+    paidCents: money.paid,
+    processingCents: money.processing,
   };
 }

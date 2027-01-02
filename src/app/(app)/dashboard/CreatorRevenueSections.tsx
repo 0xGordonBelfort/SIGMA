@@ -59,7 +59,7 @@ import type { CreatorRevenueVM } from "@/lib/dashboard/types";
 import { useSolUsd } from "@/lib/launchpad/useSolUsd";
 // Read the volume rate, never type it. Both Stat subs below stated "0.15%" as
 // literals across the migration that moved the DEX referral leg to 10 bps.
-import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
+import { REFERRAL_TRADE_COINS, REFERRAL_TRADE_LABEL } from "@/lib/referralProgram";
 
 // The flat-charcoal plate — byte-identical to DockSemiExpanded.tsx:469 and
 // src/lib/ui/surface.ts SURFACE, so the Dashboard and the semi-expanded
@@ -331,12 +331,8 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
           </div>
         ))}
       </div>
-      {/* The volume side, stated honestly: the slice is charged per trade and
-          only below the $15M market-cap ceiling, so most referred volume on the
-          big caps earns nothing. The rate itself is interpolated from
-          REFERRAL_VOLUME_LABEL rather than written here — this comment named
-          0.15% for a while after the chain had moved to 0.10%, and a figure in
-          prose beside a figure in JSX is how the two drift apart. */}
+      {/* Only coins that did not launch on Sigma pay a referrer, so the part of
+          the volume that does is a figure of its own. */}
       <div className="mt-3 grid gap-2.5 sm:grid-cols-3">
         <Stat
           label="Referred volume"
@@ -344,14 +340,14 @@ function Referrals({ rev }: { rev: CreatorRevenueVM }) {
           sub="all referred trades"
         />
         <Stat
-          label="Under the $15M cap"
-          value={refUsd(r.volumeUnderCapSol)}
-          sub={`the only slice that pays ${REFERRAL_VOLUME_LABEL}`}
+          label="Outside coins"
+          value={refUsd(r.volumeOutsideSol)}
+          sub={REFERRAL_TRADE_COINS}
         />
         <Stat
-          label="Volume earnings"
+          label="Trade earnings"
           value={refUsd(r.volumeEarnedSol, 2)}
-          sub={`${REFERRAL_VOLUME_LABEL} of the slice above`}
+          sub={`${REFERRAL_TRADE_LABEL} on those`}
           valueClass="text-green-400"
         />
       </div>

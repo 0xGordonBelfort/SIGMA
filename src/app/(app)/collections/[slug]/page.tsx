@@ -16,6 +16,9 @@
 // mints ARE recorded there now (creator mints via /mints, paid mints via
 // /mint/submit), but no holder gate has been built on top of it, and other
 // chains record nothing yet. Recorded rather than silently left open.
+//
+// A phone has the marketplace's own page of a collection here, standing by itself
+// (collections/phone/OneCollection).
 
 import { notFound } from "next/navigation";
 import Link from "next/link";
@@ -30,6 +33,11 @@ import { CollectionChainPanel } from "@/components/collections/CollectionChainPa
 import { PublicMintButton } from "@/components/collections/PublicMintButton";
 import { EvmCollectionChainPanel } from "@/components/collections/EvmCollectionChainPanel";
 import { EvmPublicMintButton } from "@/components/collections/EvmPublicMintButton";
+import { CollectionPhone } from "@/components/collections/phone/CollectionPhone";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import type { CollectionVM } from "@/lib/collections/types";
+import { likelyPhone } from "@/lib/likelyPhone";
+import { forPhone, isNone } from "../forPhone";
 
 export const dynamic = "force-dynamic";
 
@@ -46,8 +54,16 @@ export default async function CollectionProfilePage({
   const c =
     (await getCollectionBySlug(slug, viewer?.id ?? null)) ??
     demoCollectionBySlug(slug, await getDemoMode());
-  if (!c) notFound();
+  const onPhone = await likelyPhone();
+  if (!c) {
+    if (!onPhone || (await isNone(slug))) notFound();
+    return <CollectionPhone row={null} />;
+  }
+  const phone = <CollectionPhone row={await forPhone(c)} />;
+  return <TwoLayouts desktop={onPhone ? phone : <Desktop c={c} viewer={viewer} />} phone={phone} likelyPhone={onPhone} />;
+}
 
+function Desktop({ c, viewer }: { c: CollectionVM; viewer: Awaited<ReturnType<typeof getCurrentUser>> }) {
   const minted = c.supply > 0 ? Math.round((c.minted / c.supply) * 100) : 0;
 
   return (

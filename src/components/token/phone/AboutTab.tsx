@@ -23,6 +23,7 @@ import { SigmaMark } from "@/components/ui/SigmaMark";
 import type { MembersAnswer } from "@/lib/holders/types";
 import { quoteAssetByKey } from "@/lib/launchpad/quoteAssets";
 import type { TapeKey, TapeWindow, TokenAbout } from "@/lib/marketTokens/tokenFeed";
+import { STOCK_TOKEN_IS, stockIssuer } from "@/lib/stocks/spotEquities";
 import { demoTokenHolders, demoTokenTrades } from "@/lib/terminal/demoTokenTables";
 import { cn } from "@/lib/utils";
 import { countCompact, usdCompact } from "./phoneTokenMath";
@@ -49,6 +50,8 @@ export interface AboutLine {
   onOpen?: () => void;
   /** The figure under the arrow is the row's own, so none is written. */
   mark?: ReactNode;
+  /** A sentence, not a figure: it may take two lines. */
+  sentence?: boolean;
 }
 
 export interface AboutProps {
@@ -156,7 +159,7 @@ export function Line({ line }: { line: AboutLine }) {
       </button>
     );
   }
-  return <div className={x.line}>{inner}</div>;
+  return <div className={cn(x.line, line.sentence && x.lineSentence)}>{inner}</div>;
 }
 
 export function AboutView(a: AboutProps) {
@@ -349,6 +352,7 @@ export function AboutTab({
   const createdAt = about?.createdAt ?? (launch.launchedAt ? Date.parse(launch.launchedAt) : NaN);
   const liquidity = made && capUsd !== null ? capUsd * 0.0425 : (about?.liquidityUsd ?? null);
   const pair = about?.pair?.symbol ?? (own || made ? ((launch.quoteAssetKey && quoteAssetByKey(launch.quoteAssetKey)?.symbol) || (token.chain === "robinhood" ? "ETH" : "SOL")) : null);
+  const issuer = token.kind === "stock" ? stockIssuer(token.chain, token.address) : null;
   const stats: AboutLine[] = [
     { name: "Market cap", value: usdCompact(capUsd, 1) },
     ...(launch.volumeUsd24h > 0 ? [{ name: "24h volume", value: usdCompact(launch.volumeUsd24h, 1) }] : []),
@@ -372,6 +376,9 @@ export function AboutTab({
         ? [{ name: "Exchange", value: about.venue }]
         : []),
     { name: "Network", value: d.chain },
+    // Whose token it is, and that it is one.
+    ...(issuer ? [{ name: "Issuer", value: issuer }] : []),
+    ...(token.kind === "stock" ? [{ name: "What you hold", value: STOCK_TOKEN_IS, sentence: true }] : []),
   ];
 
   const ticker = launch.ticker.replace(/^\$/, "");

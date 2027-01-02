@@ -30,6 +30,7 @@ import {
 import Link from "next/link";
 import { NotificationRow } from "@/components/notifications/NotificationRow";
 import { EmptyMark } from "@/components/ui/EmptyList";
+import { ordersForNotifications } from "@/lib/orders/server/notificationOrders";
 
 /** Rows per page. Older pages are server-rendered through `?before=<ISO>`
  *  (keyset on createdAt) — NotificationRow pulls in server-only modules, so
@@ -137,6 +138,16 @@ async function DesktopBell({
     },
   });
 
+  // Same reason, and the same call, as /api/notifications: a SPOT_ORDER row
+  // names a spot order through the order's own history
+  // (SpotOrderEvent.notificationId), because the Notification table has no
+  // order column and the read above is exactly what it was. Never throws:
+  // with no orders tables yet the map is empty and the row says only what it
+  // knows.
+  const orderNotices = await ordersForNotifications(
+    rows.filter((n) => n.type === "SPOT_ORDER").map((n) => n.id)
+  );
+
   // Mark all unread as read on view. Fire-and-forget — the badge will catch
   // up via its 30s poll if this fails for any reason.
   prisma.notification
@@ -180,6 +191,7 @@ async function DesktopBell({
           triggeredValue: n.alert.triggeredValue?.toString() ?? null,
         }
       : null,
+    order: orderNotices.get(n.id) ?? null,
   }));
   const withMocks = [
     ...dbRows,

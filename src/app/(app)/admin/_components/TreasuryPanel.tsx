@@ -24,6 +24,7 @@ interface Leg {
 }
 
 interface Summary {
+  collected: string | null;
   booked: string | null;
   total: string | null;
   degraded: boolean;
@@ -94,6 +95,7 @@ export function TreasuryPanel() {
         <>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <Stat label="Total earned" value={data.total} hint={data.total === null ? "Withheld — a leg couldn't be priced" : undefined} />
+            <Stat label="Collected" value={data.collected} />
             <Stat label="Booked" value={data.booked} />
           </div>
           <div className="overflow-hidden rounded-xl border border-ink-700">

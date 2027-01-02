@@ -59,12 +59,17 @@ import {
 import { rawToMicroUsd } from "@/lib/ledger/assets";
 import { chainForCaip2, type SigmaChain } from "@/lib/wallets/chains";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
+import { collectedFee } from "@/lib/execution/feeLeg";
 
 type Db = PrismaClient | typeof sharedPrisma;
 
 export type IntentRow = {
   /** Sigma's cross-chain fee for this order, micro-USD. 0 on legacy rows. */
   feeMicroUsd?: bigint | null;
+  /** Says whether that fee left the wallet together with the order (feeLeg.ts).
+   *  Required, so that no caller can leave it out and have a fee that is in the
+   *  treasury booked as one that still sits in the user's wallet. */
+  quote: unknown;
   id: string;
   userId: string;
   state: IntentState;
@@ -417,7 +422,20 @@ export async function resolveIntent(
   // Address; Relay's escrow unwinds to the sender). A future rail that refunds
   // elsewhere would leave the user uncredited entirely, which is the opposite
   // and worse failure. Check any new provider against this before shipping it.
+  //
+  // ── A FEE THAT LEFT WITH THE ORDER IS OUT OF CUSTODY WHATEVER BECAME OF IT ──
+  // Where the transaction also paid the fee (feeLeg.ts), the wallet is lower by
+  // spent + fee the moment it lands, and none of these accounts can bring it back:
+  //  • the fee stands as earned AND as collected, a DEBIT and a CREDIT of
+  //    PLATFORM_FEE in one transfer. That account goes on saying what it always
+  //    did, the fees whose dollars still sit in users' wallets, and the CREDITs are
+  //    the record of what reached the treasury (platformFeeCollectedTotal);
+  //  • on a refund it cannot be returned here: a balance without dollars behind it
+  //    is a hole in custody. It comes off the fee of their next order instead
+  //    (tradeFee.ts, feeCreditOf).
+  // An order that never reached the chain took nothing along, the fee included.
   const spent = spentMicroUsd(intent); // what actually moved on chain
+  const collected = args.kind === "INTENT_ABANDON" ? 0n : collectedFee(intent);
   const availableAcct = await userAccount(intent.userId, "USER_AVAILABLE");
   const CREDIT = "CREDIT" as const;
   const DEBIT = "DEBIT" as const;
@@ -428,7 +446,15 @@ export async function resolveIntent(
   };
 
   let legs: Array<{ accountId: string; direction: typeof CREDIT | typeof DEBIT; amountMicroUsd: bigint }>;
-  if (args.kind === "INTENT_SETTLE" || args.kind === "INTENT_STRAND") {
+  if (collected > 0n) {
+    const fees = await platformFeeAccount(intent.id);
+    legs = [
+      fromLocked,
+      { accountId: await externalWorldAccount(sellChain), direction: DEBIT, amountMicroUsd: spent + collected },
+      { accountId: fees, direction: DEBIT, amountMicroUsd: collected },
+      { accountId: fees, direction: CREDIT, amountMicroUsd: collected },
+    ];
+  } else if (args.kind === "INTENT_SETTLE" || args.kind === "INTENT_STRAND") {
     // Money left AND we performed the service: the fee becomes revenue.
     // Note `reserved - fee === spent`, so external is debited exactly what
     // moved on chain — the refund branch below mirrors that deliberately.
@@ -473,7 +499,12 @@ export async function resolveIntent(
       naturalKey: `intent:${intent.id}`,
       // ONE key for all four outcomes. See the header.
       idempotencyKey: unlockKey(intent.id),
-      metadata: { intentId: intent.id, outcome: args.kind, feeMicroUsd: fee.toString() },
+      metadata: {
+        intentId: intent.id,
+        outcome: args.kind,
+        feeMicroUsd: fee.toString(),
+        ...(collected > 0n ? { feeCollected: true } : {}),
+      },
       legs,
       alongside: async (tx, transferId) => {
         if ((await flip(tx, transferId)).count === 0) {

@@ -1,15 +1,18 @@
 "use client";
 
 // The profile steps after sign-in, at /onboarding (founder-approved canvas,
-// 2026-12-20): 1 Platforms · 2 Name and @handle · 3 Picture and banner ·
-// 4 Bio, then the signup award at /welcome. The same four for every account:
+// 2026-12-20): 1 Platforms · 2 Name and @handle · 3 Who invited you ·
+// 4 Picture and banner · 5 Bio, then the signup award at /welcome. The same
+// for every account. Who invited you joined them on 2027-01-01 (founder:
+// "referrals should have the opportunity to present that during sign up").
 // Connect X moved to the welcome tour's Connected Apps slide, right after
 // MAXX AI (founder, 2026-12-21); ConnectXStep.tsx is no longer mounted.
 //
 // Founder decisions this follows (2026-12-20, "Handle required, rest
 // optional"):
 //   · × (Skip) on Platforms goes to the Name step; the Name step has no ×;
-//     × on the picture step or on Bio finishes the steps.
+//     × on Who invited you goes on to the picture step; × there or on Bio
+//     finishes the steps.
 //   · A skipped picture or banner gets a preset (graphite picture, Ripple
 //     banner): POST /api/me/onboarded fills them in.
 //
@@ -34,8 +37,10 @@ import {
 } from "./presets";
 import { STEP_IDS, STEP_TITLES, isStepId, type ProfileStepsProps, type StepId } from "./steps";
 import type { StepNav } from "./StepShell";
+import type { Inviter } from "./invite";
 import { PlatformsStep } from "./PlatformsStep";
 import { NameStep } from "./NameStep";
+import { InviteStep } from "./InviteStep";
 import { PhotosStep } from "./PhotosStep";
 import { BioStep } from "./BioStep";
 
@@ -70,11 +75,16 @@ export function ProfileSteps({
   const [handle, setHandle] = useState(account.prefillHandle);
   const [savedHandle, setSavedHandle] = useState(account.username);
 
-  // 3 · Picture and banner
+  // 3 · Who invited them: the field, whoever it last found, and the answer
+  const [invite, setInvite] = useState(account.invitedBy ? `@${account.invitedBy.username}` : "");
+  const [inviter, setInviter] = useState<Inviter | null>(account.invitedBy);
+  const [invitedBy, setInvitedBy] = useState<string | null>(invite || null);
+
+  // 4 · Picture and banner
   const [banner, setBanner] = useState<BannerChoice>(() => bannerChoiceFrom(account.bannerUrl));
   const [avatar, setAvatar] = useState<AvatarChoice>(() => avatarChoiceFrom(account.avatarUrl));
 
-  // 4 · Bio
+  // 5 · Bio
   const [bio, setBio] = useState(account.bio);
   const [savedBio, setSavedBio] = useState(account.bio);
 
@@ -161,6 +171,18 @@ export function ProfileSteps({
     go(after("name"));
   }
 
+  /* ── 3 · Who invited them ── */
+
+  // Parked on the account, where an invite link's code stands too, so it is still
+  // there when they come back another day. It is attached at the end.
+  async function inviteContinue({ person, asTyped }: { person: Inviter | null; asTyped: string | null }) {
+    const answer = person ? `@${person.username}` : asTyped;
+    if (!preview && answer !== invitedBy) await saveUserMeta({ referrer: answer });
+    setInvitedBy(answer);
+    if (person) setInviter(person);
+    go(after("invite"));
+  }
+
   /* ── The end ── */
 
   async function finish() {
@@ -176,7 +198,7 @@ export function ProfileSteps({
       return;
     }
     try {
-      await finishOnboarding(savedHandle);
+      await finishOnboarding(savedHandle, invitedBy);
     } catch (e) {
       setFinishMessage({
         tone: "error",
@@ -220,6 +242,17 @@ export function ProfileSteps({
           banner={banner}
           avatar={avatar}
           onSaved={nameSaved}
+        />
+      );
+    case "invite":
+      return (
+        <InviteStep
+          key="invite"
+          nav={navFor("invite", () => go(after("invite")))}
+          value={invite}
+          onValue={setInvite}
+          known={inviter}
+          onContinue={inviteContinue}
         />
       );
     case "photos":

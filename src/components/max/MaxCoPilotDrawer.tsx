@@ -94,7 +94,7 @@ const CHAT_FADE_IN_MS = 3000;
  *  this drawer works both for retail users asking quick questions
  *  in chat AND in the live-room cohost-tile tap path. */
 const GREETING_LINE =
-  "Hey — I'm Max, Sigma's AI guide. Ask me anything about the room, the platform, or how things work.";
+  "Hey — I'm Maxx, Sigma's AI guide. Ask me anything about the room, the platform, or how things work.";
 
 /** Quick-tap suggestion chips shown above the composer until the
  *  user types their own first message. Kept short (3 chips) so
@@ -430,9 +430,11 @@ export function MaxCoPilotDrawer({
           ...(spaceContext ? { spaceContext } : {}),
         }),
       });
-      const data = (await res.json()) as { reply?: string };
+      // A refusal says why in `message`, in his own words.
+      const data = (await res.json()) as { reply?: string; message?: string };
       const replyBody =
         data.reply?.trim() ||
+        data.message?.trim() ||
         "Hmm, something tripped on my end. Try that again.";
       const maxMsg: ChatMessage = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -511,7 +513,7 @@ export function MaxCoPilotDrawer({
         style={{ top: "40%" }}
         role="dialog"
         aria-modal="true"
-        aria-label="Max AI Co-Pilot"
+        aria-label="Maxx AI Co-Pilot"
       >
         {/* Drag-handle pill — visual cue that this is a draggable
             bottom-sheet (no actual drag-to-dismiss wiring yet —
@@ -581,7 +583,7 @@ export function MaxCoPilotDrawer({
             <button
               type="button"
               onClick={toggleVoice}
-              aria-label={voiceOn ? "Mute Max's voice" : "Enable Max's voice"}
+              aria-label={voiceOn ? "Mute Maxx's voice" : "Enable Maxx's voice"}
               aria-pressed={voiceOn}
               title={voiceOn ? "Voice on" : "Voice off"}
               className={cn(
@@ -602,7 +604,7 @@ export function MaxCoPilotDrawer({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close Max"
+              aria-label="Close Maxx"
               className="h-8 w-8 rounded-full bg-white/5 hover:bg-white/10 inline-flex items-center justify-center text-white/80 hover:text-white transition"
             >
               <X size={14} />
@@ -747,7 +749,7 @@ export function MaxCoPilotDrawer({
                               Cues the user they can @-mention
                               Max in regular chat to summon him. */}
                           <span className="text-[11px] font-normal text-white/55 ml-1.5">
-                            @maxai
+                            @maxxai
                           </span>
                         </>
                       ) : (
@@ -876,7 +878,7 @@ export function MaxCoPilotDrawer({
                   </div>
                   <div
                     className="flex items-center gap-1.5 mt-1.5 h-4"
-                    aria-label="Max is thinking"
+                    aria-label="Maxx is thinking"
                   >
                     {[0, 180, 360].map((delay) => (
                       <span
@@ -967,9 +969,9 @@ export function MaxCoPilotDrawer({
                   void handleSend();
                 }
               }}
-              placeholder="Ask Max…"
+              placeholder="Ask Maxx…"
               disabled={!revealed}
-              aria-label="Message to Max"
+              aria-label="Message to Maxx"
               className="flex-1 h-9 rounded-full bg-white/10 border border-white/15 px-3 text-[13px] text-white placeholder-white/40 focus:outline-none focus:border-green-400/60 focus:bg-white/15 disabled:opacity-50 transition"
             />
             <button

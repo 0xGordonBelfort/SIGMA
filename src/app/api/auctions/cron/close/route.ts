@@ -15,8 +15,8 @@ export const maxDuration = 60;
 // to the top bidder when the reserve is met (opening the claim window), and
 // resolves the DIAMONDS lock (seller credited on a sale / top bidder refunded
 // on a no-sale). Idempotent + guarded per-auction (see settleEndedAuctions).
-// Same GET+POST + bearer-token auth shape as the other crons (constant-time
-// compare per /api/diamonds/cron/reconcile-vault), with an admin fallback.
+// Same GET+POST + bearer-token auth shape as the other crons
+// (isCronAuthorized), with its admin fallback.
 // vercel.json: { "path": "/api/auctions/cron/close", "schedule": "* * * * *" }
 
 async function run() {

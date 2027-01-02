@@ -91,7 +91,7 @@ export function MaxCoHostTile({
             fireAvatarTap();
           }
         }}
-        aria-label="Max AI — Co-Pilot"
+        aria-label="Maxx AI — Co-Pilot"
         // Border + glow chrome MATCHES the human cohost treatment in
         // audio mode (see SpacesTile in MobileLiveLayout for the
         // human-side render where `role === "cohost" | "host" |
@@ -169,7 +169,7 @@ export function MaxCoHostTile({
         type="button"
         onClick={fireHandleTap}
         className="flex flex-col items-center w-full px-0.5 cursor-pointer focus:outline-none focus-visible:underline hover:underline"
-        aria-label="Max AI — Sigma's Co-Pilot"
+        aria-label="Maxx AI — Sigma's Co-Pilot"
       >
         {/* Name + badges row — single horizontal line, all three
             elements share the same baseline:

@@ -3,21 +3,19 @@
 // Account email management. PATCH /api/me/email only REQUESTS the change:
 // Supabase mails a confirmation link and the current address stays in force
 // until it is followed. So on success the field snaps back to the current
-// address and a notice names the pending one — never "Updated".
+// address and a notice names the pending one — never "Updated". The request
+// itself is useAccountEmail.ts.
 
 import { useEffect, useState } from "react";
 import { Check, Loader2, Mail } from "lucide-react";
+import { useAccountEmail } from "./useAccountEmail";
 
 export function AccountEmailCard({
   initialEmail,
 }: {
   initialEmail: string;
 }) {
-  const [email, setEmail] = useState(initialEmail);
-  const [draft, setDraft] = useState(initialEmail);
-  const [busy, setBusy] = useState(false);
-  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { draft, setDraft, dirty, busy, pendingEmail, error, setError, save } = useAccountEmail(initialEmail);
   // Landing notice from /auth/callback after an email-change link
   // (?email_change=pending|confirmed|error). Read once on mount.
   const [landing, setLanding] = useState<string | null>(null);
@@ -36,48 +34,16 @@ export function AccountEmailCard({
         "That confirmation link expired or was already used — request the change again."
       );
     }
-  }, []);
-
-  const dirty = draft.trim().toLowerCase() !== email.trim().toLowerCase();
-
-  async function save(e: React.FormEvent) {
-    e.preventDefault();
-    if (!dirty || busy) return;
-    setBusy(true);
-    setError(null);
-    setPendingEmail(null);
-    try {
-      const res = await fetch("/api/me/email", {
-        method: "PATCH",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ email: draft.trim() }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        if (data.error === "EMAIL_IN_USE") {
-          throw new Error("That email is already linked to another account.");
-        }
-        if (data.error === "EMAIL_NOT_ALLOWED") {
-          throw new Error("That address can't be used for this account.");
-        }
-        if (data.error === "RATE_LIMITED") {
-          throw new Error("Too many requests — wait a minute and try again.");
-        }
-        throw new Error(data.error ?? `Update failed (${res.status})`);
-      }
-      const data = await res.json();
-      setEmail(data.email);
-      setDraft(data.email);
-      setPendingEmail(data.pending ? (data.pendingEmail ?? null) : null);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
+  }, [setError]);
 
   return (
-    <form onSubmit={save} className="space-y-3">
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+      className="space-y-3"
+    >
       <p className="text-sm text-ink-300">
         The email linked to your account. Used for sign-in, billing
         receipts, and important subscription notifications.

@@ -19,7 +19,7 @@
 // Because both paths yield the identical Record<TerminalBucket,
 // TerminalEntry[]> shape, the board renders the same regardless of source.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   TerminalBucket,
   TerminalEntry,
@@ -100,6 +100,7 @@ const boardKey = (tab: TerminalTab, demo: boolean) => `${tab}|${demo ? "demo" : 
 /** Two refresh periods: a board any mounted surface has been keeping current. */
 const SEED_MAX_AGE_MS = 2 * REFRESH_MS;
 const emptyColumns = (): TerminalColumns => ({ new: [], mid: [], graduated: [] });
+const never = () => () => {};
 /** That board while it is fresh, for one look at a launch: no read of its own. */
 export function lastBoard(tab: TerminalTab, demo: boolean): TerminalColumns | null {
   const kept = lastLiveBoard.get(boardKey(tab, demo));
@@ -148,9 +149,11 @@ export function useTerminalColumns(
   // paths: the stand-in below and the mock source itself.
   const demo = useDemoMode();
   const mock = !isLiveTerminal && demo;
+  // False while a part of the page is taken over from the server, whose drawing has no seed.
+  const ours = useSyncExternalStore(never, () => true, () => false);
   // The opted-in bridge, read once at mount (see lastLiveBoard).
   const [seed] = useState(() => {
-    if (mock || !options?.seedFromLastGood) return null;
+    if (mock || !ours || !options?.seedFromLastGood) return null;
     const kept = lastLiveBoard.get(boardKey(tab, demo));
     return kept && Date.now() - kept.at < SEED_MAX_AGE_MS ? kept : null;
   });

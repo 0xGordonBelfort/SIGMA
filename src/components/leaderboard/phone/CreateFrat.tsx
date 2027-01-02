@@ -2,8 +2,8 @@
 
 // Create a frat, on the founder's picture of 2026-12-30: a cover and a picture with a pencil on
 // each, its name, what it is about, and who is in it. What makes one is the desktop's own form
-// (communities/CreateDockPanel): three letters of a name and one more member, and the slide
-// sends it to the same route.
+// (communities/CreateDockPanel): three letters of a name and two more members, three people with
+// whoever makes it, and the slide sends it to the same route.
 //
 // A practice run (token/phone/practice) keeps what was picked and sends nothing.
 
@@ -22,7 +22,7 @@ import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { EmptyList } from "@/components/token/phone/TabParts";
 import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
 import { Avatar } from "@/components/ui/Avatar";
-import { FRAT_MAX_MEMBERS, FRAT_POOL } from "@/lib/frats/demo";
+import { FRAT_MAX_MEMBERS, FRAT_MIN_MEMBERS, FRAT_POOL } from "@/lib/frats/demo";
 import { inter } from "@/lib/fonts/inter";
 import { toast } from "@/lib/ui/toast";
 import { cn } from "@/lib/utils";
@@ -45,7 +45,7 @@ function refusal(status: number, code: string | undefined): string {
   if (status === 429) return "Slow down a moment, then try again.";
   if (code === "NAME_LENGTH") return "A name has 3 to 32 letters.";
   if (code === "BAD_MEMBER" || code === "BAD_MEMBER_HANDLE") return "Somebody on the list can't be added. Take them off and try again.";
-  if (code === "NEED_ONE_MEMBER") return "Add one more trader first.";
+  if (code === "NEED_TWO_MEMBERS") return `A frat needs at least ${FRAT_MIN_MEMBERS} people, you included.`;
   if (code === "TOO_MANY_MEMBERS") return `A frat holds ${FRAT_MAX_MEMBERS} at most.`;
   return "That didn't save. Try again.";
 }
@@ -160,8 +160,11 @@ export function CreateFrat({ me, onClose, onMade }: { me: Reader | null; onClose
 
   const named = name.trim().length >= 3;
   const sending = image.sending || banner.sending;
-  const ready = named && crew.length >= 1 && !sending;
-  const need = no ?? (image.failed || banner.failed ? "That picture didn't save. Pick it again." : crew.length === 0 ? "Invite 1 more trader to create your frat" : !named ? "Name your frat to create it" : null);
+  // Whoever makes it is one of them.
+  const many = crew.length + 1;
+  const short = FRAT_MIN_MEMBERS - many;
+  const ready = named && short <= 0 && !sending;
+  const need = no ?? (image.failed || banner.failed ? "That picture didn't save. Pick it again." : short > 0 ? `Invite ${short} more ${short === 1 ? "trader" : "traders"} to create your frat` : !named ? "Name your frat to create it" : null);
 
   const create = async () => {
     if (busy) return;
@@ -232,7 +235,7 @@ export function CreateFrat({ me, onClose, onMade }: { me: Reader | null; onClose
           <button type="button" className={c.members} aria-haspopup="dialog" onClick={() => setInviting(true)}>
             <Users size={21} strokeWidth={2} aria-hidden="true" />
             Invite members
-            <span className={c.many}>{crew.length}</span>
+            <span className={c.many}>{many > FRAT_MIN_MEMBERS ? many : `${many}/${FRAT_MIN_MEMBERS}`}</span>
             <ChevronRight size={20} strokeWidth={2} aria-hidden="true" />
           </button>
           {crew.length > 0 ? (

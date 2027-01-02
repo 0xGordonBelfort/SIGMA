@@ -6,7 +6,7 @@ import { CHAINS, chainForCaip2 } from "@/lib/wallets/chains";
 import { Connection } from "@solana/web3.js";
 import bs58 from "bs58";
 import { mainnetRpcUrl } from "@/lib/solana/mainnetRpc";
-import { askChain } from "@/lib/solana/landSigned";
+import { askLater } from "@/lib/solana/askLater";
 import { bringUpToDate } from "@/lib/execution/advanceIntent";
 import { orderSide, type OrderSide } from "@/lib/execution/orderSide";
 import { rawToMicroUsd } from "@/lib/ledger/assets";
@@ -188,7 +188,7 @@ async function answer(intent: CrossChainIntent, signed: string | null) {
   //
   // DID NOT GO THROUGH INCLUDES NEVER LANDED. The network can drop a
   // transaction. Once the chain is past the last block it could be in, it
-  // cannot arrive any more, and that is an answer too (askChain).
+  // cannot arrive any more, and that is an answer too (askLater).
   //
   // While the row is still waiting for a transaction, the one its owner signed
   // is asked about: they know its id from the signed bytes, and name it here
@@ -207,7 +207,7 @@ async function answer(intent: CrossChainIntent, signed: string | null) {
     try {
       const conn = new Connection(mainnetRpcUrl(), "confirmed");
       const lastBlock = intent.lastValidBlockHeight;
-      const told = await askChain(conn, sourceTx, lastBlock === null ? Infinity : Number(lastBlock));
+      const told = await askLater(conn, sourceTx, lastBlock === null ? Infinity : Number(lastBlock));
       if (told) onChain = !told.landed ? "never_landed" : told.err ? "failed" : "confirmed";
     } catch {
       // Could not ask. Not an answer — the phase stays what the row says.

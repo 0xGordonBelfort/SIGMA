@@ -41,6 +41,7 @@ import { terminalEntryFromLaunch } from "@/components/launchpad/terminalData";
 import { entryToTv2Token } from "@/components/launchpad/entryToTv2Token";
 import {
   demoFrats,
+  FRAT_MIN_MEMBERS,
   fratFromSyndicate,
   type FratMemberVM,
   type FratVM,
@@ -48,6 +49,7 @@ import {
 import { demoSyndicates } from "@/lib/syndicates/demo";
 import { loadLocalSyndicates } from "@/lib/syndicates/store";
 import { MembersPanel } from "@/components/frats/MembersPanel";
+import { useLinkedToken, type LinkedRead } from "@/components/frats/useLinkedToken";
 import {
   fetchServerFrat,
   fratFromServer,
@@ -77,6 +79,13 @@ function syncRosterMirror(fratId: string, members: FratMemberVM[]) {
   if (loadFratMembers(fratId)) saveFratMembers(fratId, members);
 }
 
+/** The same for its linked token: another device may have linked one since, and
+ *  what this browser kept is not what the frat is linked to. */
+function syncLinkMirror(fratId: string, mint: string | null) {
+  const kept = loadFratLink(fratId);
+  if (kept !== null && kept !== mint) saveFratLink(fratId, mint);
+}
+
 /** PATCH /api/frats/[id]/members's answer, as far as the room reads it. */
 type RosterAnswer = {
   ok?: boolean;
@@ -99,6 +108,9 @@ function rosterRefusalCopy(
     : "Close and reopen Manage Members to load the current roster.";
   if (code === "PAYOUTS_NEEDS_3_VERIFIED") {
     return "Payouts are on — the roster must keep 3+ Verified members.";
+  }
+  if (code === "NEED_TWO_MEMBERS") {
+    return `A frat keeps at least ${FRAT_MIN_MEMBERS} members, so nobody was removed.`;
   }
   if (code === "NOT_ADMIN") return "Only the frat's founder can edit the roster.";
   if (code === "ROSTER_STALE") {
@@ -153,7 +165,9 @@ function useFratDock(
   },
   /** The viewer's demo switch — display lookups only (the demo table and
    *  the demo launch registry), never access. */
-  demo: boolean
+  demo: boolean,
+  /** The linked token where it is a real launch (useLinkedToken). */
+  real: LinkedRead
 ) {
   const { setDockExtended, setDockOverride, providerPresent } = useDockUx();
   const wideDesktop = useWideDesktop();
@@ -197,8 +211,12 @@ function useFratDock(
       setDockOverride(null);
       return;
     }
-    setDockExtended(true);
     const row = demoRowFor(linkedMint, demo);
+    const demoLaunch = demoFairLaunches(demo).find((l) => l.mint === linkedMint);
+    const launch = demoLaunch ?? real.token?.launch;
+    // A real launch still being read: the station is not opened over nothing.
+    if (panelMode === "chart" && !launch && real.loading) return;
+    setDockExtended(true);
     if (panelMode === "leaderboard") {
       if (!row) {
         // Switch-off: no demo table to fabricate holders/activity from —
@@ -270,7 +288,6 @@ function useFratDock(
       return () => setDockOverride(null);
     }
     // chart
-    const launch = demoFairLaunches(demo).find((l) => l.mint === linkedMint);
     if (!launch) {
       // Flag-off dev: the picker's dev-gated rows have no launch entry —
       // don't leave the Chart tab active over a dead dock.
@@ -278,7 +295,15 @@ function useFratDock(
       setPanelMode("chat");
       return;
     }
-    const entry = terminalEntryFromLaunch(launch, demo, "new");
+    // A real launch wears its own figures, whatever the switch says, in the
+    // column its phase puts it in (CommunityPage's grouping).
+    const entry = demoLaunch
+      ? terminalEntryFromLaunch(demoLaunch, demo, "new")
+      : terminalEntryFromLaunch(
+          launch,
+          false,
+          launch.phase === "graduated" ? "graduated" : launch.phase === "live" ? "mid" : "new"
+        );
     setDockOverride(
       <DockTokenSemiView
         key={linkedMint}
@@ -291,7 +316,7 @@ function useFratDock(
     );
     return () => setDockOverride(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open, membersUx.payoutsOn, membersUx.error, demo]);
+  }, [s?.id, s?.members, canDock, panelMode, linkedMint, pickerOpen, membersUx.open, membersUx.payoutsOn, membersUx.error, demo, real.token, real.loading]);
   return { panelMode, setPanelMode, canDock };
 }
 
@@ -468,7 +493,8 @@ export function FratRoom({
         // (frat.creatorId === user.id) — the handle fallback can drift.
         creator: viewerId !== null && viewerId === (server.creatorId || null),
       });
-      setLinkedMint(loadFratLink(s.id) ?? s.linkedMint ?? null);
+      syncLinkMirror(s.id, s.linkedMint ?? null);
+      setLinkedMint(s.linkedMint ?? null);
     });
 
     return () => {
@@ -685,6 +711,10 @@ export function FratRoom({
     })();
   };
 
+  const linkedRow = demoRowFor(linkedMint, demoOn) ?? null;
+  // Anything the demo table does not have is looked up on the launch board.
+  const real = useLinkedToken(linkedRow ? null : linkedMint);
+
   const roomIsAdmin = state.status === "ready" && state.admin;
   // A server frat with payouts ON passed the server's 3-Verified gate at
   // registration (and the server still enforces it on roster edits) — the
@@ -706,7 +736,8 @@ export function FratRoom({
       onChange: onMembersChange,
       onClose: () => setMembersOpen(false),
     },
-    demoOn
+    demoOn,
+    real
   );
 
   const isAdmin = roomIsAdmin;
@@ -715,14 +746,15 @@ export function FratRoom({
   const diamondRef = useRef<HTMLSpanElement>(null);
   const { openRoom } = useLiveRoom();
 
-  const linkedRow = demoRowFor(linkedMint, demoOn) ?? null;
   const roomRouter = useRouter();
   const tokenPin = useMemo(() => {
     if (!linkedMint) return undefined;
+    const known = linkedRow ?? real.token;
     return {
-      label: linkedRow ? `$${linkedRow.ticker} · ${linkedRow.name}` : `${linkedMint.slice(0, 4)}…${linkedMint.slice(-4)}`,
-      sub: linkedRow ? `${formatUsdCompact(linkedRow.marketCapUsd)} MC` : undefined,
+      label: known ? `$${known.ticker} · ${known.name}` : `${linkedMint.slice(0, 4)}…${linkedMint.slice(-4)}`,
+      sub: known?.marketCapUsd ? `${formatUsdCompact(known.marketCapUsd)} MC` : undefined,
       glyph: linkedRow?.emoji ?? null,
+      imageUrl: real.token?.imageUrl ?? null,
       // What the pin's ⋮ share actions resolve — they appear only when this
       // answers a REAL launch (never a fixture: the picker's demo rows get
       // none), see ChatRoom's tokenItems.
@@ -737,7 +769,7 @@ export function FratRoom({
             }),
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [linkedMint, linkedRow, canDock]);
+  }, [linkedMint, linkedRow, real.token, canDock]);
 
   if (state.status === "loading") {
     return <div className="min-h-[40vh]" aria-busy="true" />;

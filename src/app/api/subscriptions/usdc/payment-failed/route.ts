@@ -11,20 +11,15 @@
 // the SIGMA_INTERNAL_TOKEN env var as a Bearer token, falling back to
 // admin-user auth so the founder can manually open a grace window if
 // needed (e.g. to test the flow).
-import { timingSafeEqual } from "crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser } from "@/lib/auth";
 import { isAdminUser } from "@/lib/admin";
+import { bearerTokenMatches } from "@/lib/cronAuth";
 
-function bearerTokenMatches(authHeader: string, token: string): boolean {
-  const provided = Buffer.from(authHeader);
-  const expected = Buffer.from(`Bearer ${token}`);
-  return (
-    provided.length === expected.length && timingSafeEqual(provided, expected)
-  );
-}
+// bearerTokenMatches uses node:crypto (timingSafeEqual) — Node runtime, never edge.
+export const runtime = "nodejs";
 
 const Schema = z.object({
   subscriptionId: z.string(),
@@ -36,7 +31,8 @@ const Schema = z.object({
 const GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
 
 export async function POST(req: Request) {
-  // 1) Internal-token auth path (preferred for the watcher service).
+  // 1) Internal-token auth path (preferred for the watcher service). That one
+  // token only: the scheduler's (CRON_SECRET) opens no grace window.
   const authHeader = req.headers.get("authorization") ?? "";
   const internalToken = process.env.SIGMA_INTERNAL_TOKEN;
   const internalAuthed =

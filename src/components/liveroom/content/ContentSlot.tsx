@@ -1222,8 +1222,8 @@ function SuperChatExpandModal({
             <button
               type="button"
               onClick={() => onRead(sc)}
-              aria-label="Read this Super Chat aloud with Max AI"
-              title="Read aloud with Max AI"
+              aria-label="Read this Super Chat aloud with Maxx AI"
+              title="Read aloud with Maxx AI"
               className="shrink-0 inline-flex items-center justify-center transition active:scale-90 hover:brightness-125"
               style={{
                 width: 26,
@@ -2256,7 +2256,7 @@ const PILL_META: Record<
   presale: { icon: "●", label: "PRESALE", color: "#93c5fd", pulse: true },
   pool: { icon: "💧", label: "POOL", color: "#7dd3fc" },
   market: { icon: "📈", label: "MARKET", color: "#fdba74" },
-  max: { icon: "✦", label: "MAX AI", color: "#86efac" },
+  max: { icon: "✦", label: "MAXX AI", color: "#86efac" },
   // POST wasn't in the locked six — grammar extended to pinned user posts.
   post: { icon: "📌", label: "POST", color: INK_300 },
 };
@@ -3091,8 +3091,8 @@ export function SuperChatCard({
         {onRead ? (
           <button
             type="button"
-            aria-label="Read this Super Chat aloud with Max AI"
-            title="Read aloud with Max AI"
+            aria-label="Read this Super Chat aloud with Maxx AI"
+            title="Read aloud with Maxx AI"
             onClick={(e) => {
               e.stopPropagation();
               onRead({

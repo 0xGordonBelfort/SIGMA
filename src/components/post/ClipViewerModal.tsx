@@ -430,7 +430,7 @@ function ClipViewerItem({
   const likeBusyRef = useRef(false);
   const repostBusyRef = useRef(false);
   const bookmarkBusyRef = useRef(false);
-  const readOnlyReason = "Not available on this clip yet";
+  const readOnlyReason = "Can't do that on this clip right now";
   /** Quote composer open state. Opens when the user picks "Quote
    *  clip" from the repost menu; closes after they post or
    *  cancel. */
@@ -697,7 +697,8 @@ function ClipViewerItem({
             gets (no hover tooltips there). */}
         {!engageable && (
           <div className="mt-1 text-[11px] text-ink-400 font-semibold">
-            Likes, reposts and saves aren&apos;t available on this clip yet.
+            <span className="max-lg:hidden">Likes, reposts and saves aren&apos;t available on this clip yet.</span>
+            <span className="lg:hidden">Can&apos;t like, repost or save this clip right now.</span>
           </div>
         )}
       </div>

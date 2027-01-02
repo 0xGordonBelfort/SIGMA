@@ -87,8 +87,8 @@ export function MaxCopilotVideoOverlay({
     <button
       type="button"
       onClick={onTap}
-      aria-label={talking ? "Max AI Co-Pilot — speaking" : "Max AI Co-Pilot"}
-      title="Max AI Co-Pilot"
+      aria-label={talking ? "Maxx AI Co-Pilot — speaking" : "Maxx AI Co-Pilot"}
+      title="Maxx AI Co-Pilot"
       // Whole overlay is one tappable column — labels + orb together
       // so a single tap anywhere on the cluster opens the Max drawer.
       // `items-center` centers labels over the orb so the cluster

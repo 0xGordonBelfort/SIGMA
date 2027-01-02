@@ -11,15 +11,25 @@
 // they're DEMO-seeded by the assembler and empty (omitted) in prod. The
 // assembler enforces one-live-per-account (dedupe by host). Empty rows are
 // omitted by StreamsView.
+//
+// A phone has one list of live rooms, the Live tab of its home page
+// (feed/phone/LiveGrid), and this address leads there.
+import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getDemoMode } from "@/lib/demoModeServer";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { getLivePageData } from "@/lib/streams/livePageData";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { ToLiveTab } from "@/components/streams/phone/ToLiveTab";
 import { StreamsView, type LiveRowData } from "@/components/streams/StreamsView";
 import { RefreshOnFocus } from "@/components/streams/RefreshOnFocus";
 
 export const dynamic = "force-dynamic";
 
 export default async function StreamsPage() {
+  // Before anything is read: none of it would be shown.
+  if (await likelyPhone()) redirect("/feed?tab=live");
+
   // The viewer decides which GATED rooms' streams and replays are playable on
   // this page — a subscriber-only space is dark for everyone else. Signed out
   // resolves to null, which is entitled to nothing gated. The viewer's demo
@@ -58,7 +68,7 @@ export default async function StreamsPage() {
   if (following.length)
     rows.push({ key: "following", title: "Top Content Creators", items: following });
 
-  return (
+  const desktop = (
     <>
       {/* Pick up an hlsUrl published while this page is open (no manual refresh). */}
       <RefreshOnFocus />
@@ -72,4 +82,5 @@ export default async function StreamsPage() {
       />
     </>
   );
+  return <TwoLayouts desktop={desktop} phone={<ToLiveTab />} likelyPhone={false} />;
 }

@@ -33,6 +33,12 @@
 // (getRoomClaim) and, when there is no board, the room shows a claim strip to
 // a wallet with a leaf in the published snapshot. Before this, a curated
 // recipient had no claim anywhere and every slice burned.
+//
+// A PHONE HAS A ROOM OF ITS OWN HERE (components/communities/phone/Room). It
+// is handed the same figures, and none of the answers about the gate: it asks
+// the rooms API, which runs the same one with every look at the room. And a
+// page a phone only fetches ahead writes nothing: see the back-fill below.
+import type { ComponentProps, ReactElement } from "react";
 import { notFound } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { findExternalCommunity } from "@/lib/communities/externalCommunity";
@@ -41,6 +47,10 @@ import { normalizeMintParam } from "@/lib/launchpad/mintParam";
 import { getCurrentUser } from "@/lib/auth";
 import { checkCommunityAccessForUser } from "@/lib/communities/gate";
 import { CommunityPage } from "@/components/communities/CommunityPage";
+import { CommunityRoomPhone } from "@/components/communities/phone/CommunityPhone";
+import { meOf, roomOf, type Me } from "@/components/communities/phone/rules";
+import { TwoLayouts } from "@/components/rewards/phone/TwoLayouts";
+import { likelyPhone } from "@/lib/likelyPhone";
 import { getDemoMode } from "@/lib/demoModeServer";
 import { DEMO_ROOM_ID_PREFIXES, TEST_AUDIO_SPACE_ID } from "@/lib/streams/demoRoomIds";
 import { demoFairLaunches, demoPresales } from "@/lib/launchpad/demoLaunches";
@@ -54,10 +64,23 @@ export const dynamic = "force-dynamic";
 
 export default async function TokenCommunityPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ mint: string }>;
+  searchParams: Promise<{ as?: string }>;
 }) {
   const { mint: rawMint } = await params;
+  const onPhone = await likelyPhone();
+
+  // Development only: the phone's room with one of everything in it, and with
+  // &as=… how it stands to the reader (components/communities/phone/samples).
+  if (process.env.NODE_ENV === "development" && rawMint === "practice") {
+    const { practiceCommunity } = await import("@/components/communities/phone/samples");
+    const { as = "visitor" } = await searchParams;
+    const me = meOf(await getCurrentUser());
+    return <CommunityRoomPhone key={as} of={practiceCommunity(me, as)} me={me} />;
+  }
+
   // A chain-scoped external mint ("base:0x…", beta item 21) arrives
   // percent-encoded in the path; a base58 or 0x mint decodes to itself.
   // A checksummed 0x address is lowercased for the TokenLaunch lookup only —
@@ -109,7 +132,7 @@ export default async function TokenCommunityPage({
       (decodedMint !== mint ? await findExternalCommunity(mint) : null);
     if (external) {
       const viewer = await getCurrentUser();
-      return (
+      return bothRooms(
         <CommunityPage
           mint={external.mint}
           name={external.name}
@@ -133,7 +156,8 @@ export default async function TokenCommunityPage({
           }}
           marketCapUsd={null}
           change24hPct={0}
-        />
+        />,
+        viewer
       );
     }
     // DEMO FALLBACK. /communities renders 46 cards with the viewer's demo
@@ -166,7 +190,7 @@ export default async function TokenCommunityPage({
 
     if (preLaunch) {
       const plViewer = await getCurrentUser();
-      return (
+      return bothRooms(
         <CommunityPage
           mint={preLaunch.card.mint}
           name={preLaunch.name}
@@ -202,7 +226,8 @@ export default async function TokenCommunityPage({
             sample: true,
           }}
           demo
-        />
+        />,
+        plViewer
       );
     }
 
@@ -218,7 +243,7 @@ export default async function TokenCommunityPage({
     // hold, so a gate check would always deny and the demo would show a
     // locked door instead of the community. Nothing here touches the session's
     // real entitlements — it is display state for a mint that does not exist.
-    return (
+    return bothRooms(
       <CommunityPage
         mint={demoLaunch.mint}
         name={demoLaunch.name}
@@ -252,7 +277,8 @@ export default async function TokenCommunityPage({
         // is deliberately out of reach here), so POST/DELETE …/join would 404.
         // The page says so rather than rolling back a fake join.
         demo
-      />
+      />,
+      demoViewer
     );
   }
 
@@ -269,21 +295,26 @@ export default async function TokenCommunityPage({
   //      gated) — exactly what it had before the columns existed.
   // scripts/verify-community-gate.ts pins both shapes; do not add either flag
   // to `update`, and do not set them in `create`.
+  //
+  // A phone is sent the row as it will be (the schema's own defaults), and has
+  // it made once the room is on its screen (./open/route.ts).
   const community =
     launch.community ??
-    (await prisma.community.upsert({
-      where: { launchId: launch.id },
-      create: { launchId: launch.id, gateMint: launch.mint },
-      update: {},
-      select: {
-        id: true,
-        gateMint: true,
-        minHoldRaw: true,
-        memberCount: true,
-        chatEnabled: true,
-        gated: true,
-      },
-    }));
+    (onPhone
+      ? { id: null, gateMint: launch.mint, minHoldRaw: BigInt(0), memberCount: 0, chatEnabled: true, gated: true }
+      : await prisma.community.upsert({
+          where: { launchId: launch.id },
+          create: { launchId: launch.id, gateMint: launch.mint },
+          update: {},
+          select: {
+            id: true,
+            gateMint: true,
+            minHoldRaw: true,
+            memberCount: true,
+            chatEnabled: true,
+            gated: true,
+          },
+        }));
 
   // The pre-launch board, when the mint runs a listed campaign — started
   // now, awaited at render, so it costs no extra round trip. Answers null
@@ -299,8 +330,11 @@ export default async function TokenCommunityPage({
   // access inside the gate function itself, with no wallet or chain read; a
   // signed-out viewer of one is not shown a token wall either (reading the
   // room still needs a session — the rooms API answers 401 without one).
-  const access = !community.chatEnabled
-    ? { allowed: true, balanceRaw: "0", hasWallet: false }
+  // A phone's room draws nothing of this: the rooms API has asked the gate
+  // itself by the time it shows a word, and the page comes without waiting for
+  // the chain twice.
+  const access = onPhone || !community.chatEnabled
+    ? { allowed: !community.chatEnabled, balanceRaw: "0", hasWallet: false }
     : user
       ? await checkCommunityAccessForUser({
           userId: user.id,
@@ -342,6 +376,7 @@ export default async function TokenCommunityPage({
   const joined =
     user != null &&
     community.chatEnabled &&
+    community.id !== null &&
     (await prisma.communityMembership.findUnique({
       where: {
         communityId_userId: { communityId: community.id, userId: user.id },
@@ -351,7 +386,7 @@ export default async function TokenCommunityPage({
 
   const [preLaunchProject, roomClaim] = await Promise.all([preLaunchRead, roomClaimRead]);
 
-  return (
+  return bothRooms(
     <CommunityPage
       mint={launch.mint}
       name={launch.name}
@@ -429,8 +464,18 @@ export default async function TokenCommunityPage({
       }
       // The board carries its own claim; without one, the room's strip does.
       allocationClaim={!preLaunchProject && roomClaim ? roomClaim : undefined}
-    />
+    />,
+    user,
+    community.id !== null
   );
+}
+
+/** The desktop's room, and the phone's in its place on one. `there`: the
+ *  community has its row. */
+async function bothRooms(desktop: ReactElement<ComponentProps<typeof CommunityPage>>, viewer: Me | null, there = true) {
+  const onPhone = await likelyPhone();
+  const phone = <CommunityRoomPhone key={desktop.props.mint} of={roomOf(desktop.props, there)} me={meOf(viewer)} />;
+  return <TwoLayouts desktop={onPhone ? phone : desktop} phone={phone} likelyPhone={onPhone} />;
 }
 
 /** A project as the room's dock board needs it — the fixture and a real

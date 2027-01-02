@@ -2860,7 +2860,7 @@ function SignalsSeamArrow({ frame, subscribed }: { frame: HTMLElement; subscribe
       scale={scale}
       header="[data-signals-card]"
       body="[data-signals-body]"
-      what="the Max AI signals"
+      what="the Maxx AI signals"
       gap={3}
     />
   );

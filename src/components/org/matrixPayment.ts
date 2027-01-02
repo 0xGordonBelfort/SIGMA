@@ -13,8 +13,7 @@ const OLD = "sigma:matrix-payment";
 export function keptPayment(): boolean {
   try {
     const old = JSON.parse(window.localStorage.getItem(OLD) ?? "null") as { signature: string; wallet: string; lastBlock: number } | null;
-    // It was signed 150 blocks before its last, and a slot's number is never below its block's.
-    const moved = old?.signature && old.wallet && keep(keyOf(MATRIX, old.wallet), { ...old, slot: old.lastBlock - 150, bought: { referral: null, quote: null } });
+    const moved = old?.signature && old.wallet && keep(keyOf(MATRIX, old.wallet), { ...old, bought: { referral: null, quote: null } });
     if (moved || !old?.signature) window.localStorage.removeItem(OLD);
   } catch {
     // Storage is off, or holds something else: nothing is kept there.

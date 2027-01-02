@@ -11,7 +11,8 @@
 
 import type { Connection } from "@solana/web3.js";
 import { formatUsd } from "@/lib/pricing";
-import { askChain, landSigned, signatureOf } from "@/lib/solana/landSigned";
+import { askLater } from "@/lib/solana/askLater";
+import { landSigned, signatureOf } from "@/lib/solana/landSigned";
 import { drop, keep, keyOf, look, note, type KeptPayment, type Standing } from "./keptPayment";
 
 /** Nothing left the wallet, and nothing will: a fresh try is safe. */
@@ -87,7 +88,6 @@ export function notAbove(askedUsd: number, shownUsd: number | null, show: (usd: 
 export interface Signed<B> {
   raw: Uint8Array;
   lastBlock: number;
-  slot: number;
   bought: B;
 }
 
@@ -95,7 +95,7 @@ export interface Signed<B> {
 export interface Till<B, R> {
   what: string;
   wallet: string;
-  chain: Pick<Connection, "sendRawTransaction" | "getSignatureStatuses" | "getEpochInfo" | "getFirstAvailableBlock">;
+  chain: Pick<Connection, "sendRawTransaction" | "getSignatureStatuses" | "getEpochInfo" | "getBlocks" | "getBlock" | "getBlockSignatures">;
   /** Has the server put it on the account, told only what it was paid for. Throws while it has not. */
   record: (kept: KeptPayment<B>) => Promise<R>;
   /** The check's clock. */
@@ -144,10 +144,10 @@ export async function press<B, R>(till: Till<B, R>, prepare: () => Promise<Signe
   await turn(key, async () => {
     const signed = await within(SIGN_MS, prepare());
     if (!signed) return null;
-    const { raw, lastBlock, slot, bought } = signed;
+    const { raw, lastBlock, bought } = signed;
     const signature = signatureOf(raw);
     if (!signature) throw new NotPaid(NOT_PAID);
-    const payment = { signature, wallet: till.wallet, lastBlock, slot, bought };
+    const payment = { signature, wallet: till.wallet, lastBlock, bought };
     // Another page left one meanwhile: that one is finished first, and this one never sent.
     if (!keep(key, payment)) throw new NotOn(NOT_ON_YET);
     try {
@@ -179,16 +179,13 @@ export async function finish<B, R>(till: Till<B, R>): Promise<void> {
 async function wasPaid({ chain, sleep = wait }: Pick<Till<never, never>, "chain" | "sleep">, kept: KeptPayment): Promise<boolean | null> {
   try {
     for (let tries = 0; tries < 90; tries++) {
-      const told = await askChain(chain, kept.signature, kept.lastBlock);
-      if (told?.landed) return !told.err;
-      // A node keeps only so much of the past. Not finding a payment says something only
-      // where that goes back to before the payment was made.
-      if (told) return (await chain.getFirstAvailableBlock()) <= kept.slot ? false : null;
+      const told = await askLater(chain, kept.signature, kept.lastBlock);
+      if (told) return told.landed && !told.err;
       // It can still land: its last block is a minute or so away.
       await sleep(1_000);
     }
   } catch {
-    // It could not be asked. The server has a node of its own.
+    // It could not be asked, or can't tell. The server has a node of its own.
   }
   return null;
 }

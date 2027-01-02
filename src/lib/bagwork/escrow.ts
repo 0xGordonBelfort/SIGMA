@@ -34,6 +34,7 @@ import {
   SystemProgram,
   Transaction,
   TransactionInstruction,
+  type ParsedTransactionWithMeta,
 } from "@solana/web3.js";
 import {
   ASSOCIATED_TOKEN_PROGRAM_ID,
@@ -44,6 +45,7 @@ import bs58 from "bs58";
 import { USDC_MINT, SOLANA_RPC_URL, getConnection } from "@/lib/solanaConfig";
 import { getComputeUnitPriceMicroLamports } from "@/lib/priorityFee";
 import { pickProgramId } from "@/lib/solana/programIds";
+import { readParsedTransaction } from "@/lib/solanaTransaction";
 
 /* ── Program id + config ─────────────────────────────────────────────── */
 
@@ -455,7 +457,7 @@ export async function sendBountyTx(
  *  When `wantDisc` is given, returns the FIRST ix whose discriminator matches
  *  (so a batched multi-instruction tx can't slip a different call past us). */
 function findProgramInstruction(
-  tx: NonNullable<Awaited<ReturnType<Connection["getParsedTransaction"]>>>,
+  tx: ParsedTransactionWithMeta,
   wantDisc?: Buffer
 ): { data: Buffer; accounts: PublicKey[] } | null {
   const all = [
@@ -622,10 +624,7 @@ export async function verifyBountyDeposit(
     // poster wait past finalization after their wallet already reported
     // success, turning a common case into TX_NOT_FOUND to defend against a
     // reorg no caller can induce. Nothing reconciles the mirror if it happens.
-    const tx = await connection.getParsedTransaction(signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
+    const tx = await readParsedTransaction(connection, signature);
     if (!tx) return { ok: false, status: 400, error: "TX_NOT_FOUND", message: "Deposit transaction not found." };
     if (tx.meta?.err) return { ok: false, status: 400, error: "TX_FAILED", message: "Deposit transaction failed on-chain." };
 
@@ -829,10 +828,7 @@ export async function verifyBountyProgramTx(
     return { ok: false, status: 502, error: "RPC_UNAVAILABLE", message: "Could not reach the RPC." };
   }
   try {
-    const tx = await connection.getParsedTransaction(signature, {
-      commitment: "confirmed",
-      maxSupportedTransactionVersion: 0,
-    });
+    const tx = await readParsedTransaction(connection, signature);
     if (!tx) return { ok: false, status: 400, error: "TX_NOT_FOUND", message: "Transaction not found." };
     if (tx.meta?.err) return { ok: false, status: 400, error: "TX_FAILED", message: "Transaction failed on-chain." };
 

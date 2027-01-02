@@ -451,6 +451,17 @@ p.padAskLong {
   color: #fff;
 }
 
+/* A slide whose words are a whole sentence: two lines of them. */
+.sentenceSlide {
+  --slide-words: 15px;
+}
+
+.sentenceSlide .slideLabel {
+  line-height: 1.25;
+  text-wrap: balance;
+  white-space: normal;
+}
+
 .slideThumb {
   position: absolute;
   top: 3px;

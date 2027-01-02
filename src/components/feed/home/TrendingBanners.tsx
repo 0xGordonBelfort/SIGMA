@@ -13,7 +13,9 @@
 // as a sequence: the trending ten, then the boosted ten, then round again.
 // Both lists come from the rails' own rankers (computeRail, computeBoosted)
 // over the rails' own sources, so a banner can never disagree with the tile
-// it replaces about what is hot. Nothing is ranked here.
+// it replaces about what is hot. Nothing is ranked here. Coins that nobody has
+// a price for are left out, and the most traded take their places
+// (bannerCoins.ts).
 //
 // ── WHAT A BANNER SAYS ──
 // The tile's resting face, bigger (founder 2026-08-17, "exact rules": at rest
@@ -61,6 +63,7 @@ import { cn } from "@/lib/utils";
 import s from "./home.module.css";
 import { useMouseDragScroll } from "./useMouseDragScroll";
 import { useOwnSwipes } from "./useOwnSwipes";
+import { bannerCoins, isPriced } from "./bannerCoins";
 
 /** A banner stays this long before the carousel steps on. */
 const ADVANCE_MS = 5_000;
@@ -128,19 +131,22 @@ export function TrendingBanners({
     () => activePresales(demo).map((l) => terminalEntryFromLaunch(l, demo, "new")),
     [demo]
   );
+  const { rows: dexRows, loaded: marketIsIn, failed: noMarket } = useDexRows();
   const trending = useMemo(
-    () => computeRail(columns, category, demo, presaleEntries),
-    [columns, category, demo, presaleEntries]
+    () =>
+      bannerCoins(computeRail(columns, category, demo, presaleEntries), category, dexRows, (r) =>
+        terminalEntryFromLaunch(r.launch, demo, r.bucket)
+      ),
+    [columns, category, demo, presaleEntries, dexRows]
   );
 
   const boosts = useDexBoosts();
-  const { rows: dexRows } = useDexRows();
   const boosted = useMemo(
     () =>
       computeBoosted(
         dexRows.map((r) => terminalEntryFromLaunch(r.launch, demo, r.bucket)),
         boosts
-      ),
+      ).filter(isPriced),
     [dexRows, demo, boosts]
   );
 
@@ -234,7 +240,7 @@ export function TrendingBanners({
   if (count === 0) {
     // The rail's own empty line, in the rail's own place. No fixtures. It is only said
     // once the board has answered: until then nobody knows that nothing is trending.
-    const asking = loading && !columnsOverride;
+    const asking = (loading && !columnsOverride) || !(marketIsIn || noMarket);
     return (
       <div className="flex items-center justify-center py-6">
         <p className="text-[12px] text-ink-500">{asking ? "\u00a0" : RAIL_EMPTY_COPY}</p>
@@ -253,6 +259,8 @@ export function TrendingBanners({
       >
         {slides.map(({ entry, label, accent, key }, i) => {
           const { launch } = entry;
+          // A market coin's picture comes in the second of the two.
+          const art = launch.imageUrl || launch.logoUrl;
           return (
             <div key={key} className={s.slide}>
               <button
@@ -261,12 +269,12 @@ export function TrendingBanners({
                 onClick={() => open(entry)}
                 aria-label={bannerLabel(label, launch.ticker, launch.marketCapUsd)}
               >
-                {launch.imageUrl ? (
+                {art ? (
                   // The art is the token's own, from wherever it is hosted. A
                   // round logo is made to cover the card (ui/ArtImg); a bare
                   // mark stands on the card's own ground.
                   <ArtImg
-                    src={launch.imageUrl}
+                    src={art}
                     ownGround
                     aria-hidden="true"
                     draggable={false}
@@ -281,7 +289,7 @@ export function TrendingBanners({
                 )}
                 <span
                   aria-hidden="true"
-                  className={launch.imageUrl ? s.shade : s.shadeSoft}
+                  className={art ? s.shade : s.shadeSoft}
                 />
                 <span aria-hidden="true" className={s.chip}>
                   <span className={cn(s.chipDot, accent)} />

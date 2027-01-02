@@ -25,6 +25,8 @@ export type SwapAsk = SwapPair & {
   /** What leaves, in its smallest units, and in dollars. */
   amount: bigint;
   usd: number;
+  /** The share of what is held that was picked for it, in percent. */
+  share?: number | null;
   /** What one SOL, or one ETH, costs. */
   nativeUsd: number;
   /** What stays behind of what the first coin brings, for the network's own fees. */
@@ -33,8 +35,10 @@ export type SwapAsk = SwapPair & {
 
 export type SwapEnd =
   | { ok: true; coin: PoolCoin; done: TradeDone }
-  /** `cashUsd`: the first coin is cash by then, and this much of it can be swapped on. */
-  | { ok: false; message: string; cashUsd?: number };
+  /** `cashUsd`: the first coin is cash by then, and this much of it can be swapped on.
+   *  `sent`: it is on its way, and no second one is to follow it. No message: what there
+   *  is to say is on screen. */
+  | { ok: false; message: string; cashUsd?: number; sent?: boolean };
 
 /** How much of what a sale is to bring the second coin is asked for with. */
 const NEARLY = 0.98;
@@ -42,7 +46,7 @@ const NEARLY = 0.98;
 export async function swapBy(trades: Trades, ask: SwapAsk): Promise<SwapEnd> {
   const { usd, nativeUsd } = ask;
   const inUsd = (native: bigint) => plain(native, HOMES[coinOf(ask).home].decimals) * nativeUsd;
-  const done = (coin: PoolCoin, side: TradeSide, id: string, usd: number, diamonds = tradeDiamonds(side, usd)): SwapEnd => ({
+  const done = (coin: PoolCoin, side: TradeSide, id: string, usd: number, diamonds = tradeDiamonds(side, usd, coin.stock ? "stock" : "meme")): SwapEnd => ({
     ok: true,
     coin,
     done: { side, usd, id, diamonds },

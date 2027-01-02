@@ -11,7 +11,7 @@ const FEE_SOL = 0.00001;
 const RENT_SOL = 0.00204;
 
 export interface Order<B> {
-  connection: Pick<Connection, "getAccountInfo" | "getLatestBlockhashAndContext">;
+  connection: Pick<Connection, "getAccountInfo" | "getLatestBlockhash">;
   /** The wallet on the screen. It pays, and nothing else does. */
   wallet: { address: string | null; usdcBalance: number | null; solBalance: number | null };
   signer: { signTransaction: (tx: Transaction) => Promise<Transaction> } | null;
@@ -33,11 +33,11 @@ export async function signPayment<B>(
   notAbove(usd, shown, show);
   const from = new PublicKey(wallet.address);
   const tx = new Transaction().add(...(await build(from)));
-  const { context, value } = await connection.getLatestBlockhashAndContext("confirmed");
+  const latest = await connection.getLatestBlockhash("confirmed");
   tx.feePayer = from;
-  tx.recentBlockhash = value.blockhash;
+  tx.recentBlockhash = latest.blockhash;
   const signed = await signer.signTransaction(tx);
-  return { raw: signed.serialize(), lastBlock: value.lastValidBlockHeight, slot: context.slot, bought };
+  return { raw: signed.serialize(), lastBlock: latest.lastValidBlockHeight, bought };
 }
 
 /** USDC, to everybody it is split between, in one transaction. */

@@ -95,6 +95,9 @@ export async function accountDeletionBlocker(
     };
   }
 
+  const withModels = await modelMoneyBlock(userId);
+  if (withModels) return withModels;
+
   const withdrawalCount = await prisma.withdrawal.count({ where: { userId } });
   if (withdrawalCount > 0) {
     return {
@@ -250,6 +253,65 @@ export async function accountDeletionBlocker(
     };
   }
 
+  return null;
+}
+
+/**
+ * ── A MODEL'S WALLET IS REACHED THROUGH THIS ACCOUNT AND NOTHING ELSE ──
+ * Each AI model connected to Max trades from a wallet of its own (AgentWallet).
+ * The same Privy user made it, and only this account's rows say whose it is, so
+ * once they are gone its money is out of sight and out of reach. Taking it back
+ * is one slide on the model's card: this asks for that, and does not offer to
+ * lose it instead, as embeddedWalletFundsBlock does.
+ *
+ * Under a dollar holds nobody here, nor does a coin that has no price or can't
+ * be moved: none of those could be sold. What is counted can always be taken
+ * out, the last of what the network is paid with included.
+ */
+export async function modelMoneyBlock(
+  userId: string
+): Promise<DeletionBlock | null> {
+  const { underWay, walletsOf } = await import("@/lib/max/agent/store");
+  const wallets = await walletsOf(userId);
+  if (wallets.length === 0) return null;
+  if ((await underWay(userId)).length > 0) {
+    return {
+      error: "MODEL_TRADE_UNDER_WAY",
+      detail:
+        "Maxx is still carrying something out for this account. Try again in a " +
+        "minute.",
+      status: 409,
+    };
+  }
+  const { canLeave, readPurse } = await import("@/lib/max/agent/purse");
+  const { readBook } = await import("@/lib/max/agent/perps/book");
+  for (const wallet of wallets) {
+    let left: number;
+    try {
+      left = canLeave(await readPurse(wallet)) + ((await readBook(wallet))?.value ?? 0);
+    } catch (err) {
+      console.error(
+        "[accountDeletion] a model's wallet could not be read:",
+        err instanceof Error ? `${err.name}: ${err.message}` : typeof err
+      );
+      return {
+        error: "MODEL_WALLET_UNREAD",
+        detail:
+          "We couldn't check whether your AI models still hold money, so " +
+          "nothing was deleted. Try again in a moment.",
+        status: 503,
+      };
+    }
+    if (left >= 1) {
+      return {
+        error: "MODEL_WALLET_NOT_EMPTY",
+        detail:
+          "One of your AI models still holds money. Open Maxx, sell what it " +
+          "holds and take the money back to your balance first.",
+        status: 409,
+      };
+    }
+  }
   return null;
 }
 

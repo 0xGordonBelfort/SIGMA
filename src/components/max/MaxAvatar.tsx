@@ -83,7 +83,7 @@ export function MaxAvatar({
   return (
     <span
       role="img"
-      aria-label="Max AI"
+      aria-label="Maxx AI"
       className={cn(
         "relative inline-flex shrink-0 items-center justify-center",
         className
@@ -121,7 +121,7 @@ export function MaxAvatar({
           fill="transparent"
           stroke="transparent"
           glyphFill="#4ade80"
-          title="Max AI"
+          title="Maxx AI"
         />
       </span>
 

@@ -65,6 +65,10 @@
       "schedule": "* * * * *"
     },
     {
+      "path": "/api/orders/cron/sweep",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/launchpad/evm/cron/sync",
       "schedule": "*/5 * * * *"
     },

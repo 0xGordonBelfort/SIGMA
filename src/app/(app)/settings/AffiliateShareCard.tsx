@@ -14,6 +14,8 @@ import {
   REFERRAL_SUB_PCT_FOUNDER,
   REFERRAL_UNLOCK_LABEL,
   REFERRAL_DURATION_LABEL,
+  REFERRAL_TRADE_COINS,
+  REFERRAL_TRADE_LABEL,
   referralSubCutAtListLabel,
 } from "@/lib/referralProgram";
 
@@ -78,7 +80,9 @@ export function AffiliateShareCard({
         <strong className="text-white">{REFERRAL_SUB_PCT_MATRIX}%</strong> on
         every Sigma Membership and{" "}
         <strong className="text-white">{REFERRAL_SUB_PCT_FOUNDER}%</strong> on
-        every Organization subscription you bring in, {REFERRAL_DURATION_LABEL}.
+        every Organization subscription you bring in, and{" "}
+        <strong className="text-white">{REFERRAL_TRADE_LABEL}</strong> when they
+        trade {REFERRAL_TRADE_COINS}, {REFERRAL_DURATION_LABEL}.
       </p>
       {/* Concrete dollar amounts, DERIVED from the percentages rather than
           typed — the old copy quoted a flat "$7/mo" and "$20/mo" from the

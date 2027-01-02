@@ -22,11 +22,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Check, Copy } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useUsdDisplay } from "@/lib/launchpad/usdDisplay";
-// The referrer's earn rate is READ, never typed. This file stated "0.15%" as a
-// literal through the 2026-09-18 migration that moved the DEX referral leg to
-// 10 bps, so the empty state promised half again what the chain pays.
-import { REFERRAL_VOLUME_LABEL } from "@/lib/referralProgram";
+import { USD_WITHHELD, usdCompact, useUsdDisplay } from "@/lib/launchpad/usdDisplay";
+// The referrer's rate is READ, never typed.
+import { REFERRAL_TRADE_COINS, REFERRAL_TRADE_LABEL } from "@/lib/referralProgram";
 
 /* eslint-disable @next/next/no-img-element */
 
@@ -40,6 +38,7 @@ interface ReferralsSummary {
     launchVolumeSol: number;
     dexVolumeSol: number;
     dexEarningsSol: number;
+    tradeEarningsUsd: number;
   };
   referred: {
     username: string;
@@ -56,6 +55,13 @@ interface ReferralsSummary {
 function shortLink(url: string): string {
   const bare = url.replace(/^https?:\/\//, "");
   return bare.length <= 28 ? bare : `${bare.slice(0, 27)}…`;
+}
+
+/** What their trades have brought in, in dollars: withheld while part of it is in
+ *  SOL and has no price, never short. */
+function earnedLabel(t: ReferralsSummary["totals"], solUsd: number | null): string {
+  if (t.dexEarningsSol > 0 && solUsd === null) return USD_WITHHELD;
+  return usdCompact(t.dexEarningsSol * (solUsd ?? 0) + t.tradeEarningsUsd);
 }
 
 function StatTile({
@@ -183,7 +189,7 @@ export function PanelReferralsTab() {
         />
         <StatTile
           label="Earned"
-          value={usd.compact(data.totals.dexEarningsSol)}
+          value={earnedLabel(data.totals, usd.nativeUsd)}
           accent
         />
       </div>
@@ -211,8 +217,8 @@ export function PanelReferralsTab() {
       </div>
       {data.referred.length === 0 ? (
         <p className="py-2 text-[11px] leading-relaxed text-ink-500">
-          No referrals yet. Share your link — you earn {REFERRAL_VOLUME_LABEL} of
-          referred DEX volume, paid straight to your wallet on-chain.
+          No referrals yet. Share your link — you earn {REFERRAL_TRADE_LABEL} when
+          they trade {REFERRAL_TRADE_COINS}.
         </p>
       ) : (
         <div className="mt-0.5 max-h-[200px] overflow-y-auto pr-0.5">
