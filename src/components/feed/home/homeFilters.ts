@@ -98,7 +98,6 @@ const NO_FLAGS: Record<RowFlag, boolean | null> = {
   dexPaid: null,
   twitter: null,
   website: null,
-  telegram: null,
   tiktok: null,
   live: null,
   xProfile: null,

@@ -430,7 +430,6 @@ section("§E  The registry: coverage is real data only, worked out per tab");
   const TERMINAL_INVENTED: FieldKey[] = [
     "socials.twitter",
     "socials.website",
-    "socials.telegram",
     "socials.atLeastOne",
     "socials.xProfileOnly",
     "socials.noX",

@@ -72,7 +72,6 @@ const info = {
       description: " A dog with a hat. ",
       websites: ["javascript:alert(1)", "https://dogwifcoin.org"],
       twitter_handle: "@dogwifcoin",
-      telegram_handle: "https://t.me/dogwif?x=1",
       holders: { count: 264746, distribution_percentage: { rest: "30.1", "11_20": "10.9", top_10: "45.2", "21_40": "13.8" } },
     },
   },
@@ -112,7 +111,6 @@ ok("the About facts, all three answers in", () => {
   assert.equal(a.description, "A dog with a hat.");
   assert.equal(a.website, "https://dogwifcoin.org");
   assert.equal(a.xHandle, "dogwifcoin");
-  assert.equal(a.telegram, "dogwif");
   assert.equal(a.holders?.total, 264746);
   assert.deepEqual(a.holders?.split.map((s) => s.label), ["Top 10", "11 to 20", "21 to 40", "Everyone else"]);
   assert.deepEqual(a.tape?.["1h"], { buys: 22, sells: 38, buyers: 21, sellers: 37, buyUsd: 2916.5, sellUsd: 4243.6 });

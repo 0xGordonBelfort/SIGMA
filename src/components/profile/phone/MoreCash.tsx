@@ -1,14 +1,13 @@
 "use client";
 
 // The cash card's "…": take cash out to a wallet, send it to somebody on Sigma,
-// or connect an app (./ConnectApps). Cash goes in steps: whose address, how
-// much, and the slide.
+// or connect an app (./ConnectApps).
 //
-// Nobody picks a network (founder, 2026-12-26: "if everything is dominated in
-// usd front end and swapped in the back end before use, [why] when off ramping
-// do we see a few different options?"). The address says it. Only one that
-// starts with 0x is asked about: it is the same address on four networks, and
-// dollars sent on the wrong one are lost.
+// Cash out goes as FOMO's does (founder, 2027-01-02: "you just send usd out to
+// a wallet"): how much, to which address, one slide. Nobody is asked for a
+// network. The address says it, and for one that starts with 0x, the same on
+// four of them, it is filled in already (usualOf) and a tap on that line changes
+// it, as FOMO's own small button does.
 //
 // It leaves through the server's own withdrawal (execution/useWithdraw: the
 // wallet signs, the balance is held as it is sent, and it is settled once it is
@@ -23,7 +22,7 @@
 import { PublicKey } from "@solana/web3.js";
 import { useState } from "react";
 import { createPortal } from "react-dom";
-import { ArrowUpRight, Blocks, ClipboardPaste, SendHorizontal } from "lucide-react";
+import { ArrowUpRight, Blocks, ChevronDown, ClipboardPaste, SendHorizontal } from "lucide-react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
 import { ASK_HANDLE, PersonSheet, type Picked } from "@/components/rewards/phone/PersonSheet";
@@ -31,6 +30,7 @@ import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { practiceOn } from "@/components/token/phone/practice";
 import { ScrollLock } from "@/components/token/phone/ScrollLock";
+import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { useKeyboardRoom } from "@/components/token/phone/useKeyboardRoom";
 import { Avatar } from "@/components/ui/Avatar";
 import { shortWallet } from "@/lib/dashboard/preLaunch";
@@ -38,9 +38,9 @@ import { equitiesLinkOn } from "@/lib/equities/linkSwitch";
 import { useWithdraw } from "@/lib/execution/useWithdraw";
 import { microUsdToDisplay, useLedgerBalance } from "@/lib/ledger/useLedgerBalance";
 import { useLedgerCustody } from "@/lib/ledger/useLedgerCustody";
-import { isValidAddressFor } from "@/lib/wallets/chains";
+import { isValidAddressFor, type SigmaChain } from "@/lib/wallets/chains";
 import { cn } from "@/lib/utils";
-import { addressProblem, networksOf, refusalWords, type Verb } from "./cashOut";
+import { addressProblem, networksOf, refusalWords, tooMuchThere, usualOf } from "./cashOut";
 import { ConnectApps, type XReturn } from "./ConnectApps";
 import { depositNetworks, type DepositNetwork } from "./deposit";
 import f from "./funds.module.css";
@@ -70,10 +70,13 @@ export const warmSend = () => {
 type Step =
   | { at: "menu" }
   | { at: "apps" }
-  | { at: "where"; typed?: string; on?: DepositNetwork }
+  // Cash out: how much, then where.
+  | { at: "much"; usd: number }
+  | { at: "where"; usd: number }
+  // To somebody: whom, then how much.
   | { at: "who" }
-  | { at: "amount"; verb: Verb; on: DepositNetwork; to: string; person?: Payee }
-  | { at: "sent"; verb: Verb; usd: number; words: string };
+  | { at: "amount"; person: Payee }
+  | { at: "sent"; title: string; usd: number; to: string };
 
 const onCurve = (address: string): boolean => {
   try {
@@ -83,26 +86,73 @@ const onCurve = (address: string): boolean => {
   }
 };
 
-function Where({ networks, typed, was, onBack, onClose, onNext }: { networks: readonly DepositNetwork[]; typed: string; was: DepositNetwork | null; onBack?: () => void; onClose: () => void; onNext: (address: string, on: DepositNetwork) => void }) {
+/** What was typed, and the network that was picked for it: kept over a step back to the amount. */
+interface Address {
+  text: string;
+  on: SigmaChain | null;
+}
+
+function Where({
+  usd,
+  networks,
+  address,
+  onAddress,
+  availableOn,
+  onBack,
+  onClose,
+  onSend,
+}: {
+  usd: number;
+  networks: readonly DepositNetwork[];
+  address: Address;
+  onAddress: (address: Address) => void;
+  availableOn: (on: DepositNetwork) => number | null;
+  onBack: () => void;
+  onClose: () => void;
+  /** The words for one that did not go; null for one that did. */
+  onSend: (on: DepositNetwork, to: string) => Promise<string | null>;
+}) {
   const own = { solana: useDepositAddress("solana"), other: useDepositAddress("ethereum") };
-  const [text, setText] = useState(typed);
-  const [picked, setPicked] = useState(was);
+  const [choosing, setChoosing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
   const keyboard = useKeyboardRoom();
+  const { text } = address;
   const can = networksOf(text, networks, isValidAddressFor);
-  const problem = addressProblem(text, can, own, onCurve);
-  const on = can.length === 1 ? can[0] : (can.find((n) => n.chain === picked?.chain) ?? null);
+  const on = can.find((n) => n.chain === address.on) ?? usualOf(can);
+  const available = on && availableOn(on);
+  const problem = addressProblem(text, can, own, onCurve) ?? tooMuchThere(usd, available);
+  const ready = on !== null && available !== null && problem === null;
+  const change = (to: Partial<Address>) => {
+    onAddress({ ...address, ...to });
+    setSaid(null);
+  };
   const paste = async () => {
     try {
-      const got = await navigator.clipboard.readText();
-      if (got.trim()) setText(got.trim());
+      const got = (await navigator.clipboard.readText()).replace(/\s/g, "");
+      if (got) change({ text: got });
     } catch {
       // The reader said no to the phone's question, or the page has no
       // clipboard: the box is there to type or paste in.
     }
   };
+  const go = async () => {
+    if (!on || !ready || busy) return;
+    setBusy(true);
+    setSaid(null);
+    setChoosing(false);
+    const words = await onSend(on, text.trim());
+    // Sent: another screen has taken this one's place.
+    if (words === null) return;
+    setBusy(false);
+    setSaid(words);
+  };
+  const words = problem ?? said;
   return (
-    <ChartSheet title="Withdraw" under="To a wallet or an exchange." onBack={onBack} onClose={onClose} wide>
+    // Nothing closes it while the money is on its way out.
+    <ChartSheet title="Withdraw" onBack={busy ? undefined : onBack} onClose={busy ? () => {} : onClose} wide>
       <div className={f.where} style={{ paddingBottom: keyboard > 0 ? keyboard : undefined }}>
+        <p className={f.sum}>{usdFull(usd)}</p>
         <div className={f.box}>
           <textarea
             rows={2}
@@ -112,39 +162,58 @@ function Where({ networks, typed, was, onBack, onClose, onNext }: { networks: re
             autoCorrect="off"
             autoComplete="off"
             spellCheck={false}
+            readOnly={busy}
             value={text}
-            onChange={(e) => setText(e.target.value.replace(/\s/g, ""))}
+            onChange={(e) => change({ text: e.target.value.replace(/\s/g, "") })}
           />
-          <button type="button" className={f.paste} onClick={() => void paste()}>
-            <ClipboardPaste size={15} strokeWidth={2.3} aria-hidden="true" />
-            Paste
+          {/* Its word makes room for a whole address: that is two lines, also on a narrow phone. */}
+          <button type="button" className={f.paste} aria-label="Paste" disabled={busy} onClick={() => void paste()}>
+            <ClipboardPaste size={text ? 17 : 15} strokeWidth={2.3} aria-hidden="true" />
+            {text ? null : "Paste"}
           </button>
         </div>
-        {problem || can.length === 0 ? (
-          <p role="status" className={f.problem}>
-            {problem}
-          </p>
-        ) : can.length === 1 ? (
-          <p role="status" className={f.on}>
-            <ChainPlate chain={can[0].plate} size={20} className={f.onPlate} />
-            Arrives as {can[0].coin} on {can[0].name}
-          </p>
-        ) : (
-          <div role="radiogroup" aria-label="Its network">
-            <p className={f.ask}>Which network is it on?</p>
-            <div className={f.nets}>
-              {can.map((n) => (
-                <button key={n.chain} type="button" role="radio" aria-checked={n === on} className={cn(f.net, n === on && f.netOn)} onClick={() => setPicked(n)}>
-                  <ChainPlate chain={n.plate} size={20} className={f.onPlate} />
-                  {n.name}
-                </button>
-              ))}
-            </div>
+        {choosing && can.length > 1 ? (
+          <div role="radiogroup" aria-label="Arrives on" className={f.nets}>
+            {can.map((n) => (
+              <button
+                key={n.chain}
+                type="button"
+                role="radio"
+                aria-checked={n === on}
+                className={cn(f.net, n === on && f.netOn)}
+                onClick={() => {
+                  change({ on: n.chain });
+                  setChoosing(false);
+                }}
+              >
+                <ChainPlate chain={n.plate} size={20} className={f.onPlate} />
+                {n.name}
+              </button>
+            ))}
           </div>
-        )}
-        <button type="button" className={f.copy} disabled={!on || problem !== null} onClick={() => on && onNext(text.trim(), on)}>
-          Next
-        </button>
+        ) : null}
+        <div className={f.lines}>
+          {words ? (
+            <p role="status" className={f.no}>
+              {words}
+            </p>
+          ) : null}
+          {on && !choosing && (words === null || can.length > 1) ? (
+            can.length > 1 ? (
+              <button type="button" className={cn(f.on, f.onMore)} aria-expanded={false} disabled={busy} onClick={() => setChoosing(true)}>
+                <ChainPlate chain={on.plate} size={20} className={f.onPlate} />
+                Arrives as {on.coin} on {on.name}
+                <ChevronDown size={16} strokeWidth={2.4} aria-hidden="true" />
+              </button>
+            ) : (
+              <p className={f.on}>
+                <ChainPlate chain={on.plate} size={20} className={f.onPlate} />
+                Arrives as {on.coin} on {on.name}
+              </p>
+            )
+          ) : null}
+        </div>
+        <SlideToConfirm label={busy ? "Withdrawing…" : !on ? "Enter an address" : available === null ? "Reading your balance" : "Slide to withdraw"} side="buy" ready={ready && !busy} busy={busy} onConfirm={() => void go()} />
       </div>
     </ChartSheet>
   );
@@ -168,7 +237,7 @@ export function MoreCash({
   to?: Payee;
   /** Opened on the apps: back from X, with what X said. */
   apps?: { x: XReturn | null };
-  /** Opened on the way out itself: where it goes is the first thing asked. */
+  /** Opened on the way out itself. */
   out?: boolean;
   onClose: () => void;
 }) {
@@ -176,7 +245,8 @@ export function MoreCash({
   const [drawn] = useState(practiceOn);
   const networks = depositNetworks(drawn);
   const solana = networks.find((n) => n.chain === "solana");
-  const [step, setStep] = useState<Step>(() => (to && solana ? { at: "amount", verb: "send", on: solana, to: to.wallet, person: to } : { at: apps ? "apps" : out ? "where" : "menu" }));
+  const [step, setStep] = useState<Step>(() => (to && solana ? { at: "amount", person: to } : out ? { at: "much", usd: 0 } : { at: apps ? "apps" : "menu" }));
+  const [address, setAddress] = useState<Address>({ text: "", on: null });
   const custody = useLedgerCustody(!drawn);
   const ledger = useLedgerBalance({ enabled: !drawn });
   const { withdraw } = useWithdraw();
@@ -184,29 +254,24 @@ export function MoreCash({
   const [said, setSaid] = useState<string | null>(null);
   const menu = () => setStep({ at: "menu" });
 
-  /** What can leave on a network (the note at the top). Null while it is not
-   *  known. */
-  const on = (n: DepositNetwork): { usd: number | null; there?: string } => {
-    if (drawn) return { usd: cashUsd };
+  /** All of it, and what can leave on one network (the note at the top). Null
+   *  while it is not known. */
+  const all = drawn ? cashUsd : ledger.balance ? microUsdToDisplay(ledger.balance.available) : null;
+  const availableOn = (n: DepositNetwork): number | null => {
+    if (drawn) return cashUsd;
     const there = custody.chains?.find((c) => c.chain === n.chain)?.available ?? null;
-    if (there === null || !ledger.balance) return { usd: null };
-    const all = microUsdToDisplay(ledger.balance.available);
-    const usd = Math.min(Number(there) / 1e6, all);
-    return usd < all ? { usd, there: n.name } : { usd };
+    return there === null || all === null ? null : Math.min(Number(there) / 1e6, all);
   };
 
-  const send = async (at: Extract<Step, { at: "amount" }>, usd: number): Promise<string | null> => {
-    const name = at.person ? `@${at.person.username}` : shortWallet(at.to);
-    const sent = () => {
-      setStep({ at: "sent", verb: at.verb, usd, words: at.person ? `On its way to ${name}` : `On its way to ${name} on ${at.on.name}` });
-      return null;
-    };
-    if (drawn) {
-      await new Promise((r) => window.setTimeout(r, 900));
-      return sent();
+  /** What is said when it has gone; the words for one that did not. */
+  const send = async (on: DepositNetwork, wallet: string, usd: number, sent: { title: string; to: string }): Promise<string | null> => {
+    if (drawn) await new Promise((r) => window.setTimeout(r, 900));
+    else {
+      const res = await withdraw({ chain: on.chain, amountMicroUsd: String(Math.round(usd * 1e6)), destination: wallet });
+      if (!res.ok) return refusalWords(res, on.chain);
     }
-    const res = await withdraw({ chain: at.on.chain, amountMicroUsd: String(Math.round(usd * 1e6)), destination: at.to });
-    return res.ok ? sent() : refusalWords(res, at.on.chain);
+    setStep({ at: "sent", usd, ...sent });
+    return null;
   };
 
   /** Whose wallet it goes to: the one their profile shows. */
@@ -223,41 +288,59 @@ export function MoreCash({
     const to = wallet && isValidAddressFor("solana", wallet) && onCurve(wallet) ? wallet : drawn ? "practice" : null;
     if (!read) setSaid("That didn't load. Try again.");
     else if (!to) setSaid(`@${p.username} has no wallet on their profile.`);
-    else setStep({ at: "amount", verb: "send", on: solana, to, person: { username: p.username, displayName: read.displayName, avatarUrl: p.avatarUrl, wallet: to } });
+    else setStep({ at: "amount", person: { username: p.username, displayName: read.displayName, avatarUrl: p.avatarUrl, wallet: to } });
   };
 
+  const onSolana = solana ? availableOn(solana) : null;
   return createPortal(
     <>
       {step.at === "menu" ? (
         <ChartSheet title="More" onClose={onClose} wide>
           <div className={f.ways}>
-            <Way mark={<ArrowUpRight size={21} strokeWidth={2.4} />} name="Withdraw" under="To a wallet or an exchange" onClick={() => setStep({ at: "where" })} />
+            <Way mark={<ArrowUpRight size={21} strokeWidth={2.4} />} name="Withdraw" under="To a wallet or an exchange" onClick={() => setStep({ at: "much", usd: 0 })} />
             {solana ? <Way mark={<SendHorizontal size={19} strokeWidth={2.2} />} name="Send" under="To anybody on Sigma" onClick={() => setStep({ at: "who" })} /> : null}
             <Way mark={<Blocks size={20} strokeWidth={2.1} />} name="Connect apps" under={equitiesLinkOn() ? "Robinhood, X, ChatGPT, Grok and Claude" : "X, ChatGPT, Grok and Claude"} onClick={() => setStep({ at: "apps" })} />
           </div>
         </ChartSheet>
       ) : step.at === "apps" ? (
         <ConnectApps username={username} xHandle={xHandle} back={apps?.x ?? null} onBack={menu} onClose={onClose} />
+      ) : step.at === "much" ? (
+        <SendPad
+          picture={<span className={f.cash}>$</span>}
+          name="Withdraw"
+          under="To a wallet or an exchange"
+          first={step.usd}
+          availableUsd={all}
+          onBack={out ? onClose : menu}
+          onNext={(usd) => setStep({ at: "where", usd })}
+        />
       ) : step.at === "where" ? (
-        <Where networks={networks} typed={step.typed ?? ""} was={step.on ?? null} onBack={out ? undefined : menu} onClose={onClose} onNext={(address, n) => setStep({ at: "amount", verb: "withdraw", on: n, to: address })} />
+        <Where
+          usd={step.usd}
+          networks={networks}
+          address={address}
+          onAddress={setAddress}
+          availableOn={availableOn}
+          onBack={() => setStep({ at: "much", usd: step.usd })}
+          onClose={onClose}
+          onSend={(on, wallet) => send(on, wallet, step.usd, { title: "Withdrawn", to: shortWallet(wallet) })}
+        />
       ) : step.at === "who" ? (
         <PersonSheet title="Send to" act="Send" green ask={ASK_HANDLE} near={{ name: "People you follow", at: `/api/users/${encodeURIComponent(username)}/following?limit=30` }} isWallet={() => false} isOn={() => false} busy={asking} said={said} onPick={(p) => void pick(p)} onClose={menu} />
-      ) : step.at === "amount" && drawn && step.person ? (
+      ) : step.at === "amount" && drawn ? (
         <sendAny.Component person={step.person} onBack={to ? onClose : () => setStep({ at: "who" })} onClose={onClose} />
       ) : step.at === "amount" ? (
         <SendPad
-          verb={step.verb}
-          picture={step.person ? <Avatar src={step.person.avatarUrl} alt={step.person.username} size={48} className="!rounded-[12px]" /> : <ChainPlate chain={step.on.plate} size={48} className="!rounded-[12px]" />}
-          name={step.person ? `@${step.person.username}` : shortWallet(step.to)}
-          under={step.person ? (step.person.displayName ?? "On Sigma") : step.on.name}
-          money={step.person ? "From your cash balance" : `Arrives as ${step.on.coin}`}
-          availableUsd={on(step.on).usd}
-          there={on(step.on).there}
-          onBack={() => (to ? onClose() : setStep(step.person ? { at: "who" } : { at: "where", typed: step.to, on: step.on }))}
-          onSend={(usd) => send(step, usd)}
+          picture={<Avatar src={step.person.avatarUrl} alt={step.person.username} size={48} className="!rounded-[12px]" />}
+          name={`@${step.person.username}`}
+          under={step.person.displayName ?? "On Sigma"}
+          availableUsd={onSolana}
+          there={onSolana !== null && all !== null && onSolana < all ? solana?.name : undefined}
+          onBack={() => (to ? onClose() : setStep({ at: "who" }))}
+          onSend={async (usd) => (solana ? send(solana, step.person.wallet, usd, { title: "Sent", to: `@${step.person.username}` }) : null)}
         />
       ) : (
-        <Sent title={step.verb === "send" ? "Sent" : "Withdrawn"} figure={usdFull(step.usd)} words={step.words} onDone={onClose} />
+        <Sent title={step.title} figure={usdFull(step.usd)} words={`On its way to ${step.to}`} onDone={onClose} />
       )}
       <ScrollLock />
     </>,

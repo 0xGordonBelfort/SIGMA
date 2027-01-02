@@ -2879,11 +2879,10 @@ function AccountSetup({
 
       {/* ── Socials ──────────────────────────────────────────────────
           ⚠️ NO TELEGRAM, AND ITS ABSENCE IS THE DECISION. `TokenLaunch` HAS
-          a `telegramUrl` column and the Terminal composer offers the field
-          (placeholder "t.me/yourproject"), so this reads as an omission unless
-          it is written down: Sigma runs its own backend chats, so pointing
-          creators at Telegram sends their community off the platform
-          (founder 2026-10-13). Do not "restore" it from the other composer.
+          a `telegramUrl` column, so this reads as an omission unless it is
+          written down: Sigma runs its own backend chats, so pointing creators
+          at Telegram sends their community off the platform (founder
+          2026-10-13, and for every page 2027-01-02).
 
           X maps to `twitterUrl` and the site to `websiteUrl` — both real
           columns on TokenLaunch. TikTok and Instagram have NO column anywhere

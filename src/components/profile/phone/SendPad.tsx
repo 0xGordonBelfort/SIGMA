@@ -1,9 +1,10 @@
 "use client";
 
-// How much leaves, and the slide that sends it: the buy screen's own look
-// (token/phone/BuyKeypad, the founder's reference of 2026-12-23), with where it
-// goes in the token's place. Founder, 2026-12-25: a slide for whatever moves
-// money, "that way no one accidentally" does.
+// How much leaves: the buy screen's own look (token/phone/BuyKeypad, the
+// founder's reference of 2026-12-23), with where it goes in the token's place.
+// To somebody, the slide at its foot sends it (founder, 2026-12-25: a slide for
+// whatever moves money, "that way no one accidentally" does). Cash out asks for
+// the address after the amount, so there the foot goes on to that.
 
 import { useState, type ReactNode } from "react";
 import { ChevronLeft, Delete } from "lucide-react";
@@ -13,7 +14,7 @@ import { SHARES, amountLabel, amountOf, shareOf, textOf, type Key } from "@/comp
 import s from "@/components/token/phone/phoneTrade.module.css";
 import { SlideToConfirm } from "@/components/token/phone/SlideToConfirm";
 import { cn } from "@/lib/utils";
-import { outLabel, type Verb } from "./cashOut";
+import { amountProblem } from "./cashOut";
 import f from "./funds.module.css";
 
 const KEYS: readonly Key[] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"];
@@ -65,37 +66,38 @@ export function PadKeys({ whole = false, onPress }: { /** What is counted has no
   );
 }
 
+/** The slide that sends it, with the words for one that did not go and null for one that did; or the
+ *  button to what is asked next. */
+type Foot = { onSend: (usd: number) => Promise<string | null>; onNext?: undefined } | { onNext: (usd: number) => void; onSend?: undefined };
+
 export function SendPad({
-  verb,
   picture,
   name,
   under,
-  money,
+  first = 0,
   availableUsd,
   there,
   onBack,
   onSend,
+  onNext,
 }: {
-  verb: Verb;
   picture: ReactNode;
   name: string;
   under: string;
-  /** The line under the figure. */
-  money: string;
+  /** The amount it opens on: back from the address. */
+  first?: number;
   availableUsd: number | null;
   /** The network that much is on, when the balance is more than that. */
   there?: string;
   onBack: () => void;
-  /** The words for one that did not go; null for one that did. */
-  onSend: (usd: number) => Promise<string | null>;
-}) {
-  const typing = useTyping("", { most: MOST });
+} & Foot) {
+  const typing = useTyping(first > 0 ? textOf(first, MOST) : "", { most: MOST });
   const { text } = typing;
   const [share, setShare] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   const usd = amountOf(text);
-  const { label, ready } = outLabel(verb, usd, availableUsd, busy);
+  const no = amountProblem(usd, availableUsd);
   const figure = amountLabel(text);
   const press = (key: Key) => {
     if (busy) return;
@@ -104,7 +106,7 @@ export function SendPad({
     setSaid(null);
   };
   const go = async () => {
-    if (busy || !ready) return;
+    if (busy || no || !onSend) return;
     setBusy(true);
     setSaid(null);
     const words = await onSend(usd);
@@ -114,12 +116,12 @@ export function SendPad({
     setSaid(words);
   };
   return (
-    <div className={s.pad} role="dialog" aria-modal="true" aria-label={verb === "send" ? `Send to ${name}` : `Withdraw to ${name}`}>
+    <div className={s.pad} role="dialog" aria-modal="true" aria-label={onNext ? name : `Send to ${name}`}>
       <PadHead picture={picture} name={name} under={under} busy={busy} onBack={onBack} />
       <div className={s.padAmountArea}>
         <PadAmount figure={figure} typing={typing} disabled={busy} className={text !== "" && s.padAmountOn} />
         <div role="status" className={cn(s.padTpsl, s.padLimit, said && f.padSaid)}>
-          {said ?? money}
+          {said ?? "From your cash balance"}
         </div>
       </div>
       <PadShares
@@ -140,7 +142,13 @@ export function SendPad({
         </span>
       </div>
       <div className={s.padFoot}>
-        <SlideToConfirm label={label} side="buy" ready={ready && !busy} busy={busy} onConfirm={() => void go()} />
+        {onNext ? (
+          <button type="button" className={cn(f.copy, f.next)} disabled={no !== null} onClick={() => onNext(usd)}>
+            {no ?? "Next"}
+          </button>
+        ) : (
+          <SlideToConfirm label={busy ? "Sending…" : (no ?? "Slide to send")} side="buy" ready={!no && !busy} busy={busy} onConfirm={() => void go()} />
+        )}
       </div>
     </div>
   );

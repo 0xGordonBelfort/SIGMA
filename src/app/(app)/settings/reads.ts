@@ -2,6 +2,7 @@
 // (rewards/phone/TwoLayouts), so each of these is one read a request.
 
 import { cache } from "react";
+import type { OtherAccount } from "@/components/settings/phone/OtherAccounts";
 import { prisma } from "@/lib/prisma";
 import type { OwnedOrg } from "./SubscriptionsPanel";
 import type { ReminderRow } from "./useNotifSettings";
@@ -76,6 +77,18 @@ export const remindersOf = cache(async (userId: string): Promise<ReminderRow[]> 
     avatarUrl: r.following.avatarUrl,
     notifyOn: r.notifyOn as "POSTS" | "POSTS_AND_REPLIES",
   }));
+});
+
+/** Their other accounts on Sigma (the ones they switch to), with the wallet Sigma made for each. An
+ *  address that somebody typed into a profile is not one that money is sent to. */
+export const otherAccountsOf = cache(async (userId: string): Promise<OtherAccount[]> => {
+  const rows = await prisma.linkedAccount.findMany({
+    where: { ownerId: userId, NOT: { linkedUserId: userId } },
+    orderBy: { lastUsedAt: "desc" },
+    // Never the whole row: it holds the key to the other account's session.
+    select: { linked: { select: { username: true, displayName: true, avatarUrl: true, embeddedWalletAddress: true } } },
+  });
+  return rows.map(({ linked: { embeddedWalletAddress, ...who } }) => ({ ...who, wallet: embeddedWalletAddress }));
 });
 
 /** The X account linked to them, for the phone's Connect apps drawer. */

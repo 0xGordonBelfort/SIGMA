@@ -13,7 +13,8 @@
 // the ticker's procedural hue gradient — paint, never data.
 
 import Link from "next/link";
-import { ArrowLeft, CandlestickChart, Twitter, Send, Globe2, ExternalLink, Users } from "lucide-react";
+import { ArrowLeft, CandlestickChart, Globe, Users } from "lucide-react";
+import { XLogo } from "@/components/icons/XLogo";
 import { cn } from "@/lib/utils";
 import { Avatar } from "@/components/ui/Avatar";
 import { BadgeRow, type UserBadge } from "@/components/org/BadgeIcon";
@@ -44,7 +45,7 @@ export interface CommunityProfileData {
   change24hPct: number | null;
   holderCount: number | null;
   memberCount: number | null;
-  socials: { twitter?: string; telegram?: string; website?: string };
+  socials: { twitter?: string; website?: string };
   /** Procedural-art recipe for the ticker (paint fallback only). */
   motif: string;
   hue: number;
@@ -66,8 +67,9 @@ function bannerIsVideo(d: CommunityProfileData): boolean {
   );
 }
 
-const SOCIAL_PILL =
-  "inline-flex items-center gap-1 px-2 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition";
+/** Icons alone, and no Telegram (founder, 2027-01-02): a coin has its own chat here. */
+const SOCIAL_ICON =
+  "inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition";
 
 function Stat({ label, value, valueClass }: { label: string; value: string; valueClass?: string }) {
   return (
@@ -85,9 +87,7 @@ function Stat({ label, value, valueClass }: { label: string; value: string; valu
 export function CommunityProfile({ data }: { data: CommunityProfileData }) {
   const up = (data.change24hPct ?? 0) >= 0;
   const chatOn = data.chatEnabled !== false;
-  const hasSocials = !!(
-    data.socials.twitter || data.socials.telegram || data.socials.website
-  );
+  const hasSocials = !!(data.socials.twitter || data.socials.website);
 
   return (
     <div className="mx-auto w-full max-w-3xl px-4 pb-16">
@@ -256,43 +256,31 @@ export function CommunityProfile({ data }: { data: CommunityProfileData }) {
           trade (beta item 10). */}
       <TokenProfileChart mint={data.mint} ticker={data.ticker} />
 
-      {/* Socials — the DEX rail's pill row; missing links simply hide. */}
+      {/* Website and X; a missing one simply hides. */}
       {hasSocials && (
-        <div className="mt-4 flex flex-wrap items-center gap-1.5 px-1">
-          {data.socials.twitter && (
-            <a
-              href={data.socials.twitter}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={SOCIAL_PILL}
-            >
-              <Twitter size={10} />
-              Twitter
-              <ExternalLink size={8} className="opacity-70" />
-            </a>
-          )}
-          {data.socials.telegram && (
-            <a
-              href={data.socials.telegram}
-              target="_blank"
-              rel="noopener noreferrer"
-              className={SOCIAL_PILL}
-            >
-              <Send size={10} />
-              Telegram
-              <ExternalLink size={8} className="opacity-70" />
-            </a>
-          )}
+        <div className="mt-4 flex items-center gap-2 px-1">
           {data.socials.website && (
             <a
               href={data.socials.website}
               target="_blank"
               rel="noopener noreferrer"
-              className={SOCIAL_PILL}
+              aria-label="Website"
+              title="Website"
+              className={SOCIAL_ICON}
             >
-              <Globe2 size={10} />
-              Website
-              <ExternalLink size={8} className="opacity-70" />
+              <Globe size={15} />
+            </a>
+          )}
+          {data.socials.twitter && (
+            <a
+              href={data.socials.twitter}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="X"
+              title="X"
+              className={SOCIAL_ICON}
+            >
+              <XLogo size={13} />
             </a>
           )}
         </div>

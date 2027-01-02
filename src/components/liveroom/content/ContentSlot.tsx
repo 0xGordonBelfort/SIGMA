@@ -67,8 +67,6 @@ import {
   Users,
   Crosshair,
   Globe,
-  Twitter,
-  MessageSquare,
   ArrowUpRight,
   ArrowDownRight,
   Repeat2,
@@ -78,6 +76,7 @@ import {
   Heart,
 } from "lucide-react";
 import { pravatarFor } from "@/components/prediction-markets/MarketChatNewsPanel";
+import { XLogo } from "@/components/icons/XLogo";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { calculateCalloutReward } from "@/lib/launchpad/callouts";
 import { formatPoints } from "@/lib/points";
@@ -3640,29 +3639,27 @@ function MetricStat({
   );
 }
 
+/** An icon alone; its name is for a screen reader and a resting pointer. */
 function LinkChip({
-  icon: Icon,
   label,
   href,
+  children,
 }: {
-  icon: typeof Globe;
   label: string;
   href?: string;
+  children: ReactNode;
 }) {
   const enabled = !!href;
   const cls =
-    "inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-[11px] font-bold transition";
-  const inner = (
-    <>
-      <Icon size={12} className="shrink-0" />
-      {label}
-    </>
-  );
+    "inline-flex items-center justify-center h-7 w-7 rounded-lg border transition";
+  const inner = children;
   return enabled ? (
     <a
       href={href}
       target="_blank"
       rel="noreferrer"
+      aria-label={label}
+      title={label}
       className={cn(
         cls,
         "border-ink-700 bg-ink-800/70 text-ink-100 hover:text-white hover:border-white/30"
@@ -3851,18 +3848,12 @@ function TokenMetricsPanel({
       <section>
         <SectionLabel>Links</SectionLabel>
         <div className="flex flex-wrap gap-1.5">
-          <LinkChip
-            icon={Globe}
-            label="Website"
-            href={token.socials?.website}
-          />
-          <LinkChip icon={Twitter} label="X" href={token.socials?.twitter} />
-          <LinkChip
-            icon={Send}
-            label="Telegram"
-            href={token.socials?.telegram}
-          />
-          <LinkChip icon={MessageSquare} label="Discord" href={undefined} />
+          <LinkChip label="Website" href={token.socials?.website}>
+            <Globe size={14} className="shrink-0" />
+          </LinkChip>
+          <LinkChip label="X" href={token.socials?.twitter}>
+            <XLogo size={12} />
+          </LinkChip>
         </div>
       </section>
 

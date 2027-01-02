@@ -141,7 +141,6 @@ export interface FakeSigmaLaunch {
    *  expanded detail rail. Omitted keys hide the corresponding icon. */
   socials?: {
     twitter?: string;
-    telegram?: string;
     website?: string;
   };
   /** True when the token currently has an active Sigma live space
@@ -243,7 +242,6 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     launchedAt: "2026-05-15T14:00:00Z",
     socials: {
       twitter: "https://twitter.com/goatseus",
-      telegram: "https://t.me/goatseus",
       website: "https://goat.sigma.fun",
     },
     isLive: true,
@@ -398,7 +396,6 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     launchedAt: "2026-05-13T16:00:00Z",
     socials: {
       twitter: "https://twitter.com/moodenghippo",
-      telegram: "https://t.me/moodeng",
     },
   },
   {
@@ -503,7 +500,6 @@ export const FAKE_SIGMA_LAUNCHES: FakeSigmaLaunch[] = [
     launchedAt: "2026-05-18T20:00:00Z",
     socials: {
       twitter: "https://twitter.com/pyritefi",
-      telegram: "https://t.me/pyritefi",
       website: "https://pyrite.fi",
     },
   },

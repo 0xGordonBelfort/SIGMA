@@ -235,7 +235,6 @@ export interface Tv2Display {
   creatorIsResolved: boolean;
   xHandle: string | null;
   website: string | null;
-  telegram: string | null;
   age: string;
   about: string | null;
   // market (raw + formatted). null formatted value => hide the readout.
@@ -318,7 +317,6 @@ export function useTv2Display(): Tv2Display {
     creatorIsResolved: !!c.handle,
     xHandle: l.socials?.twitter ?? null,
     website: l.socials?.website ?? null,
-    telegram: l.socials?.telegram ?? null,
     age: tv2Ago(l.launchedAt),
     about: description,
     priceUsd: l.priceUsd,

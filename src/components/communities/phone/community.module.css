@@ -142,19 +142,6 @@ div.foot {
 
 /* The About tab's (token/phone), as large as leaves all three on one line. `--u`: what of a pixel
    there is on a narrower phone (profile.module.css). */
-.links {
-  display: flex;
-  gap: 8px;
-  margin-top: 16px;
-}
-
-div.links > a {
-  gap: calc(8 * var(--u));
-  padding: 0 calc(11 * var(--u));
-  font-size: calc(14.5 * var(--u));
-  white-space: nowrap;
-}
-
 /* Five names, each as wide as its words; `div`, for what the profile's own file says of them. */
 div.five > button {
   flex: auto;

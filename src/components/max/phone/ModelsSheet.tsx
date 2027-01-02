@@ -60,15 +60,21 @@ function Row({ card, using, onUse, onOpen, onConnect }: { card: ModelCard; using
 type At = { at: "list" } | { at: "connect" | "model" | "activity"; model: ModelId };
 const LIST: At = { at: "list" };
 
-export function ModelsSheet({ hidden, onChart, onClose }: { /** A chart opened from it is up. */ hidden: boolean; onChart: (on: ChartOf) => void; onClose: () => void }) {
+/** `first`: opened on one of them, by a page that has the list itself (settings/phone/ModelWallets).
+ *  Back from there is back to that page. */
+export function ModelsSheet({ first, hidden, onChart, onClose }: { first?: ModelId; /** A chart opened from it is up. */ hidden: boolean; onChart: (on: ChartOf) => void; onClose: () => void }) {
   const { models, failed, picked } = useMax();
-  const [at, setAt] = useState<At>(LIST);
+  const [at, setAt] = useState<At>(() => {
+    const card = first && models?.models.find((x) => x.model === first);
+    return card ? { at: card.connected || card.wallet ? "model" : "connect", model: card.model } : LIST;
+  });
   // What was typed and not saved yet is still there after a look at a chart.
   const [draft, setDraft] = useState<Draft | null>(null);
   const list = useCallback(() => {
     setDraft(null);
-    setAt(LIST);
-  }, []);
+    if (first) onClose();
+    else setAt(LIST);
+  }, [first, onClose]);
   if (hidden) return null;
 
   const using = modelOf(models, picked)?.model ?? null;
@@ -76,9 +82,10 @@ export function ModelsSheet({ hidden, onChart, onClose }: { /** A chart opened f
   const open = (model: ModelId) => setAt({ at: "model", model });
   /** Back from connecting. One that is connected now still has to be set up: that is next. */
   const connected = async (model: ModelId, just = false) => {
-    list();
+    if (!first) list();
     const now = (await (just ? linked(model) : readModels()))?.models.find((x) => x.model === model);
-    if (now?.connected && !now.wallet) setAt((was) => (was.at === "list" ? { at: "model", model } : was));
+    if (now?.connected && !now.wallet) setAt((was) => (was.at === "list" || first ? { at: "model", model } : was));
+    else if (first) list();
   };
   return createPortal(
     <div className={m.over}>

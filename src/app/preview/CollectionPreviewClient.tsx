@@ -3718,17 +3718,6 @@ function TokensTab({
           >
             <AlignJustify size={14} />
           </button>
-          <button
-            type="button"
-            aria-label="Telegram — unavailable"
-            disabled
-            // Dev: a launch has no telegram / socials columns this payload can
-            // read, and MarketPeggedToken carries no links.
-            title="This token has no Telegram link yet."
-            className="grid h-7 w-7 shrink-0 cursor-not-allowed place-items-center rounded-lg text-ink-700"
-          >
-            <Send size={14} />
-          </button>
           <span className="relative shrink-0">
             <button
               type="button"
@@ -6774,7 +6763,6 @@ function MarketplaceFooter({
   ];
   const socials: { label: string; icon: React.ReactNode }[] = [
     { label: "Discord", icon: <MessageCircle size={13} /> },
-    { label: "Telegram", icon: <Send size={13} /> },
     { label: "X", icon: <XLogo size={11} /> },
     { label: "Instagram", icon: <Instagram size={13} /> },
   ];

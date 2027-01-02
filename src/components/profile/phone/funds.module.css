@@ -259,49 +259,93 @@
   font-weight: 650;
 }
 
-.problem {
-  min-height: 18px;
-  margin: 10px 16px 0;
-  font-size: 13.5px;
-  line-height: 18px;
-  color: #fb7185;
-}
-
 .where .copy {
   margin-top: 12px;
 }
 
-/* What the address itself says. */
+/* The reader's cash, as it is pictured beside coins (pools/phone/parts, SideArt). */
+.cash {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: #12361f;
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1;
+  color: #4ade80;
+}
+
+/* How much of it goes there. */
+.sum {
+  margin: 0 0 17px;
+  font-size: 40px;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  line-height: 48px;
+  text-align: center;
+}
+
+/* Between the address and the slide: how it arrives, or why it can't. There is room for one line
+   from the start, so that nothing moves when it is there. */
+.lines {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 48px;
+  padding: 6px 8px;
+}
+
+.no {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 500;
+  line-height: 20px;
+  color: #fb7185;
+  text-align: center;
+  text-wrap: balance;
+}
+
 .on {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  margin: 14px 0 4px;
+  margin: 0;
   font-size: 14.5px;
   font-weight: 500;
   line-height: 20px;
   color: #c9cad1;
+}
+
+/* One that can be another: a finger wants more than its line. */
+.onMore {
+  position: relative;
+}
+
+.onMore::after {
+  position: absolute;
+  inset: -12px -16px;
+  content: "";
+}
+
+.onMore svg:last-child {
+  margin-left: -3px;
+  color: #9899a3;
 }
 
 .onPlate {
   border-radius: 5.5px !important;
 }
 
-.ask {
-  margin: 16px 0 10px;
-  font-size: 14.5px;
-  font-weight: 500;
-  line-height: 20px;
-  color: #c9cad1;
-  text-align: center;
-}
-
 .nets {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
-  margin-bottom: 4px;
+  margin-top: 8px;
 }
 
 .net {
@@ -623,6 +667,14 @@
 
 .copy:disabled {
   opacity: 0.35;
+}
+
+/* At the foot of an amount, in the slide's place and as tall. */
+.copy.next {
+  height: 56px;
+  margin-top: 0;
+  border-radius: 14px;
+  font-size: 17px;
 }
 
 .other {

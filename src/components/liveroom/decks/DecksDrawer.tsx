@@ -3616,7 +3616,7 @@ function TokenBubble({
         {/* ── STATUS ICONS, LEFT OF THE ⋮ (founder 2026-08-17): the trenches
             row's own SocialIcon/XLogo components, not lookalikes. Rendered
             from what the LAUNCH actually carries — graduated cap on phase,
-            X/Telegram derived exactly the way the trenches derives them. No
+            X derived exactly the way the trenches derives it. No
             golden-hour icon here: that flag lives on Terminal board entries,
             and this launch object has no such field to read. */}
         {!isPresale && (
@@ -3676,13 +3676,8 @@ function TokenBubble({
             </span>
             <SocialIcon
               icon={<XLogo size={11} />}
-              label="X / Twitter"
+              label="X"
               href={launch.socials?.twitter ?? terminalLinks.twitter(launch.creator)}
-            />
-            <SocialIcon
-              icon={<Send size={12} />}
-              label="Telegram"
-              href={launch.socials?.telegram ?? `https://t.me/${launch.creator}`}
             />
             <SocialIcon
               icon={<ExternalLink size={12} />}

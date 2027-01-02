@@ -96,17 +96,16 @@ import {
   Megaphone,
   MessageSquare,
   Plus,
-  Send,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Target,
   Trash2,
-  Twitter,
   Upload,
   Users,
   X,
 } from "lucide-react";
+import { XLogo } from "@/components/icons/XLogo";
 import { cn } from "@/lib/utils";
 import { useRightRailOverride } from "@/components/nav/RightRailOverrideContext";
 import { useSigma } from "@/lib/solana/useSigma";
@@ -213,7 +212,6 @@ export interface LaunchCreateSubmitPayload {
   imageUrl: string | null;
   socials: {
     twitter?: string;
-    telegram?: string;
     website?: string;
   };
   /** Product toggles captured from the contracts cue cards. The page
@@ -1310,7 +1308,6 @@ export function LaunchCreateInline({
   // ── Social links (collapsible) ───────────────────────────────
   const [socialsOpen, setSocialsOpen] = useState(false);
   const [twitter, setTwitter] = useState("");
-  const [telegram, setTelegram] = useState("");
   const [website, setWebsite] = useState("");
 
   // ── Community (step 2 — §3.2, the audit's §9 in this build) ────────────
@@ -2108,7 +2105,6 @@ export function LaunchCreateInline({
           gated,
           communityMinHoldRaw: communityMinHoldRawFor("robinhood"),
           twitterUrl: twitter.trim() || undefined,
-          telegramUrl: telegram.trim() || undefined,
           websiteUrl: website.trim() || undefined,
           // ── THE SPLIT, as signed into createLaunchSplit (pivot §6.6) ──
           // The route re-validates the sum and the wallet rule through the
@@ -2600,7 +2596,6 @@ export function LaunchCreateInline({
           banner: bannerFile,
           socials: {
             twitter: twitter.trim() || undefined,
-            telegram: telegram.trim() || undefined,
             website: website.trim() || undefined,
           },
           // The FirstBuyModal's answer (0 = Skip / not offered). Sent by
@@ -2689,7 +2684,6 @@ export function LaunchCreateInline({
             imageUrl: result.imageUrl,
             socials: {
               twitter: twitter.trim() || undefined,
-              telegram: telegram.trim() || undefined,
               website: website.trim() || undefined,
             },
             features: {
@@ -3621,27 +3615,19 @@ export function LaunchCreateInline({
             >
               <div className="space-y-2.5">
                 <SocialInput
-                  icon={<Twitter size={13} />}
-                  value={twitter}
-                  onChange={setTwitter}
-                  placeholder="twitter.com/yourproject"
-                  ariaLabel="Twitter URL"
-                  accent={A}
-                />
-                <SocialInput
-                  icon={<Send size={13} />}
-                  value={telegram}
-                  onChange={setTelegram}
-                  placeholder="t.me/yourproject"
-                  ariaLabel="Telegram URL"
-                  accent={A}
-                />
-                <SocialInput
                   icon={<Globe2 size={13} />}
                   value={website}
                   onChange={setWebsite}
                   placeholder="yourproject.fun"
                   ariaLabel="Website URL"
+                  accent={A}
+                />
+                <SocialInput
+                  icon={<XLogo size={12} />}
+                  value={twitter}
+                  onChange={setTwitter}
+                  placeholder="x.com/yourproject"
+                  ariaLabel="X URL"
                   accent={A}
                 />
               </div>

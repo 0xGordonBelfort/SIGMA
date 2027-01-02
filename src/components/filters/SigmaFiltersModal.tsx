@@ -41,7 +41,6 @@ import {
   Radio,
   RotateCcw,
   Search,
-  Send,
   Share2,
   Upload,
   X,
@@ -130,9 +129,9 @@ import { VIEW_ICON } from "./viewIcons";
 
 type ModalTab = TabKey | "display";
 
-/** Socials toggles in the founder's order, in Axiom's three rows (4 / 3 / 3). */
+/** Socials toggles in the founder's order, three to a row. No Telegram (founder, 2027-01-02). */
 const SOCIAL_ROWS: readonly (readonly ToggleFieldKey[])[] = [
-  ["socials.dexPaid", "socials.twitter", "socials.website", "socials.telegram"],
+  ["socials.dexPaid", "socials.twitter", "socials.website"],
   ["socials.tiktok", "socials.atLeastOne", "socials.onlyLive"],
   ["socials.xProfileOnly", "socials.noX", "socials.onlyX"],
 ];
@@ -141,7 +140,6 @@ const SOCIAL_ICON: Partial<Record<ToggleFieldKey, ReactNode>> = {
   "socials.dexPaid": <BadgeDollarSign size={13} />,
   "socials.twitter": <XLogo size={12} />,
   "socials.website": <Globe size={13} />,
-  "socials.telegram": <Send size={13} />,
   "socials.tiktok": <Music2 size={13} />,
   "socials.atLeastOne": <Share2 size={13} />,
   "socials.onlyLive": <Radio size={13} />,
@@ -813,7 +811,7 @@ export function SigmaFiltersModal({ request }: { request: SigmaFiltersModalReque
     <div className="space-y-4">
       <div className={cn(WELL, "space-y-2 p-3")}>
         {SOCIAL_ROWS.map((row, i) => (
-          <div key={i} className={cn("grid grid-cols-2 gap-2", row.length === 4 ? "md:grid-cols-4" : "md:grid-cols-3")}>
+          <div key={i} className="grid grid-cols-2 gap-2 md:grid-cols-3">
             {row.map(toggleChipFor)}
           </div>
         ))}

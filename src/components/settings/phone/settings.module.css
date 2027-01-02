@@ -247,7 +247,7 @@
 }
 
 .address + .row::before,
-.entry + .entry::before {
+.model + .model::before {
   left: 64px;
 }
 
@@ -275,54 +275,27 @@
   background: rgba(255, 255, 255, 0.07);
 }
 
-/* One that is written in. */
-.entry input {
-  flex: 1;
-  min-width: 0;
-  height: 52px;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: none;
-  font-size: 16px;
-  font-weight: 500;
-  color: #fff;
-  text-overflow: ellipsis;
+/* One of Maxx's models: its logo on a plate, what it may do, and what is in its wallet. */
+.model {
+  min-height: 62px;
 }
 
-.entry input::placeholder,
-.field input::placeholder {
-  color: #6b6c76;
+.logo.logo {
+  margin-right: 0;
 }
 
-.entry {
-  min-height: 56px;
-}
-
-.entryName {
+.holds {
   flex: none;
-  width: 86px;
   margin-left: 12px;
   font-size: 16px;
-  font-weight: 550;
-  line-height: 22px;
+  font-weight: 600;
+  line-height: 20px;
 }
 
-.entryWords {
-  flex: 1;
-  font-size: 16px;
-  font-weight: 500;
-  color: #9899a3;
-}
-
-.entry .icon {
-  margin-right: -6px;
-}
-
-/* The slide's foot is a drawer's, let down into its padding: here it stands on the page. */
-.saving {
-  margin-top: 14px;
-  padding-bottom: 20px;
+.begins {
+  font-size: 15px;
+  font-weight: 700;
+  color: #4de6fb;
 }
 
 /* ── Privacy: a name, and the sentence it stands for ── */
@@ -454,6 +427,10 @@
   font-size: 16px;
   font-weight: 500;
   color: #fff;
+}
+
+.field input::placeholder {
+  color: #6b6c76;
 }
 
 .under {

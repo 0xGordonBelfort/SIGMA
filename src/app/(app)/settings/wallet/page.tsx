@@ -37,7 +37,7 @@ import { WalletPhone } from "@/components/settings/phone/SettingsPhone";
 import { PrimaryWalletCard } from "@/components/wallet/PrimaryWalletCard";
 import { WalletMenu } from "@/components/profile/WalletMenu";
 import { BackToSettings } from "@/components/nav/BackToSettings";
-import { xHandleOf } from "../reads";
+import { otherAccountsOf, xHandleOf } from "../reads";
 import { OtherWalletsEditor } from "./OtherWalletsEditor";
 
 export const dynamic = "force-dynamic";
@@ -71,14 +71,14 @@ const shownWallets = (user: Viewer) => ({
 });
 
 async function OwnPhoneWallet({ user }: { user: Viewer }) {
-  const [demo, xHandle] = await Promise.all([getDemoMode(), xHandleOf(user.id)]);
+  const [demo, xHandle, accounts] = await Promise.all([getDemoMode(), xHandleOf(user.id), otherAccountsOf(user.id)]);
   const book = demoProfilePortfolio(user.username, demo);
   return (
     <WalletPhone
       username={user.username}
       xHandle={xHandle}
       outside={user.walletAddress ?? null}
-      others={shownWallets(user)}
+      accounts={accounts}
       book={book ? { valueUsd: book.valueUsd, cashUsd: book.cashUsd } : null}
     />
   );

@@ -892,7 +892,6 @@ function TokenHeader() {
                   : `https://${TOKEN.website}`
                 : null
             }
-            telegram={TOKEN.telegram}
             creatorRef={creatorRef}
           />
 

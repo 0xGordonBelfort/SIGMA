@@ -84,7 +84,6 @@ export type FilterSet = {
     dexPaid: boolean;
     twitter: boolean;
     website: boolean;
-    telegram: boolean;
     tiktok: boolean;
     atLeastOne: boolean;
     onlyLive: boolean;
@@ -170,7 +169,6 @@ export function emptySet(): FilterSet {
       dexPaid: false,
       twitter: false,
       website: false,
-      telegram: false,
       tiktok: false,
       atLeastOne: false,
       onlyLive: false,
@@ -420,7 +418,6 @@ const zSet = z
         dexPaid: zFlag,
         twitter: zFlag,
         website: zFlag,
-        telegram: zFlag,
         tiktok: zFlag,
         atLeastOne: zFlag,
         onlyLive: zFlag,
@@ -664,16 +661,15 @@ export function getToggle(set: FilterSet, key: ToggleFieldKey): boolean {
 
 /** Turning a toggle ON deselects the toggles it contradicts (doc §3.3
  *  semantics 5): Twitter ↔ No X link; X profile only ↔ No X link; Only X ↔
- *  Website, Telegram and TikTok. Only X ↔ No X link is added here too — it
+ *  Website and TikTok. Only X ↔ No X link is added here too — it
  *  is the same contradiction (Only X needs an X link), and leaving both on
  *  would silently match nothing. */
 const EXCLUSIVE: Partial<Record<ToggleFieldKey, ToggleFieldKey[]>> = {
   "socials.twitter": ["socials.noX"],
   "socials.xProfileOnly": ["socials.noX"],
   "socials.noX": ["socials.twitter", "socials.xProfileOnly", "socials.onlyX"],
-  "socials.onlyX": ["socials.website", "socials.telegram", "socials.tiktok", "socials.noX"],
+  "socials.onlyX": ["socials.website", "socials.tiktok", "socials.noX"],
   "socials.website": ["socials.onlyX"],
-  "socials.telegram": ["socials.onlyX"],
   "socials.tiktok": ["socials.onlyX"],
 };
 

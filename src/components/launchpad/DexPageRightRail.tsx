@@ -24,16 +24,14 @@ import {
   ArrowDownUp,
   Check,
   ChevronDown,
-  ExternalLink,
   Globe2,
   Loader2,
-  Send,
   Star,
-  Twitter,
   Users,
   Wallet,
   X,
 } from "lucide-react";
+import { XLogo } from "@/components/icons/XLogo";
 import { cn } from "@/lib/utils";
 import { isValidMintParam } from "@/lib/launchpad/mintParam";
 import { NoWalletError, TxError } from "@/lib/solana/useSigma";
@@ -306,44 +304,32 @@ function PinnedTokenSection({
 
       <p className="text-[11px] text-ink-300 leading-snug">{token.tagline}</p>
 
-      {/* Socials — small icon row. Each present social renders as
-          its own pill; missing ones simply hide. */}
+      {/* Website and X, as icons alone (founder, 2027-01-02); a missing one
+          simply hides. */}
       {token.socials && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          {token.socials.twitter && (
-            <a
-              href={token.socials.twitter}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
-            >
-              <Twitter size={10} />
-              Twitter
-              <ExternalLink size={8} className="opacity-70" />
-            </a>
-          )}
-          {token.socials.telegram && (
-            <a
-              href={token.socials.telegram}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
-            >
-              <Send size={10} />
-              Telegram
-              <ExternalLink size={8} className="opacity-70" />
-            </a>
-          )}
+        <div className="flex items-center gap-1.5">
           {token.socials.website && (
             <a
               href={token.socials.website}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2 h-6 rounded-full bg-white/5 border border-white/15 text-[10px] font-bold text-ink-200 hover:bg-white/10 hover:text-white transition"
+              aria-label="Website"
+              title="Website"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition"
             >
-              <Globe2 size={10} />
-              Website
-              <ExternalLink size={8} className="opacity-70" />
+              <Globe2 size={13} />
+            </a>
+          )}
+          {token.socials.twitter && (
+            <a
+              href={token.socials.twitter}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="X"
+              title="X"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md bg-white/5 border border-white/15 text-ink-200 hover:bg-white/10 hover:text-white transition"
+            >
+              <XLogo size={11} />
             </a>
           )}
         </div>

@@ -1,25 +1,28 @@
 "use client";
 
 // Settings, Wallet, on the phone: what the account is worth, the way in and the way out, the two
-// addresses money can be sent to, and the ones that are only shown on the profile. Every way of
-// moving money is a drawer the profile has already (profile/phone/AddCash, MoreCash).
+// addresses money can be sent to, the reader's other accounts, and the wallets that Maxx's models
+// trade with. Every way of moving money is a drawer that there is already (profile/phone/AddCash,
+// MoreCash, max/phone/ModelsSheet).
 
 import { useCallback, useEffect, useState } from "react";
 import { Link2, QrCode } from "lucide-react";
-import type { OtherWallet } from "@/app/(app)/settings/wallet/useOtherWallets";
 import { useIdleWarm, warmableLazy } from "@/components/dock/warmableLazy";
 import { ChainPlate } from "@/components/filters/primitives/ChainMark";
+import { maxUnlocked } from "@/components/max/phone/unlocked";
 import { Door, warmDoor } from "@/components/post/phone/door";
 import type { DoorAsk } from "@/components/post/phone/ThesisDoor";
 import type { Held } from "@/components/profile/phone/book";
 import { cardOf } from "@/components/profile/phone/chartOf";
 import f from "@/components/profile/phone/funds.module.css";
+import type { Payee } from "@/components/profile/phone/MoreCash";
 import { useDepositAddress } from "@/components/profile/phone/useDepositAddress";
 import { useOwnWorth } from "@/components/profile/phone/useOwnWorth";
 import { splitUsd } from "@/components/profile/phone/worthMath";
 import c from "@/components/rewards/phone/controls.module.css";
 import { ChartSheet } from "@/components/token/phone/ChartSheets";
 import { copyText } from "@/components/token/phone/copyText";
+import { practiceOn } from "@/components/token/phone/practice";
 import { shortWallet } from "@/lib/dashboard/preLaunch";
 import { usePrivySdkStatus, usePrivySnapshot } from "@/lib/privy/PrivyAppProvider";
 import { useSigmaWallet } from "@/lib/privy/usePrivyWallet";
@@ -27,7 +30,7 @@ import { encodeQr, qrPath } from "@/lib/qr/encode";
 import { money } from "@/lib/rewards/types";
 import { cn } from "@/lib/utils";
 import { CopyIcon } from "./CopyIcon";
-import { OtherWallets } from "./OtherWallets";
+import { OtherAccounts, type OtherAccount } from "./OtherAccounts";
 import { Group, Over, Row, SettingsFrame } from "./SettingsFrame";
 import s from "./settings.module.css";
 
@@ -38,6 +41,10 @@ const Add = warmableLazy(
 const More = warmableLazy(
   () => import("@/components/profile/phone/MoreCash"),
   (m) => m.MoreCash
+);
+const Models = warmableLazy(
+  () => import("./ModelWallets"),
+  (m) => m.ModelWallets
 );
 
 /** Robinhood first (founder, 2026-12-24). Its address is the same on every other network of its kind. */
@@ -107,18 +114,37 @@ function Code({ network, onClose }: { network: Network; onClose: () => void }) {
   );
 }
 
+/** Whether this account has Maxx, or a model's wallet from when it had him. */
+function useHasModels(): boolean {
+  const [has, setHas] = useState(false);
+  useEffect(() => {
+    if (practiceOn()) setHas(true);
+    else void maxUnlocked().then(setHas);
+  }, []);
+  return has;
+}
+
+/** In a practice run two pretend ones: whoever looks at the page has perhaps none. */
+function useAccounts(theirs: readonly OtherAccount[]): readonly OtherAccount[] {
+  const [samples, setSamples] = useState<readonly OtherAccount[] | null>(null);
+  useEffect(() => {
+    if (practiceOn()) void import("./accountSamples").then((m) => setSamples(m.SAMPLE_ACCOUNTS));
+  }, []);
+  return samples ?? theirs;
+}
+
 export function WalletPage({
   username,
   xHandle,
   outside,
-  others,
+  accounts,
   book,
 }: {
   username: string;
   xHandle: string | null;
-  /** A Solana wallet from before Sigma made its own. */
+  /** A Solana wallet of their own, from before Sigma made one. */
   outside: string | null;
-  others: Record<OtherWallet, string | null>;
+  accounts: readonly OtherAccount[];
   /** The sample's, under the Demo switch. */
   book: { valueUsd: number; cashUsd: number } | null;
 }) {
@@ -127,7 +153,9 @@ export function WalletPage({
   const cash = book?.cashUsd ?? worth.cashUsd;
   const figure = usd === null ? null : splitUsd(usd);
   const wallet = useSigmaWallet();
-  const [drawer, setDrawer] = useState<"add" | "out" | Network | null>(null);
+  const others = useAccounts(accounts);
+  const models = useHasModels();
+  const [drawer, setDrawer] = useState<"add" | "out" | Network | { to: Payee } | null>(null);
   const close = useCallback(() => setDrawer(null), []);
   const [buying, setBuying] = useState<DoorAsk | null>(null);
   const buy = useCallback((on: Held) => {
@@ -166,13 +194,20 @@ export function WalletPage({
         {NETWORKS.map((n) => (
           <Address key={n.chain} network={n} onCode={() => setDrawer(n)} />
         ))}
-        <Row mark={<Link2 size={20} />} tile name="Connect a wallet" onClick={() => void wallet.connectViaWalletConnect()} />
+        <Row mark={<Link2 size={20} />} tile name="Connect a wallet" value={outside ? shortWallet(outside) : undefined} onClick={() => void wallet.connectViaWalletConnect()} />
       </Group>
-      <OtherWallets initial={others} solana={outside} />
+      <OtherAccounts accounts={others} onSend={(to) => setDrawer({ to })} />
+      {models ? <Models.Component /> : null}
 
       {drawer === "add" ? <Add.Component onToken={buy} onClose={close} /> : null}
       {drawer === "out" ? <More.Component cashUsd={book?.cashUsd ?? null} username={username} xHandle={xHandle} out onClose={close} /> : null}
-      {drawer !== null && typeof drawer === "object" ? <Code network={drawer} onClose={close} /> : null}
+      {drawer !== null && typeof drawer === "object" ? (
+        "to" in drawer ? (
+          <More.Component cashUsd={book?.cashUsd ?? null} username={username} xHandle={xHandle} to={drawer.to} onClose={close} />
+        ) : (
+          <Code network={drawer} onClose={close} />
+        )
+      ) : null}
       {buying ? <Door.Component ask={buying} onGone={() => setBuying(null)} /> : null}
     </SettingsFrame>
   );

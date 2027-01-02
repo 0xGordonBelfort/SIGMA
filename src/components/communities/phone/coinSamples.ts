@@ -31,7 +31,7 @@ export function practiceCoin(as = ""): CoinOf {
     change24hPct: long ? -12.34 : 3.42,
     holderCount: long ? 128_400 : 3_412,
     memberCount: long ? 128_400 : 1_247,
-    socials: { website: "https://example.com", twitter: "https://x.com/example", telegram: "https://t.me/example" },
+    socials: { website: "https://example.com", twitter: "https://x.com/example" },
     motif,
     hue,
     chatEnabled: true,

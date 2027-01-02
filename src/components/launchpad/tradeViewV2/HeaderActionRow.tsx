@@ -3,7 +3,7 @@
 // HeaderActionRow — the /token-trade-full social/action icon row ported for the
 // TradeViewV2 token header. It replaces the old X + instagram social links and
 // sits below the creator name + metrics. Left→right order:
-//   Bell (Alerts) · Telegram · Website · X · Creator Rewards · Liquidity ·
+//   Bell (Alerts) · Website · X · Creator Rewards · Liquidity ·
 //   Heart counter · Diamond counter
 //
 // The Heart + Diamond counters run on the app's REAL DiamondRewards reward-bus
@@ -15,7 +15,7 @@
 // animations are identical.
 
 import React, { useEffect, useState } from "react";
-import { Bell, Droplet, Globe, Heart, Send, Star } from "lucide-react";
+import { Bell, Droplet, Globe, Heart, Star } from "lucide-react";
 import { DiamondGlyph } from "@/components/ui/DiamondGlyph";
 import { useDiamondRewards } from "@/components/rewards/DiamondRewards";
 import { Popover, XLogo } from "@/components/launchpad/TerminalTokenRow";
@@ -185,7 +185,6 @@ export function HeaderActionRow({
   xHref,
   website,
   webHref,
-  telegram,
   creatorRef,
 }: {
   /** Token mint — keys the Watchlist star into the app's real favorites
@@ -196,7 +195,6 @@ export function HeaderActionRow({
   xHref: string | null;
   website: string | null;
   webHref: string | null;
-  telegram: string | null;
   creatorRef?: React.RefObject<HTMLElement | null>;
 }) {
   const launch = useTv2Launch();
@@ -263,19 +261,6 @@ export function HeaderActionRow({
           );
         }}
       />
-      {telegram && (
-        <HeaderGridIcon
-          tone="neutral"
-          label="Telegram"
-          desc="Join the Telegram community for this token."
-          href={
-            /^https?:\/\//i.test(telegram)
-              ? telegram
-              : `https://t.me/${telegram.replace(/^@/, "")}`
-          }
-          icon={<Send size={15} />}
-        />
-      )}
       {website && webHref && (
         <HeaderGridIcon
           tone="neutral"
@@ -288,7 +273,7 @@ export function HeaderActionRow({
       {xHandle && xHref && (
         <HeaderGridIcon
           tone="neutral"
-          label="X / Twitter"
+          label="X"
           desc={xHandle}
           href={xHref}
           icon={<XLogo size={14} />}

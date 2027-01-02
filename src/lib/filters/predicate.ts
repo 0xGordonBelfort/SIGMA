@@ -64,7 +64,7 @@ export type RowQuote = "native" | "usdc" | "usdt" | "stock" | "other";
 
 /** Boolean facts the socials / audit toggles read. All unknown (null) in
  *  Stage 1 — no board serves a real value for any of them yet. */
-export type RowFlag = "dexPaid" | "twitter" | "website" | "telegram" | "tiktok" | "live" | "xProfile" | "devSold";
+export type RowFlag = "dexPaid" | "twitter" | "website" | "tiktok" | "live" | "xProfile" | "devSold";
 
 export type FilterableRow = {
   /** null = unknown chain (passes any single-chain scope unfiltered). */
@@ -91,7 +91,7 @@ function unknownValues(): Record<RangeFieldKey, number | null> {
 }
 
 function unknownFlags(): Record<RowFlag, boolean | null> {
-  return { dexPaid: null, twitter: null, website: null, telegram: null, tiktok: null, live: null, xProfile: null, devSold: null };
+  return { dexPaid: null, twitter: null, website: null, tiktok: null, live: null, xProfile: null, devSold: null };
 }
 
 /** A finite number, else null. Accepts `number | null | undefined` so the
@@ -280,15 +280,14 @@ const TOGGLE_TEST: Record<ToggleFieldKey, RowTest> = {
   "socials.dexPaid": (r) => r.flags.dexPaid === true,
   "socials.twitter": (r) => r.flags.twitter === true,
   "socials.website": (r) => r.flags.website === true,
-  "socials.telegram": (r) => r.flags.telegram === true,
   "socials.tiktok": (r) => r.flags.tiktok === true,
   "socials.atLeastOne": (r) =>
-    r.flags.twitter === true || r.flags.website === true || r.flags.telegram === true || r.flags.tiktok === true,
+    r.flags.twitter === true || r.flags.website === true || r.flags.tiktok === true,
   "socials.onlyLive": (r) => r.flags.live === true,
   "socials.xProfileOnly": (r) => r.flags.xProfile === true,
   "socials.noX": (r) => r.flags.twitter === false,
   "socials.onlyX": (r) =>
-    r.flags.twitter === true && r.flags.website === false && r.flags.telegram === false && r.flags.tiktok === false,
+    r.flags.twitter === true && r.flags.website === false && r.flags.tiktok === false,
 };
 
 /** A range's parsed bounds in the field's unit (age → seconds), or null when

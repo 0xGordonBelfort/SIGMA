@@ -95,7 +95,7 @@
 //   2. DockMarketActionRow grew the LINK tiles it never had (market page
 //      / creator / on-chain escrow contract). It carried stats only.
 //      A prediction market has NO socials bag, so there is deliberately
-//      no X / Telegram / external-website tile — see that component.
+//      no X / external-website tile — see that component.
 //   3. The Creators/token branch now renders DockHeroHeader with
 //      DockTokenActionRow (HeaderActionRow's FULL tile set — the token
 //      can honestly offer Creator Rewards + Liquidity, which the pre-sale
@@ -243,7 +243,6 @@ import {
   // Round 44 — the launch engagement bar's two non-heart controls.
   MessageCircle,
   Repeat2,
-  Send,
   Star,
   TrendingUp,
   // 2026-10-17 — the chat seat's face when a chat-off pre-launch docks its
@@ -1668,7 +1667,7 @@ function DockLaunchEngagementRow({
   );
 }
 
-/** The LAUNCH LINK TILES — Telegram · Website · X · Contract.
+/** The LAUNCH LINK TILES — Website · X · Contract.
  *
  *  Round 42: extracted out of DockPresaleActionRow so the creator-token
  *  row renders the IDENTICAL tiles (same order, same icons, same URL
@@ -1957,30 +1956,10 @@ function SemiTokenWatchlistControl({
   );
 }
 
-function DockLaunchLinkTiles({
-  launch,
-  /** Only reaches the Telegram hover copy. */
-  subject,
-}: {
-  launch: LaunchCardData;
-  subject: "pre-sale" | "token";
-}) {
+function DockLaunchLinkTiles({ launch }: { launch: LaunchCardData }) {
   const socials = launch.socials ?? {};
   return (
     <>
-      {socials.telegram && (
-        <HeaderGridIcon
-          tone="neutral"
-          label="Telegram"
-          desc={`Join the Telegram community for this ${subject}.`}
-          href={
-            /^https?:\/\//i.test(socials.telegram)
-              ? socials.telegram
-              : `https://t.me/${socials.telegram.replace(/^@/, "")}`
-          }
-          icon={<Send size={15} />}
-        />
-      )}
       {socials.website && (
         <HeaderGridIcon
           tone="neutral"
@@ -1997,7 +1976,7 @@ function DockLaunchLinkTiles({
       {socials.twitter && (
         <HeaderGridIcon
           tone="neutral"
-          label="X / Twitter"
+          label="X"
           desc={socials.twitter}
           href={
             /^https?:\/\//i.test(socials.twitter)
@@ -2047,7 +2026,7 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
         label={l.ticker}
       />
       <DockWatchlistTile mint={l.mint} subject="pre-sale" />
-      <DockLaunchLinkTiles launch={l} subject="pre-sale" />
+      <DockLaunchLinkTiles launch={l} />
       {pct != null && (
         <HeaderGridIcon
           wide
@@ -2080,7 +2059,7 @@ function DockPresaleActionRow({ token }: { token: Tv2TokenData }) {
  *  the two entries a pre-sale had to drop are both legitimate here —
  *  Liquidity (there is a pool); Creator Rewards went with the retired
  *  contract (beta item 24, 2026-10-23). Order matches HeaderActionRow exactly:
- *    Alerts · Watchlist · Telegram · Website · X · Contract ·
+ *    Alerts · Watchlist · Website · X · Contract ·
  *    Liquidity · ♥ · ◆
  *  with Contract slotted after the socials, matching where the pre-sale
  *  row already puts it, so the two dock rows read as one system.
@@ -2121,7 +2100,7 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
         label={l.ticker}
       />
       <DockWatchlistTile mint={l.mint} subject="token" />
-      <DockLaunchLinkTiles launch={l} subject="token" />
+      <DockLaunchLinkTiles launch={l} />
       {/* "Creator Rewards" tile removed (beta item 24): the contract is
           retired — Gold Standard, Big Red and Bagwork are current. */}
       {/* Liquidity opens the Terminal's real Add Liquidity flow for this
@@ -2173,10 +2152,10 @@ function DockTokenActionRow({ token }: { token: Tv2TokenData }) {
  *      (sources that don't carry it hand us null), so it hides too.
  *
  *  What it deliberately does NOT carry, and why, so nobody re-adds it:
- *  there is NO external website / X / Telegram for a prediction market.
+ *  there is NO external website / X for a prediction market.
  *  PredictionMarket has no socials JSON and no website column — those
- *  three tiles on the pre-sale/token rows read `launch.socials`, which
- *  has no analogue here. Inventing hrefs for them would put three dead
+ *  two tiles on the pre-sale/token rows read `launch.socials`, which
+ *  has no analogue here. Inventing hrefs for them would put two dead
  *  links on every market, so the row carries the three real ones instead.
  *
  *  `slug` and `createdBy` are INTERNAL routes; HeaderGridIcon renders

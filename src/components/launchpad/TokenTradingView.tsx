@@ -61,7 +61,6 @@ import {
   Plus,
   Repeat2,
   Search,
-  Send,
   Settings2,
   Star,
   Users,
@@ -775,7 +774,6 @@ function TopBar({
   const xUrl = launch.socials?.twitter ?? `https://x.com/${launch.creator}`;
   const webUrl =
     launch.socials?.website ?? `https://${launch.ticker.toLowerCase()}.fun`;
-  const tgUrl = launch.socials?.telegram ?? `https://t.me/${launch.creator}`;
   const cleanUrl = (u: string) =>
     u.replace(/^https?:\/\//, "").replace(/\/$/, "");
 
@@ -1065,7 +1063,7 @@ function TopBar({
           ))}
           <HeaderGridIcon
             tone="neutral"
-            label="X / Twitter"
+            label="X"
             desc={cleanUrl(xUrl)}
             href={xUrl}
             icon={<XLogo size={14} />}
@@ -1076,13 +1074,6 @@ function TopBar({
             desc={cleanUrl(webUrl)}
             href={webUrl}
             icon={<Globe size={15} />}
-          />
-          <HeaderGridIcon
-            tone="neutral"
-            label="Telegram"
-            desc={cleanUrl(tgUrl)}
-            href={tgUrl}
-            icon={<Send size={15} />}
           />
           <HeaderGridIcon
             tone="neutral"

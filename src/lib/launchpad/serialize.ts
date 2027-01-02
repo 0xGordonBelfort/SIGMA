@@ -56,7 +56,7 @@ export interface LaunchCardData {
   graduationSol: number;
   chartSeries: number[];
   launchedAt: string;
-  socials?: { twitter?: string; telegram?: string; website?: string };
+  socials?: { twitter?: string; website?: string };
   /** Creator enabled Degen Mode at launch. (DB column is `degenMode`;
    *  exposed as `degen` on the wire to match the launch contract.) */
   degen: boolean;
@@ -357,11 +357,10 @@ function mediaType(
 }
 
 function socialsObject(row: TokenLaunch):
-  | { twitter?: string; telegram?: string; website?: string }
+  | { twitter?: string; website?: string }
   | undefined {
-  const out: { twitter?: string; telegram?: string; website?: string } = {};
+  const out: { twitter?: string; website?: string } = {};
   if (row.twitterUrl) out.twitter = row.twitterUrl;
-  if (row.telegramUrl) out.telegram = row.telegramUrl;
   if (row.websiteUrl) out.website = row.websiteUrl;
   return Object.keys(out).length > 0 ? out : undefined;
 }

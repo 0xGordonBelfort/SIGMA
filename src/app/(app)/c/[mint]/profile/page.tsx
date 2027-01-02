@@ -57,7 +57,6 @@ export default async function CommunityProfilePage({
       bannerUrl: true,
       bannerMediaType: true,
       twitterUrl: true,
-      telegramUrl: true,
       websiteUrl: true,
       holderCount: true,
       marketCapUsd: true,
@@ -156,7 +155,6 @@ export default async function CommunityProfilePage({
     memberCount: launch.community?.memberCount ?? null,
     socials: {
       twitter: launch.twitterUrl ?? undefined,
-      telegram: launch.telegramUrl ?? undefined,
       website: launch.websiteUrl ?? undefined,
     },
     motif: extras.motif,

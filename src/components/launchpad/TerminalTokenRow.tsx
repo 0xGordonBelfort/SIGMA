@@ -48,7 +48,6 @@ import {
   PictureInPicture2,
   Quote,
   Repeat2,
-  Send,
   Shield,
   Unlock,
   Star,
@@ -1563,7 +1562,7 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
               {/* Social icons — clean, Pump.fun-style row. */}
               <SocialIcon
                 icon={<XLogo size={11} />}
-                label="X / Twitter"
+                label="X"
                 href={terminalLinks.twitter(launch.creator, entry.twitterUrl)}
               />
               {/* Website — the project's actual site (launch.socials.website,
@@ -1582,11 +1581,6 @@ export const TerminalTokenRow = memo(function TerminalTokenRow({
                   }
                 />
               )}
-              <SocialIcon
-                icon={<Send size={12} />}
-                label="Telegram"
-                href={`https://t.me/${launch.creator}`}
-              />
               <SocialIcon
                 icon={<ExternalLink size={12} />}
                 label="Solscan"
@@ -2161,7 +2155,7 @@ function Sparkline({ points, up }: { points: number[]; up: boolean }) {
   );
 }
 
-/** A single clean social-link icon button (X / website / Telegram /
+/** A single clean social-link icon button (X / website /
  *  explorer) — Pump.fun-style. Opens in a new tab; stops card click. */
 export function SocialIcon({
   icon,

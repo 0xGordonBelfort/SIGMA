@@ -7,18 +7,17 @@
 import { useState, type CSSProperties } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { ChevronLeft, Crown, Globe, MessagesSquare, Send } from "lucide-react";
+import { ChevronLeft, Crown, MessagesSquare } from "lucide-react";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import { PhoneGround } from "@/components/feed/home/PhoneGround";
 import { useLinkedToken } from "@/components/frats/useLinkedToken";
 import { BadgeRow } from "@/components/org/BadgeIcon";
-import { XMark } from "@/components/profile/phone/marks";
 import f from "@/components/profile/phone/profile.module.css";
 import t from "@/components/profile/phone/lists.module.css";
 import { Moved } from "@/components/profile/phone/Row";
 import { oneLine } from "@/components/profile/phone/worthMath";
+import { LinkIcons } from "@/components/token/phone/LinkIcons";
 import type { TabToken } from "@/components/token/phone/tabToken";
-import x from "@/components/token/phone/tokenTabs.module.css";
 import { inter } from "@/lib/fonts/inter";
 import { cn } from "@/lib/utils";
 import type { TokenProfileTab } from "../TokenProfileTabs";
@@ -40,26 +39,6 @@ function Cover({ url, kind }: { url: string; kind: string | null }) {
   if (kind === "video" || /\.(mp4|webm|mov)$/i.test(url)) return <video src={url} autoPlay muted loop playsInline className="h-full w-full object-cover" />;
   // eslint-disable-next-line @next/next/no-img-element
   return <img src={url} alt="" className="h-full w-full object-cover" />;
-}
-
-/** Where else it is to be found. */
-function Links({ of }: { of: CoinOf["socials"] }) {
-  const links = [
-    { name: "Website", to: webLink(of.website), icon: <Globe size={17} strokeWidth={2} aria-hidden="true" /> },
-    { name: "X/Twitter", to: webLink(of.twitter), icon: <XMark size={15} /> },
-    { name: "Telegram", to: webLink(of.telegram), icon: <Send size={15} strokeWidth={2} aria-hidden="true" /> },
-  ].filter((l) => l.to !== null);
-  if (links.length === 0) return null;
-  return (
-    <div className={s.links}>
-      {links.map((l) => (
-        <a key={l.name} className={cn(x.link, s.reach)} href={l.to ?? undefined} target="_blank" rel="noopener noreferrer nofollow">
-          {l.icon}
-          {l.name}
-        </a>
-      ))}
-    </div>
-  );
 }
 
 function Top({ coin, at }: { coin: CoinOf; at: ReturnType<typeof standsAt> }) {
@@ -119,7 +98,7 @@ function Top({ coin, at }: { coin: CoinOf; at: ReturnType<typeof standsAt> }) {
             <li className={f.none}>{creatorWords(creator)}</li>
           )}
         </ul>
-        <Links of={coin.socials} />
+        <LinkIcons website={webLink(coin.socials.website)} xUrl={webLink(coin.socials.twitter)} />
       </div>
     </header>
   );

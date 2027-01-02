@@ -17,7 +17,7 @@
 // figures for one thing on one screen would be one too many.
 
 import { useMemo, useState, type ReactNode } from "react";
-import { Check, ChevronRight, Contact, Copy, Globe, Search, Send } from "lucide-react";
+import { Check, ChevronRight, Contact, Copy, Search } from "lucide-react";
 import { useTv2Display, useTv2Launch } from "@/components/launchpad/tradeViewV2/tokenContext";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 import type { MembersAnswer } from "@/lib/holders/types";
@@ -26,21 +26,13 @@ import type { TapeKey, TapeWindow, TokenAbout } from "@/lib/marketTokens/tokenFe
 import { STOCK_TOKEN_IS, stockIssuer } from "@/lib/stocks/spotEquities";
 import { demoTokenHolders, demoTokenTrades } from "@/lib/terminal/demoTokenTables";
 import { cn } from "@/lib/utils";
+import { LinkIcons } from "./LinkIcons";
 import { countCompact, usdCompact } from "./phoneTokenMath";
 import { agoWords, twoSides } from "./tabMath";
 import { ReadAgain, WaitingRows } from "./TabParts";
 import { factsUrl, hasLedger, holdersPage, holdersUrl, membersUrl, tallyUrl, type TabToken } from "./tabToken";
 import x from "./tokenTabs.module.css";
 import { useRead } from "./useRead";
-
-/** X's own mark, in the text's colour. */
-function XMark({ size = 17 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-      <path d="M18.24 2.25h3.31l-7.23 8.26 8.5 11.24h-6.66l-5.21-6.82-5.97 6.82H1.67l7.73-8.84L1.25 2.25h6.83l4.71 6.23 5.45-6.23Zm-1.16 17.52h1.83L7.08 4.13H5.12l11.96 15.64Z" />
-    </svg>
-  );
-}
 
 export interface AboutLine {
   name: string;
@@ -59,7 +51,6 @@ export interface AboutProps {
   searchX: string;
   website: string | null;
   xUrl: string | null;
-  telegram: string | null;
   /** The buys and sells of each window there is a count for. */
   tape: Partial<Record<TapeKey, TapeWindow | null>> | null;
   window: TapeKey;
@@ -184,28 +175,7 @@ export function AboutView(a: AboutProps) {
           </button>
         ) : null}
       </p>
-      {a.website || a.xUrl || a.telegram ? (
-        <div className={x.links}>
-          {a.website ? (
-            <a className={x.link} href={a.website} target="_blank" rel="noopener noreferrer nofollow">
-              <Globe size={18} strokeWidth={2} aria-hidden="true" />
-              Website
-            </a>
-          ) : null}
-          {a.xUrl ? (
-            <a className={x.link} href={a.xUrl} target="_blank" rel="noopener noreferrer nofollow">
-              <XMark />
-              X/Twitter
-            </a>
-          ) : null}
-          {a.telegram ? (
-            <a className={x.link} href={a.telegram} target="_blank" rel="noopener noreferrer nofollow">
-              <Send size={16} strokeWidth={2} aria-hidden="true" />
-              Telegram
-            </a>
-          ) : null}
-        </div>
-      ) : null}
+      <LinkIcons website={a.website} xUrl={a.xUrl} />
 
       {a.tape ? (
         <section className={x.part}>
@@ -389,7 +359,6 @@ export function AboutTab({
         searchX={`https://x.com/search?q=${encodeURIComponent(`$${ticker}`)}`}
         website={webLink(d.website) ?? webLink(about?.website)}
         xUrl={webLink(d.xHandle, "https://x.com/") ?? webLink(about?.xHandle, "https://x.com/")}
-        telegram={webLink(d.telegram, "https://t.me/") ?? webLink(about?.telegram, "https://t.me/")}
         tape={made ? (sampleTape?.tape ?? null) : own ? (tally.loading || tally.data?.stats ? { [span]: tally.data?.stats ?? null } : null) : (about?.tape ?? (facts.data?.partial ? {} : null))}
         window={span}
         onWindow={onSpan}

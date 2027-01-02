@@ -91,7 +91,6 @@ export interface TokenAbout {
   description: string | null;
   website: string | null;
   xHandle: string | null;
-  telegram: string | null;
   holders: {
     total: number | null;
     /** Shares of the supply, largest holders first, in percent. */
@@ -210,7 +209,6 @@ export function parseAbout(info: unknown, token: unknown, pool: unknown, address
     description: prose(i?.description),
     website: sites.map(linkOf).find((s) => s !== null) ?? null,
     xHandle: handleOf(i?.twitter_handle),
-    telegram: handleOf(i?.telegram_handle),
     holders: total !== null || split.length > 0 ? { total, split } : null,
     tape: tape && isQuote ? { "5m": flip(tape["5m"]), "1h": flip(tape["1h"]), "24h": flip(tape["24h"]) } : tape,
     marketCapUsd: num(t?.market_cap_usd) ?? num(t?.fdv_usd),

@@ -11,7 +11,7 @@
 // Mock-only sources are "none" on both boards, never "all": the Terminal route
 // hardcodes views, top10Pct, insiderPct, snipers and bundlePct to 0
 // (api/terminal/board/route.ts:180-183), and a filter backed by a hardcoded 0
-// is a filter that lies. Twitter/Website/Telegram and the X-derived toggles
+// is a filter that lies. Twitter/Website and the X-derived toggles
 // stay "none" on the Terminal until Stage 2 removes the mapper's invented
 // `x.com/<handle>` link (lib/terminal/source.ts:297, 374). Moving a field to
 // Stage 2 is a one-line edit HERE, once its data is served — not before.
@@ -266,7 +266,6 @@ export type ToggleFieldKey =
   | "socials.dexPaid"
   | "socials.twitter"
   | "socials.website"
-  | "socials.telegram"
   | "socials.tiktok"
   | "socials.atLeastOne"
   | "socials.onlyLive"
@@ -361,12 +360,11 @@ const DEFS: { [K in FieldKey]: Omit<FieldDef, "key"> } = {
   "metrics.sells24h": { label: "Num Sells 24h", name: "Num Sells 24h", section: "metrics", kind: "range", unit: null, surfaces: NONE },
 
   // Socials — toggles in the founder's order. All Stage 2 or later: Twitter is
-  // INVENTED on the Terminal today (x.com/<handle> fallback) and Website /
-  // Telegram are not serialized; the DEX join drops socials.
+  // INVENTED on the Terminal today (x.com/<handle> fallback) and Website is
+  // not serialized; the DEX join drops socials.
   "socials.dexPaid": { label: "Dex Paid", name: "Dex Paid", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   "socials.twitter": { label: "Twitter", name: "Twitter", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   "socials.website": { label: "Website", name: "Website", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
-  "socials.telegram": { label: "Telegram", name: "Telegram", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   "socials.tiktok": { label: "TikTok", name: "TikTok", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   "socials.atLeastOne": { label: "At Least One Social", name: "At Least One Social", section: "socials", kind: "toggle", unit: null, surfaces: NONE },
   // "Only Live", not Axiom's "Only Pump Live": Sigma's own live rooms

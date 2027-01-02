@@ -3,23 +3,30 @@
 //
 // Pure; cashOut.check.ts runs it.
 
+import { usdFull } from "@/components/token/phone/phoneTokenMath";
 import { wrongAddress } from "@/lib/execution/cashOutAddress";
 import type { SigmaChain } from "@/lib/wallets/chains";
 
 /** The server's own floor for a withdrawal. */
 export const OUT_MIN_USD = 1;
 
-export type Verb = "withdraw" | "send";
+/** In whole cents, as the figures on the screen are. */
+const cents = (usd: number) => Math.floor(usd * 100 + 1e-6);
+const isMore = (usd: number, than: number) => Math.round(usd * 100) > cents(than);
 
-/** What the slide says while it is off, or what it does. */
-export function outLabel(verb: Verb, usd: number, availableUsd: number | null, busy: boolean): { label: string; ready: boolean } {
-  if (busy) return { label: verb === "send" ? "Sending…" : "Withdrawing…", ready: true };
-  if (usd <= 0) return { label: "Enter an amount", ready: false };
-  if (usd < OUT_MIN_USD) return { label: "$1 minimum", ready: false };
-  if (availableUsd === null) return { label: "Reading your balance", ready: false };
-  // To the cent, as the figure on the screen is.
-  if (Math.round(usd * 100) > Math.floor(availableUsd * 100 + 1e-6)) return { label: "More than you have", ready: false };
-  return { label: verb === "send" ? "Slide to send" : "Slide to withdraw", ready: true };
+/** What stands in the way of an amount, said where the slide's words are. Null: nothing. */
+export function amountProblem(usd: number, availableUsd: number | null): string | null {
+  if (usd <= 0) return "Enter an amount";
+  if (usd < OUT_MIN_USD) return "$1 minimum";
+  if (availableUsd === null) return "Reading your balance";
+  return isMore(usd, availableUsd) ? "More than you have" : null;
+}
+
+/** What is said where less of it can go to an address than was typed (MoreCash, the note at its top).
+ *  Null: all of it can, or that is not known yet. */
+export function tooMuchThere(usd: number, thereUsd: number | null): string | null {
+  if (thereUsd === null || !isMore(usd, thereUsd)) return null;
+  return thereUsd < OUT_MIN_USD ? "Can't send to this address right now." : `At most ${usdFull(cents(thereUsd) / 100)} can go to this address now.`;
 }
 
 export interface Refusal {
@@ -36,16 +43,16 @@ const WORDS: Record<string, string> = {
   DESTINATION_IS_YOUR_OWN_WALLET: "That's your own Sigma wallet.",
   AMOUNT_TOO_SMALL: "$1 is the least that can leave.",
   INSUFFICIENT_BALANCE: "That's more than your cash balance.",
-  INSUFFICIENT_CUSTODY_ON_CHAIN: "That's more than you have on this network.",
+  INSUFFICIENT_CUSTODY_ON_CHAIN: "That's more than can go to this address right now.",
   LEDGER_UNHEALTHY: "Withdrawals are paused for a moment. Your cash is safe.",
-  CHAIN_NOT_MONEY_ENABLED: "Can't withdraw on this network right now.",
+  CHAIN_NOT_MONEY_ENABLED: "Can't send to this address right now.",
   CUSTODY_UNREADABLE: "Can't read your balance right now. Try again in a moment.",
-  NO_WALLET_ON_CHAIN: "You have no wallet on this network yet.",
+  NO_WALLET_ON_CHAIN: "Your wallet is still being set up. Try again in a moment.",
   NO_SOLANA_WALLET: "Your wallet is still loading. Try again in a moment.",
   NO_EVM_WALLET: "Your wallet is still loading. Try again in a moment.",
   INSUFFICIENT_SOL_FOR_FEE: "This wallet can't make the payment right now. Nothing was charged.",
   CANT_PAY_NETWORK: "This wallet can't make the payment right now. Nothing was charged.",
-  INVALID_DESTINATION: "That's not a wallet address on this network.",
+  INVALID_DESTINATION: "That's not a wallet address.",
   DESTINATION_NOT_A_WALLET: "That's a token account, not a wallet.",
   DESTINATION_IS_A_COIN: "That's a coin's address, not a wallet.",
   DESTINATION_MISTYPED: "Check the address. A letter in it is wrong.",
@@ -67,12 +74,16 @@ export function refusalWords({ error, balanceReleased, detail }: Refusal, chain:
 }
 
 /** The networks an address can be on. Solana's says so itself; one that starts
- *  with 0x is the same on every other network, so there only the person who
- *  owns it knows. */
+ *  with 0x is the same on every other network. */
 export function networksOf<N extends { chain: SigmaChain }>(text: string, networks: readonly N[], valid: (chain: SigmaChain, address: string) => boolean): N[] {
   const typed = text.trim();
   return typed ? networks.filter((n) => valid(n.chain, typed)) : [];
 }
+
+/** Which of those it goes to until the reader says another: Base, where wallets and exchanges
+ *  take dollars and sending them costs cents. Never the one that their cash happens to be on: an
+ *  exchange would not see it there. */
+export const usualOf = <N extends { chain: SigmaChain }>(on: readonly N[]): N | null => on.find((n) => n.chain === "base") ?? on[0] ?? null;
 
 /** The shortest a whole address gets: less is somebody still typing. */
 const WHOLE = 32;

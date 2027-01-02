@@ -11,7 +11,7 @@
 //   • square token graphic + ticker + name
 //   • a 3×2 ICON GRID (reusing the Create Token modal vocabulary):
 //       top row    → graduation status · contract perk · pair type (SOL/USDC)
-//       bottom row → X · Telegram · Website
+//       bottom row → X · Website
 //   • Price (USDC⇄SOL via header dropdown) · MCap (blue) · Age (header sort) ·
 //     5m/1h/6h/24h · Volume (window via header dropdown)
 //   • the blue teardrop Add-Liquidity button — its OWN fixed column between
@@ -35,10 +35,8 @@ import {
   Image as ImageIcon,
   Laugh,
   Lock,
-  Send,
   Star,
   Trophy,
-  Users,
   Zap,
   type LucideIcon,
   Loader2,
@@ -507,40 +505,6 @@ function XPreview({ launch }: { launch: FakeSigmaLaunch }) {
   );
 }
 
-/** Fake Telegram group preview. */
-function TgPreview({ launch }: { launch: FakeSigmaLaunch }) {
-  const members = seedNum(launch.mint + "tg", 800, 96_000);
-  const online = Math.max(8, Math.floor(members * 0.03));
-  return (
-    <div className="w-56 p-3 text-left">
-      <div className="flex items-center gap-2.5">
-        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-sky-500/20 text-[20px] leading-none ring-1 ring-inset ring-sky-400/30">
-          {launch.emoji}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-[13px] font-extrabold text-white">
-            {launch.name}
-          </div>
-          <div className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-300">
-            <Send size={10} />
-            Telegram group
-          </div>
-        </div>
-      </div>
-      <div className="mt-2 flex items-center gap-3 text-[11px]">
-        <span className="inline-flex items-center gap-1 text-ink-300">
-          <Users size={11} className="text-ink-400" />
-          <b className="text-white">{fmtCompact(members)}</b> members
-        </span>
-        <span className="inline-flex items-center gap-1 text-green-400">
-          <span className="h-1.5 w-1.5 rounded-full bg-green-400" />
-          {fmtCompact(online)} online
-        </span>
-      </div>
-    </div>
-  );
-}
-
 /** Fake website preview (browser-chrome card). */
 function WebPreview({ launch }: { launch: FakeSigmaLaunch }) {
   const domain = `${launch.ticker.toLowerCase()}.fun`;
@@ -733,7 +697,7 @@ function SigmaProfileCard({
 
 /* ── 3×2 icon grid (reuses the Create Token modal icon vocabulary) ──
    top: graduation status · contract perk · pair type
-   bottom: X · Telegram · Website — each with a rich hover preview         */
+   bottom: X · Website — each with a rich hover preview                    */
 /** The contract square's tile per badge — the badge system's glyph
  *  (src/lib/launchpad/badges.ts) in the grid's ring-tile treatment, and the
  *  badge system's copy. ⚠️ This table used to say Cash back "routes the
@@ -784,7 +748,7 @@ function RowIconGrid({
   row: DexRow;
   compact?: boolean;
   volWindow: VolWindow;
-  /** The viewer's demo switch. The X / Telegram / website tiles and the
+  /** The viewer's demo switch. The X / website tiles and the
    *  creator card's bio and follower counts are invented per mint (no token
    *  carries real socials here) — fixtures, shown only with it on. */
   demo: boolean;
@@ -984,33 +948,22 @@ function RowIconGrid({
           <button
             type="button"
             onClick={(e) => e.stopPropagation()}
-            aria-label={`${launch.ticker} on Telegram`}
-            className={cn(GRID_LINK, "group/tg")}
-          >
-            <Send size={10} />
-            <span
-              aria-hidden
-              className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-56 -translate-x-1/2 group-hover/tg:pointer-events-auto"
-            />
-            <DexPopover className="left-1/2 top-[calc(100%+8px)] -translate-x-1/2">
-              <TgPreview launch={launch} />
-            </DexPopover>
-          </button>
-          <button
-            type="button"
-            onClick={(e) => e.stopPropagation()}
             aria-label={`${launch.ticker} website`}
             className={cn(GRID_LINK, "group/web")}
           >
             <Globe size={10} />
             <span
               aria-hidden
-              className="pointer-events-none absolute right-0 top-full z-40 h-3 w-60 group-hover/web:pointer-events-auto"
+              className="pointer-events-none absolute left-1/2 top-full z-40 h-3 w-60 -translate-x-1/2 group-hover/web:pointer-events-auto"
             />
-            <DexPopover className="right-0 top-[calc(100%+8px)]">
+            <DexPopover className="left-1/2 top-[calc(100%+8px)] -translate-x-1/2">
               <WebPreview launch={launch} />
             </DexPopover>
           </button>
+          <span
+            className="h-[18px] w-[18px] rounded-[3px] bg-white/[0.05] ring-1 ring-inset ring-white/10"
+            aria-hidden
+          />
         </>
       ) : (
         [0, 1, 2].map((i) => (
