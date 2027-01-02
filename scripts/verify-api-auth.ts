@@ -70,11 +70,12 @@ const GUARDS: Record<string, Turns> = {
   "src/lib/cronAuth#isCronAuthorized": "false",
   "src/lib/cronAuth#hasCronToken": "false",
   "src/lib/internalKey#internalKeyMatches": "false",
-  // These three ask one of the above themselves (checked in 3).
+  // These ask one of the above themselves (checked in 3).
   "src/features/perps/server/testnetAccess#readRefused": "refusal",
   "src/features/perps/server/testnetAccess#sendRefused": "refusal",
   "src/lib/marketing/preLaunchServer#preLaunchAuth": "ok",
   "src/app/api/orders/_lib#orderRoute": "runs",
+  "src/app/api/max/_lib#maxGate": "ok",
 };
 /** False for nobody, so `!isAdminUser(me)` turns away whoever `!me` would. */
 const ADMIN_TESTS = new Set(["src/lib/admin#isAdminUser", "src/lib/admin#canViewGrindAddresses"]);
@@ -631,6 +632,7 @@ function theRoutes(): void {
     ["src/features/perps/server/testnetAccess.ts", "sendRefused"],
     ["src/lib/marketing/preLaunchServer.ts", "preLaunchAuth"],
     ["src/app/api/orders/_lib.ts", "orderRoute"],
+    ["src/app/api/max/_lib.ts", "maxGate"],
   ];
   for (const [path, name] of helpers) {
     const file = open(path, read(path));

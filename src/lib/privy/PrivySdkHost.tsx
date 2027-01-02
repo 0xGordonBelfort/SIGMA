@@ -67,7 +67,8 @@ import { createSolanaRpc, createSolanaRpcSubscriptions } from "@solana/kit";
 import { paymasterContext } from "@/lib/gas/policy";
 import { createEvmSendWatch, type EvmSendReport } from "@/lib/privy/evmSendWatch";
 import { networkAt, NotSent, sendQuietly, SIGN_MS, within, type ToSign, type Wanted } from "@/lib/privy/quietSend";
-import { madeAs, ownWallets } from "@/lib/privy/selectWallet";
+import { findEmbeddedWallet, madeAs, ownWallets } from "@/lib/privy/selectWallet";
+import { signMove, type MoveWay, type SignedMove } from "@/lib/max/agent/perps/send";
 // npm i viem — not previously a dependency of this repo.
 // hyperEvm and hyperliquid are BOTH exported by viem at id 999; importing
 // hyperEvm keeps the name aligned with our own "hyperevm" slug, which
@@ -179,6 +180,8 @@ type PrivySdk = {
       opts?: { address?: string }
     ) => Promise<{ signature: string }>;
   };
+  /** One more EVM wallet of the same person, for a model's perps account (modelWallets below). */
+  useCreateWallet?: () => { createWallet: (opts?: { createAdditional?: boolean }) => Promise<unknown> };
   /** Other keys on the owner's wallets, and the owner's signature over a request
    *  to Privy. Both reached ONLY through the order-permission bridge below. */
   useSigners?: () => {
@@ -597,6 +600,10 @@ function SnapshotPublisher({
   actionsRef.current = { solanaFundWallet, evmFundWallet, importWallet, connectWallet };
   const solanaAddrRef = useRef<string | null>(null);
   solanaAddrRef.current = linkedWallets.find((w) => w.chainType === "solana")?.address ?? null;
+  /** The person's own EVM wallet, which their perps account is of. Never a model's: linkedWallets
+   *  has none of those. */
+  const ownEvmRef = useRef<string | null>(null);
+  ownEvmRef.current = findEmbeddedWallet(linkedWallets, "ethereum")?.address ?? null;
   // Solana on-ramp ONLY. This used to call the root (EVM) useFundWallet with a
   // bare string, which threw "Wallet funding is not enabled" uncaught on every
   // Deposit/Fund click (e2e F2/F4). Errors are now RETHROWN on purpose: the
@@ -680,6 +687,14 @@ function SnapshotPublisher({
   const { refreshUser } = (sdk.useUser ?? (() => ({ refreshUser: async () => undefined })))();
   // Held for the bridge that gives a model its wallet ONLY (modelWallets below).
   const { createWallet: makeSolanaWallet } = useSolanaCreateWalletHook();
+  const useMakeEvm =
+    sdk.useCreateWallet ??
+    (() => ({
+      createWallet: async () => {
+        throw new Error("EVM_CREATE_UNAVAILABLE — SDK has no useCreateWallet");
+      },
+    }));
+  const { createWallet: makeEvmWallet } = useMakeEvm();
 
   const signRef = useRef({
     solSign,
@@ -695,6 +710,7 @@ function SnapshotPublisher({
     signRequest,
     refreshUser,
     makeSolanaWallet,
+    makeEvmWallet,
     wallets,
   });
   signRef.current = {
@@ -711,6 +727,7 @@ function SnapshotPublisher({
     signRequest,
     refreshUser,
     makeSolanaWallet,
+    makeEvmWallet,
     wallets,
   };
 
@@ -892,6 +909,18 @@ function SnapshotPublisher({
     []
   );
 
+  // DOLLARS BETWEEN THE PERSON'S PERPS ACCOUNT AND A MODEL'S — another sibling, and it refuses
+  // the other two's primary types as they refuse its. The caller names the model's account and
+  // an amount, and never where it goes: one end is always the person's own wallet, the other has
+  // to be an embedded one of theirs as well. What is free is read again right before it is
+  // signed, and the signature must recover to the wallet it comes from (lib/max/agent/perps/send.ts).
+  const stableSignModelMove = useCallback(async ({ way, account, amount }: { way: MoveWay; account: string; amount: string | null }): Promise<SignedMove> => {
+    const own = embeddedEvm(ownEvmRef.current ?? "", "send that");
+    const model = embeddedEvm(account, "take that");
+    const [from, to] = way === "in" ? [own, model] : [model, own];
+    return signMove({ from: from.master, to: to.master, amount }, async (typedData) => (await signed(signRef.current.evmSignTyped(typedData, { address: from.embedded.address }))).signature);
+  }, []);
+
   // PERPS TEST-NETWORK DEPOSIT (Circle CCTP, Arbitrum Sepolia → the tester's
   // own PERPS account). Two signatures out of one press: the
   // ReceiveWithAuthorization, then the extension call. The route is checked on
@@ -956,7 +985,8 @@ function SnapshotPublisher({
       amount: string;
     }): Promise<{ status: "completed" | "cancelled" }> => {
       const req = buildOnrampRequest({
-        wallets: signRef.current.wallets ?? [],
+        // (Theirs alone: a model's can stand before it.)
+        wallets: (signRef.current.wallets ?? []).filter((w) => w.address.toLowerCase() === ownEvmRef.current?.toLowerCase()),
         expected,
         chainId,
         amount,
@@ -1051,8 +1081,12 @@ function SnapshotPublisher({
       async make() {
         await signed(signRef.current.makeSolanaWallet({ createAdditional: true }));
       },
+      async makeEvm() {
+        await signed(signRef.current.makeEvmWallet({ createAdditional: true }));
+      },
+      move: stableSignModelMove,
     }),
-    []
+    [stableSignModelMove]
   );
 
   const stableSendEvmSmartWalletTransaction = useCallback(

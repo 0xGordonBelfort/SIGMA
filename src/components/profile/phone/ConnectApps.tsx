@@ -182,9 +182,9 @@ function AppStep({ app, link, drawn, onBack, onClose, onReplace, onEnded }: { ap
   );
 }
 
-export function ConnectApps({ username, xHandle, back, onBack, onClose }: { username: string; /** The X account linked to them, as the page knows it. */ xHandle: string | null; back: XReturn | null; /** What it was opened from. None where it stands by itself. */ onBack?: () => void; onClose: () => void }) {
+export function ConnectApps({ username, xHandle, back, first, onLinked, onBack, onClose }: { username: string; /** The X account linked to them, as the page knows it. */ xHandle: string | null; back: XReturn | null; /** The one it was opened for: straight to its key, and back from there. */ first?: KeyProvider; /** What was connected here just now. */ onLinked?: (app: AppId) => void; /** What it was opened from. None where it stands by itself. */ onBack?: () => void; onClose: () => void }) {
   const [drawn] = useState(practiceOn);
-  const [step, setStep] = useState<Step>({ at: "list" });
+  const [step, setStep] = useState<Step>(first ? { at: "key", app: first } : { at: "list" });
   const read = useRead<unknown>(drawn ? null : CONNECTED_APPS_URL);
   const state = parseState(read.data) ?? FALLBACK_STATE;
   // What was done here outranks an answer that was already on its way.
@@ -226,7 +226,8 @@ export function ConnectApps({ username, xHandle, back, onBack, onClose }: { user
       setBusy(app);
       await nap();
       setBusy(null);
-      return setDone((was) => ({ ...was, [app]: { as: app === "x" ? `@${username}` : null } }));
+      setDone((was) => ({ ...was, [app]: { as: app === "x" ? `@${username}` : null } }));
+      return onLinked?.(app);
     }
     if (app === "x" && state.x.configured) {
       setBusy(app);
@@ -237,7 +238,11 @@ export function ConnectApps({ username, xHandle, back, onBack, onClose }: { user
     setSaid(cannot(app));
   };
 
-  if (step.at === "key") return <KeyStep key={step.app} app={step.app} drawn={drawn} onBack={list} onClose={onClose} onDone={(link) => put(step.app, link)} />;
+  if (step.at === "key") {
+    const { app } = step;
+    const only = app === first;
+    return <KeyStep key={app} app={app} drawn={drawn} onBack={only && onBack ? onBack : list} onClose={onClose} onDone={(link) => (only && onLinked ? onLinked(app) : put(app, link))} />;
+  }
   const link = step.at === "app" ? linkOf(step.app) : null;
   if (step.at === "app" && link) {
     const { app } = step;

@@ -77,6 +77,7 @@ import type {
   TestnetApprovalRequest,
 } from "@/features/perps/hl/approvals";
 import type { SignedTestnetWithdraw } from "@/features/perps/hl/withdraw";
+import type { SignMove } from "@/lib/max/agent/perps/send";
 
 const PRIVY_APP_ID = process.env.NEXT_PUBLIC_PRIVY_APP_ID;
 
@@ -277,8 +278,15 @@ export type PrivySnapshot = {
    *  caller). `make` has Privy make one more Solana wallet of this account's, and
    *  that is all it can do; `token` is who they are, in Privy's own words, which is
    *  how the server learns what wallets there are. Signing for one goes through
-   *  signSolanaTransaction, by its address. */
-  modelWallets: { token: () => Promise<string>; make: () => Promise<void> };
+   *  signSolanaTransaction, by its address. `makeEvm` makes the second one, which
+   *  its perps account is of, and `move` signs one thing with it: dollars between
+   *  that account and this person's own, "in" or "out" (perps/send.ts). */
+  modelWallets: {
+    token: () => Promise<string>;
+    make: () => Promise<void>;
+    makeEvm: () => Promise<void>;
+    move: SignMove;
+  };
   /** False when no smart wallet is provisioned; the EVM path checks this. */
   smartWalletReady: boolean;
 };
@@ -310,7 +318,7 @@ const SNAPSHOT_STUB: PrivySnapshot = {
   depositPerpsTestnet: SDK_NOT_MOUNTED,
   fundPerpsWallet: SDK_NOT_MOUNTED,
   orderPermission: { putKeyOn: SDK_NOT_MOUNTED, takeKeysOff: SDK_NOT_MOUNTED, signList: SDK_NOT_MOUNTED },
-  modelWallets: { token: SDK_NOT_MOUNTED, make: SDK_NOT_MOUNTED },
+  modelWallets: { token: SDK_NOT_MOUNTED, make: SDK_NOT_MOUNTED, makeEvm: SDK_NOT_MOUNTED, move: SDK_NOT_MOUNTED },
   smartWalletReady: false,
 };
 

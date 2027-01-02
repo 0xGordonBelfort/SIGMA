@@ -964,11 +964,13 @@ async function main(): Promise<void> {
       revoke: [] as Array<[string, string]>,
       storage: 0,
       statuses: 0,
+      wallets: 0,
     };
     let providerAnswer: { ok: true } | { ok: false; error: string } = { ok: true };
     let storageAnswer: () => Promise<string> = async () => "ready";
     const STORED = { grok: { connected: true, hint: "AB12" }, claude: { connected: true, hint: "CD34" } };
     let statusesAnswer: () => Promise<unknown> = async () => STORED;
+    let walletsAnswer: () => Promise<unknown[]> = async () => [];
     stubModule("src/lib/prisma", { prisma: closedDb });
     stubModule("src/lib/auth", {
       getCurrentUser: async () => viewer,
@@ -996,6 +998,13 @@ async function main(): Promise<void> {
         calls.revoke.push([userId, provider]);
       },
     });
+    // The wallets made for this account's models (Max's own store reads them).
+    stubModule("src/lib/max/agent/store", {
+      walletsOf: async () => {
+        calls.wallets++;
+        return walletsAnswer();
+      },
+    });
     // Replaces the real module §3 loaded: the route must get this one.
     stubModule("src/lib/connected-apps/validate", {
       checkProviderKey: async (provider: string, key: string) => {
@@ -1009,9 +1018,11 @@ async function main(): Promise<void> {
       calls.revoke.length = 0;
       calls.storage = 0;
       calls.statuses = 0;
+      calls.wallets = 0;
       providerAnswer = { ok: true };
       storageAnswer = async () => "ready";
       statusesAnswer = async () => STORED;
+      walletsAnswer = async () => [];
     };
 
     const ENV = ["FOUNDER_EMAIL", "NEXT_PUBLIC_DEMO_MODE", "AI_KEY_ENCRYPTION_KEY"] as const;
@@ -1182,11 +1193,14 @@ async function main(): Promise<void> {
       const stateLogs: string[] = [];
       const state = (u: Viewer | null): Promise<unknown> =>
         capturing(stateLogs, () => St.getConnectedAppsState(u).then((s) => s as unknown, () => THREW as unknown));
-      type Shape = { unlocked?: unknown; storage?: unknown; keys?: unknown };
+      type Shape = { unlocked?: unknown; modelWallet?: unknown; storage?: unknown; keys?: unknown };
       const NO_KEYS = { grok: { connected: false, hint: null }, claude: { connected: false, hint: null } };
       reset();
       let s = (await state(null)) as Shape | typeof THREW;
-      check(s !== THREW && s.unlocked === false && same(s.keys, NO_KEYS), "getConnectedAppsState(null) → locked, no keys");
+      check(
+        s !== THREW && s.unlocked === false && !("modelWallet" in s) && calls.wallets === 0 && same(s.keys, NO_KEYS),
+        "getConnectedAppsState(null) → locked, no keys, and nobody's wallets are asked for"
+      );
       reset();
       s = (await state(member)) as Shape | typeof THREW;
       check(
@@ -1194,10 +1208,25 @@ async function main(): Promise<void> {
         "a member → locked, NO_KEY for both, and the key rows are never read (no key-table query at all)",
         s === THREW ? "it threw" : `${asText(s)}; reads ${calls.statuses}, probes ${calls.storage}`
       );
+      check(s !== THREW && !("modelWallet" in s), "…and with no wallet of a model's, nothing is said of one");
+      reset();
+      walletsAnswer = async () => [{}];
+      s = (await state(member)) as Shape | typeof THREW;
+      check(
+        s !== THREW && s.unlocked === false && s.modelWallet === true && same(s.keys, NO_KEYS) && calls.statuses === 0,
+        "a member whose model still holds a wallet → locked all the same, and told that there is one: its money stays in reach",
+        s === THREW ? "it threw" : asText(s)
+      );
+      reset();
+      walletsAnswer = async () => {
+        throw new Error("verify-connected-apps: the wallets are unreadable");
+      };
+      s = (await state(member)) as Shape | typeof THREW;
+      check(s !== THREW && s.unlocked === false && !("modelWallet" in s), "…and one whose wallets cannot be read → locked, without throwing");
       reset();
       s = (await state(admin)) as Shape | typeof THREW;
       check(
-        s !== THREW && s.unlocked === true && s.storage === "ready" && same(s.keys, STORED) && calls.statuses === 1,
+        s !== THREW && s.unlocked === true && !("modelWallet" in s) && s.storage === "ready" && same(s.keys, STORED) && calls.statuses === 1,
         "an admin → unlocked, with the stored keys as store.ts reads them (provider and hint)",
         s === THREW ? "it threw" : asText(s)
       );
@@ -1229,7 +1258,7 @@ async function main(): Promise<void> {
       const ownReads = [...new Set(dbTouches)];
       check(
         ownReads.every((t) => t === "xAccount"),
-        "state.ts's own database read is the X row only: the key rows go through store.ts",
+        "state.ts's own database read is the X row only: the key rows go through store.ts, the models' wallets through Max's",
         ownReads.join(", ")
       );
     } finally {

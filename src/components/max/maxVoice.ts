@@ -46,6 +46,8 @@
 // bring-up; it shipped. It is gone — errors now degrade silently
 // to the browser-TTS fallback, which is what the fallback is for.
 
+import { sayable } from "@/lib/max/identity";
+
 /** Lifecycle callbacks supplied by the caller. All optional. */
 export interface VoiceEvents {
   /** Fires when audible playback actually starts. Flips the orb
@@ -172,6 +174,20 @@ function getAudioContext(): AudioContext | null {
   } catch {
     return null;
   }
+}
+
+/** Inside a touch: a phone plays nothing until a touch has started a sound, and a
+ *  microphone that was open in between can put it to sleep again. */
+export function unlockVoice(): void {
+  const ctx = getAudioContext();
+  if (!ctx || ctx.state === "running") return;
+  void ctx.resume().catch(() => {
+    // Not inside a touch after all: the next one tries again.
+  });
+  const nothing = ctx.createBufferSource();
+  nothing.buffer = ctx.createBuffer(1, 1, 22050);
+  nothing.connect(ctx.destination);
+  nothing.start(0);
 }
 
 // ─── Decoded-audio cache + in-flight dedupe ─────────────────
@@ -571,7 +587,7 @@ function pickVoice(
 }
 
 function cleanForSpeech(text: string): string {
-  return text
+  return sayable(text)
     .replace(/```[\s\S]*?```/g, (m) => m.replace(/`/g, ""))
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\*\*([^*]+)\*\*/g, "$1")

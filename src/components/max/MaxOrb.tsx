@@ -59,6 +59,9 @@ interface MaxOrbProps {
    *  the whole app as the conversation grows). CSS wrapper
    *  animations (breathe / voice-pulse) still apply. */
   frozen?: boolean;
+  /** No rings go out from it while he talks: what stands round it shows that
+   *  (the phone's drawer, whose dots do). */
+  bare?: boolean;
   className?: string;
 }
 
@@ -70,6 +73,7 @@ export function MaxOrb({
   awakening = false,
   live = false,
   frozen = false,
+  bare = false,
   className,
 }: MaxOrbProps) {
   return (
@@ -79,7 +83,7 @@ export function MaxOrb({
         className
       )}
       style={{ width: size, height: size }}
-      aria-label="Max AI"
+      aria-label="Maxx AI"
       role="img"
     >
       {/* Wide atmospheric haze — extends past the body */}
@@ -99,7 +103,7 @@ export function MaxOrb({
       />
 
       {/* Voice ripples — outward expanding rings during speech */}
-      {talking && <VoiceRipples size={size} />}
+      {talking && !bare && <VoiceRipples size={size} />}
 
       {live && (
         <span

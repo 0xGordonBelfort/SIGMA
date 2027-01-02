@@ -1,0 +1,1054 @@
+/* Max on the phone: MaxDrawer.tsx and what stands in it. The glass is the phone's one black glass
+   (globals.css, --drawer-*), and the bubbles and the bar to write in are the chats' (chat/phone).
+   Measured on 390 x 844.
+
+   Three colours say whose turn it is: the cyan is the person's, while they talk; the green is his;
+   the amber waits for their "confirm". */
+
+.root {
+  position: fixed;
+  inset: 0;
+  /* Over a token's page and everybody's drawers (148): the orb stands on those too. */
+  z-index: 150;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  animation: scrimIn 0.26s ease-out;
+}
+
+.scrimLeaving {
+  animation: scrimOut 0.22s ease-in forwards;
+}
+
+.sheet {
+  --under: max(20px, calc(env(safe-area-inset-bottom, 0px) + 8px));
+  --level: 0;
+
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: min(calc(697px + var(--under)), calc(100% - 24px));
+  overflow: hidden;
+  /* On the keyboard there is less of it: its head is smaller there. */
+  container-type: size;
+  border: 1px solid var(--drawer-line);
+  border-top-color: var(--drawer-edge);
+  border-bottom: 0;
+  border-radius: 34px 34px 0 0;
+  background: var(--drawer-ground);
+  -webkit-backdrop-filter: var(--drawer-blur);
+  backdrop-filter: var(--drawer-blur);
+  box-shadow: var(--drawer-light);
+  animation: up 0.36s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.leaving {
+  animation: down 0.22s ease-in forwards;
+}
+
+@keyframes up {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes down {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes scrimIn {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes scrimOut {
+  to {
+    opacity: 0;
+  }
+}
+
+/* ── His head: the orb, his name, and who stands behind him ── */
+
+.head {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+/* A finger on it pulls the drawer down. */
+.grab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  padding-top: 11px;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: #3f3f46;
+}
+
+/* The dots stand on the orb's own middle, part round his name, and end before what is said
+   begins. */
+.dots {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 250px;
+  overflow: hidden;
+  -webkit-mask-image: radial-gradient(68px 26px at 50% 160px, transparent 52%, #000 100%);
+  mask-image: radial-gradient(68px 26px at 50% 160px, transparent 52%, #000 100%);
+  pointer-events: none;
+}
+
+.dots > canvas {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  margin-left: -195px;
+}
+
+.orb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 124px;
+  height: 124px;
+  margin-top: 9px;
+}
+
+/* His light ends round, and before his name: it is drawn in a square of its own. He grows with the
+   voice that is heard. */
+.light {
+  position: absolute;
+  inset: -62px;
+  display: grid;
+  place-items: center;
+  -webkit-mask-image: radial-gradient(circle closest-side, #000 58%, transparent 98%);
+  mask-image: radial-gradient(circle closest-side, #000 58%, transparent 98%);
+  transition: transform 0.12s linear;
+  pointer-events: none;
+}
+
+.orb[data-mood="listening"] .light {
+  transform: scale(calc(1.03 + var(--level) * 0.13));
+}
+
+/* His voice, on or off: the drawer's only button that is not about what is said. */
+.voice {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-radius: 12px;
+  color: #c9cac9;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.voice::before {
+  position: absolute;
+  inset: -4px;
+  content: "";
+}
+
+.voice:active {
+  transform: scale(0.95);
+}
+
+.voiceOff {
+  color: #6b6c76;
+}
+
+.name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.02em;
+}
+
+/* The room's MAXX AI button's measures (liveroom/phone/maxxMenu). */
+.pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  max-width: calc(100% - 48px);
+  margin-top: 9px;
+  padding: 0 10px 0 11px;
+  border-radius: 17px;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+/* As much of it takes the finger as a finger needs. */
+.pill::before {
+  position: absolute;
+  inset: -6px -4px;
+  content: "";
+}
+
+.pill:active {
+  transform: scale(0.97);
+}
+
+.pill img {
+  flex: none;
+  width: auto;
+  height: 16px;
+}
+
+/* Who it is is being read. */
+.pillWait {
+  width: 74px;
+  height: 11px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.13);
+}
+
+.pillUsd {
+  color: #b6b7bf;
+}
+
+.pill svg {
+  flex: none;
+  color: #9899a3;
+}
+
+/* Standing on the keyboard, or on a small phone held sideways. */
+@container (max-height: 540px) {
+  .orb {
+    width: 64px;
+    height: 64px;
+    margin-top: 4px;
+  }
+
+  .light,
+  .orb[data-mood="listening"] .light {
+    inset: -92px;
+    transform: scale(0.52);
+  }
+
+  .dots {
+    height: 122px;
+    -webkit-mask-image: linear-gradient(180deg, #000 76px, transparent 116px);
+    mask-image: linear-gradient(180deg, #000 76px, transparent 116px);
+  }
+
+  .dots > canvas {
+    top: -46px;
+    transform: scale(0.72);
+  }
+
+  .name {
+    display: none;
+  }
+
+  .pill {
+    margin-top: 5px;
+  }
+}
+
+/* The keyboard of the smallest phones leaves too little for both: what was said comes first. */
+@container (max-height: 300px) {
+  .orb,
+  .dots {
+    display: none;
+  }
+
+  .pill {
+    margin-top: 8px;
+  }
+}
+
+/* ── The conversation ── It begins at its foot, and goes under his head as it grows. */
+
+.talk {
+  display: flex;
+  flex: 1;
+  flex-direction: column-reverse;
+  min-height: 0;
+  margin-top: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 22px, #000 calc(100% - 12px), transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0, #000 22px, #000 calc(100% - 12px), transparent 100%);
+}
+
+.talk::-webkit-scrollbar {
+  display: none;
+}
+
+.lines {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 9px;
+  box-sizing: border-box;
+  min-height: 100%;
+  padding: 24px 14px 14px;
+}
+
+.lines > * {
+  flex: none;
+  animation: rise 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.said {
+  box-sizing: border-box;
+  max-width: 84%;
+  margin: 0;
+  padding: 8px 12px 9px;
+  border-radius: 16px;
+  font-size: 16px;
+  line-height: 21px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.his {
+  align-self: flex-start;
+  border-bottom-left-radius: 5px;
+  background: rgba(255, 255, 255, 0.085);
+}
+
+.theirs {
+  align-self: flex-end;
+  border-bottom-right-radius: 5px;
+  background: #4ade80;
+  color: #04200f;
+}
+
+/* Not made out yet: the button is held, or was just let go. */
+.coming {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  background: #0d2c33;
+  color: #a5f3fc;
+}
+
+.coming .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: #4de6fb;
+  animation: dot 1.05s ease-in-out infinite;
+}
+
+@keyframes dot {
+  0%,
+  70%,
+  100% {
+    opacity: 0.35;
+  }
+  35% {
+    opacity: 1;
+  }
+}
+
+.note {
+  align-self: center;
+  max-width: 92%;
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: center;
+  color: #9899a3;
+}
+
+.noteAgain {
+  min-height: 44px;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.noteAgain b {
+  display: inline-block;
+  margin-left: 6px;
+  font-weight: 700;
+  white-space: nowrap;
+  color: #fff;
+}
+
+/* ── An action ── What is read back, and its time running down. */
+
+.card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  overflow: hidden;
+  border: 1px solid var(--drawer-line);
+  border-radius: 18px;
+  background: var(--drawer-pane);
+}
+
+.cardWaits {
+  border-color: rgba(251, 191, 36, 0.3);
+}
+
+.cardHead {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 12px 13px 0;
+}
+
+.cardDoor {
+  width: 100%;
+  text-align: left;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cardArt {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+}
+
+.cardModel {
+  border: 1px solid var(--drawer-line);
+  border-radius: 9px;
+  background: #101210;
+}
+
+.cardModel img {
+  width: auto;
+  height: 20px;
+}
+
+.cardTitle {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 21px;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  margin: 0;
+  padding: 9px 13px 11px;
+}
+
+.fact {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 2.5px 0;
+  font-size: 14px;
+  line-height: 19px;
+}
+
+.fact dt {
+  flex: none;
+  color: #9899a3;
+}
+
+.fact dd {
+  min-width: 0;
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.factLong {
+  display: block;
+}
+
+.factLong dd {
+  margin-top: 2px;
+  font-weight: 500;
+  text-align: left;
+  white-space: pre-line;
+}
+
+.time {
+  position: relative;
+  height: 2px;
+  background: var(--drawer-line);
+}
+
+.time i {
+  position: absolute;
+  inset: 0;
+  background: #fbbf24;
+  transform-origin: 0 50%;
+  animation: runLine linear both;
+}
+
+.timeOver {
+  height: 1px;
+}
+
+@keyframes runLine {
+  to {
+    transform: scaleX(0);
+  }
+}
+
+/* On its way: how long is not known. */
+.time .passing {
+  right: auto;
+  width: 34%;
+  background: #4de6fb;
+  animation: pass 1.15s ease-in-out infinite;
+}
+
+@keyframes pass {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+
+.cardFoot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 4px 0 13px;
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 19px;
+}
+
+.cardAsk {
+  flex: 1;
+  color: #fbbf24;
+}
+
+.cancel {
+  flex: none;
+  height: 44px;
+  padding: 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #b6b7bf;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cancel:disabled {
+  opacity: 0.4;
+}
+
+.cardBusy,
+.cardDone,
+.cardOver {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 9px 11px 0;
+}
+
+.cardBusy {
+  color: #4de6fb;
+}
+
+.cardDone {
+  color: #4ade80;
+}
+
+.cardDone span {
+  min-width: 0;
+  margin-left: auto;
+  font-weight: 600;
+  text-align: right;
+  color: #c9cac9;
+}
+
+.cardOver {
+  color: #9899a3;
+}
+
+.cardDone svg,
+.cardBusy svg {
+  flex: none;
+}
+
+/* It is over and nothing came of it. */
+.cardPast > .cardHead,
+.cardPast > .facts {
+  opacity: 0.45;
+}
+
+/* ── What he brings up ── A chart with its figures, a few to choose from, a wallet. */
+
+.showWords {
+  flex: 1;
+  min-width: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 21px;
+  letter-spacing: -0.015em;
+}
+
+.showWords small {
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 17px;
+  letter-spacing: 0;
+  color: #9899a3;
+}
+
+.over24 {
+  margin-left: 5px;
+  font-style: normal;
+  font-weight: 500;
+  color: #9899a3;
+}
+
+.showChart {
+  margin-top: 6px;
+}
+
+/* While the sample's drawing is on its way: as tall as it will be. */
+.showWait {
+  height: 306px;
+}
+
+.windows {
+  display: flex;
+  gap: 28px;
+  padding: 4px 22px 16px;
+}
+
+.figures {
+  display: grid;
+  gap: 11px 14px;
+  margin: 0;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--drawer-line);
+}
+
+.figures dt {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  color: #9899a3;
+}
+
+.figures dd {
+  margin: 1px 0 0;
+  overflow: hidden;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list {
+  padding: 2px 13px;
+}
+
+/* ── The bar ── The chats' own (chat/phone/chat.module.css), with the mic in front. */
+
+.bar {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 8px 12px var(--under);
+  touch-action: manipulation;
+}
+
+.keys .bar {
+  padding-bottom: 10px;
+}
+
+.side {
+  display: grid;
+  flex: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  background: var(--drawer-field);
+  color: #c9cac9;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.side:active {
+  transform: scale(0.95);
+}
+
+/* It is held: no finger on it scrolls, selects or brings a menu. */
+.mic {
+  position: relative;
+  z-index: 1;
+  color: #fff;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition:
+    transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1),
+    background 0.16s ease-out,
+    color 0.16s ease-out,
+    opacity 0.2s ease-out;
+}
+
+/* A thumb at the edge of the phone finds it all the same. */
+.mic::before {
+  position: absolute;
+  inset: -10px -4px -14px -12px;
+  content: "";
+}
+
+.mic svg {
+  pointer-events: none;
+}
+
+/* He waits for one word of theirs, and this is where it is said. */
+.mic.micWaits {
+  border-color: rgba(251, 191, 36, 0.75);
+  box-shadow: 0 0 20px -3px rgba(251, 191, 36, 0.6);
+  color: #fbbf24;
+}
+
+.mic.micOn {
+  border-color: #4de6fb;
+  background: #4de6fb;
+  box-shadow:
+    0 0 0 calc(4px + var(--level) * 11px) rgba(77, 230, 251, 0.2),
+    0 0 28px 1px rgba(77, 230, 251, 0.5);
+  color: #04222a;
+  transform: scale(1.1);
+}
+
+.mic.micBusy {
+  opacity: 0.45;
+}
+
+.box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.field {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 48px;
+  max-height: 114px;
+  margin: 0;
+  padding: 12px 15px;
+  border: 1px solid var(--drawer-line);
+  border-radius: 14px;
+  outline: none;
+  background: var(--drawer-field);
+  font-size: 16px;
+  line-height: 22px;
+  color: #fff;
+  overflow-y: auto;
+  resize: none;
+  scrollbar-width: none;
+}
+
+.field::placeholder {
+  color: #8b938b;
+}
+
+.field:focus::placeholder {
+  color: transparent;
+}
+
+/* What is heard, in the place of what would be typed. */
+.wave {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  padding: 0 16px;
+  border: 1px solid rgba(77, 230, 251, 0.4);
+  border-radius: 14px;
+  background: #0a1b1f;
+  animation: lit 0.16s ease-out;
+}
+
+.wave i {
+  width: 3px;
+  height: 28px;
+  border-radius: 2px;
+  background: #4de6fb;
+  transform: scaleY(calc(0.12 + var(--level) * var(--part) * 0.88));
+  transition: transform 0.09s linear;
+}
+
+@keyframes lit {
+  from {
+    opacity: 0;
+  }
+}
+
+.send {
+  color: #6b6c76;
+}
+
+.send.sendOn {
+  border-color: #4ade80;
+  background: #4ade80;
+  color: #052e16;
+}
+
+.pill:focus-visible,
+.voice:focus-visible,
+.side:focus-visible,
+.cancel:focus-visible,
+.noteAgain:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* What is opened from him stands over him. */
+.over {
+  position: fixed;
+  inset: 0;
+  z-index: 151;
+  color: #fff;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── His models ── The cards are the wallets' (wallets/phone/wallets.module.css). Each is two
+   buttons here: the card works with it, the arrow opens it. */
+
+.model.model {
+  padding: 0;
+}
+
+/* Its rules stand under the name and the money both: beside the money there is no room for them. */
+.modelMain {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  align-content: center;
+  align-items: center;
+  align-self: stretch;
+  column-gap: 12px;
+  min-width: 0;
+  padding: 12px 0 12px 12px;
+  text-align: left;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.modelMain > :first-child {
+  grid-row: 1 / span 2;
+}
+
+.modelMain > :nth-child(4) {
+  grid-column: 2 / -1;
+}
+
+/* No line under the name: one row. */
+.modelMain > :nth-child(3):last-child,
+.modelMain:not(:has(> :nth-child(4))) > :nth-child(2) {
+  grid-row: 1 / span 2;
+}
+
+.modelMore {
+  display: grid;
+  flex: none;
+  place-items: center end;
+  align-self: stretch;
+  width: 44px;
+  margin-left: -8px;
+  padding-right: 12px;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mark {
+  width: auto;
+  height: 22px;
+}
+
+.modelAct {
+  font-size: 15px;
+  font-weight: 700;
+  color: #4de6fb;
+}
+
+/* On the narrowest phones the longer of the two names still stands in its box. */
+.limits {
+  --pane-name: min(13px, 3.45vw);
+}
+
+/* What the day allows is lost: it buys nothing more today. */
+.lostAll.lostAll i {
+  background: #fb7185;
+}
+
+/* The drawers' row of amounts, with "All" as its last. */
+.take {
+  display: grid;
+  grid-template-columns: minmax(0, 3.5fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.take > :first-child {
+  grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr));
+}
+
+/* What it holds, to pick one that is sold. */
+.sells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.sells > button {
+  overflow: hidden;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gain {
+  display: block;
+  margin-top: 1px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 17px;
+}
+
+.showAll {
+  width: 100%;
+  height: 44px;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #b6b7bf;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.past {
+  opacity: 0.5;
+}
+
+/* What waits for its price, with the X of a chart's own orders (token/phone/phoneToken .limitTradeTool)
+   beside it. */
+.waits {
+  display: flex;
+  align-items: center;
+}
+
+.waits > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+.off {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 44px;
+  margin-right: -11px;
+  color: #9899a3;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.off[aria-expanded="true"] {
+  color: #fff;
+}
+
+.offSaid {
+  margin: 8px 0 4px;
+}
+
+.when {
+  flex: none;
+  max-width: 150px;
+  margin-left: 12px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 17px;
+  text-align: right;
+  color: #9899a3;
+}
+
+.modelMain:focus-visible,
+.modelMore:focus-visible,
+.showAll:focus-visible,
+.off:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrim,
+  .sheet,
+  .lines > *,
+  .wave {
+    animation: none;
+  }
+
+  /* Still, and not gone: that it is on its way has to be seen. */
+  .time .passing {
+    animation-duration: 3s;
+  }
+}

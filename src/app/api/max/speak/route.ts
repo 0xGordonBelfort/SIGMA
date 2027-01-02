@@ -24,6 +24,7 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
+import { getMaxAiAccess } from "@/lib/connected-apps/access";
 
 /** George — premium British male stock voice from ElevenLabs'
  *  default library. Stable, documented, licensed for commercial
@@ -160,6 +161,11 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   if (!user) {
     return NextResponse.json({ error: "UNAUTHENTICATED" }, { status: 401 });
+  }
+  // His voice comes with MAXX AI, as his answers do (/api/max/chat). Without it
+  // the browser's own voice reads, which costs nobody anything (maxVoice.ts).
+  if (!(await getMaxAiAccess(user)).unlocked) {
+    return NextResponse.json({ error: "NOT_SUBSCRIBED" }, { status: 403 });
   }
 
   const apiKey = process.env.ELEVENLABS_API_KEY;

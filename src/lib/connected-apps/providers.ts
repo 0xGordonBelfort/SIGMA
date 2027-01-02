@@ -52,6 +52,9 @@ export type KeyStorage = "ready" | "not_migrated" | "no_key";
 export interface ConnectedAppsState {
   /** MAXX AI unlocks ChatGPT, Grok and Claude (access.ts). */
   unlocked: boolean;
+  /** It does not, and one of them has a wallet from before: what is in that stays
+   *  theirs, so Maxx's drawer, the only way to it, opens all the same. */
+  modelWallet?: true;
   x: {
     /** The deployment can link X (/api/x/connect would not answer 503). */
     configured: boolean;

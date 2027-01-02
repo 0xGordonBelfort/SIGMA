@@ -119,11 +119,13 @@ export const having = (...more: Array<[PublicKey, Account | null]>): World => {
   }
   return w;
 };
-export const chain: Chain & { down: string | null; quiet: string | null; asks: string[] } = {
+export const chain: Chain & { down: string | null; deaf: ((method: string, params: unknown[]) => boolean) | null; quiet: string | null; asks: string[] } = {
   world: START,
   blockhash: key().toBase58(),
   height: 5_000,
   down: null,
+  /** Single questions that it doesn't answer, by what they ask. */
+  deaf: null,
   /** A question it thinks about for five seconds, and then can't answer. */
   quiet: null,
   asks: [],
@@ -134,7 +136,7 @@ const node = createServer((req, res) => {
   req.on("end", () => {
     const { id, method, params } = JSON.parse(Buffer.concat(parts).toString()) as { id: string; method: string; params: unknown[] };
     chain.asks.push(method);
-    if (chain.down === method) return res.writeHead(503).end();
+    if (chain.down === method || chain.deaf?.(method, params)) return res.writeHead(503).end();
     if (chain.quiet === method) return void setTimeout(() => res.writeHead(503).end(), 5_000);
     let answer: object;
     try {
@@ -426,6 +428,8 @@ const fair = () => ({
   /** One share: an order book, and the company's own price. */
   book: 146.6 as number | null,
   company: 146.58 as number | null,
+  /** What a coin costs by Jupiter's own list, for those it has. Null: it doesn't answer. */
+  listed: {} as Record<string, number> | null,
 });
 export const market = fair();
 
@@ -455,8 +459,15 @@ function priceSaid(url: URL): Said {
     const level = (px: number) => [{ px: String(px), sz: "900", n: 1 }];
     return { status: 200, body: { time: Date.now(), levels: [level(market.book * 0.9999), level(market.book * 1.0001)] } };
   }
-  if (url.host === "api.jup.ag" && url.pathname === "/price/v3" && market.company !== null) {
-    return { status: 200, body: { [STOCK.toBase58()]: { stockData: { price: market.company } } } };
+  const { listed } = market;
+  if (url.host === "api.jup.ag" && url.pathname === "/price/v3" && listed !== null) {
+    const asked = (url.searchParams.get("ids") ?? "").split(",");
+    const known = asked.flatMap((coin) => {
+      const company = coin === STOCK.toBase58() ? market.company : null;
+      return coin in listed || company !== null ? [[coin, { usdPrice: listed[coin], ...(company === null ? {} : { stockData: { price: company } }) }] as const] : [];
+    });
+    // One it has no price for is left out of its answer. (Without the company's own it says nothing.)
+    if (known.length > 0 || !asked.includes(STOCK.toBase58())) return { status: 200, body: Object.fromEntries(known) };
   }
   return silent;
 }
@@ -520,6 +531,7 @@ export function fresh(w: World = START) {
   chain.fails = null;
   chain.behind = null;
   chain.down = null;
+  chain.deaf = null;
   chain.quiet = null;
   chain.asks = [];
 }

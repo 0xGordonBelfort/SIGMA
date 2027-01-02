@@ -39,6 +39,10 @@
 // their keys. A v2 beside v1 is the way to make that smooth if it is ever
 // needed.
 //
+// ONE MORE THING IS SEALED WITH THIS KEY: what lets the server ask after a model's waiting
+// orders (lib/max/agent/desk.ts). Its own prefix and its own associated data, so neither of
+// the two ever opens as the other.
+//
 // NEVER log a key. Errors thrown here carry no key bytes and no plaintext.
 
 import "server-only";
@@ -47,7 +51,7 @@ import { isKeyProvider, type KeyProvider } from "./providers";
 
 export const AI_KEY_ENV = "AI_KEY_ENCRYPTION_KEY";
 
-const PREFIX = "sgaik.";
+const PREFIX = "sgaik";
 const VERSION = "v1";
 const KEY_BYTES = 32;
 const IV_BYTES = 12;
@@ -74,9 +78,7 @@ type KeyContext = { userId: string; provider: KeyProvider };
 
 /** The associated data that binds an envelope to its row. Unambiguous:
  *  userId is a cuid and provider one of two fixed words, neither with a colon. */
-function aadFor(ctx: KeyContext): Buffer {
-  return Buffer.from(`${AAD_DOMAIN}${ctx.userId}:${ctx.provider}`, "utf8");
-}
+const aadFor = (ctx: KeyContext): string => `${AAD_DOMAIN}${ctx.userId}:${ctx.provider}`;
 
 function validContext(ctx: KeyContext | null | undefined): ctx is KeyContext {
   return !!ctx && typeof ctx.userId === "string" && ctx.userId.length > 0 && isKeyProvider(ctx.provider);
@@ -114,25 +116,30 @@ export function isAiKeyCryptoConfigured(): boolean {
   return aiKeyCryptoProblem() === null;
 }
 
-/** Envelope a provider API key for its row. Throws AiKeyCryptoMissingError
- *  when the key is unset and AiKeyCryptoMalformedError when it is unusable;
- *  never writes plaintext. */
-export function encryptAiKey(plain: string, ctx: { userId: string; provider: KeyProvider }): string {
+/** `aad`: what it is and whose, which has to be said again to open it. Throws like encryptAiKey. */
+function seal(prefix: string, plain: string, aad: string): string {
   const s = keyState();
   if (s.kind === "malformed") throw new AiKeyCryptoMalformedError();
   if (s.kind === "absent") throw new AiKeyCryptoMissingError();
-  if (!validContext(ctx)) throw new TypeError("encryptAiKey: the row context needs a userId and a key provider.");
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", s.key, iv, { authTagLength: TAG_BYTES });
-  cipher.setAAD(aadFor(ctx));
+  cipher.setAAD(Buffer.from(aad, "utf8"));
   const ciphertext = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   return [
-    "sgaik",
+    prefix,
     VERSION,
     iv.toString("base64url"),
     cipher.getAuthTag().toString("base64url"),
     ciphertext.toString("base64url"),
   ].join(".");
+}
+
+/** Envelope a provider API key for its row. Throws AiKeyCryptoMissingError
+ *  when the key is unset and AiKeyCryptoMalformedError when it is unusable;
+ *  never writes plaintext. */
+export function encryptAiKey(plain: string, ctx: { userId: string; provider: KeyProvider }): string {
+  if (!validContext(ctx)) throw new TypeError("encryptAiKey: the row context needs a userId and a key provider.");
+  return seal(PREFIX, plain, aadFor(ctx));
 }
 
 /**
@@ -149,11 +156,14 @@ export function decryptAiKey(
   stored: string | null | undefined,
   ctx: { userId: string; provider: KeyProvider }
 ): string | null {
+  return validContext(ctx) ? unseal(PREFIX, stored, aadFor(ctx)) : null;
+}
+
+/** Null for anything that is not this very envelope. NEVER throws. */
+function unseal(prefix: string, stored: string | null | undefined, aad: string): string | null {
   try {
-    if (!stored || !stored.startsWith(PREFIX)) return null;
-    if (!validContext(ctx)) return null;
-    const parts = stored.split(".");
-    if (parts.length !== 5 || parts[1] !== VERSION) return null;
+    const parts = (stored ?? "").split(".");
+    if (parts.length !== 5 || parts[0] !== prefix || parts[1] !== VERSION) return null;
     const s = keyState();
     if (s.kind !== "ok") return null;
     const iv = Buffer.from(parts[2]!, "base64url");
@@ -161,7 +171,7 @@ export function decryptAiKey(
     // A short tag would weaken GCM's authentication: only the full 16 bytes.
     if (iv.length !== IV_BYTES || tag.length !== TAG_BYTES) return null;
     const decipher = createDecipheriv("aes-256-gcm", s.key, iv, { authTagLength: TAG_BYTES });
-    decipher.setAAD(aadFor(ctx));
+    decipher.setAAD(Buffer.from(aad, "utf8"));
     decipher.setAuthTag(tag);
     const plain = Buffer.concat([
       decipher.update(Buffer.from(parts[4]!, "base64url")),
@@ -172,6 +182,12 @@ export function decryptAiKey(
     return null;
   }
 }
+
+const DESK_PREFIX = "sgdsk";
+const deskAad = (wallet: string): string => `sigma:order-desk:v1:${wallet}`;
+/** A wallet's session at the desk its waiting orders lie at, for that wallet's row. */
+export const sealDesk = (plain: string, wallet: string): string => seal(DESK_PREFIX, plain, deskAad(wallet));
+export const openDesk = (stored: string | null | undefined, wallet: string): string | null => unseal(DESK_PREFIX, stored, deskAad(wallet));
 
 /** The key's last four characters: all the browser ever sees of it. Nothing
  *  for a string too short to keep the rest hidden (a real key never is). */

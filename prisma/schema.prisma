@@ -332,6 +332,12 @@ model User {
   // (prisma/sql/2026-12-21-ai-provider-keys.sql, NOT YET APPLIED).
   aiProviderKeys AiProviderKey[]
 
+  // Max AI (founder, 2026-12-30): each connected model's own wallet with the rules
+  // it trades under, and every action it asked for. See AgentWallet, AgentAction
+  // (prisma/sql/2027-01-01-max-agents.sql, NOT YET APPLIED).
+  agentWallets AgentWallet[]
+  agentActions AgentAction[]
+
   // Platform-audit tables (prisma/sql/2026-11-13-platform-audit-additive.sql).
   followRequestsSent     FollowRequest[]         @relation("FollowRequester")
   followRequestsReceived FollowRequest[]         @relation("FollowTarget")
@@ -5643,6 +5649,103 @@ model AiProviderKey {
   updatedAt    DateTime  @updatedAt
 
   @@unique([userId, provider])
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  MAX AI — a wallet for each model, and what was done with it
+//  (founder, 2026-12-30: "Each connected model gets its own isolated wallet
+//  that the user funds. The model never touches the user's primary wallet.")
+//
+//  ⚠️ NOT YET APPLIED. SQL: prisma/sql/2027-01-01-max-agents.sql, hand-applied
+//  on the founder's explicit yes (`prisma db push` is retired on this project).
+//  Until it runs, src/lib/max/agent/store.ts finds no tables: no model has a
+//  wallet, none can be made, and Max answers without acting.
+// ═══════════════════════════════════════════════════════════════════════
+
+/// The wallet one model trades from, and the rules it does so under. A Privy
+/// wallet of the same person, made for this and nothing else: it has no Wallet
+/// row, so the app never takes it for theirs (src/lib/privy/selectWallet.ts).
+/// What is in it is outside the dollar ledger: money goes in as a cash-out and
+/// comes back as a deposit.
+model AgentWallet {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// "claude" | "chatgpt" | "grok"
+  model         String
+  /// Its address on Solana.
+  solana        String    @unique
+  privyWalletId String?
+  /// The address of its second wallet, in small letters: its perps account.
+  /// Null until the first dollars go there.
+  evm           String?   @unique
+  evmWalletId   String?
+  /// The rules, in whole dollars. All three null or empty until the person has
+  /// saved them once, and nothing is traded before that.
+  positionUsd   Int?
+  dayLossUsd    Int?
+  /// "tokens" | "stocks" | "perps" | "nfts" | "thesis"
+  can           String[]
+  pausedAt      DateTime?
+  /// Its session at the desk where its orders wait, sealed as the members' own keys
+  /// are (keyCrypto.ts). It can ask after an order and stop it. Moving the money takes
+  /// the wallet's signature.
+  desk          String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([userId, model])
+}
+
+/// One thing Max read back, and what became of it. Every word and figure on it is
+/// the server's own, never a model's. At most one a person waits for a "confirm",
+/// and at most one a wallet is under way (src/lib/max/agent/store.ts).
+model AgentAction {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  model  String
+  /// "buy" | "sell" | "withdraw" | "rules" | "pause" | "post" | "perp" | "order" | "cancel"
+  kind   String
+  /// "waiting" | "working" | "resting" | "done" | "failed" | "cancelled" | "expired".
+  /// Resting is an order that was placed, and waits for its price.
+  state  String
+  title  String
+  /// What its card shows: lines, coin.
+  card   Json
+  /// What carries it out.
+  plan   Json
+
+  /// Until when it waits for a yes.
+  until   DateTime
+  yesAt   DateTime?
+  endedAt DateTime?
+  outcome String?
+
+  /// Which transaction of it is the present one, from 0.
+  step      Int       @default(0)
+  /// That transaction as it was built, and signed once it was handed in.
+  built     Json?
+  /// Hash of its message: only these very bytes are taken back signed.
+  builtHash String?
+  /// The signed bytes are with us, so from here on it may be out.
+  sentAt    DateTime?
+  txId      String?
+
+  /// Of a trade that landed: the coin, how much of it in the chain's own
+  /// smallest units (digits), and the dollars that left or came.
+  coin     String?
+  units    String?
+  usdMicro BigInt?
+  /// Of an order that waits: where it stands, what lies in the vault for it, and
+  /// what was traded so far.
+  placed   Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, model, createdAt])
+  @@index([userId, state])
 }
 
 // A ticker's campaign, keyed by `ticker`: registration at token creation (the

@@ -92,8 +92,8 @@ export interface PhonePerpChart {
   history: ChartPoint[] | null;
 }
 
-export function usePhonePerpChart(coin: string, live: number | null, sizes: Partial<Record<ChartWindow, CandleSize>>): PhonePerpChart {
-  const [range, setRange] = useState<RangeKey>("1h");
+export function usePhonePerpChart(coin: string, live: number | null, sizes: Partial<Record<ChartWindow, CandleSize>>, first: RangeKey = "1h"): PhonePerpChart {
+  const [range, setRange] = useState<RangeKey>(first);
   const picked = sizes[range];
   const size = drawnSize(range, picked && !isSeconds(picked) ? picked : null, null, false);
   const from = FROM[size] ?? "1m";

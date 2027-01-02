@@ -33,21 +33,33 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { warmableLazy } from "@/components/dock/warmableLazy";
 // ── LAZY ────────────────────────────────────────────────────────────────
-// AppShell imports this drawer statically (it is the mobile nav), so its
-// static import of MaxAIModal put the whole 73.6 KB Max tree in the bundle
-// of every page — including every DESKTOP page, where this component returns
-// null and the drawer can never open. One static importer is enough to pull
-// a module back into the initial chunk, so this had to move in lockstep with
-// LeftSidebar and MaxShellOrb or none of the three would have split.
-const maxSurface = warmableLazy(
-  () => import("@/components/max/MaxAIModal"),
-  (m) => m.MaxAIModal
+// AppShell imports this drawer statically (it is the mobile nav), so whatever
+// it imports statically is in the bundle of every page — including every
+// DESKTOP page, where this component returns null and the drawer can never
+// open. Max's 73.6 KB window once was; one static importer is enough to pull a
+// module back into the initial chunk, so keep both of these lazy.
+//
+// The row follows the orb's rule (feed/home/HomeBalanceHeader): the phone's own
+// Max for an account he is open to, the MAXX AI offer for everyone else.
+const maxPhone = warmableLazy(
+  () => import("@/components/max/phone/MaxDrawer"),
+  (m) => m.MaxDrawer
 );
-const MaxAIModal = maxSurface.Component;
-const maxChunk = maxSurface.warm;
+const MaxDrawer = maxPhone.Component;
+const maxOffer = warmableLazy(
+  () => import("@/components/feed/home/MaxSubscribeDrawer"),
+  (m) => m.MaxSubscribeDrawer
+);
+const MaxSubscribeDrawer = maxOffer.Component;
+const maxIsOpen = async () => {
+  const side = devOrbSide();
+  return side ? side === "chat" : maxUnlocked();
+};
+/** The chunk a tap will need. */
+const maxChunk = async () => ((await maxIsOpen()) ? maxPhone : maxOffer).warm();
 import {
   Home,
   User,
@@ -69,6 +81,7 @@ import {
   Wallet,
   X,
 } from "lucide-react";
+import { devOrbSide, maxUnlocked } from "@/components/max/phone/unlocked";
 import { SigmaMark } from "@/components/ui/SigmaMark";
 // ── MaxOrb is NOT lazy here either, and costs nothing ───────────────────
 // This drawer is statically imported by AppShell, so a static import looks
@@ -153,10 +166,11 @@ export function MobileNavDrawer({
   const unread = useUnreadNotifications();
   const asideRef = useRef<HTMLElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // MAXX AI modal — opened from the dedicated nav row below Dashboard.
-  // Closing the drawer is fine; the modal portals to <body> and
+  // MAXX AI — opened from the dedicated nav row below Dashboard.
+  // Closing this drawer is fine; either one portals out of it and
   // stays mounted independently.
-  const [maxOpen, setMaxOpen] = useState(false);
+  const [maxOpen, setMaxOpen] = useState<"chat" | "offer" | null>(null);
+  const closeMax = useCallback(() => setMaxOpen(null), []);
   // Settings dropdown — collapsed by default. Auto-expands when
   // the user navigates to a sub-route so the active sub-item is
   // visible without an extra click.
@@ -595,7 +609,7 @@ export function MobileNavDrawer({
                     <button
                       type="button"
                       onClick={() => {
-                        setMaxOpen(true);
+                        void maxIsOpen().then((is) => setMaxOpen(is ? "chat" : "offer"));
                         onClose();
                       }}
                       // Touch has no hover, so warm the lazy chunk on the
@@ -706,15 +720,11 @@ export function MobileNavDrawer({
         </div>
       </aside>
 
-      {/* Max AI modal — portals to <body>, sits above the drawer
-          backdrop. Stays mounted across drawer open/close so the
-          chat history is preserved if the user dismisses the
-          drawer with the modal still open behind it. Mount-gated on
-          `maxOpen` (not rendered with open={false}) so the lazy chunk is
-          fetched by the click, not by page load — the modal already
-          returned null while closed, and it still stays mounted for the
-          whole time `maxOpen` is true, which is what that guarantee is. */}
-      {maxOpen && <MaxAIModal open onClose={() => setMaxOpen(false)} />}
+      {/* Max, or the offer — both portal out of this drawer and sit above
+          its backdrop, and stay when it closes. Mounted on `maxOpen`, so the
+          lazy chunk is fetched by the tap, not by page load. */}
+      {maxOpen === "chat" ? <MaxDrawer onClose={closeMax} /> : null}
+      {maxOpen === "offer" ? <MaxSubscribeDrawer onClose={closeMax} /> : null}
     </div>
   );
 }
