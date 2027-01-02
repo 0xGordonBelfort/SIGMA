@@ -36,7 +36,7 @@
 // A failed join read is not a failed board: the market rows still render,
 // with every Sigma perk absent rather than guessed, and the next poll retries.
 
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import type { DexRow, DexChain } from "./dexScreenerData";
 import { useDemoMode } from "@/components/beta/DemoModeContext";
 import {
@@ -59,21 +59,22 @@ export type DexRowsSnapshot = {
 
 const POLL_MS = 30_000;
 
-let snapshot: DexRowsSnapshot = {
+const START: DexRowsSnapshot = {
   rows: [],
   loading: true,
   failed: false,
   loaded: false,
   stale: false,
 };
+let snapshot = START;
 
-const subscribers = new Set<(s: DexRowsSnapshot) => void>();
+const subscribers = new Set<() => void>();
 let timer: number | null = null;
 let inFlight = false;
 
 function emit(next: Partial<DexRowsSnapshot>) {
   snapshot = { ...snapshot, ...next };
-  subscribers.forEach((fn) => fn(snapshot));
+  subscribers.forEach((fn) => fn());
 }
 
 /** The Sigma launches keyed for the join. Solana mints are case-sensitive
@@ -160,6 +161,16 @@ function stop() {
   document.removeEventListener("visibilitychange", onVisible);
 }
 
+/** The first reader starts the reads, and the last one to go ends them. */
+function subscribe(then: () => void): () => void {
+  subscribers.add(then);
+  start();
+  return () => {
+    subscribers.delete(then);
+    if (subscribers.size === 0) stop();
+  };
+}
+
 /** The fixture universe, built once — deterministic. */
 let demoRowsCache: DexRow[] | null = null;
 function demoRows(): DexRow[] {
@@ -178,17 +189,10 @@ export function useDexRows(): DexRowsSnapshot & {
   realCount: number;
   demoCount: number;
 } {
-  const [state, setState] = useState<DexRowsSnapshot>(snapshot);
+  // The rows can be here before a part of the page is taken over from the server, which drew it
+  // without any: that part starts without them too, or React throws the server's drawing away.
+  const state = useSyncExternalStore(subscribe, () => snapshot, () => START);
   const demo = useDemoMode();
-  useEffect(() => {
-    subscribers.add(setState);
-    setState(snapshot);
-    start();
-    return () => {
-      subscribers.delete(setState);
-      if (subscribers.size === 0) stop();
-    };
-  }, []);
   const rows = useMemo(() => {
     if (!demo) return state.rows;
     const real = new Set(state.rows.map((r) => r.launch.mint));
