@@ -278,6 +278,10 @@ export type Chain = {
   behind?: { runs: number; world: World } | null;
   /** What it has taken so far, oldest first. */
   landed?: Landed[];
+  /** The blockhashes it has given out: others it does not take. Absent: it takes any. */
+  given?: Set<string>;
+  /** This node keeps no records: it knows of the last 300 blocks, and nothing of any before. */
+  forgets?: boolean;
   /** How many of a token one of it is shown as: a stock's shares. 1 for the rest. */
   shownAs?: Record<string, number>;
 };
@@ -328,6 +332,10 @@ export function land(state: Chain, tx: VersionedTransaction): Landed {
 
 const EMPTY_SLOTS = 40; // a slot without a block counts too
 const MAINNET = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+
+/** What else there is in every block: nobody here sent it, and the node knows it. */
+const others = (slot: number) => ["a", "b", "c"].map((which) => `other${slot}${which}`);
+const OTHER = /^other(\d+)[abc]$/;
 
 /** A landed transaction, the way a node tells it. */
 function told({ signature, tx, before, after, err, height }: Landed) {
@@ -399,7 +407,7 @@ function readOut(state: Chain, key: string, how: { encoding?: string; dataSlice?
     const info =
       type === "mint"
         ? { decimals: a.data[44], extensions: each === 1 ? [] : [scaled] }
-        : { mint, owner: new PublicKey(a.data.subarray(32, 64)).toBase58(), tokenAmount: { ...amount, uiAmount: amount.uiAmount * each } };
+        : { mint, owner: new PublicKey(a.data.subarray(32, 64)).toBase58(), state: a.data[108] === 2 ? "frozen" : "initialized", tokenAmount: { ...amount, uiAmount: amount.uiAmount * each } };
     return { ...asJson(a), data: { program: "spl-token", parsed: { type, info }, space: a.data.length } };
   }
   const { offset = 0, length = a.data.length } = how.dataSlice ?? {};
@@ -421,19 +429,43 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
     case "sendTransaction": {
       const tx = VersionedTransaction.deserialize(Buffer.from(params[0] as string, "base64"));
       if (tx.signatures.some((s) => s.every((b) => b === 0))) throw new Error("Transaction signature verification failure");
+      if (state.given && !state.given.has(tx.message.recentBlockhash)) throw new Error("Transaction simulation failed: Blockhash not found");
       const { err } = state.fails ?? run(state.world, tx, tablesOf(state.world, tx), state.delivers);
-      if (err) throw new Error(`Transaction simulation failed: ${JSON.stringify(err)}`);
+      // Told to skip that look, it passes one on that will fail, and a block takes it in.
+      const skips = (params[1] as { skipPreflight?: boolean } | undefined)?.skipPreflight === true;
+      if (err && !(skips && typeof err === "object")) throw new Error(`Transaction simulation failed: ${JSON.stringify(err)}`);
+      const there = landed.find((l) => l.signature === bs58.encode(tx.signatures[0]));
+      if (there && skips) return there.signature;
+      if (there) throw new Error("Transaction simulation failed: This transaction has already been processed");
       return land(state, tx).signature;
     }
-    case "getSignatureStatuses":
+    case "getBlocks": {
+      const [from, to] = params as [number, number];
+      const first = Math.max(from, EMPTY_SLOTS + 1);
+      return Array.from({ length: Math.max(0, Math.min(to, slot) - first + 1) }, (_, i) => first + i);
+    }
+    case "getBlock": {
+      const [at, how] = params as [number, { transactionDetails?: string }];
+      if (at > slot) throw new Error(`Block not available for slot ${at}`);
+      const block = { blockhash: state.blockhash, previousBlockhash: state.blockhash, parentSlot: at - 1, blockTime: Math.floor(Date.now() / 1000), blockHeight: at - EMPTY_SLOTS };
+      const ours = landed.filter((l) => l.height + EMPTY_SLOTS === at).map((l) => l.signature);
+      return how?.transactionDetails === "signatures" ? { ...block, signatures: [...others(at), ...ours] } : block;
+    }
+    case "getSignatureStatuses": {
+      // It looks further back than that only when it is told to.
+      const all = (params[1] as { searchTransactionHistory?: boolean } | undefined)?.searchTransactionHistory === true && !state.forgets;
+      const from = all ? 0 : slot - 300;
       return value(
         (params[0] as string[]).map((s) => {
+          const other = Number(OTHER.exec(s)?.[1] ?? NaN);
+          if (other <= slot && other > from) return { slot: other, confirmations: null, err: null, status: { Ok: null }, confirmationStatus: "finalized" };
           const l = landed.find((x) => x.signature === s);
-          return l
+          return l && l.height + EMPTY_SLOTS > from
             ? { slot: l.height + EMPTY_SLOTS, confirmations: l.final ? null : 1, err: l.err, status: l.err ? { Err: l.err } : { Ok: null }, confirmationStatus: l.final ? "finalized" : "confirmed" }
             : null;
         })
       );
+    }
     case "getSignaturesForAddress": {
       const newest = [...landed].reverse().filter((l) => keysOf(l.before, l.tx).includes(params[0] as string));
       const until = newest.findIndex((l) => l.signature === (params[1] as { until?: string } | undefined)?.until);
@@ -474,9 +506,10 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
       );
     }
     case "getLatestBlockhash":
+      state.given?.add(state.blockhash);
       return value({ blockhash: state.blockhash, lastValidBlockHeight: state.height + 150 });
     case "simulateTransaction": {
-      const { accounts, minContextSlot } = params[1] as { accounts: { addresses: string[] }; minContextSlot?: number };
+      const { accounts, minContextSlot } = params[1] as { accounts?: { addresses: string[] }; minContextSlot?: number };
       let world = state.world;
       if (state.behind && state.behind.runs-- > 0) {
         if ((minContextSlot ?? 0) > slot - 1) throw new Error("Minimum context slot has not been reached");
@@ -492,11 +525,13 @@ export function askNode(state: Chain, method: string, params: unknown[]): unknow
         err,
         logs,
         unitsConsumed: done.units,
-        accounts: accounts.addresses.map((k) =>
-          err ? null : asJson(done.after.get(k) ?? (named.has(k) ? walletAccount(0n) : undefined))
-        ),
+        accounts:
+          accounts?.addresses.map((k) => (err ? null : asJson(done.after.get(k) ?? (named.has(k) ? walletAccount(0n) : undefined)))) ?? null,
       });
     }
+    case "getFirstAvailableBlock":
+      // It has thrown nothing away.
+      return 0;
     default:
       throw new Error(`the made-up node does not know ${method}`);
   }

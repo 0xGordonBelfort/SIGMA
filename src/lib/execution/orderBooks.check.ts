@@ -72,6 +72,11 @@ const chain = {
     await this.asked();
     return { blockHeight: this.height, absoluteSlot: slotOf(this.height) };
   },
+  /** It has every block there ever was. */
+  async getFirstAvailableBlock() {
+    await this.asked();
+    return 0;
+  },
   async getSignatureStatuses(signatures: string[]) {
     await this.asked();
     return {

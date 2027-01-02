@@ -37,8 +37,10 @@ interface World {
   loses: number;
   /** It kept the votes. */
   votes: boolean;
+  /** So many blocks are in its mind, counted from the newest. */
+  mind: number;
 }
-const base: World = { height: 0, gaps: 10, landed: null, hole: null, archive: false, misses: 0, silent: false, loses: 0, votes: true };
+const base: World = { height: 0, gaps: 10, landed: null, hole: null, archive: false, misses: 0, silent: false, loses: 0, votes: true, mind: 300 };
 let world: World = base;
 let calls = 0;
 
@@ -57,8 +59,8 @@ const inHole = (height: number) => world.hole !== null && height >= world.hole[0
 /** Is what landed there known to this node? */
 function knows(height: number, history: boolean): boolean {
   if (height > world.height) return false;
-  // The last 300 blocks are in its mind, whatever its records hold.
-  if (world.height - height < 300) return true;
+  // The last ones are in its mind, whatever its records hold.
+  if (world.height - height < world.mind) return true;
   return history && !inHole(height) && !world.silent && Math.random() >= world.loses;
 }
 function answer(method: string, params: unknown[]): unknown {
@@ -173,6 +175,22 @@ async function main() {
     say(got === "can't tell", `it landed in the ${what} block it could be in, and that is the end of the hole: can't tell`, got);
   }
 
+  // The end of that minute is still in its mind, and the beginning is not: a hole between the
+  // two is seen in neither of them.
+  const past: string[] = [];
+  for (let age = 0; age <= 700; age += 7) {
+    for (const mind of [300, 331]) {
+      got = await ask({ height: LAST + 1 + age, landed: LAST - 80, hole: [LAST - 120, LAST + 900], mind });
+      // Ours is in its mind itself for so long.
+      if (got !== (age + 81 < mind ? "landed" : "can't tell")) past.push(`${age} blocks later, ${mind} in its mind: ${got}`);
+    }
+  }
+  say(past.length === 0, "a hole in the middle of it, at any time in the minutes after: never a 'never'", past);
+  got = await ask({ height: LAST + 1 + 149 });
+  say(got === "never", "a minute after its last block a sound node can tell", got);
+  got = await ask({ height: LAST + 1 + 400 });
+  say(got === "never", "and so it can from three minutes on", got);
+
   // Whatever is wrong with the node, what it says is never wrong.
   const between = (a: number, b: number) => a + Math.floor(Math.random() * (b - a + 1));
   const wrong: unknown[] = [];
@@ -196,6 +214,7 @@ async function main() {
       misses,
       silent: Math.random() < 0.15,
       loses: !misses && Math.random() < 0.3 ? Math.random() * 0.5 : 0,
+      mind: between(300, 332),
     };
     const said = await ask(set);
     counts[said] = (counts[said] ?? 0) + 1;
