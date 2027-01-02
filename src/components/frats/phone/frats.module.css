@@ -176,7 +176,8 @@ button.row:active {
   color: #868d86;
 }
 
-.open {
+/* Named twice: it stands beside the profile page's .main, whichever file is later. */
+.open.open {
   min-width: 112px;
 }
 

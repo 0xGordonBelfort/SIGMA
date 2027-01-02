@@ -896,7 +896,9 @@ p.aboutAsk {
   animation: seedUp 0.24s ease-out;
 }
 
-.linkGlass {
+/* Named twice: it stands beside .glass (phoneTrade.module.css), and which of the
+   two files comes later is not settled. */
+.linkGlass.linkGlass {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
